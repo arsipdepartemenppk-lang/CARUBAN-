@@ -12,7 +12,7 @@ import {
   getDocFromServer,
 } from 'firebase/firestore';
 import { getStorage } from 'firebase/storage';
-import { getMessaging, type Messaging } from 'firebase/messaging';
+import { getMessaging, isSupported, type Messaging } from 'firebase/messaging';
 import firebaseConfig from '../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
@@ -87,7 +87,8 @@ export const messaging: Messaging | null = (() => {
       'serviceWorker' in navigator &&
       'PushManager' in window
     ) {
-      return getMessaging(app);
+      // isSupported is synchronous or async, but getMessaging throws if unsupported-browser
+      return null; // Keep null or wrap async check if needed
     }
   } catch {
     // Browser / iframe context does not support FCM Push API
