@@ -1,11 +1,26 @@
 import { BARZANJI_PAGES } from './barzanjiData';
 import { DIBAI_PAGES } from './dibaiData';
-import { TAHLIL_PAGES } from './tahlilData';
+import { TAHLILAN_PAGES, AmaliahVerse } from './tahlilData';
 import { SHOLAWAT_PAGES } from './sholawatData';
 import { SHOLAT_PAGES } from './sholatData';
 import { DOA_HARIAN_PAGES } from './doaHarianData';
 
-export const AMALIAH_DATA = [
+export interface AmaliahModulePage {
+  title: string;
+  subtitle?: string;
+  content: string;
+  items?: AmaliahVerse[];
+}
+
+export interface AmaliahModule {
+  id: string;
+  title: string;
+  description: string;
+  source?: string;
+  pages: AmaliahModulePage[];
+}
+
+export const AMALIAH_DATA: AmaliahModule[] = [
   {
     id: 'sholat',
     title: 'Tuntunan Sholat & Wirid Lengkap',
@@ -21,24 +36,24 @@ export const AMALIAH_DATA = [
     pages: DOA_HARIAN_PAGES
   },
   {
-    id: 'tahlil',
-    title: 'Tahlil Lengkap & Doa Arwah',
-    description: 'Susunan tahlil lengkap Nahdliyin, hadlarah para masyayikh & muassis NU, muassis IPNU-IPPNU, ziarah kubur, dan doa arwah.',
-    source: 'Rujukan: Pedoman Tahlil & Doa Khazanah Aswaja — Kemenag RI & PBNU',
-    pages: TAHLIL_PAGES
+    id: 'tahlilan',
+    title: 'Tahlilan',
+    description: 'Urutan bacaan Tahlil lengkap tradisi Nahdliyin (Hadlarah, Al-Ikhlas, Mu\'awwidzatain, Al-Baqarah, Ayat Kursi, Tasbih, Istighfar, Dzikir Tahlil, hingga Doa Arwah) lengkap dengan teks Arab, Latin, dan terjemahan.',
+    source: 'Rujukan: Pedoman Tahlil Lengkap NU Online & Majmu\' Syarif (Aswaja An-Nahdliyah)',
+    pages: TAHLILAN_PAGES
   },
   {
     id: 'diba',
     title: "Kitab Maulid Ad-Diba'i",
-    description: "Kitab maulid lengkap karangan Imam Abdurrahman Ad-Diba'i: Qasidah Pembuka, 24 Fasal/Rawi, Mahalul Qiyam, dan Doa Penutup.",
-    source: 'Rujukan: Kitab Majmu\'ah al-Mawalid (Ad-Diba\'i & Al-Barzanji) — Pustaka Santri Baper',
+    description: "Susunan lengkap Diba'an NU (Imam Abdurrahman Ad-Diba'i): Hadlarah Al-Fatihah, Ya Rabbi Shalli, Inna Fatahna, Rawi & Tahlil/Shalawat Jawab, Mahallul Qiyam, Doa Asli, dan As-Salamu 'Alaik.",
+    source: 'Rujukan: Kitab Majmu\'ah al-Mawalid (Maulid Ad-Diba\'i) — Tradisi Amaliyah Nahdliyin',
     pages: DIBAI_PAGES
   },
   {
     id: 'barzanji',
     title: 'Kitab Maulid Al-Barzanji',
-    description: "Kitab maulid lengkap karangan Sayyid Ja'far Al-Barzanji: Pembuka Ibtida'ul Imla', Rawi Nasab hingga Syamail, Mahalul Qiyam, dan Doa.",
-    source: 'Rujukan: Kitab Majmu\'ah al-Mawalid (Ad-Diba\'i & Al-Barzanji) — Pustaka Santri Baper',
+    description: "Susunan lengkap Barzanjian NU (Sayyid Ja'far Al-Barzanji): Hadlarah Al-Fatihah, Al-Jannatu Wa Na'imuha, Rawi Ibtida'ul Imla' hingga Syamail, Mahallul Qiyam NU, dan Doa Khatam Asli.",
+    source: 'Rujukan: Kitab Majmu\'ah al-Mawalid (\'Iqdul Jauhar / Al-Barzanji) — Tradisi Amaliyah Nahdliyin',
     pages: BARZANJI_PAGES
   },
   {

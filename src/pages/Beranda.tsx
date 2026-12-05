@@ -1,8 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { 
   Users, Building2, FileText, Compass, Award, Calendar, 
-  ArrowUpRight, Plus, MapPin, Sparkles, TrendingUp, CheckCircle, 
-  Clock, Shield, BookOpen, ChevronRight, Activity, Bell
+  ArrowUpRight, Plus, MapPin, Moon, TrendingUp, CheckCircle, 
+  Clock, Shield, BookOpen, ChevronRight, Activity, Bell, Star, Eye, Trash2
 } from 'lucide-react';
 import { collection, onSnapshot, query, orderBy, limit } from 'firebase/firestore';
 import { db } from '../firebase';
@@ -15,9 +15,16 @@ import { PRAYER_SCHEDULE } from '../data/sholatData';
 import { syncQueue } from '../services/syncQueue';
 import { RefreshCw, CloudOff, CloudCheck } from 'lucide-react';
 import { toJSDate, formatDisplayDate } from '../utils/dateUtils';
+import { isAdminOrDeveloper, isPKOrAbove, isPROrAbove } from '../utils/rbac';
+import { useFavorites, type FavoriteDocument } from '../hooks/useFavorites';
+import { FilePreviewModal } from '../components/FilePreviewModal';
+import { useToast } from '../components/Toast';
 
 export const Beranda: React.FC = () => {
   const { user, userData, role } = useFirebase();
+  const { showToast } = useToast();
+  const { favorites, removeFavoriteById } = useFavorites();
+  const [previewFavorite, setPreviewFavorite] = useState<FavoriteDocument | null>(null);
   const [stats, setStats] = useState({
     members: 0,
     pks: 0,
@@ -35,32 +42,36 @@ export const Beranda: React.FC = () => {
     if (!user) return;
 
     // 1. Members count
-    const unsubMembers = onSnapshot(collection(db, 'members'), (s) => {
+    const unsubMembers = onSnapshot(query(collection(db, 'members'), limit(500)), (s) => {
       setStats(prev => ({ ...prev, members: s.size }));
     }, (err) => {
       console.warn('Members listener error:', err);
     });
 
     // 2. PKs count
-    const unsubPks = onSnapshot(collection(db, 'pks'), (s) => {
+    const unsubPks = onSnapshot(query(collection(db, 'pks'), limit(500)), (s) => {
       setStats(prev => ({ ...prev, pks: s.size }));
     }, (err) => {
       console.warn('PKs listener error:', err);
     });
 
-    // 3. Visitasis count
-    const unsubVisitasis = onSnapshot(collection(db, 'visitasis'), (s) => {
-      setStats(prev => ({ ...prev, visitasis: s.size }));
-    }, (err) => {
-      console.warn('Visitasis listener error:', err);
-    });
+    // 3. Visitasis count (PK tier and above only)
+    const unsubVisitasis = isPKOrAbove(role)
+      ? onSnapshot(query(collection(db, 'visitasis'), limit(500)), (s) => {
+          setStats(prev => ({ ...prev, visitasis: s.size }));
+        }, (err) => {
+          console.warn('Visitasis listener error:', err);
+        })
+      : () => {};
 
-    // 4. Letters count
-    const unsubSurat = onSnapshot(collection(db, 'suratMasuk'), (s1) => {
-      setStats(prev => ({ ...prev, letters: s1.size }));
-    }, (err) => {
-      console.warn('Letters listener error:', err);
-    });
+    // 4. Letters count (PR tier and above only)
+    const unsubSurat = isPROrAbove(role)
+      ? onSnapshot(query(collection(db, 'suratMasuk'), limit(500)), (s1) => {
+          setStats(prev => ({ ...prev, letters: s1.size }));
+        }, (err) => {
+          console.warn('Letters listener error:', err);
+        })
+      : () => {};
 
     // 5. Recent Activities
     const actQuery = query(collection(db, 'activity_logs'), orderBy('timestamp', 'desc'), limit(5));
@@ -102,23 +113,29 @@ export const Beranda: React.FC = () => {
       window.removeEventListener('online', handleOnlineEvent);
       window.removeEventListener('offline', handleOfflineEvent);
     };
-  }, [user]);
+  }, [user, role]);
 
   const handleManualSync = async () => {
-    if (!isOnline) return;
+    if (!isOnline || isSyncing) return;
     setIsSyncing(true);
     try {
-      if ('serviceWorker' in navigator && 'SyncManager' in window) {
-        const registration = await navigator.serviceWorker.ready;
-        await (registration as any).sync.register('sync-offline-data');
+      const { synced, failed } = await syncQueue.syncAll(db);
+      const remaining = await syncQueue.getQueue();
+      setPendingSyncCount(remaining.length);
+
+      if (synced > 0 && failed === 0) {
+        showToast(`${synced} data antrean offline berhasil disinkronkan.`, 'success');
+      } else if (synced > 0 && failed > 0) {
+        showToast(`${synced} data tersinkron, ${failed} masih menunggu koneksi/izin.`, 'info');
+      } else if (failed > 0) {
+        showToast(`${failed} data gagal disinkronkan. Coba lagi saat koneksi stabil.`, 'error');
+      } else {
+        showToast('Tidak ada data antrean offline yang perlu disinkronkan.', 'info');
       }
-      setTimeout(async () => {
-        await syncQueue.clearQueue();
-        setPendingSyncCount(0);
-        setIsSyncing(false);
-      }, 1500);
     } catch (err) {
       console.error('Sync failed:', err);
+      showToast('Gagal melakukan sinkronisasi data offline.', 'error');
+    } finally {
       setIsSyncing(false);
     }
   };
@@ -180,61 +197,62 @@ export const Beranda: React.FC = () => {
       title: 'Total Anggota',
       count: stats.members,
       icon: Users,
-      color: 'text-emerald-400',
-      bg: 'bg-emerald-500/10',
-      border: 'border-emerald-500/20',
-      link: '/anggota'
+      color: 'text-emerald-700 dark:text-emerald-400',
+      bg: 'bg-emerald-500/15',
+      border: 'border-emerald-500/30',
+      link: '/anggota',
+      visible: true
     },
     {
       title: 'Pimpinan PK / PAC',
       count: stats.pks,
       icon: Building2,
-      color: 'text-teal-400',
-      bg: 'bg-teal-500/10',
-      border: 'border-teal-500/20',
-      link: '/master-pk'
+      color: 'text-teal-700 dark:text-teal-400',
+      bg: 'bg-teal-500/15',
+      border: 'border-teal-500/30',
+      link: '/master-pk',
+      visible: true
     },
     {
       title: 'Visitasi Lapangan',
       count: stats.visitasis,
       icon: Compass,
-      color: 'text-amber-400',
-      bg: 'bg-amber-500/10',
-      border: 'border-amber-500/20',
-      link: '/visitasi'
+      color: 'text-amber-700 dark:text-amber-400',
+      bg: 'bg-amber-500/15',
+      border: 'border-amber-500/30',
+      link: '/visitasi',
+      visible: isPKOrAbove(role)
     },
     {
       title: 'Arsip Surat',
       count: stats.letters,
       icon: FileText,
-      color: 'text-rose-400',
-      bg: 'bg-rose-500/10',
-      border: 'border-rose-500/20',
-      link: '/administrasi'
+      color: 'text-rose-700 dark:text-rose-400',
+      bg: 'bg-rose-500/15',
+      border: 'border-rose-500/30',
+      link: '/surat-masuk',
+      visible: isPROrAbove(role)
     }
-  ];
+  ].filter(card => card.visible);
 
   return (
-    <div className="p-4 md:p-8 min-h-screen bg-[var(--bg-app)] text-[var(--text-main)] space-y-8">
+    <div className="text-[var(--text-main)] space-y-5">
       {/* Hero Welcome Card */}
-      <div className="relative overflow-hidden rounded-3xl bg-gradient-to-r from-emerald-950 via-teal-950 to-slate-950 border border-emerald-500/20 p-6 md:p-10 text-white shadow-2xl">
+      <div className="relative overflow-hidden rounded-2xl bg-gradient-to-r from-emerald-950 via-teal-950 to-slate-950 border border-emerald-500/20 p-5 md:p-7 text-white shadow-2xl">
         <div className="absolute right-0 top-0 bottom-0 w-1/2 opacity-10 pointer-events-none bg-[radial-gradient(circle_at_center,_var(--tw-gradient-stops))] from-emerald-400 to-transparent" />
         
-        <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-6">
-          <div className="space-y-3 max-w-xl">
-            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-500/20 border border-emerald-500/30 text-emerald-300 text-xs font-bold">
-              <Sparkles size={14} /> CARUBAN CORE PLATFORM
-            </div>
-            <h1 className="text-2xl md:text-4xl font-black tracking-tight text-white leading-tight">
+        <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div className="space-y-2 max-w-xl">
+            <p className="text-[11px] font-bold uppercase tracking-[0.2em] text-emerald-300/90">
+              PC IPNU · IPPNU Kabupaten Cirebon
+            </p>
+            <h1 className="text-2xl md:text-3xl font-extrabold tracking-tight text-white leading-tight">
               Selamat Datang, {userData?.displayName || user?.displayName || user?.email?.split('@')[0] || 'Kader Pelajar'}!
             </h1>
-            <p className="text-sm text-emerald-100/70 leading-relaxed">
-              Pusat komando digital PC IPNU IPPNU Kabupaten Cirebon. Kelola keanggotaan, akreditasi komisariat, dan pemetaan wilayah secara real-time.
-            </p>
           </div>
 
           {/* Quick Info Widget: Next Sholat & Active Status */}
-          <div className="bg-white/5 backdrop-blur-xl border border-white/10 p-5 rounded-2xl md:w-72 space-y-4">
+          <div className="bg-white/5 backdrop-blur-xl border border-white/10 p-4 rounded-2xl md:w-64 space-y-2.5">
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-bold text-emerald-400 uppercase tracking-widest flex items-center gap-1.5">
                 <Clock size={14} /> Sholat Berikutnya
@@ -288,28 +306,22 @@ export const Beranda: React.FC = () => {
         </div>
         <div className="flex gap-4 overflow-x-auto no-scrollbar pb-4 -mx-2 px-2">
           {[
-            { label: 'Log Attendance', icon: CheckCircle, path: '/presensi', color: 'bg-emerald-500', shadow: 'shadow-emerald-500/20' },
-            { label: 'Create Surat', icon: FileText, path: '/templates', color: 'bg-blue-500', shadow: 'shadow-blue-500/20' },
-            { label: 'Visitasi Check-in', icon: MapPin, path: '/visitasi', color: 'bg-amber-500', shadow: 'shadow-amber-500/20' },
-            { label: 'Registrasi Anggota', icon: Plus, path: '/anggota', color: 'bg-rose-500', shadow: 'shadow-rose-500/20' },
-          ].map((action, i) => (
+            { label: 'Presensi QR', icon: CheckCircle, path: '/presensi', color: 'bg-emerald-600/12 text-emerald-700 dark:text-emerald-400', visible: true },
+            { label: 'Template Surat', icon: FileText, path: '/templates', color: 'bg-sky-600/12 text-sky-700 dark:text-sky-400', visible: isPROrAbove(role) },
+            { label: 'Data Visitasi', icon: MapPin, path: '/visitasi', color: 'bg-amber-600/12 text-amber-700 dark:text-amber-400', visible: isPKOrAbove(role) },
+            { label: isAdminOrDeveloper(role) ? 'Registrasi Anggota' : 'Direktori Anggota', icon: Plus, path: '/anggota', color: 'bg-teal-600/12 text-teal-700 dark:text-teal-400', visible: true },
+          ].filter(action => action.visible).map((action, i) => (
             <Link
               key={i}
               to={action.path}
-              className={cn(
-                "flex-none w-40 p-4 rounded-2xl border bg-[var(--bg-card)] border-[var(--border-main)] hover:border-[var(--accent-primary)] transition-all group relative overflow-hidden",
-                action.shadow
-              )}
+              className="flex-none w-44 p-4 rounded-2xl border bg-[var(--bg-card)] border-[var(--border-main)] shadow-[var(--shadow-main)] hover:border-[var(--accent-primary)] transition-colors group"
             >
-              <div className={cn("w-10 h-10 rounded-xl flex items-center justify-center text-white mb-3 transition-transform group-hover:scale-110", action.color)}>
+              <div className={cn("w-10 h-10 rounded-xl flex items-center justify-center mb-3", action.color)}>
                 <action.icon size={20} />
               </div>
               <p className="font-bold text-sm text-[var(--text-main)] group-hover:text-[var(--accent-primary)] transition-colors leading-tight">
                 {action.label}
               </p>
-              <div className="absolute -right-4 -bottom-4 opacity-5 transition-transform group-hover:scale-125">
-                <action.icon size={80} />
-              </div>
             </Link>
           ))}
         </div>
@@ -324,7 +336,7 @@ export const Beranda: React.FC = () => {
               key={idx}
               to={card.link}
               className={cn(
-                "p-5 rounded-3xl border transition-all duration-300 bg-[var(--bg-card)] hover:shadow-xl group",
+                "p-5 rounded-3xl border transition-all duration-300 bg-[var(--bg-card)] shadow-[var(--shadow-main)] hover:shadow-xl group",
                 card.border
               )}
             >
@@ -349,7 +361,7 @@ export const Beranda: React.FC = () => {
         <div className="lg:col-span-8 space-y-6">
           <div className="flex items-center justify-between">
             <h3 className="text-lg font-black tracking-tight text-[var(--text-main)] flex items-center gap-2">
-              <TrendingUp size={18} className="text-emerald-500" />
+              <TrendingUp size={18} className="text-emerald-600 dark:text-emerald-500" />
               Layanan Utama & Akses Cepat
             </h3>
           </div>
@@ -357,67 +369,69 @@ export const Beranda: React.FC = () => {
           <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
             <Link
               to="/alquran"
-              className="p-5 rounded-3xl bg-[var(--bg-card)] border border-[var(--border-main)] hover:border-emerald-500/50 transition-all group"
+              className="p-5 rounded-3xl bg-[var(--bg-card)] border border-[var(--border-main)] shadow-[var(--shadow-main)] hover:border-emerald-500/50 transition-all group"
             >
-              <div className="w-10 h-10 rounded-2xl bg-emerald-500/10 text-emerald-400 flex items-center justify-center mb-3 group-hover:scale-105 transition-transform">
+              <div className="w-10 h-10 rounded-2xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center mb-3 group-hover:scale-105 transition-transform">
                 <BookOpen size={20} />
               </div>
-              <h4 className="font-bold text-sm text-[var(--text-main)] group-hover:text-emerald-400 transition-colors">
+              <h4 className="font-bold text-sm text-[var(--text-main)] group-hover:text-emerald-700 dark:group-hover:text-emerald-400 transition-colors">
                 Al-Qur'an Digital
               </h4>
-              <p className="text-xs text-[var(--text-muted)] mt-1">30 Juz lengkap dengan audio murottal & terjemahan</p>
+              <p className="text-xs text-[var(--text-muted)] mt-1">30 Juz &amp; audio murottal</p>
             </Link>
 
             <Link
               to="/amaliah"
-              className="p-5 rounded-3xl bg-[var(--bg-card)] border border-[var(--border-main)] hover:border-teal-500/50 transition-all group"
+              className="p-5 rounded-3xl bg-[var(--bg-card)] border border-[var(--border-main)] shadow-[var(--shadow-main)] hover:border-teal-500/50 transition-all group"
             >
-              <div className="w-10 h-10 rounded-2xl bg-teal-500/10 text-teal-400 flex items-center justify-center mb-3 group-hover:scale-105 transition-transform">
-                <Sparkles size={20} />
+              <div className="w-10 h-10 rounded-2xl bg-teal-500/10 text-teal-600 dark:text-teal-400 flex items-center justify-center mb-3 group-hover:scale-105 transition-transform">
+                <Moon size={20} />
               </div>
-              <h4 className="font-bold text-sm text-[var(--text-main)] group-hover:text-teal-400 transition-colors">
+              <h4 className="font-bold text-sm text-[var(--text-main)] group-hover:text-teal-700 dark:group-hover:text-teal-400 transition-colors">
                 Amaliah NU
               </h4>
-              <p className="text-xs text-[var(--text-muted)] mt-1">Tahlil, Diba', Barzanji, Ratib, dan doa harian</p>
+              <p className="text-xs text-[var(--text-muted)] mt-1">Tahlil, Diba' &amp; doa harian</p>
             </Link>
 
-            <Link
-              to="/templates"
-              className="p-5 rounded-3xl bg-[var(--bg-card)] border border-[var(--border-main)] hover:border-pink-500/50 transition-all group"
-            >
-              <div className="w-10 h-10 rounded-2xl bg-pink-500/10 text-pink-400 flex items-center justify-center mb-3 group-hover:scale-105 transition-transform">
-                <FileText size={20} />
-              </div>
-              <h4 className="font-bold text-sm text-[var(--text-main)] group-hover:text-pink-400 transition-colors">
-                Generator Surat
-              </h4>
-              <p className="text-xs text-[var(--text-muted)] mt-1">Buat surat rekomendasi, mandat, dan SK resmi</p>
-            </Link>
+            {isPROrAbove(role) && (
+              <Link
+                to="/templates"
+                className="p-5 rounded-3xl bg-[var(--bg-card)] border border-[var(--border-main)] shadow-[var(--shadow-main)] hover:border-amber-500/50 transition-all group"
+              >
+                <div className="w-10 h-10 rounded-2xl bg-amber-500/10 text-amber-600 dark:text-amber-400 flex items-center justify-center mb-3 group-hover:scale-105 transition-transform">
+                  <FileText size={20} />
+                </div>
+                <h4 className="font-bold text-sm text-[var(--text-main)] group-hover:text-amber-700 dark:group-hover:text-amber-400 transition-colors">
+                  Generator Surat
+                </h4>
+                <p className="text-xs text-[var(--text-muted)] mt-1">Draf surat &amp; SK resmi</p>
+              </Link>
+            )}
 
             <Link
               to="/maps"
-              className="p-5 rounded-3xl bg-[var(--bg-card)] border border-[var(--border-main)] hover:border-rose-500/50 transition-all group"
+              className="p-5 rounded-3xl bg-[var(--bg-card)] border border-[var(--border-main)] shadow-[var(--shadow-main)] hover:border-rose-500/50 transition-all group"
             >
-              <div className="w-10 h-10 rounded-2xl bg-rose-500/10 text-rose-400 flex items-center justify-center mb-3 group-hover:scale-105 transition-transform">
+              <div className="w-10 h-10 rounded-2xl bg-rose-500/10 text-rose-600 dark:text-rose-400 flex items-center justify-center mb-3 group-hover:scale-105 transition-transform">
                 <MapPin size={20} />
               </div>
-              <h4 className="font-bold text-sm text-[var(--text-main)] group-hover:text-rose-400 transition-colors">
+              <h4 className="font-bold text-sm text-[var(--text-main)] group-hover:text-rose-700 dark:group-hover:text-rose-400 transition-colors">
                 Peta Sebaran
               </h4>
-              <p className="text-xs text-[var(--text-muted)] mt-1">Geospasial komisariat & kader se-Kab. Cirebon</p>
+              <p className="text-xs text-[var(--text-muted)] mt-1">PAC, PR &amp; PK per zona</p>
             </Link>
 
             <Link
               to="/perpustakaan"
-              className="p-5 rounded-3xl bg-[var(--bg-card)] border border-[var(--border-main)] hover:border-blue-500/50 transition-all group"
+              className="p-5 rounded-3xl bg-[var(--bg-card)] border border-[var(--border-main)] shadow-[var(--shadow-main)] hover:border-blue-500/50 transition-all group"
             >
-              <div className="w-10 h-10 rounded-2xl bg-blue-500/10 text-blue-400 flex items-center justify-center mb-3 group-hover:scale-105 transition-transform">
+              <div className="w-10 h-10 rounded-2xl bg-blue-500/10 text-blue-600 dark:text-blue-400 flex items-center justify-center mb-3 group-hover:scale-105 transition-transform">
                 <BookOpen size={20} />
               </div>
-              <h4 className="font-bold text-sm text-[var(--text-main)] group-hover:text-blue-400 transition-colors">
+              <h4 className="font-bold text-sm text-[var(--text-main)] group-hover:text-blue-700 dark:group-hover:text-blue-400 transition-colors">
                 Perpustakaan AI
               </h4>
-              <p className="text-xs text-[var(--text-muted)] mt-1">Koleksi kitab, modul kaderisasi & tanya jawab AI</p>
+              <p className="text-xs text-[var(--text-muted)] mt-1">Kitab &amp; modul kaderisasi</p>
             </Link>
           </div>
         </div>
@@ -426,12 +440,12 @@ export const Beranda: React.FC = () => {
         <div className="lg:col-span-4 space-y-4">
           <div className="flex items-center justify-between">
             <h3 className="text-lg font-black tracking-tight text-[var(--text-main)] flex items-center gap-2">
-              <Activity size={18} className="text-emerald-500" />
+              <Activity size={18} className="text-emerald-600 dark:text-emerald-500" />
               Aktivitas Terkini
             </h3>
           </div>
 
-          <div className="bg-[var(--bg-card)] p-5 rounded-3xl border border-[var(--border-main)] shadow-sm space-y-4">
+          <div className="bg-[var(--bg-card)] p-5 rounded-3xl border border-[var(--border-main)] shadow-[var(--shadow-main)] space-y-4">
             {recentActivities.length === 0 ? (
               <div className="py-8 text-center text-xs text-[var(--text-muted)]">
                 Belum ada catatan aktivitas sistem terbaru.
@@ -439,7 +453,7 @@ export const Beranda: React.FC = () => {
             ) : (
               recentActivities.map((act) => (
                 <div key={act.id} className="flex items-start gap-3 pb-3 border-b border-[var(--border-main)] last:border-0 last:pb-0">
-                  <div className="w-8 h-8 rounded-xl bg-emerald-500/10 text-emerald-400 flex items-center justify-center shrink-0 mt-0.5">
+                  <div className="w-8 h-8 rounded-xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0 mt-0.5">
                     <CheckCircle size={14} />
                   </div>
                   <div>
@@ -452,6 +466,99 @@ export const Beranda: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {/* Quick Access: Surat & Dokumen Favorite */}
+      {favorites.length > 0 && (
+        <div className="space-y-4">
+          <div className="flex items-center justify-between">
+            <h3 className="text-lg font-black tracking-tight text-[var(--text-main)] flex items-center gap-2">
+              <Star size={18} className="text-amber-500 fill-amber-500" />
+              Surat &amp; Dokumen Favorite
+              <span className="text-xs font-bold px-2.5 py-0.5 rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/25">
+                {favorites.length}
+              </span>
+            </h3>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            {favorites.slice(0, 6).map((fav) => {
+              const typeLabel =
+                fav.type === 'surat_masuk'
+                  ? 'Surat Masuk'
+                  : fav.type === 'surat_keluar'
+                  ? 'Surat Keluar'
+                  : fav.type === 'template_surat'
+                  ? 'Template Surat'
+                  : 'Pustaka Digital';
+
+              return (
+                <div
+                  key={fav.id}
+                  className="p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-main)] shadow-[var(--shadow-main)] hover:border-amber-500/40 transition-all flex flex-col justify-between gap-3"
+                >
+                  <div className="space-y-1.5 min-w-0">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-md bg-amber-500/12 text-amber-700 dark:text-amber-300 border border-amber-500/20">
+                        {typeLabel}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => removeFavoriteById(fav.id)}
+                        title="Hapus dari Favorite"
+                        aria-label="Hapus dari Favorite"
+                        className="p-1 rounded-lg text-[var(--text-muted)] hover:text-rose-500 hover:bg-rose-500/10 transition-colors cursor-pointer"
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    </div>
+                    <h4 className="font-bold text-sm text-[var(--text-main)] line-clamp-1">
+                      {fav.title}
+                    </h4>
+                    {fav.subtitle && (
+                      <p className="text-xs text-[var(--text-muted)] line-clamp-1">
+                        {fav.subtitle}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 pt-2 border-t border-[var(--border-main)]">
+                    <Link
+                      to={fav.route}
+                      className="text-xs font-bold text-emerald-700 dark:text-emerald-400 hover:underline inline-flex items-center gap-1"
+                    >
+                      <span>Buka Menu</span>
+                      <ChevronRight size={13} />
+                    </Link>
+
+                    {fav.fileUrl && (
+                      <button
+                        type="button"
+                        onClick={() => setPreviewFavorite(fav)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold hover:bg-emerald-500/20 transition-colors cursor-pointer"
+                      >
+                        <Eye size={12} />
+                        <span>Pratinjau</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {previewFavorite?.fileUrl && (
+        <FilePreviewModal
+          isOpen={Boolean(previewFavorite)}
+          onClose={() => setPreviewFavorite(null)}
+          fileUrl={previewFavorite.fileUrl}
+          fileName={previewFavorite.fileName}
+          fileType={previewFavorite.fileType}
+          title={previewFavorite.title}
+          subtitle={previewFavorite.subtitle}
+        />
+      )}
     </div>
   );
 };

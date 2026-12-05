@@ -1,7 +1,8 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { 
-  UserPlus, Upload, X, Camera, RefreshCw, Sparkles, CheckCircle2, 
-  AlertCircle, Trash2, ShieldCheck, UserCheck, Eye, EyeOff, GraduationCap, Building2
+  UserPlus, Upload, X, Camera, RefreshCw, CheckCircle2, 
+  AlertCircle, Trash2, ShieldCheck, UserCheck, Eye, EyeOff, GraduationCap, Building2,
+  MapPin, Navigation, Loader2
 } from 'lucide-react';
 import { collection, onSnapshot, query, orderBy } from 'firebase/firestore';
 import { db } from '../firebase';
@@ -15,6 +16,14 @@ import {
   isNIAUnique 
 } from '../utils/niaGenerator';
 import { processAndUploadMemberPhoto } from '../utils/memberPhotoUtils';
+import MapPicker from './MapPicker';
+import {
+  DEFAULT_CIREBON_LAT,
+  DEFAULT_CIREBON_LNG,
+  geocodeAddress,
+  isDefaultCirebonPlaceholder,
+  resolveEntityCoordinates,
+} from '../utils/coordinateSync';
 
 interface MemberFormProps {
   formData: any;
@@ -28,6 +37,8 @@ interface MemberFormProps {
   existingNias?: string[];
   membersList?: Array<{ id: string; nomorIndukAnggota: string }>;
   editingId?: string | null;
+  onManualPinChange?: () => void;
+  submitting?: boolean;
 }
 
 export const MemberForm: React.FC<MemberFormProps> = ({ 
@@ -39,16 +50,23 @@ export const MemberForm: React.FC<MemberFormProps> = ({
   uploading: externalUploading = false,
   existingNias = [],
   membersList = [],
-  editingId = null
+  editingId = null,
+  onManualPinChange,
+  submitting = false,
 }) => {
   const { showToast } = useToast();
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [isPhotoProcessing, setIsPhotoProcessing] = useState(false);
   const [isCameraActive, setIsCameraActive] = useState(false);
   const [isStartingCamera, setIsStartingCamera] = useState(false);
+  const [isVideoReady, setIsVideoReady] = useState(false);
+  const [cameraError, setCameraError] = useState<string | null>(null);
   const [cameraStream, setCameraStream] = useState<MediaStream | null>(null);
+  const [hasMultipleCameras, setHasMultipleCameras] = useState(false);
   const [autoNiaGenerated, setAutoNiaGenerated] = useState(false);
   const [availablePKs, setAvailablePKs] = useState<any[]>([]);
+  const [isGeocodingAddress, setIsGeocodingAddress] = useState(false);
+  const [showLocationPicker, setShowLocationPicker] = useState(false);
 
   useEffect(() => {
     const q = query(collection(db, 'pks'), orderBy('namaPK', 'asc'));
@@ -62,6 +80,7 @@ export const MemberForm: React.FC<MemberFormProps> = ({
   }, []);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Jika form dibuka dan NIA masih kosong, buat otomatis secara instan
@@ -71,12 +90,15 @@ export const MemberForm: React.FC<MemberFormProps> = ({
     }
   }, []);
 
-  // Matikan stream kamera saat unmount
+  // Matikan stream kamera HANYA saat komponen unmount (bukan saat state cameraStream berubah)
   useEffect(() => {
     return () => {
-      stopCamera();
+      if (streamRef.current) {
+        streamRef.current.getTracks().forEach(track => track.stop());
+        streamRef.current = null;
+      }
     };
-  }, [cameraStream]);
+  }, []);
 
   const handleGenerateNIA = (targetStatus?: string) => {
     const status = (targetStatus || formData.statusPimpinan || 'PK') as 'PC' | 'PAC' | 'PK' | 'PR' | 'Anggota';
@@ -146,44 +168,41 @@ export const MemberForm: React.FC<MemberFormProps> = ({
   // Ref callback to reliably attach stream as soon as video DOM node mounts in React
   const handleVideoRef = (node: HTMLVideoElement | null) => {
     videoRef.current = node;
-    if (node && cameraStream) {
-      if (node.srcObject !== cameraStream) {
-        node.srcObject = cameraStream;
-        node.play().catch(err => console.warn('Video play error on ref attach:', err));
+    const activeStream = streamRef.current || cameraStream;
+    if (node && activeStream) {
+      if (node.srcObject !== activeStream) {
+        node.srcObject = activeStream;
       }
+      node.play().catch(err => console.warn('Video play error on ref attach:', err));
     }
   };
 
-  // Ensure stream stays attached if stream changes while mounted
+  // Ensure stream stays attached if stream updates while video is mounted
   useEffect(() => {
-    if (videoRef.current && cameraStream) {
-      if (videoRef.current.srcObject !== cameraStream) {
-        videoRef.current.srcObject = cameraStream;
-        videoRef.current.play().catch(err => console.warn('Video play error on stream update:', err));
+    const video = videoRef.current;
+    const activeStream = streamRef.current || cameraStream;
+    if (video && activeStream && isCameraActive) {
+      if (video.srcObject !== activeStream) {
+        video.srcObject = activeStream;
       }
+      if (video.readyState >= 2 && video.videoWidth > 0) {
+        setIsVideoReady(true);
+      }
+      video.play().catch(err => console.warn('Video play error on stream update:', err));
     }
-  }, [cameraStream, isCameraActive]);
-
-  // Handle unmount - stop all tracks
-  useEffect(() => {
-    return () => {
-      if (cameraStream) {
-        cameraStream.getTracks().forEach(track => track.stop());
-      }
-    };
-  }, [cameraStream]);
+  }, [cameraStream, isCameraActive, isStartingCamera]);
 
   // Native camera ref for mobile devices
   const nativeCameraInputRef = useRef<HTMLInputElement>(null);
 
   // Helper to call getUserMedia with a timeout to allow user time to click Allow on browser permission prompt
-  const getUserMediaWithTimeout = (constraints: MediaStreamConstraints, timeoutMs = 10000): Promise<MediaStream> => {
+  const getUserMediaWithTimeout = (constraints: MediaStreamConstraints, timeoutMs = 12000): Promise<MediaStream> => {
     return new Promise((resolve, reject) => {
       let isSettled = false;
       const timer = setTimeout(() => {
         if (!isSettled) {
           isSettled = true;
-          const err = new Error('Timeout starting video source');
+          const err = new Error('Waktu tunggu izin kamera habis');
           err.name = 'TimeoutError';
           reject(err);
         }
@@ -209,68 +228,109 @@ export const MemberForm: React.FC<MemberFormProps> = ({
     });
   };
 
+  const stopActiveTracks = () => {
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach(t => t.stop());
+      streamRef.current = null;
+    }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
+  };
+
   // Live Camera Handlers
   const startCamera = async (targetFacing: 'user' | 'environment' = facingMode) => {
-    // 1. Reset states
+    setCameraError(null);
+    setIsVideoReady(false);
     setIsStartingCamera(true);
 
-    // 2. Stop existing stream if any
-    if (cameraStream) {
-      cameraStream.getTracks().forEach(t => t.stop());
-      setCameraStream(null);
-    }
+    // Stop any previous stream tracks before opening the next one to avoid hardware lock
+    stopActiveTracks();
+    setCameraStream(null);
 
     if (!navigator?.mediaDevices?.getUserMedia) {
-      showToast('Kamera live tidak didukung di browser ini. Membuka kamera bawaan...', 'info');
       setIsStartingCamera(false);
-      nativeCameraInputRef.current?.click();
+      setIsCameraActive(false);
+      setCameraError('Browser atau konteks saat ini tidak mendukung akses kamera langsung. Gunakan tombol Kamera Perangkat atau Pilih dari Galeri.');
+      showToast('Kamera langsung tidak didukung di browser ini. Silakan gunakan Kamera Perangkat.', 'info');
       return;
     }
 
-    // Try multiple constraints from specific to general for better compatibility
-    const constraintOptions = [
+    // Build progressive constraints ladder (ideal -> strict facing -> generic -> deviceId)
+    const constraintOptions: MediaStreamConstraints[] = [
+      { video: { facingMode: { ideal: targetFacing }, width: { ideal: 720 }, height: { ideal: 720 } }, audio: false },
       { video: { facingMode: targetFacing }, audio: false },
       { video: true, audio: false }
     ];
 
-    let success = false;
+    try {
+      if (navigator.mediaDevices.enumerateDevices) {
+        const devices = await navigator.mediaDevices.enumerateDevices();
+        const videoInputs = devices.filter(d => d.kind === 'videoinput');
+        setHasMultipleCameras(videoInputs.length > 1);
+        if (videoInputs.length > 0 && videoInputs[0].deviceId) {
+          const preferred = targetFacing === 'environment' && videoInputs.length > 1
+            ? videoInputs[videoInputs.length - 1]
+            : videoInputs[0];
+          constraintOptions.push({ video: { deviceId: { exact: preferred.deviceId } }, audio: false });
+        }
+      }
+    } catch {
+      // enumerateDevices is optional before permission is granted
+    }
+
+    let acquiredStream: MediaStream | null = null;
     let lastError: any = null;
 
     for (const constraints of constraintOptions) {
       try {
-        console.log('Attempting camera with constraints:', constraints);
-        // Give 10s so user can click "Allow" / "Izinkan" on browser permission popup
-        const stream = await getUserMediaWithTimeout(constraints, 10000);
-        
-        setFacingMode(targetFacing);
-        setCameraStream(stream);
-        setIsCameraActive(true);
-        setIsStartingCamera(false);
-        success = true;
-        console.log('Camera started successfully');
+        const stream = await getUserMediaWithTimeout(constraints, 12000);
+        acquiredStream = stream;
         break;
       } catch (err: any) {
         lastError = err;
-        console.warn('Camera constraint attempt failed:', constraints, err);
+        // Do not keep retrying if user explicitly denied camera permission
+        if (err?.name === 'NotAllowedError' || err?.name === 'PermissionDeniedError') {
+          break;
+        }
       }
     }
 
-    if (!success) {
-      console.warn('Camera stream acquisition unavailable:', lastError?.message || lastError);
+    if (acquiredStream) {
+      streamRef.current = acquiredStream;
+      setFacingMode(targetFacing);
+      setCameraStream(acquiredStream);
+      setIsCameraActive(true);
+      setIsStartingCamera(false);
+      setCameraError(null);
+
+      // Refresh device count now that permission is granted
+      try {
+        const devices = await navigator.mediaDevices.enumerateDevices();
+        const videoInputs = devices.filter(d => d.kind === 'videoinput');
+        setHasMultipleCameras(videoInputs.length > 1);
+      } catch {
+        // Ignore
+      }
+    } else {
+      console.warn('Camera stream acquisition failed:', lastError?.name, lastError?.message || lastError);
       setIsStartingCamera(false);
       setIsCameraActive(false);
+      setIsVideoReady(false);
 
-      if (lastError?.name === 'NotAllowedError') {
-        showToast('Izin kamera belum diberikan. Membuka pemilih foto/kamera HP...', 'info');
-        setTimeout(() => {
-          nativeCameraInputRef.current?.click();
-        }, 300);
-      } else {
-        showToast('Kamera live tidak merespons. Membuka pemilih foto/kamera HP...', 'info');
-        setTimeout(() => {
-          nativeCameraInputRef.current?.click();
-        }, 300);
+      let friendlyError = 'Tidak dapat mengakses kamera langsung. Anda tetap dapat mengambil foto lewat Kamera Perangkat atau Galeri.';
+      if (lastError?.name === 'NotAllowedError' || lastError?.name === 'PermissionDeniedError') {
+        friendlyError = 'Izin akses kamera ditolak atau diblokir oleh browser/iframe. Izinkan akses kamera atau gunakan tombol Kamera Perangkat di bawah.';
+      } else if (lastError?.name === 'NotFoundError' || lastError?.name === 'DevicesNotFoundError') {
+        friendlyError = 'Perangkat kamera tidak ditemukan. Pastikan webcam/kamera terpasang atau pilih foto dari galeri.';
+      } else if (lastError?.name === 'NotReadableError' || lastError?.name === 'TrackStartError') {
+        friendlyError = 'Kamera sedang digunakan oleh aplikasi lain. Tutup aplikasi tersebut lalu coba lagi.';
+      } else if (lastError?.name === 'TimeoutError') {
+        friendlyError = 'Kamera terlalu lama merespons. Silakan coba lagi atau gunakan Kamera Perangkat.';
       }
+
+      setCameraError(friendlyError);
+      showToast(friendlyError, 'info');
     }
   };
 
@@ -280,52 +340,58 @@ export const MemberForm: React.FC<MemberFormProps> = ({
   };
 
   const stopCamera = () => {
-    if (cameraStream) {
-      cameraStream.getTracks().forEach(track => track.stop());
-      setCameraStream(null);
-    }
+    stopActiveTracks();
+    setCameraStream(null);
     setIsCameraActive(false);
     setIsStartingCamera(false);
+    setIsVideoReady(false);
+    setCameraError(null);
   };
 
   const capturePhoto = async () => {
-    if (!videoRef.current || !cameraStream) return;
-    
+    const video = videoRef.current;
+    const activeStream = streamRef.current || cameraStream;
+    if (!video || !activeStream) {
+      showToast('Kamera belum siap. Tunggu sebentar hingga gambar tampil.', 'error');
+      return;
+    }
+
+    if (video.readyState < 2 || video.videoWidth === 0 || video.videoHeight === 0) {
+      showToast('Gambar kamera masih memuat. Tunggu 1 detik lalu tekan Ambil Gambar lagi.', 'info');
+      return;
+    }
+
     setIsPhotoProcessing(true);
     try {
-      const video = videoRef.current;
-      
-      // Ensure we have valid video dimensions
-      const width = video.videoWidth || 640;
-      const height = video.videoHeight || 480;
-      
+      const width = video.videoWidth;
+      const height = video.videoHeight;
+
       const canvas = document.createElement('canvas');
       canvas.width = width;
       canvas.height = height;
-      
+
       const ctx = canvas.getContext('2d', { alpha: false });
       if (!ctx) throw new Error('Could not initialize canvas context');
 
-      // Handle mirroring
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
       if (facingMode === 'user') {
         ctx.translate(width, 0);
         ctx.scale(-1, 1);
       }
-      
+
       ctx.drawImage(video, 0, 0, width, height);
-      
-      // Convert to blob for processing
-      const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.95));
-      if (!blob) throw new Error('Failed to create image blob');
+
+      const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.92));
+      if (!blob) throw new Error('Gagal membuat file gambar dari kamera');
 
       const result = await processAndUploadMemberPhoto(blob, formData.namaLengkap || 'kader');
-      
+
       setFormData((prev: any) => ({
         ...prev,
         foto: result.url,
         fotoUrl: result.url
       }));
-      
+
       showToast('Foto profil anggota berhasil diambil', 'success');
       stopCamera();
     } catch (err: any) {
@@ -409,6 +475,69 @@ export const MemberForm: React.FC<MemberFormProps> = ({
           </span>
         </div>
 
+        {/* Hidden inputs selalu ter-mount agar dapat dipanggil dari tombol fallback maupun utama */}
+        <input
+          type="file"
+          ref={fileInputRef}
+          accept="image/*"
+          onChange={(e) => {
+            setCameraError(null);
+            handlePhotoUpload(e);
+          }}
+          className="hidden"
+        />
+        <input
+          type="file"
+          ref={nativeCameraInputRef}
+          accept="image/*"
+          capture={facingMode === 'environment' ? 'environment' : 'user'}
+          onChange={(e) => {
+            setCameraError(null);
+            handlePhotoUpload(e);
+          }}
+          className="hidden"
+        />
+
+        {/* Inline Error / Fallback Panel when live camera cannot open */}
+        {cameraError && !isCameraActive && !isStartingCamera && (
+          <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 space-y-3">
+            <div className="flex items-start gap-2.5 text-xs text-amber-300">
+              <AlertCircle size={16} className="shrink-0 mt-0.5 text-amber-400" />
+              <p className="leading-relaxed">{cameraError}</p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => startCamera(facingMode)}
+                className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold flex items-center gap-1.5 transition-all"
+              >
+                <RefreshCw size={12} /> Coba Lagi Kamera
+              </button>
+              <button
+                type="button"
+                onClick={() => nativeCameraInputRef.current?.click()}
+                className="px-3 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-500/30 text-[11px] font-bold flex items-center gap-1.5 transition-all"
+              >
+                <Camera size={12} /> Buka Kamera Perangkat
+              </button>
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="px-3 py-1.5 rounded-xl bg-[var(--bg-card)] hover:bg-[var(--border-main)] text-[var(--text-main)] border border-[var(--border-main)] text-[11px] font-bold flex items-center gap-1.5 transition-all"
+              >
+                <Upload size={12} /> Pilih Galeri
+              </button>
+              <button
+                type="button"
+                onClick={() => setCameraError(null)}
+                className="ml-auto px-2.5 py-1.5 rounded-xl text-[var(--text-muted)] hover:text-[var(--text-main)] text-[11px] font-bold"
+              >
+                Tutup
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Live Camera Viewfinder Modal / Inline */}
         {(isCameraActive || isStartingCamera) ? (
           <div className="flex flex-col items-center justify-center p-4 bg-black/50 rounded-2xl border border-emerald-500/40 gap-4 shadow-xl">
@@ -420,37 +549,58 @@ export const MemberForm: React.FC<MemberFormProps> = ({
                 </div>
               ) : (
                 <>
-                  <video 
-                    ref={videoRef}
-                    autoPlay 
-                    playsInline 
-                    muted 
+                  <video
+                    ref={handleVideoRef}
+                    autoPlay
+                    playsInline
+                    muted
+                    onLoadedMetadata={(e) => {
+                      const v = e.currentTarget;
+                      if (v.videoWidth > 0 && v.videoHeight > 0) {
+                        setIsVideoReady(true);
+                      }
+                      v.play().catch(() => {});
+                    }}
+                    onCanPlay={(e) => {
+                      const v = e.currentTarget;
+                      if (v.videoWidth > 0 && v.videoHeight > 0) {
+                        setIsVideoReady(true);
+                      }
+                    }}
                     style={{ transform: facingMode === 'user' ? 'scaleX(-1)' : 'none' }}
                     className="w-full h-full object-cover"
                   />
+                  {!isVideoReady && (
+                    <div className="absolute inset-0 bg-black/70 flex flex-col items-center justify-center gap-2">
+                      <RefreshCw className="animate-spin text-emerald-400" size={24} />
+                      <span className="text-[10px] text-zinc-300 font-bold">Menyiapkan pratinjau...</span>
+                    </div>
+                  )}
                   {/* Face Guide Oval */}
-                  <div className="absolute inset-6 border-2 border-dashed border-emerald-400/60 rounded-full pointer-events-none opacity-70 animate-pulse" />
+                  <div className="absolute inset-6 border-2 border-dashed border-emerald-400/60 rounded-full pointer-events-none opacity-70" />
                   <div className="absolute top-2 left-2 bg-emerald-600/90 text-white text-[9px] font-bold px-2 py-0.5 rounded-full flex items-center gap-1 shadow">
-                    <span className="w-1.5 h-1.5 rounded-full bg-white animate-ping" /> Live Kamera ({facingMode === 'user' ? 'Depan' : 'Belakang'})
+                    <span className="w-1.5 h-1.5 rounded-full bg-white" /> Live Kamera ({facingMode === 'user' ? 'Depan' : 'Belakang'})
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={toggleFacingMode}
-                    title="Ganti Kamera Depan / Belakang"
-                    className="absolute top-2 right-2 p-1.5 rounded-xl bg-black/70 hover:bg-black text-white text-xs border border-white/20 transition-all shadow"
-                  >
-                    <RefreshCw size={14} />
-                  </button>
+                  {hasMultipleCameras && (
+                    <button
+                      type="button"
+                      onClick={toggleFacingMode}
+                      title="Ganti Kamera Depan / Belakang"
+                      className="absolute top-2 right-2 p-1.5 rounded-xl bg-black/70 hover:bg-black text-white text-xs border border-white/20 transition-all shadow"
+                    >
+                      <RefreshCw size={14} />
+                    </button>
+                  )}
                 </>
               )}
             </div>
 
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center justify-center gap-2.5">
               <button
                 type="button"
                 onClick={capturePhoto}
-                disabled={isStartingCamera || !isCameraActive || isPhotoProcessing}
+                disabled={isStartingCamera || !isCameraActive || !isVideoReady || isPhotoProcessing}
                 className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow-lg shadow-emerald-600/30 flex items-center gap-2 active:scale-95 transition-all disabled:opacity-50"
               >
                 {isPhotoProcessing ? (
@@ -464,6 +614,15 @@ export const MemberForm: React.FC<MemberFormProps> = ({
                     Ambil Gambar
                   </>
                 )}
+              </button>
+              <button
+                type="button"
+                onClick={toggleFacingMode}
+                disabled={isStartingCamera || isPhotoProcessing}
+                className="px-3.5 py-2.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-bold transition-all flex items-center gap-1.5 disabled:opacity-50"
+                title="Putar / Ganti Kamera"
+              >
+                <RefreshCw size={13} /> Putar
               </button>
               <button
                 type="button"
@@ -509,25 +668,6 @@ export const MemberForm: React.FC<MemberFormProps> = ({
             {/* Tombol Aksi Upload & Kamera */}
             <div className="flex-1 space-y-2.5 w-full">
               <div className="flex flex-wrap items-center gap-2">
-                {/* File picker for gallery/PC */}
-                <input 
-                  type="file" 
-                  ref={fileInputRef} 
-                  accept="image/*" 
-                  onChange={handlePhotoUpload} 
-                  className="hidden" 
-                />
-
-                {/* Native camera file picker for mobile direct camera capture */}
-                <input 
-                  type="file" 
-                  ref={nativeCameraInputRef} 
-                  accept="image/*" 
-                  capture="user" 
-                  onChange={handlePhotoUpload} 
-                  className="hidden" 
-                />
-
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
@@ -597,7 +737,7 @@ export const MemberForm: React.FC<MemberFormProps> = ({
             />
             {autoNiaGenerated && (
               <span className="absolute right-3 top-1/2 -translate-y-1/2 flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/10 text-emerald-400 text-[10px] font-bold border border-emerald-500/20">
-                <Sparkles size={11} /> Auto-Generated
+                <CheckCircle2 size={11} /> Otomatis
               </span>
             )}
           </div>
@@ -635,14 +775,14 @@ export const MemberForm: React.FC<MemberFormProps> = ({
       {/* ============================================================== */}
       {/* 3. BIODATA KADER & ANGGOTA */}
       {/* ============================================================== */}
-      <div className="space-y-4">
-        <h3 className="text-xs font-black uppercase tracking-wider text-[var(--text-muted)] border-b border-[var(--border-main)] pb-2 flex items-center gap-2">
-          <UserCheck size={16} className="text-emerald-500" />
+      <div className="space-y-3">
+        <h3 className="text-xs font-black uppercase tracking-wider text-[var(--text-muted)] border-b border-[var(--border-main)] pb-1.5 flex items-center gap-2">
+          <UserCheck size={15} className="text-emerald-500" />
           Biodata Lengkap & Pilihan Organisasi
         </h3>
 
         {/* Pilihan Organisasi IPNU / IPPNU */}
-        <div className="bg-[var(--bg-app)]/80 p-3.5 rounded-2xl border border-[var(--border-main)] flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+        <div className="bg-[var(--bg-app)]/80 p-3 rounded-xl border border-[var(--border-main)] flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2.5">
           <div>
             <label className="text-xs font-black uppercase tracking-wider text-[var(--text-main)] block">
               Pilihan Organisasi <span className="text-rose-500">*</span>
@@ -656,7 +796,7 @@ export const MemberForm: React.FC<MemberFormProps> = ({
               type="button"
               onClick={() => setFormData({ ...formData, organisasi: 'IPNU' })}
               className={cn(
-                "flex-1 sm:flex-initial px-4 py-2 rounded-xl text-xs font-black uppercase tracking-wider border transition-all flex items-center justify-center gap-1.5",
+                "flex-1 sm:flex-initial px-3.5 py-1.5 rounded-xl text-xs font-black uppercase tracking-wider border transition-all flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0",
                 (formData.organisasi || 'IPNU') === 'IPNU'
                   ? "bg-emerald-600 text-white border-emerald-500 shadow-md shadow-emerald-600/30"
                   : "bg-[var(--bg-card)] text-[var(--text-muted)] border-[var(--border-main)] hover:text-[var(--text-main)]"
@@ -668,7 +808,7 @@ export const MemberForm: React.FC<MemberFormProps> = ({
               type="button"
               onClick={() => setFormData({ ...formData, organisasi: 'IPPNU' })}
               className={cn(
-                "flex-1 sm:flex-initial px-4 py-2 rounded-xl text-xs font-black uppercase tracking-wider border transition-all flex items-center justify-center gap-1.5",
+                "flex-1 sm:flex-initial px-3.5 py-1.5 rounded-xl text-xs font-black uppercase tracking-wider border transition-all flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0",
                 formData.organisasi === 'IPPNU'
                   ? "bg-teal-600 text-white border-teal-500 shadow-md shadow-teal-600/30"
                   : "bg-[var(--bg-card)] text-[var(--text-muted)] border-[var(--border-main)] hover:text-[var(--text-main)]"
@@ -679,7 +819,7 @@ export const MemberForm: React.FC<MemberFormProps> = ({
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
           {/* Nama Lengkap */}
           <div className="space-y-1.5">
             <label htmlFor="namaLengkap" className="text-[11px] font-bold text-[var(--text-muted)] uppercase tracking-wider">
@@ -780,14 +920,25 @@ export const MemberForm: React.FC<MemberFormProps> = ({
                   const val = e.target.value;
                   const matched = availablePKs.find(p => (p.namaPK || '').toLowerCase() === val.toLowerCase());
                   if (matched) {
-                    setFormData((prev: any) => ({
-                      ...prev,
-                      namaSekolah: matched.namaPK,
-                      alamatSekolah: matched.alamat || prev.alamatSekolah,
-                      kecamatan: matched.kecamatan || prev.kecamatan,
-                      zona: matched.zona || prev.zona,
-                      pkId: matched.id
-                    }));
+                    setFormData((prev: any) => {
+                      const usePkCoords = isDefaultCirebonPlaceholder(prev.lat, prev.lng);
+                      const resolvedPk = resolveEntityCoordinates({
+                        primaryLat: matched.lat,
+                        primaryLng: matched.lng,
+                        kecamatan: matched.kecamatan,
+                        alamat: matched.alamat,
+                        organisasi: matched.organisasi || prev.organisasi,
+                      });
+                      return {
+                        ...prev,
+                        namaSekolah: matched.namaPK,
+                        alamatSekolah: matched.alamat || prev.alamatSekolah,
+                        kecamatan: matched.kecamatan || prev.kecamatan,
+                        zona: matched.zona || prev.zona,
+                        pkId: matched.id,
+                        ...(usePkCoords ? { lat: resolvedPk.lat, lng: resolvedPk.lng } : {}),
+                      };
+                    });
                   } else {
                     setFormData((prev: any) => ({ ...prev, namaSekolah: val }));
                   }
@@ -815,14 +966,25 @@ export const MemberForm: React.FC<MemberFormProps> = ({
                       key={pk.id}
                       type="button"
                       onClick={() => {
-                        setFormData((prev: any) => ({
-                          ...prev,
-                          namaSekolah: pk.namaPK,
-                          alamatSekolah: pk.alamat || prev.alamatSekolah,
-                          kecamatan: pk.kecamatan || prev.kecamatan,
-                          zona: pk.zona || prev.zona,
-                          pkId: pk.id
-                        }));
+                        setFormData((prev: any) => {
+                          const usePkCoords = isDefaultCirebonPlaceholder(prev.lat, prev.lng);
+                          const resolvedPk = resolveEntityCoordinates({
+                            primaryLat: pk.lat,
+                            primaryLng: pk.lng,
+                            kecamatan: pk.kecamatan,
+                            alamat: pk.alamat,
+                            organisasi: pk.organisasi || prev.organisasi,
+                          });
+                          return {
+                            ...prev,
+                            namaSekolah: pk.namaPK,
+                            alamatSekolah: pk.alamat || prev.alamatSekolah,
+                            kecamatan: pk.kecamatan || prev.kecamatan,
+                            zona: pk.zona || prev.zona,
+                            pkId: pk.id,
+                            ...(usePkCoords ? { lat: resolvedPk.lat, lng: resolvedPk.lng } : {}),
+                          };
+                        });
                       }}
                       className={cn(
                         "px-2.5 py-1 rounded-lg border text-nowrap shrink-0 transition-all text-[11px]",
@@ -899,11 +1061,54 @@ export const MemberForm: React.FC<MemberFormProps> = ({
             </select>
           </div>
 
-          {/* Alamat Lengkap Domisili */}
-          <div className="space-y-1.5 sm:col-span-2">
-            <label htmlFor="alamatLengkap" className="text-[11px] font-bold text-[var(--text-muted)] uppercase tracking-wider">
-              Alamat Domisili / Tempat Tinggal <span className="text-rose-500">*</span>
-            </label>
+          {/* Alamat Lengkap Domisili & Titik Koordinat */}
+          <div className="space-y-2 sm:col-span-2 lg:col-span-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label htmlFor="alamatLengkap" className="text-[11px] font-bold text-[var(--text-muted)] uppercase tracking-wider">
+                Alamat Domisili / Tempat Tinggal <span className="text-rose-500">*</span>
+              </label>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={isGeocodingAddress}
+                  onClick={async () => {
+                    if (!formData.alamatLengkap?.trim() && !formData.kecamatan?.trim()) {
+                      showToast('Isi alamat domisili terlebih dahulu', 'error');
+                      return;
+                    }
+                    setIsGeocodingAddress(true);
+                    try {
+                      const res = await geocodeAddress({
+                        address: formData.alamatLengkap,
+                        kecamatan: formData.kecamatan,
+                      });
+                      onManualPinChange?.();
+                      setFormData((prev: any) => ({ ...prev, lat: res.lat, lng: res.lng }));
+                      setShowLocationPicker(true);
+                      if (res.precision === 'address') {
+                        showToast('Titik domisili disinkronkan dengan alamat', 'success');
+                      } else {
+                        showToast(`Alamat belum terindeks, titik diarahkan ke Kec. ${res.matchedKecamatan || 'Cirebon'}. Sesuaikan di peta bila perlu.`, 'info');
+                      }
+                    } finally {
+                      setIsGeocodingAddress(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 text-[10px] font-bold transition-all disabled:opacity-50"
+                >
+                  {isGeocodingAddress ? <Loader2 size={11} className="animate-spin" /> : <Navigation size={11} />}
+                  <span>{isGeocodingAddress ? 'Mencari...' : 'Cari Titik Alamat'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowLocationPicker((prev) => !prev)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[var(--bg-card)] hover:bg-[var(--bg-app)] text-[var(--text-main)] border border-[var(--border-main)] text-[10px] font-bold transition-all"
+                >
+                  <MapPin size={11} className="text-emerald-500" />
+                  <span>{showLocationPicker ? 'Sembunyikan Peta' : 'Pilih Pin Peta'}</span>
+                </button>
+              </div>
+            </div>
             <textarea
               id="alamatLengkap"
               rows={2}
@@ -916,6 +1121,59 @@ export const MemberForm: React.FC<MemberFormProps> = ({
               )}
             />
             {errors.alamatLengkap && <p className="text-[10px] text-rose-500">{errors.alamatLengkap}</p>}
+
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-[var(--text-muted)]">
+              <span>
+                Koordinat peta:{' '}
+                <strong className="font-mono text-[var(--text-main)]">
+                  {Number(formData.lat ?? DEFAULT_CIREBON_LAT).toFixed(5)}, {Number(formData.lng ?? DEFAULT_CIREBON_LNG).toFixed(5)}
+                </strong>
+                {isDefaultCirebonPlaceholder(formData.lat, formData.lng) && ' (masih titik default, klik "Cari Titik Alamat")'}
+              </span>
+            </div>
+
+            {showLocationPicker && (
+              <div className="space-y-2 pt-1">
+                <div className="flex items-center gap-2">
+                  <input
+                    type="number"
+                    step="0.000001"
+                    value={formData.lat ?? DEFAULT_CIREBON_LAT}
+                    onChange={(e) => {
+                      onManualPinChange?.();
+                      setFormData({ ...formData, lat: parseFloat(e.target.value) || 0 });
+                    }}
+                    aria-label="Latitude Anggota"
+                    className="w-28 bg-[var(--bg-card)] border border-[var(--border-main)] rounded-lg px-2 py-1 font-mono text-[11px] text-[var(--text-main)] focus:outline-none"
+                  />
+                  <input
+                    type="number"
+                    step="0.000001"
+                    value={formData.lng ?? DEFAULT_CIREBON_LNG}
+                    onChange={(e) => {
+                      onManualPinChange?.();
+                      setFormData({ ...formData, lng: parseFloat(e.target.value) || 0 });
+                    }}
+                    aria-label="Longitude Anggota"
+                    className="w-28 bg-[var(--bg-card)] border border-[var(--border-main)] rounded-lg px-2 py-1 font-mono text-[11px] text-[var(--text-main)] focus:outline-none"
+                  />
+                </div>
+                <MapPicker
+                  lat={formData.lat}
+                  lng={formData.lng}
+                  heightClassName="h-48"
+                  onChange={(newLat, newLng, resolvedAddr) => {
+                    onManualPinChange?.();
+                    setFormData((prev: any) => ({
+                      ...prev,
+                      lat: newLat,
+                      lng: newLng,
+                      ...(resolvedAddr ? { alamat: resolvedAddr } : {}),
+                    }));
+                  }}
+                />
+              </div>
+            )}
           </div>
 
           {/* Minat & Bakat */}
@@ -958,10 +1216,10 @@ export const MemberForm: React.FC<MemberFormProps> = ({
       {/* ============================================================== */}
       {/* 4. RIWAYAT 4 JENJANG KADERISASI FORMAL */}
       {/* ============================================================== */}
-      <div className="bg-[var(--bg-app)]/60 border border-[var(--border-main)] rounded-2xl p-5 space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-[var(--border-main)] pb-3">
+      <div className="bg-[var(--bg-app)]/60 border border-[var(--border-main)] rounded-2xl p-3.5 sm:p-4 space-y-3">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-[var(--border-main)] pb-2.5">
           <div className="flex items-center gap-2">
-            <GraduationCap size={18} className="text-emerald-500" />
+            <GraduationCap size={17} className="text-emerald-500" />
             <div>
               <h3 className="text-xs font-black uppercase tracking-wider text-[var(--text-main)]">
                 Riwayat Jenjang Kaderisasi Formal
@@ -972,14 +1230,14 @@ export const MemberForm: React.FC<MemberFormProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 px-3 py-1 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-xs font-black uppercase tracking-wider w-fit">
+          <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-[11px] font-black uppercase tracking-wider w-fit shrink-0">
             <span>Tingkat Tertinggi:</span>
             <span className="text-white">{formData.jenjangKaderisasi || 'Belum Kaderisasi'}</span>
           </div>
         </div>
 
         {/* 4 Cards for the 4 Stages */}
-        <div className="space-y-3">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
           {[
             {
               key: 'makesta',
@@ -1000,24 +1258,37 @@ export const MemberForm: React.FC<MemberFormProps> = ({
               title: '3. LAKUT (Latihan Kader Utama)',
               level: 'LAKUT',
               desc: 'Kaderisasi formal tingkat lanjut ideologis & analis kebijakan (Wilayah/PW)',
-              badgeColor: 'border-purple-500/30 text-purple-400 bg-purple-500/10'
+              badgeColor: 'border-sky-500/30 text-sky-400 bg-sky-500/10'
             },
             {
-              key: 'latin',
-              title: '4. LATIN (Latihan Instruktur)',
-              level: 'LATIN',
-              desc: 'Kaderisasi formal tingkat instruktur, pelatih, & fasilitator kaderisasi nasional/daerah',
+              key: 'laknas',
+              title: '4. LAKNAS (Latihan Kader Nasional)',
+              level: 'LAKNAS',
+              desc: 'Kaderisasi formal tertinggi (Pimpinan Pusat / Nasional, termasuk alumni LATIN)',
               badgeColor: 'border-amber-500/30 text-amber-400 bg-amber-500/10'
             }
           ].map((stage) => {
+            const isStage4 = stage.key === 'laknas';
             const isChecked = Boolean(
-              formData.riwayatKaderisasi?.[stage.key]?.diikuti || 
-              formData.jenjangKaderisasi === stage.level
+              formData.riwayatKaderisasi?.[stage.key]?.diikuti ||
+              (isStage4 && formData.riwayatKaderisasi?.latin?.diikuti) ||
+              formData.jenjangKaderisasi === stage.level ||
+              (isStage4 && formData.jenjangKaderisasi === 'LATIN')
             );
-            const stageData = formData.riwayatKaderisasi?.[stage.key] || {
-              waktu: formData.jenjangKaderisasi === stage.level ? (formData.waktuKaderisasi || '') : '',
-              tempat: formData.jenjangKaderisasi === stage.level ? (formData.tempatKaderisasi || '') : ''
-            };
+            const stageData =
+              formData.riwayatKaderisasi?.[stage.key] ||
+              (isStage4 ? formData.riwayatKaderisasi?.latin : undefined) || {
+                waktu:
+                  formData.jenjangKaderisasi === stage.level ||
+                  (isStage4 && formData.jenjangKaderisasi === 'LATIN')
+                    ? formData.waktuKaderisasi || ''
+                    : '',
+                tempat:
+                  formData.jenjangKaderisasi === stage.level ||
+                  (isStage4 && formData.jenjangKaderisasi === 'LATIN')
+                    ? formData.tempatKaderisasi || ''
+                    : ''
+              };
 
             const handleToggle = (checked: boolean) => {
               const updatedRiwayat = {
@@ -1030,7 +1301,7 @@ export const MemberForm: React.FC<MemberFormProps> = ({
 
               // Hitung jenjang kaderisasi tertinggi
               let highestLevel = 'Belum Kaderisasi';
-              if (updatedRiwayat.latin?.diikuti) highestLevel = 'LATIN';
+              if (updatedRiwayat.laknas?.diikuti || updatedRiwayat.latin?.diikuti) highestLevel = 'LAKNAS';
               else if (updatedRiwayat.lakut?.diikuti) highestLevel = 'LAKUT';
               else if (updatedRiwayat.lakmud?.diikuti) highestLevel = 'LAKMUD';
               else if (updatedRiwayat.makesta?.diikuti) highestLevel = 'MAKESTA';
@@ -1150,11 +1421,11 @@ export const MemberForm: React.FC<MemberFormProps> = ({
         </button>
         <button
           type="submit"
-          disabled={isPhotoProcessing || externalUploading}
+          disabled={isPhotoProcessing || externalUploading || submitting}
           className="flex-1 py-3 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black uppercase tracking-wider shadow-lg shadow-emerald-600/30 active:scale-95 transition-all flex items-center justify-center gap-2 disabled:opacity-50"
         >
           <CheckCircle2 size={16} />
-          <span>{editingId ? 'Simpan Perubahan' : 'Daftarkan Anggota'}</span>
+          <span>{submitting ? 'Menyimpan...' : editingId ? 'Simpan Perubahan' : 'Daftarkan Anggota'}</span>
         </button>
       </div>
     </form>

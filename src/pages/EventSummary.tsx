@@ -56,7 +56,7 @@ export const EventSummary: React.FC = () => {
   }
 
   return (
-    <div className="min-h-screen bg-[var(--bg-app)] text-[var(--text-main)] p-4 md:p-8">
+    <div className="min-h-screen text-[var(--text-main)] p-4 md:p-8">
       <div className="max-w-2xl mx-auto space-y-8">
         <header className="flex items-center justify-between">
           <Link to="/" className="p-2 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-muted)] hover:text-[var(--text-main)] transition-all">

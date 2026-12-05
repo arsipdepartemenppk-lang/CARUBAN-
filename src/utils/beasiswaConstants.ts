@@ -1,0 +1,32 @@
+export const JENIS_BEASISWA_OPTIONS = [
+  'KIP-Kuliah',
+  'LPDP',
+  'Beasiswa Bank Indonesia (GenBI)',
+  'Beasiswa BAZNAS',
+  'Beasiswa Pemda / JFLS',
+  'Beasiswa Prestasi Akademik / Non-Akademik',
+  'Beasiswa Santri / Kemenag (BIB)',
+  'Beasiswa Internal Kampus / Swasta',
+  'Lainnya',
+] as const;
+
+export const KAMPUS_SUGGESTIONS = [
+  'UIN Siber Syekh Nurjati Cirebon',
+  'Universitas Swadaya Gunung Jati (UGJ)',
+  'Universitas Muhammadiyah Cirebon (UMC)',
+  'Universitas 17 Agustus 1945 (UNTAG) Cirebon',
+  'Universitas Nahdlatul Ulama (UNU) Cirebon',
+  'STMIK IKMI Cirebon',
+  'Universitas Catur Insan Cendekia (UCIC)',
+  'ITB Kampus Cirebon',
+  'Politeknik Negeri Indramayu (POLINDRA)',
+  'Institut Agama Islam Bunga Bangsa Cirebon (UI BBC)',
+  'Institut Studi Islam Fahmina (ISIF) Cirebon',
+  'STAI Ma\'had Ali Cirebon',
+  'Universitas Padjadjaran (UNPAD)',
+  'Universitas Pendidikan Indonesia (UPI)',
+  'Institut Teknologi Bandung (ITB)',
+  'Universitas Indonesia (UI)',
+  'Universitas Gadjah Mada (UGM)',
+  'IPB University',
+];

@@ -2,6 +2,7 @@
  * Utility untuk kompresi dan upload foto profil anggota
  * Mendukung penyimpanan lokal, kompresi client-side hemat memori, dan server API upload.
  */
+import { authFetch } from './authFetch';
 
 export interface ProcessedPhotoResult {
   url: string;
@@ -98,7 +99,7 @@ export async function processAndUploadMemberPhoto(
       const filename = `foto_${memberIdentifier}_${Date.now()}.jpg`;
       formData.append('file', blob, filename);
 
-      const response = await fetch('/api/media/upload', {
+      const response = await authFetch('/api/media/upload', {
         method: 'POST',
         body: formData
       });

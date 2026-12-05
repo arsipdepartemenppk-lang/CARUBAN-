@@ -7,7 +7,7 @@ import { retry } from '../utils/errorHandling';
 export function lazyWithRetry(
   importFn: () => Promise<{ default: React.ComponentType<any> }>,
   retries = 3,
-  delay = 1000
+  delay = 350
 ) {
   return lazy(() => 
     retry(importFn, retries, delay).catch((err) => {

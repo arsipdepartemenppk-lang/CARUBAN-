@@ -5,6 +5,7 @@ import { Shield, MapPin, User, CheckCircle2, Maximize2 } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { Logo } from './Logo';
 import { MemberQRModal } from './MemberQRModal';
+import { LOGO_IPNU, LOGO_IPPNU } from '../utils/pdfUtils';
 
 interface DigitalMemberCardProps {
   userId: string;
@@ -12,6 +13,7 @@ interface DigitalMemberCardProps {
   userRole: string;
   photoURL?: string | null;
   organization?: string;
+  organisasi?: 'IPNU' | 'IPPNU' | string;
 }
 
 export const DigitalMemberCard: React.FC<DigitalMemberCardProps> = ({
@@ -19,10 +21,22 @@ export const DigitalMemberCard: React.FC<DigitalMemberCardProps> = ({
   userName,
   userRole,
   photoURL,
-  organization = 'IPNU IPPNU KABUPATEN CIREBON'
+  organization = 'IPNU IPPNU KABUPATEN CIREBON',
+  organisasi,
 }) => {
   const [showQRModal, setShowQRModal] = useState(false);
-  const qrValue = userId.startsWith('IPNU:') ? userId : `IPNU:${userId}:${userName}`;
+  const resolvedOrg: 'IPNU' | 'IPPNU' =
+    organisasi?.toUpperCase() === 'IPPNU' ||
+    (!organisasi &&
+      (/\bIPPNU\b/i.test(organization) ||
+        /\bIPPNU\b/i.test(userRole) ||
+        userId.toUpperCase().startsWith('IPPNU:')))
+      ? 'IPPNU'
+      : 'IPNU';
+  const orgLogo = resolvedOrg === 'IPPNU' ? LOGO_IPPNU : LOGO_IPNU;
+  const qrValue = userId.startsWith('IPNU:') || userId.startsWith('IPPNU:')
+    ? userId
+    : `${resolvedOrg}:${userId}:${userName}`;
   return (
     <motion.div
       initial={{ opacity: 0, y: 20 }}
@@ -38,18 +52,34 @@ export const DigitalMemberCard: React.FC<DigitalMemberCardProps> = ({
 
       <div className="relative h-full p-6 flex flex-col justify-between">
         {/* Header */}
-        <div className="flex justify-between items-start">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 bg-white rounded-xl flex items-center justify-center p-1 shadow-lg">
-              <Logo size={32} />
+        <div className="flex justify-between items-start gap-2">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-11 h-11 flex items-center justify-center shrink-0">
+              <img
+                src={orgLogo}
+                alt={`Logo ${resolvedOrg}`}
+                className="w-full h-full object-contain drop-shadow-md"
+                referrerPolicy="no-referrer"
+              />
             </div>
-            <div>
-              <h3 className="text-[10px] font-black text-emerald-400 uppercase tracking-widest leading-none">Official Digital ID</h3>
-              <p className="text-[8px] font-bold text-white/60 uppercase tracking-[0.2em] mt-1">{organization}</p>
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5">
+                <h3 className="text-[10px] font-black text-emerald-400 uppercase tracking-widest leading-none">
+                  KTA Digital {resolvedOrg}
+                </h3>
+              </div>
+              <p className="text-[8px] font-bold text-white/70 uppercase tracking-[0.16em] mt-1 truncate">
+                {organization}
+              </p>
             </div>
           </div>
-          <div className="px-2 py-1 bg-white/10 backdrop-blur-md rounded-lg border border-white/10">
-            <CheckCircle2 size={12} className="text-emerald-400" />
+          <div className="flex items-center gap-1.5 shrink-0">
+            <div className="w-8 h-8 flex items-center justify-center">
+              <Logo size={30} variant="mark" tone="dark" className="drop-shadow-sm" />
+            </div>
+            <div className="px-2 py-1.5 bg-white/10 backdrop-blur-md rounded-lg border border-white/10">
+              <CheckCircle2 size={12} className="text-emerald-400" />
+            </div>
           </div>
         </div>
 
@@ -108,7 +138,8 @@ export const DigitalMemberCard: React.FC<DigitalMemberCardProps> = ({
         member={{
           namaLengkap: userName,
           nomorIndukAnggota: userId,
-          statusPimpinan: userRole
+          statusPimpinan: userRole,
+          organisasi: resolvedOrg,
         }}
       />
     </motion.div>

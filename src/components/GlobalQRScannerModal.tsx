@@ -1,14 +1,31 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useNavigate } from 'react-router-dom';
-import { 
-  X, Camera, Upload, QrCode, Sparkles, AlertCircle, 
-  ExternalLink, CheckCircle2, UserCheck, Calendar, BookOpen, 
-  Copy, Check, FlipHorizontal, ArrowRight, ShieldCheck 
+import {
+  X, Camera, Upload, QrCode, ArrowUpRight, AlertCircle,
+  ExternalLink, CheckCircle2, UserCheck, Calendar, BookOpen,
+  Copy, Check, FlipHorizontal, ArrowRight, ShieldCheck,
+  MapPin, Clock, Navigation, RefreshCw, Lock
 } from 'lucide-react';
 import { Html5Qrcode, Html5QrcodeSupportedFormats } from 'html5-qrcode';
+import { addDoc, collection, doc, getDoc, getDocs, query, where } from 'firebase/firestore';
+import { db } from '../firebase';
+import { useFirebase } from './FirebaseProvider';
 import { cn } from '../lib/utils';
 import { useToast } from './Toast';
+import {
+  parseAgendaQRPayload,
+  verifyDynamicAgendaToken,
+  stripUndefined,
+  DynamicQrPayloadInfo,
+  DynamicQrVerificationResult
+} from '../utils/dynamicQrUtils';
+import {
+  getDeviceCoordinates,
+  validateAttendanceEligibility,
+  formatDistance,
+  AttendanceValidationResult
+} from '../utils/geoUtils';
 
 interface GlobalQRScannerModalProps {
   isOpen: boolean;
@@ -24,11 +41,14 @@ interface ParsedQRResult {
   actionPath?: string;
   externalUrl?: string;
   details?: Record<string, string>;
+  agendaPayload?: DynamicQrPayloadInfo;
+  dynamicVerification?: DynamicQrVerificationResult;
 }
 
 export const GlobalQRScannerModal: React.FC<GlobalQRScannerModalProps> = ({ isOpen, onClose }) => {
   const navigate = useNavigate();
   const { showToast } = useToast();
+  const { user, userData } = useFirebase();
 
   const [activeTab, setActiveTab] = useState<'camera' | 'file'>('camera');
   const [isScanning, setIsScanning] = useState(false);
@@ -36,6 +56,16 @@ export const GlobalQRScannerModal: React.FC<GlobalQRScannerModalProps> = ({ isOp
   const [scanError, setScanError] = useState<string | null>(null);
   const [scanResult, setScanResult] = useState<ParsedQRResult | null>(null);
   const [copied, setCopied] = useState(false);
+
+  // Instant Dynamic QR Check-In State
+  const [loadingAgendaCheckIn, setLoadingAgendaCheckIn] = useState(false);
+  const [agendaDocData, setAgendaDocData] = useState<any | null>(null);
+  const [userCoords, setUserCoords] = useState<{ lat: number; lng: number } | null>(null);
+  const [isLocatingGps, setIsLocatingGps] = useState(false);
+  const [gpsError, setGpsError] = useState<string | null>(null);
+  const [alreadyCheckedInId, setAlreadyCheckedInId] = useState<string | null>(null);
+  const [isSubmittingCheckIn, setIsSubmittingCheckIn] = useState(false);
+  const [instantSuccessId, setInstantSuccessId] = useState<string | null>(null);
 
   const scannerRef = useRef<Html5Qrcode | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -57,44 +87,154 @@ export const GlobalQRScannerModal: React.FC<GlobalQRScannerModalProps> = ({ isOp
     } catch {}
   };
 
+  const resetInstantAttendanceState = () => {
+    setLoadingAgendaCheckIn(false);
+    setAgendaDocData(null);
+    setUserCoords(null);
+    setIsLocatingGps(false);
+    setGpsError(null);
+    setAlreadyCheckedInId(null);
+    setIsSubmittingCheckIn(false);
+    setInstantSuccessId(null);
+  };
+
+  const fetchGpsLocation = async () => {
+    setIsLocatingGps(true);
+    setGpsError(null);
+    try {
+      const coords = await getDeviceCoordinates();
+      setUserCoords({ lat: coords.lat, lng: coords.lng });
+      return { lat: coords.lat, lng: coords.lng };
+    } catch (err: any) {
+      setGpsError(err?.message || 'Sensor GPS tidak tersedia.');
+      return null;
+    } finally {
+      setIsLocatingGps(false);
+    }
+  };
+
+  const prepareInstantAttendance = async (
+    payload: DynamicQrPayloadInfo,
+    verification: DynamicQrVerificationResult
+  ) => {
+    setLoadingAgendaCheckIn(true);
+    setAgendaDocData(null);
+    setAlreadyCheckedInId(null);
+    setInstantSuccessId(null);
+
+    try {
+      // Load agenda & GPS coordinates in parallel
+      const agendaPromise = getDoc(doc(db, 'agendas', payload.agendaId));
+      const gpsPromise = fetchGpsLocation();
+
+      const [agendaSnap] = await Promise.all([agendaPromise, gpsPromise]);
+
+      if (agendaSnap.exists()) {
+        const data: Record<string, any> = { id: agendaSnap.id, ...agendaSnap.data() };
+        setAgendaDocData(data);
+        setScanResult((prev) =>
+          prev && prev.type === 'attendance'
+            ? {
+                ...prev,
+                title: data.title || prev.title,
+                description: verification.isAcceptable
+                  ? verification.isDynamic
+                    ? 'Kode QR Dinamis terverifikasi aktif. Anda dapat konfirmasi kehadiran dalam 1 ketukan.'
+                    : 'Kode QR Presensi kegiatan ditemukan. Konfirmasi kehadiran atau buka formulir lengkap.'
+                  : verification.message
+              }
+            : prev
+        );
+      } else {
+        setAgendaDocData(null);
+      }
+
+      // Check existing attendance for current signed-in user
+      if (user) {
+        const myNia = (userData?.nomorIndukAnggota || userData?.nia || '').trim();
+        const myName = (userData?.displayName || user.displayName || user.email || '').trim().toLowerCase();
+        const attSnap = await getDocs(
+          query(collection(db, 'attendances'), where('meetingId', '==', payload.agendaId))
+        );
+        const existingDoc = attSnap.docs.find((d) => {
+          const item = d.data();
+          if (myNia && item.memberNia === myNia) return true;
+          if (myName && (item.memberName || '').trim().toLowerCase() === myName) return true;
+          return false;
+        });
+        if (existingDoc) {
+          setAlreadyCheckedInId(existingDoc.id);
+        }
+      }
+    } catch (err) {
+      console.warn('Instant attendance preparation notice:', err);
+    } finally {
+      setLoadingAgendaCheckIn(false);
+    }
+  };
+
   const parseQRContent = (decodedText: string): ParsedQRResult => {
     const text = decodedText.trim();
 
-    // 1. Attendance / Presensi Public Link
-    if (text.includes('/presensi/public/')) {
-      const match = text.match(/\/presensi\/public\/([a-zA-Z0-9_-]+)/);
-      const agendaId = match ? match[1] : '';
+    // 1. Dynamic or Static Attendance Agenda QR
+    const agendaPayload = parseAgendaQRPayload(text);
+    if (agendaPayload) {
+      const verification = verifyDynamicAgendaToken(
+        agendaPayload.agendaId,
+        agendaPayload.token,
+        agendaPayload.slot,
+        agendaPayload.intervalSeconds
+      );
+
+      const queryString = agendaPayload.isDynamic && agendaPayload.token && agendaPayload.slot
+        ? `?dyn=${encodeURIComponent(agendaPayload.token)}&slot=${agendaPayload.slot}&iv=${agendaPayload.intervalSeconds}`
+        : '';
+
       return {
         raw: text,
         type: 'attendance',
-        title: 'Presensi Kegiatan & Acara',
-        description: 'Kode QR ini terhubung ke formulir absensi acara Caruban Core.',
-        actionLabel: 'Buka Halaman Presensi',
-        actionPath: `/presensi/public/${agendaId}`,
-        details: { 'ID Sesi Agenda': agendaId }
+        title: agendaPayload.isDynamic ? 'QR Dinamis Presensi Kegiatan' : 'Presensi Kegiatan & Acara',
+        description: verification.isAcceptable
+          ? verification.isDynamic
+            ? 'QR Dinamis aktif terverifikasi. Memuat detail agenda...'
+            : 'Kode QR terhubung ke sesi presensi acara Caruban Core.'
+          : verification.message,
+        actionLabel: 'Buka Formulir Presensi',
+        actionPath: `/presensi/public/${agendaPayload.agendaId}${queryString}`,
+        agendaPayload,
+        dynamicVerification: verification,
+        details: {
+          'ID Agenda': agendaPayload.agendaId,
+          ...(agendaPayload.isDynamic && agendaPayload.token
+            ? { 'Token Dinamis': `${agendaPayload.token} (Slot #${agendaPayload.slot})` }
+            : {})
+        }
       };
     }
 
-    // 2. Member KTA (Kartu Tanda Anggota)
-    if (text.startsWith('IPNU:')) {
-      const parts = text.split(':');
-      const nia = parts[1] || '-';
-      const name = parts.slice(2).join(':') || 'Anggota IPNU';
+    // 2. Member KTA (Kartu Tanda Anggota IPNU / IPPNU)
+    const ktaMatch = text.match(/^(IPNU|IPPNU):(.+)$/i);
+    if (ktaMatch) {
+      const banom = ktaMatch[1].toUpperCase();
+      const parts = ktaMatch[2].split(':');
+      const nia = parts[0] || '-';
+      const name = parts.slice(1).join(':') || `Anggota ${banom}`;
       return {
         raw: text,
         type: 'member_kta',
-        title: 'KTA Digital Pelajar NU',
+        title: `KTA Digital ${banom}`,
         description: `Teridentifikasi atas nama ${name} (${nia}).`,
         actionLabel: 'Buka Rekap Data Anggota',
         actionPath: `/anggota?search=${encodeURIComponent(nia)}`,
         details: {
+          'Organisasi': banom,
           'Nama Kader': name,
           'Nomor Induk Anggota': nia
         }
       };
     }
 
-    // Check JSON formatted KTA or Object
+    // Check JSON formatted KTA
     try {
       const json = JSON.parse(text);
       if (json.nia || json.nomorIndukAnggota) {
@@ -112,16 +252,6 @@ export const GlobalQRScannerModal: React.FC<GlobalQRScannerModalProps> = ({ isOp
             'NIA': nia,
             'Sekolah/Komisariat': json.sekolah || json.namaSekolah || '-'
           }
-        };
-      }
-      if (json.agendaId) {
-        return {
-          raw: text,
-          type: 'attendance',
-          title: 'Presensi Acara',
-          description: json.title || 'Sesi presensi kegiatan.',
-          actionLabel: 'Buka Presensi',
-          actionPath: `/presensi/public/${json.agendaId}`
         };
       }
     } catch {}
@@ -211,8 +341,13 @@ export const GlobalQRScannerModal: React.FC<GlobalQRScannerModalProps> = ({ isOp
   const handleDecoded = (decodedText: string) => {
     playBeep();
     stopCamera();
+    resetInstantAttendanceState();
     const result = parseQRContent(decodedText);
     setScanResult(result);
+
+    if (result.type === 'attendance' && result.agendaPayload && result.dynamicVerification) {
+      prepareInstantAttendance(result.agendaPayload, result.dynamicVerification);
+    }
   };
 
   const startCamera = async () => {
@@ -302,13 +437,9 @@ export const GlobalQRScannerModal: React.FC<GlobalQRScannerModalProps> = ({ isOp
   };
 
   const handleExecuteAction = () => {
-    if (!scanResult) return;
-    if (scanResult.actionPath) {
-      onClose();
-      navigate(scanResult.actionPath);
-    } else if (scanResult.externalUrl) {
-      window.open(scanResult.externalUrl, '_blank', 'noopener,noreferrer');
-    }
+    if (!scanResult?.actionPath) return;
+    onClose();
+    navigate(scanResult.actionPath);
   };
 
   const handleCopyRaw = () => {
@@ -322,8 +453,86 @@ export const GlobalQRScannerModal: React.FC<GlobalQRScannerModalProps> = ({ isOp
   const handleResetScan = () => {
     setScanResult(null);
     setScanError(null);
+    resetInstantAttendanceState();
     if (activeTab === 'camera') {
       startCamera();
+    }
+  };
+
+  const eligibility: AttendanceValidationResult | null = agendaDocData
+    ? validateAttendanceEligibility(agendaDocData, userCoords)
+    : null;
+
+  const handleInstantCheckIn = async () => {
+    if (!user || !scanResult?.agendaPayload || !agendaDocData) return;
+    const verification = scanResult.dynamicVerification;
+    if (!verification || !verification.isAcceptable) {
+      showToast(verification?.message || 'Kode QR tidak valid atau kedaluwarsa.', 'error');
+      return;
+    }
+
+    // Re-check dynamic QR freshness right before submit (with 1-slot grace)
+    if (verification.isDynamic) {
+      const recheck = verifyDynamicAgendaToken(
+        scanResult.agendaPayload.agendaId,
+        scanResult.agendaPayload.token,
+        scanResult.agendaPayload.slot,
+        scanResult.agendaPayload.intervalSeconds
+      );
+      if (!recheck.isAcceptable) {
+        setScanResult((prev) => prev ? { ...prev, dynamicVerification: recheck } : prev);
+        showToast(recheck.message, 'error');
+        return;
+      }
+    }
+
+    if (eligibility && !eligibility.isAllowed) {
+      showToast(
+        eligibility.timeStatus !== 'during'
+          ? (eligibility.timeReason || 'Di luar waktu kegiatan.')
+          : (eligibility.locationReason || 'Lokasi belum berada dalam radius acara.'),
+        'error'
+      );
+      return;
+    }
+
+    setIsSubmittingCheckIn(true);
+    try {
+      const nowIso = new Date().toISOString();
+      const memberName = userData?.displayName || user.displayName || user.email || 'Kader IPNU IPPNU';
+      const memberNia = userData?.nomorIndukAnggota || userData?.nia || 'KADER';
+      const memberSekolah = userData?.namaSekolah || userData?.komisariat || agendaDocData.organizer || 'Pelajar NU Kab. Cirebon';
+      const memberPimpinan = userData?.statusPimpinan || userData?.role || 'Anggota';
+
+      const record = stripUndefined({
+        meetingId: scanResult.agendaPayload.agendaId,
+        meetingTitle: agendaDocData.title || 'Agenda Kegiatan',
+        memberId: userData?.memberId || user.uid,
+        memberName,
+        memberNia,
+        memberSekolah,
+        memberPimpinan,
+        isGuest: false,
+        status: 'Hadir',
+        scannedAt: nowIso,
+        createdAt: nowIso,
+        scannedBy: verification.isDynamic ? 'QR Dinamis (Kamera App)' : 'QR Agenda (Kamera App)',
+        checkInMethod: verification.isDynamic ? 'dynamic_qr_camera' : 'static_qr_camera',
+        qrTokenSlot: verification.slot,
+        attendeeCoords: userCoords || undefined,
+        distanceMeters: eligibility?.distanceMeters
+      });
+
+      const docRef = await addDoc(collection(db, 'attendances'), record);
+      setInstantSuccessId(docRef.id);
+      setAlreadyCheckedInId(docRef.id);
+      playBeep();
+      showToast(`Presensi berhasil dicatat untuk ${memberName}`, 'success');
+    } catch (err: any) {
+      console.error('Instant check-in failed:', err);
+      showToast('Gagal menyimpan presensi: ' + (err?.message || 'Coba lagi'), 'error');
+    } finally {
+      setIsSubmittingCheckIn(false);
     }
   };
 
@@ -360,7 +569,7 @@ export const GlobalQRScannerModal: React.FC<GlobalQRScannerModalProps> = ({ isOp
                     Cepat
                   </span>
                 </h3>
-                <p className="text-[11px] text-zinc-400">Presensi pertemuan, KTA anggota, atau akses modul</p>
+                <p className="text-[11px] text-zinc-400">Presensi QR dinamis, KTA anggota, atau akses modul</p>
               </div>
             </div>
 
@@ -422,12 +631,18 @@ export const GlobalQRScannerModal: React.FC<GlobalQRScannerModalProps> = ({ isOp
 
             {/* SCAN RESULT VIEW */}
             {scanResult ? (
-              <div className="space-y-4 py-2">
+              <div className="space-y-4 py-1">
+                {/* Main Card */}
                 <div className="p-5 rounded-3xl bg-zinc-900 border border-zinc-800 space-y-3">
                   <div className="flex items-center gap-2.5">
                     {scanResult.type === 'attendance' && (
-                      <div className="p-2 rounded-xl bg-blue-500/10 text-blue-400 border border-blue-500/20">
-                        <Calendar size={20} />
+                      <div className={cn(
+                        "p-2 rounded-xl border",
+                        scanResult.dynamicVerification?.isAcceptable
+                          ? "bg-emerald-500/15 text-emerald-400 border-emerald-500/30"
+                          : "bg-rose-500/15 text-rose-400 border-rose-500/30"
+                      )}>
+                        {scanResult.dynamicVerification?.isAcceptable ? <ShieldCheck size={20} /> : <Lock size={20} />}
                       </div>
                     )}
                     {scanResult.type === 'member_kta' && (
@@ -441,8 +656,8 @@ export const GlobalQRScannerModal: React.FC<GlobalQRScannerModalProps> = ({ isOp
                       </div>
                     )}
                     {scanResult.type === 'internal_link' && (
-                      <div className="p-2 rounded-xl bg-purple-500/10 text-purple-400 border border-purple-500/20">
-                        <Sparkles size={20} />
+                      <div className="p-2 rounded-xl bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+                        <ArrowUpRight size={20} />
                       </div>
                     )}
                     {scanResult.type === 'external_link' && (
@@ -457,8 +672,19 @@ export const GlobalQRScannerModal: React.FC<GlobalQRScannerModalProps> = ({ isOp
                     )}
 
                     <div className="flex-1 min-w-0">
-                      <span className="text-[10px] font-black uppercase tracking-wider text-emerald-400">
-                        Hasil Pemindaian
+                      <span className={cn(
+                        "text-[10px] font-black uppercase tracking-wider",
+                        scanResult.type === 'attendance' && !scanResult.dynamicVerification?.isAcceptable
+                          ? "text-rose-400"
+                          : "text-emerald-400"
+                      )}>
+                        {scanResult.type === 'attendance'
+                          ? scanResult.dynamicVerification?.isDynamic
+                            ? scanResult.dynamicVerification.isAcceptable
+                              ? 'QR Dinamis Terverifikasi'
+                              : 'QR Dinamis Kedaluwarsa'
+                            : 'Presensi Acara'
+                          : 'Hasil Pemindaian'}
                       </span>
                       <h4 className="font-black text-sm text-white truncate">{scanResult.title}</h4>
                     </div>
@@ -467,6 +693,123 @@ export const GlobalQRScannerModal: React.FC<GlobalQRScannerModalProps> = ({ isOp
                   <p className="text-xs text-zinc-300 leading-relaxed bg-zinc-950/60 p-3 rounded-2xl border border-zinc-800/60 font-sans">
                     {scanResult.description}
                   </p>
+
+                  {/* Dynamic Attendance Rich Panel */}
+                  {scanResult.type === 'attendance' && (
+                    <div className="space-y-3 pt-1">
+                      {loadingAgendaCheckIn ? (
+                        <div className="flex items-center gap-2 text-xs text-zinc-400 py-2">
+                          <RefreshCw size={14} className="animate-spin text-emerald-400" />
+                          <span>Memverifikasi jadwal, lokasi GPS, & data peserta...</span>
+                        </div>
+                      ) : agendaDocData ? (
+                        <div className="space-y-2.5">
+                          <div className="p-3 rounded-2xl bg-zinc-950 border border-zinc-800 space-y-1.5 text-[11px] text-zinc-300">
+                            <div className="flex items-center gap-2">
+                              <Calendar size={13} className="text-emerald-400 shrink-0" />
+                              <span>{agendaDocData.date || '-'}</span>
+                              {(agendaDocData.startTime || agendaDocData.time) && (
+                                <span className="font-mono text-zinc-400">• {agendaDocData.startTime || agendaDocData.time} WIB</span>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <MapPin size={13} className="text-emerald-400 shrink-0" />
+                              <span className="truncate">{agendaDocData.location || 'Lokasi Acara'}</span>
+                            </div>
+                          </div>
+
+                          {/* Validation status */}
+                          {eligibility && (
+                            <div className={cn(
+                              "p-3 rounded-2xl border text-[11px] space-y-1.5",
+                              eligibility.isAllowed
+                                ? "bg-emerald-500/10 border-emerald-500/25 text-emerald-200"
+                                : "bg-amber-500/10 border-amber-500/25 text-amber-200"
+                            )}>
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-bold flex items-center gap-1.5">
+                                  <Clock size={12} />
+                                  {eligibility.timeStatus === 'during' ? 'Waktu Sesuai' : 'Di Luar Jadwal'}
+                                </span>
+                                <span className="font-bold flex items-center gap-1.5">
+                                  <Navigation size={12} />
+                                  {userCoords
+                                    ? eligibility.locationStatus === 'inside'
+                                      ? `Dalam Radius (${formatDistance(eligibility.distanceMeters || 0)})`
+                                      : `Jarak ${formatDistance(eligibility.distanceMeters || 0)}`
+                                    : 'GPS Belum Aktif'}
+                                </span>
+                              </div>
+
+                              {!eligibility.isAllowed && (
+                                <div className="flex items-center justify-between gap-2 pt-1">
+                                  <span className="text-[10px] opacity-90">
+                                    {eligibility.timeStatus !== 'during'
+                                      ? eligibility.timeReason
+                                      : (gpsError || eligibility.locationReason)}
+                                  </span>
+                                  {eligibility.locationStatus !== 'inside' && (
+                                    <button
+                                      type="button"
+                                      onClick={fetchGpsLocation}
+                                      disabled={isLocatingGps}
+                                      className="px-2.5 py-1 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-emerald-400 font-bold text-[10px] shrink-0 border border-zinc-700"
+                                    >
+                                      {isLocatingGps ? 'Cek...' : 'Cek GPS'}
+                                    </button>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          )}
+
+                          {/* Instant Check-in Success / Duplicate / 1-Tap Action */}
+                          {instantSuccessId || alreadyCheckedInId ? (
+                            <div className="p-3.5 rounded-2xl bg-emerald-500/15 border border-emerald-500/35 text-center space-y-2.5">
+                              <div className="flex items-center justify-center gap-2 text-emerald-300 font-black text-xs">
+                                <CheckCircle2 size={16} />
+                                <span>{instantSuccessId ? 'Presensi Berhasil Dicatat!' : 'Anda Sudah Tercatat Hadir'}</span>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const targetId = instantSuccessId || alreadyCheckedInId;
+                                  onClose();
+                                  navigate(`/event-summary/${scanResult.agendaPayload?.agendaId}/${targetId}`);
+                                }}
+                                className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs transition-all"
+                              >
+                                Lihat Summary & E-Card Presensi
+                              </button>
+                            </div>
+                          ) : scanResult.dynamicVerification?.isAcceptable && user ? (
+                            <button
+                              type="button"
+                              onClick={handleInstantCheckIn}
+                              disabled={isSubmittingCheckIn || (eligibility ? !eligibility.isAllowed : false)}
+                              className="w-full py-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 disabled:cursor-not-allowed text-white font-black text-xs uppercase tracking-wider transition-all flex items-center justify-center gap-2 shadow-lg shadow-emerald-900/30 active:scale-95"
+                            >
+                              {isSubmittingCheckIn ? (
+                                <>
+                                  <RefreshCw size={15} className="animate-spin" />
+                                  <span>Mencatat Kehadiran...</span>
+                                </>
+                              ) : (
+                                <>
+                                  <CheckCircle2 size={16} />
+                                  <span>Konfirmasi Hadir Instan ({userData?.displayName || user.displayName || 'Saya'})</span>
+                                </>
+                              )}
+                            </button>
+                          ) : null}
+                        </div>
+                      ) : (
+                        <div className="p-3 rounded-2xl bg-rose-500/10 border border-rose-500/20 text-rose-300 text-[11px]">
+                          Agenda ini tidak ditemukan atau sudah dihapus dari Menu Agenda.
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   {scanResult.details && (
                     <div className="space-y-1.5 pt-2 border-t border-zinc-800 text-xs">
@@ -480,15 +823,33 @@ export const GlobalQRScannerModal: React.FC<GlobalQRScannerModalProps> = ({ isOp
                   )}
                 </div>
 
-                {/* Primary Action Button */}
-                {scanResult.actionLabel && (
-                  <button
-                    onClick={handleExecuteAction}
-                    className="w-full py-4 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs uppercase tracking-widest transition-all flex items-center justify-center gap-2 shadow-lg shadow-emerald-900/30 active:scale-98"
-                  >
-                    <span>{scanResult.actionLabel}</span>
-                    <ArrowRight size={14} />
-                  </button>
+                {/* Primary / Fallback Action Button */}
+                {scanResult.actionLabel && !(scanResult.type === 'attendance' && !loadingAgendaCheckIn && !agendaDocData) && (
+                  scanResult.externalUrl && !scanResult.actionPath ? (
+                    <a
+                      href={scanResult.externalUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={() => onClose()}
+                      className="w-full py-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs uppercase tracking-widest transition-all flex items-center justify-center gap-2 shadow-lg shadow-emerald-900/30"
+                    >
+                      <span>{scanResult.actionLabel}</span>
+                      <ArrowRight size={14} />
+                    </a>
+                  ) : (
+                    <button
+                      onClick={handleExecuteAction}
+                      className={cn(
+                        "w-full py-3.5 rounded-2xl font-black text-xs uppercase tracking-widest transition-all flex items-center justify-center gap-2",
+                        scanResult.type === 'attendance' && (instantSuccessId || alreadyCheckedInId || (scanResult.dynamicVerification?.isAcceptable && user))
+                          ? "bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-200"
+                          : "bg-emerald-600 hover:bg-emerald-500 text-white shadow-lg shadow-emerald-900/30"
+                      )}
+                    >
+                      <span>{scanResult.actionLabel}</span>
+                      <ArrowRight size={14} />
+                    </button>
+                  )
                 )}
 
                 {/* Secondary Actions */}
@@ -515,7 +876,7 @@ export const GlobalQRScannerModal: React.FC<GlobalQRScannerModalProps> = ({ isOp
               <div className="space-y-3">
                 <div className="relative rounded-3xl overflow-hidden bg-black border border-zinc-800 min-h-[260px] flex items-center justify-center">
                   <div id={readerElementId} className="w-full" />
-                  
+
                   {/* Camera overlay guideline */}
                   <div className="absolute inset-0 pointer-events-none flex items-center justify-center">
                     <div className="w-56 h-56 border-2 border-emerald-500/60 rounded-3xl relative">
@@ -528,7 +889,7 @@ export const GlobalQRScannerModal: React.FC<GlobalQRScannerModalProps> = ({ isOp
                 </div>
 
                 <div className="flex items-center justify-between text-xs text-zinc-400 px-2">
-                  <span className="text-[11px]">Arahkan kamera ke QR Code</span>
+                  <span className="text-[11px]">Arahkan kamera ke QR Dinamis Agenda atau KTA</span>
                   <button
                     onClick={handleFlipCamera}
                     className="flex items-center gap-1 px-3 py-1.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 text-zinc-300 border border-zinc-800 text-[11px] font-bold transition-all"

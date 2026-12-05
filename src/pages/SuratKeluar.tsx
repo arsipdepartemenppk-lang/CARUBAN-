@@ -1,7 +1,7 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { 
-  FileText, Plus, Search, Filter, Download, Trash2, Edit2, 
-  Calendar, CheckCircle, Clock, X, Send, Eye, FileDown, Camera
+  Plus, Search, Download, Trash2, Edit2, 
+  Calendar, CheckCircle, X, Send, Eye, Camera, Upload, Star
 } from 'lucide-react';
 import { collection, onSnapshot, query, orderBy, addDoc, updateDoc, deleteDoc, doc } from 'firebase/firestore';
 import { db } from '../firebase';
@@ -12,7 +12,14 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { cn } from '../lib/utils';
 import * as XLSX from 'xlsx';
 import { DocumentScanner } from '../components/DocumentScanner';
-import { uploadMedia } from '../utils/uploadUtils';
+import { uploadDocumentFile } from '../utils/uploadUtils';
+import { FilePreviewModal, getDownloadHref } from '../components/FilePreviewModal';
+import { sendAdminNotification } from '../utils/adminNotificationService';
+import { isAdminOrDeveloper } from '../utils/rbac';
+import { ReadOnlyBanner } from '../components/ReadOnlyBanner';
+import { useFavorites } from '../hooks/useFavorites';
+import { downloadAuthenticatedFile } from '../utils/safeDownload';
+import { downloadSuratSummaryPdf } from '../utils/letterPdfExport';
 
 export interface SuratKeluarItem {
   id: string;
@@ -23,21 +30,34 @@ export interface SuratKeluarItem {
   penandatangan: string;
   status: 'Terkirim' | 'Konfirmasi' | 'Diarsipkan';
   fileUrl?: string;
+  fileName?: string;
+  fileType?: string;
   createdAt?: string;
 }
 
 export const SuratKeluar: React.FC = () => {
-  const { user } = useFirebase();
+  const { user, role } = useFirebase();
   const { showToast } = useToast();
+  const { isFavorite, toggleFavorite } = useFavorites();
+  const canEditDatabase = isAdminOrDeveloper(role);
   const [suratList, setSuratList] = useState<SuratKeluarItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
+  const [filterMode, setFilterMode] = useState<'all' | 'favorite'>('all');
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
   const [isScannerOpen, setIsScannerOpen] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
+  const [previewDoc, setPreviewDoc] = useState<{
+    fileUrl: string;
+    fileName?: string;
+    fileType?: string;
+    title: string;
+    subtitle?: string;
+  } | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   const [formData, setFormData] = useState<{
     nomorSurat: string;
@@ -47,6 +67,8 @@ export const SuratKeluar: React.FC = () => {
     penandatangan: string;
     status: SuratKeluarItem['status'];
     fileUrl: string;
+    fileName: string;
+    fileType: string;
   }>({
     nomorSurat: '',
     tanggalKirim: new Date().toISOString().slice(0, 10),
@@ -54,7 +76,9 @@ export const SuratKeluar: React.FC = () => {
     perihal: '',
     penandatangan: 'Ketua Cabang & Sekretaris',
     status: 'Terkirim',
-    fileUrl: ''
+    fileUrl: '',
+    fileName: '',
+    fileType: ''
   });
 
   useEffect(() => {
@@ -73,6 +97,10 @@ export const SuratKeluar: React.FC = () => {
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canEditDatabase) {
+      showToast('Akses ditolak: Hanya Admin dan Developer yang dapat mencatat atau mengubah surat keluar.', 'error');
+      return;
+    }
     if (!formData.nomorSurat.trim() || !formData.tujuanSurat.trim()) {
       showToast('Nomor surat dan tujuan surat wajib diisi', 'error');
       return;
@@ -85,6 +113,20 @@ export const SuratKeluar: React.FC = () => {
           updatedAt: new Date().toISOString()
         });
         showToast('Data surat keluar diperbarui', 'success');
+
+        sendAdminNotification({
+          title: `Pembaruan Surat Keluar: ${formData.perihal}`,
+          message: `Data surat keluar no. ${formData.nomorSurat} tujuan ${formData.tujuanSurat} telah diperbarui ke status: ${formData.status}.`,
+          category: 'PERSURATAN',
+          statusTag: 'INFORMASI',
+          targetRole: 'pengurus',
+          targetRoles: ['admin', 'developer', 'PC', 'PAC', 'PK', 'PR'],
+          letterNumber: formData.nomorSurat,
+          senderName: user?.displayName || 'Sekretariat',
+          senderRole: role || 'PC',
+          createdBy: user?.uid || 'system',
+          link: '/surat-keluar',
+        });
       } else {
         await addDoc(collection(db, 'suratKeluar'), {
           ...formData,
@@ -92,6 +134,20 @@ export const SuratKeluar: React.FC = () => {
           createdBy: user?.uid || 'system'
         });
         showToast('Surat keluar baru berhasil dicatat', 'success');
+
+        sendAdminNotification({
+          title: `Surat Keluar Diterbitkan: ${formData.perihal}`,
+          message: `Surat keluar no. ${formData.nomorSurat} tujuan ${formData.tujuanSurat} telah diterbitkan dan teragenda. Penandatangan: ${formData.penandatangan}`,
+          category: 'PERSURATAN',
+          statusTag: 'DISETUJUI',
+          targetRole: 'pengurus',
+          targetRoles: ['admin', 'developer', 'PC', 'PAC', 'PK', 'PR'],
+          letterNumber: formData.nomorSurat,
+          senderName: user?.displayName || 'Sekretariat',
+          senderRole: role || 'PC',
+          createdBy: user?.uid || 'system',
+          link: '/surat-keluar',
+        });
       }
       setIsModalOpen(false);
       setEditingId(null);
@@ -101,6 +157,11 @@ export const SuratKeluar: React.FC = () => {
   };
 
   const handleDelete = async () => {
+    if (!canEditDatabase) {
+      showToast('Akses ditolak: Hanya Admin dan Developer yang dapat menghapus surat keluar.', 'error');
+      setDeleteConfirmId(null);
+      return;
+    }
     if (!deleteConfirmId) return;
     try {
       await deleteDoc(doc(db, 'suratKeluar', deleteConfirmId));
@@ -116,15 +177,51 @@ export const SuratKeluar: React.FC = () => {
     setUploading(true);
     setUploadProgress(0);
     try {
-      const url = await uploadMedia(blob, 'surat_keluar', user.uid, (progress) => {
+      const uploaded = await uploadDocumentFile(blob, 'surat_keluar', user.uid, (progress) => {
         setUploadProgress(progress);
       });
-      setFormData(prev => ({ ...prev, fileUrl: url }));
+      setFormData(prev => ({
+        ...prev,
+        fileUrl: uploaded.url,
+        fileName: uploaded.fileName,
+        fileType: uploaded.fileType
+      }));
       showToast('Scan dokumen berhasil diunggah', 'success');
     } catch (err: any) {
       showToast('Gagal mengunggah scan: ' + err.message, 'error');
     } finally {
       setUploading(false);
+    }
+  };
+
+  const handleFileInputChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || !user) return;
+
+    if (file.size > 25 * 1024 * 1024) {
+      showToast('Ukuran file maksimal 25 MB', 'error');
+      e.target.value = '';
+      return;
+    }
+
+    setUploading(true);
+    setUploadProgress(0);
+    try {
+      const uploaded = await uploadDocumentFile(file, 'surat_keluar', user.uid, (progress) => {
+        setUploadProgress(progress);
+      });
+      setFormData(prev => ({
+        ...prev,
+        fileUrl: uploaded.url,
+        fileName: uploaded.fileName,
+        fileType: uploaded.fileType
+      }));
+      showToast(`File "${uploaded.fileName}" berhasil diunggah`, 'success');
+    } catch (err: any) {
+      showToast(err.message || 'Gagal mengunggah file surat', 'error');
+    } finally {
+      setUploading(false);
+      e.target.value = '';
     }
   };
 
@@ -145,28 +242,28 @@ export const SuratKeluar: React.FC = () => {
     showToast('Buku agenda surat keluar diunduh', 'success');
   };
 
-  const filtered = suratList.filter(s => 
-    s.nomorSurat.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    s.tujuanSurat.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    s.perihal.toLowerCase().includes(searchTerm.toLowerCase())
-  );
+  const favoriteCount = suratList.filter((s) => isFavorite('surat_keluar', s.id)).length;
+
+  const filtered = suratList.filter(s => {
+    const matchSearch =
+      s.nomorSurat.toLowerCase().includes(searchTerm.toLowerCase()) ||
+      s.tujuanSurat.toLowerCase().includes(searchTerm.toLowerCase()) ||
+      s.perihal.toLowerCase().includes(searchTerm.toLowerCase());
+    const matchFavorite = filterMode === 'all' || isFavorite('surat_keluar', s.id);
+    return matchSearch && matchFavorite;
+  });
 
   return (
-    <div className="p-4 md:p-8 min-h-screen bg-[var(--bg-app)] text-[var(--text-main)] space-y-6">
+    <div className="text-[var(--text-main)] space-y-5">
       {/* Header */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-[var(--border-main)] pb-6">
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-[var(--border-main)] pb-4">
         <div>
-          <div className="flex items-center gap-2 mb-1">
-            <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-rose-500/10 text-rose-400 border border-rose-500/20">
-              Agenda Persuratan
-            </span>
-          </div>
           <h1 className="text-2xl md:text-3xl font-black tracking-tight text-[var(--text-main)] flex items-center gap-3">
             <Send className="text-rose-400" />
             Buku Agenda Surat Keluar
           </h1>
-          <p className="text-sm text-[var(--text-muted)]">
-            Penomoran otomatis dan inventarisasi berkas surat keluar PC IPNU Kabupaten Cirebon.
+          <p className="text-sm text-[var(--text-muted)] mt-1">
+            Arsip &amp; penomoran surat keluar.
           </p>
         </div>
 
@@ -179,29 +276,37 @@ export const SuratKeluar: React.FC = () => {
             Export Excel
           </button>
 
-          <button
-            onClick={() => {
-              setEditingId(null);
-              setFormData({
-                nomorSurat: '',
-                tanggalKirim: new Date().toISOString().slice(0, 10),
-                tujuanSurat: '',
-                perihal: '',
-                penandatangan: 'Ketua Cabang & Sekretaris',
-                status: 'Terkirim',
-                fileUrl: ''
-              });
-              setIsModalOpen(true);
-            }}
-            className="flex items-center gap-2 px-5 py-2.5 rounded-2xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs shadow-lg shadow-rose-600/20 active:scale-95 transition-all"
-          >
-            <Plus size={16} /> Catat Surat Keluar
-          </button>
+          {canEditDatabase && (
+            <button
+              onClick={() => {
+                setEditingId(null);
+                setFormData({
+                  nomorSurat: '',
+                  tanggalKirim: new Date().toISOString().slice(0, 10),
+                  tujuanSurat: '',
+                  perihal: '',
+                  penandatangan: 'Ketua Cabang & Sekretaris',
+                  status: 'Terkirim',
+                  fileUrl: '',
+                  fileName: '',
+                  fileType: ''
+                });
+                setIsModalOpen(true);
+              }}
+              className="flex items-center gap-2 px-5 py-2.5 rounded-2xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs shadow-lg shadow-rose-600/20 active:scale-95 transition-all"
+            >
+              <Plus size={16} /> Catat Surat Keluar
+            </button>
+          )}
         </div>
       </div>
 
-      {/* Search Bar */}
-      <div className="bg-[var(--bg-card)] p-4 rounded-3xl border border-[var(--border-main)] shadow-sm">
+      {!canEditDatabase && (
+        <ReadOnlyBanner role={role} moduleName="Buku Agenda Surat Keluar" />
+      )}
+
+      {/* Search Bar & Favorite Filter */}
+      <div className="bg-[var(--bg-card)] p-4 rounded-3xl border border-[var(--border-main)] shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-3">
         <div className="relative w-full md:w-96">
           <Search size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" />
           <input
@@ -211,6 +316,34 @@ export const SuratKeluar: React.FC = () => {
             onChange={(e) => setSearchTerm(e.target.value)}
             className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-2xl pl-10 pr-4 py-2.5 text-xs text-[var(--text-main)] placeholder-[var(--text-muted)] focus:outline-none focus:ring-2 focus:ring-rose-500/50"
           />
+        </div>
+
+        <div className="inline-flex items-center p-1 rounded-2xl bg-[var(--bg-app)] border border-[var(--border-main)] self-start md:self-auto">
+          <button
+            type="button"
+            onClick={() => setFilterMode('all')}
+            className={cn(
+              'px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer',
+              filterMode === 'all'
+                ? 'bg-[var(--bg-card)] text-[var(--text-main)] shadow-sm'
+                : 'text-[var(--text-muted)] hover:text-[var(--text-main)]'
+            )}
+          >
+            Semua ({suratList.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setFilterMode('favorite')}
+            className={cn(
+              'px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer',
+              filterMode === 'favorite'
+                ? 'bg-amber-500/15 text-amber-500 border border-amber-500/30 shadow-sm'
+                : 'text-[var(--text-muted)] hover:text-[var(--text-main)]'
+            )}
+          >
+            <Star size={13} className={filterMode === 'favorite' ? 'fill-amber-500 text-amber-500' : ''} />
+            <span>Favorite ({favoriteCount})</span>
+          </button>
         </div>
       </div>
 
@@ -275,41 +408,147 @@ export const SuratKeluar: React.FC = () => {
 
                     <td className="py-4 px-6 text-right">
                       <div className="flex items-center justify-end gap-1.5">
-                        {s.fileUrl && (
-                          <a
-                            href={s.fileUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="p-2 rounded-xl bg-[var(--bg-app)] hover:text-emerald-400 text-xs font-bold text-[var(--text-muted)] transition-colors"
-                            title="Lihat Berkas"
-                          >
-                            <Eye size={14} />
-                          </a>
-                        )}
                         <button
-                          onClick={() => {
-                            setEditingId(s.id);
-                            setFormData({
-                              nomorSurat: s.nomorSurat,
-                              tanggalKirim: s.tanggalKirim,
-                              tujuanSurat: s.tujuanSurat,
-                              perihal: s.perihal,
-                              penandatangan: s.penandatangan || '',
-                              status: s.status,
-                              fileUrl: s.fileUrl || ''
+                          type="button"
+                          onClick={async () => {
+                            const added = await toggleFavorite({
+                              itemId: s.id,
+                              type: 'surat_keluar',
+                              title: s.perihal || s.nomorSurat,
+                              subtitle: `${s.nomorSurat} • ${s.tujuanSurat}`,
+                              route: '/surat-keluar',
+                              fileUrl: s.fileUrl,
+                              fileName: s.fileName,
+                              fileType: s.fileType,
                             });
-                            setIsModalOpen(true);
+                            showToast(
+                              added
+                                ? 'Surat ditambahkan ke Favorite'
+                                : 'Surat dihapus dari Favorite',
+                              'success'
+                            );
                           }}
-                          className="p-2 rounded-xl bg-[var(--bg-app)] hover:text-rose-400 text-xs font-bold text-[var(--text-muted)] transition-colors"
+                          className={cn(
+                            'p-2 rounded-xl border transition-colors cursor-pointer',
+                            isFavorite('surat_keluar', s.id)
+                              ? 'bg-amber-500/15 border-amber-500/35 text-amber-500'
+                              : 'bg-[var(--bg-app)] border-transparent text-[var(--text-muted)] hover:text-amber-500'
+                          )}
+                          title={isFavorite('surat_keluar', s.id) ? 'Hapus dari Favorite' : 'Tandai Favorite'}
                         >
-                          <Edit2 size={14} />
+                          <Star
+                            size={14}
+                            className={isFavorite('surat_keluar', s.id) ? 'fill-amber-500 text-amber-500' : ''}
+                          />
                         </button>
-                        <button
-                          onClick={() => setDeleteConfirmId(s.id)}
-                          className="p-2 rounded-xl bg-[var(--bg-app)] hover:text-rose-400 text-xs font-bold text-[var(--text-muted)] transition-colors"
-                        >
-                          <Trash2 size={14} />
-                        </button>
+                        {s.fileUrl ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPreviewDoc({
+                                  fileUrl: s.fileUrl!,
+                                  fileName: s.fileName,
+                                  fileType: s.fileType,
+                                  title: `Surat Keluar • ${s.nomorSurat}`,
+                                  subtitle: s.tujuanSurat
+                                })
+                              }
+                              className="px-2.5 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-400 text-[10px] font-bold flex items-center gap-1 transition-colors cursor-pointer"
+                              title="Lihat / Pratinjau File Surat"
+                            >
+                              <Eye size={13} />
+                              <span className="hidden sm:inline">Pratinjau</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                downloadAuthenticatedFile(
+                                  getDownloadHref(s.fileUrl!),
+                                  s.fileName || `Surat_Keluar_${s.nomorSurat}`,
+                                  s.fileType
+                                ).catch(() => {
+                                  const fname = downloadSuratSummaryPdf({
+                                    jenis: 'Surat Keluar',
+                                    nomorSurat: s.nomorSurat,
+                                    tanggalUtamaLabel: 'Tanggal Kirim',
+                                    tanggalUtamaValue: s.tanggalKirim || '-',
+                                    pihakLabel: 'Tujuan Surat',
+                                    pihakValue: s.tujuanSurat,
+                                    perihal: s.perihal,
+                                    status: s.status,
+                                    keteranganLabel: 'Penandatangan',
+                                    keteranganValue: s.penandatangan || '-',
+                                  });
+                                  showToast(`Lampiran lama tidak ditemukan; ringkasan arsip ${fname} diunduh.`, 'info');
+                                });
+                              }}
+                              className="px-2.5 py-1.5 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] hover:border-rose-500/40 hover:text-rose-400 text-[10px] font-bold text-[var(--text-main)] flex items-center gap-1 transition-colors cursor-pointer"
+                              title="Unduh File Surat"
+                              aria-label="Unduh File Surat"
+                            >
+                              <Download size={13} />
+                              <span className="hidden sm:inline">Unduh</span>
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const fname = downloadSuratSummaryPdf({
+                                jenis: 'Surat Keluar',
+                                nomorSurat: s.nomorSurat,
+                                tanggalUtamaLabel: 'Tanggal Kirim',
+                                tanggalUtamaValue: s.tanggalKirim || '-',
+                                pihakLabel: 'Tujuan Surat',
+                                pihakValue: s.tujuanSurat,
+                                perihal: s.perihal,
+                                status: s.status,
+                                keteranganLabel: 'Penandatangan',
+                                keteranganValue: s.penandatangan || '-',
+                              });
+                              showToast(`Berhasil mengunduh ${fname}`, 'success');
+                            }}
+                            className="px-2.5 py-1.5 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] hover:border-rose-500/40 hover:text-rose-400 text-[10px] font-bold text-[var(--text-main)] flex items-center gap-1 transition-colors cursor-pointer"
+                            title="Unduh Lembar Arsip Surat (PDF)"
+                            aria-label="Unduh Lembar Arsip Surat"
+                          >
+                            <Download size={13} />
+                            <span className="hidden sm:inline">Unduh PDF</span>
+                          </button>
+                        )}
+                        {canEditDatabase && (
+                          <>
+                            <button
+                              onClick={() => {
+                                setEditingId(s.id);
+                                setFormData({
+                                  nomorSurat: s.nomorSurat,
+                                  tanggalKirim: s.tanggalKirim,
+                                  tujuanSurat: s.tujuanSurat,
+                                  perihal: s.perihal,
+                                  penandatangan: s.penandatangan || '',
+                                  status: s.status,
+                                  fileUrl: s.fileUrl || '',
+                                  fileName: s.fileName || '',
+                                  fileType: s.fileType || ''
+                                });
+                                setIsModalOpen(true);
+                              }}
+                              className="p-2 rounded-xl bg-[var(--bg-app)] hover:text-rose-400 text-xs font-bold text-[var(--text-muted)] transition-colors"
+                              title="Edit Surat"
+                            >
+                              <Edit2 size={14} />
+                            </button>
+                            <button
+                              onClick={() => setDeleteConfirmId(s.id)}
+                              className="p-2 rounded-xl bg-[var(--bg-app)] hover:text-rose-400 text-xs font-bold text-[var(--text-muted)] transition-colors"
+                              title="Hapus Surat"
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          </>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -323,134 +562,192 @@ export const SuratKeluar: React.FC = () => {
       {/* Modal Add / Edit */}
       <AnimatePresence>
         {isModalOpen && (
-          <div className="fixed inset-0 bg-black/80 backdrop-blur-sm flex items-center justify-center z-50 p-4">
+          <div className="fixed inset-0 bg-black/80 backdrop-blur-sm flex items-center justify-center z-50 p-3 sm:p-4">
             <motion.div
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.95 }}
-              className="bg-[var(--bg-card)] border border-[var(--border-main)] rounded-3xl w-full max-w-xl p-6 md:p-8 space-y-4 shadow-2xl max-h-[90vh] overflow-y-auto"
+              className="bg-[var(--bg-card)] border border-[var(--border-main)] rounded-2xl w-full max-w-2xl p-4 sm:p-5 space-y-3 shadow-2xl max-h-[92dvh] overflow-y-auto"
             >
-              <div className="flex justify-between items-center pb-3 border-b border-[var(--border-main)]">
-                <h3 className="text-lg font-black text-[var(--text-main)] flex items-center gap-2">
-                  <Send className="text-rose-400" />
+              <div className="flex justify-between items-center pb-2.5 border-b border-[var(--border-main)]">
+                <h3 className="text-base font-black text-[var(--text-main)] flex items-center gap-2">
+                  <Send size={18} className="text-rose-400" />
                   {editingId ? 'Edit Surat Keluar' : 'Pencatatan Surat Keluar Baru'}
                 </h3>
-                <button onClick={() => setIsModalOpen(false)} className="text-[var(--text-muted)] hover:text-[var(--text-main)]">
-                  <X size={20} />
+                <button onClick={() => setIsModalOpen(false)} className="p-1 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-main)]">
+                  <X size={18} />
                 </button>
               </div>
 
-              <form onSubmit={handleSave} className="space-y-4">
-                <div>
-                  <label className="text-xs font-bold text-[var(--text-muted)] block mb-1">Nomor Surat Resmi</label>
-                  <input
-                    type="text"
-                    required
-                    value={formData.nomorSurat}
-                    onChange={(e) => setFormData({ ...formData, nomorSurat: e.target.value })}
-                    placeholder="Contoh: 042/PC/SM/V/2026"
-                    className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl p-2.5 text-xs text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-rose-500"
-                  />
+              <form onSubmit={handleSave} className="space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="text-[11px] font-bold text-[var(--text-muted)] block mb-1">Nomor Surat Resmi</label>
+                    <input
+                      type="text"
+                      required
+                      value={formData.nomorSurat}
+                      onChange={(e) => setFormData({ ...formData, nomorSurat: e.target.value })}
+                      placeholder="Contoh: 042/PC/SM/V/2026"
+                      className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-xs text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-rose-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-bold text-[var(--text-muted)] block mb-1">Tujuan Surat / Penerima</label>
+                    <input
+                      type="text"
+                      required
+                      value={formData.tujuanSurat}
+                      onChange={(e) => setFormData({ ...formData, tujuanSurat: e.target.value })}
+                      placeholder="Contoh: PW IPNU Jawa Barat / Seluruh Ketua PAC"
+                      className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-xs text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-rose-500"
+                    />
+                  </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                   <div>
-                    <label className="text-xs font-bold text-[var(--text-muted)] block mb-1">Tanggal Kirim</label>
+                    <label className="text-[11px] font-bold text-[var(--text-muted)] block mb-1">Tanggal Kirim</label>
                     <input
                       type="date"
                       required
                       value={formData.tanggalKirim}
                       onChange={(e) => setFormData({ ...formData, tanggalKirim: e.target.value })}
-                      className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl p-2.5 text-xs text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-rose-500"
+                      className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-2.5 py-2 text-xs text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-rose-500"
                     />
                   </div>
 
                   <div>
-                    <label className="text-xs font-bold text-[var(--text-muted)] block mb-1">Status</label>
+                    <label className="text-[11px] font-bold text-[var(--text-muted)] block mb-1">Status</label>
                     <select
                       value={formData.status}
                       onChange={(e) => setFormData({ ...formData, status: e.target.value as any })}
-                      className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl p-2.5 text-xs text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-rose-500"
+                      className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-2.5 py-2 text-xs text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-rose-500"
                     >
                       <option value="Terkirim">Terkirim</option>
                       <option value="Konfirmasi">Konfirmasi</option>
                       <option value="Diarsipkan">Diarsipkan</option>
                     </select>
                   </div>
+
+                  <div>
+                    <label className="text-[11px] font-bold text-[var(--text-muted)] block mb-1">Penandatangan</label>
+                    <input
+                      type="text"
+                      value={formData.penandatangan}
+                      onChange={(e) => setFormData({ ...formData, penandatangan: e.target.value })}
+                      placeholder="Ketua Cabang & Sekretaris"
+                      className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-2.5 py-2 text-xs text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-rose-500"
+                    />
+                  </div>
                 </div>
 
                 <div>
-                  <label className="text-xs font-bold text-[var(--text-muted)] block mb-1">Tujuan Surat / Penerima</label>
-                  <input
-                    type="text"
-                    required
-                    value={formData.tujuanSurat}
-                    onChange={(e) => setFormData({ ...formData, tujuanSurat: e.target.value })}
-                    placeholder="Contoh: PW IPNU Jawa Barat / Seluruh Ketua PAC"
-                    className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl p-2.5 text-xs text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-rose-500"
-                  />
-                </div>
-
-                <div>
-                  <label className="text-xs font-bold text-[var(--text-muted)] block mb-1">Perihal / Hal</label>
+                  <label className="text-[11px] font-bold text-[var(--text-muted)] block mb-1">Perihal / Hal</label>
                   <textarea
                     rows={2}
                     required
                     value={formData.perihal}
                     onChange={(e) => setFormData({ ...formData, perihal: e.target.value })}
                     placeholder="Contoh: Undangan Rapat Kerja Cabang II"
-                    className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl p-2.5 text-xs text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-rose-500"
+                    className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-xs text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-rose-500"
                   />
                 </div>
 
-                <div>
-                  <label className="text-xs font-bold text-[var(--text-muted)] block mb-1">Penandatangan</label>
+                <div className="space-y-2">
+                  <label className="text-[11px] font-bold text-[var(--text-muted)] block">
+                    Upload / Scan File Surat (PDF, Gambar, DOC/DOCX)
+                  </label>
                   <input
-                    type="text"
-                    value={formData.penandatangan}
-                    onChange={(e) => setFormData({ ...formData, penandatangan: e.target.value })}
-                    placeholder="Ketua Cabang & Sekretaris"
-                    className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl p-2.5 text-xs text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-rose-500"
+                    ref={fileInputRef}
+                    type="file"
+                    accept=".pdf,image/*,.doc,.docx,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                    onChange={handleFileInputChange}
+                    className="hidden"
                   />
-                </div>
-
-                <div className="pt-2">
-                  <label className="text-xs font-bold text-[var(--text-muted)] block mb-1">Lampiran Digital (Scan)</label>
-                  <div className="flex items-center gap-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     <button
                       type="button"
-                      onClick={() => setIsScannerOpen(true)}
-                      className="flex-1 flex items-center justify-center gap-2 py-3 rounded-xl border-2 border-dashed border-[var(--border-main)] text-[var(--text-muted)] hover:border-rose-500 hover:text-rose-400 transition-all text-[10px] font-black uppercase tracking-widest"
+                      disabled={uploading}
+                      onClick={() => fileInputRef.current?.click()}
+                      className="flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl border border-dashed border-rose-500/40 bg-rose-500/5 text-rose-400 hover:bg-rose-500/10 hover:border-rose-500 transition-all text-[10px] font-black uppercase tracking-wider disabled:opacity-50 whitespace-nowrap shrink-0"
                     >
-                      <Plus size={16} /> {formData.fileUrl ? 'Ganti Scan' : 'Scan Dokumen'}
+                      <Upload size={15} /> {formData.fileUrl ? 'Ganti File Surat' : 'Upload File Surat'}
                     </button>
-                    {formData.fileUrl && (
-                      <div className="w-12 h-12 rounded-xl border border-[var(--border-main)] overflow-hidden bg-black/20 flex items-center justify-center text-emerald-400">
-                        <CheckCircle size={20} />
-                      </div>
-                    )}
+                    <button
+                      type="button"
+                      disabled={uploading}
+                      onClick={() => setIsScannerOpen(true)}
+                      className="flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl border border-dashed border-[var(--border-main)] text-[var(--text-muted)] hover:border-rose-500 hover:text-rose-400 transition-all text-[10px] font-black uppercase tracking-wider disabled:opacity-50 whitespace-nowrap shrink-0"
+                    >
+                      <Camera size={15} /> Scan Kamera
+                    </button>
                   </div>
+
                   {uploading && (
-                    <div className="mt-2 h-1 w-full bg-zinc-800 rounded-full overflow-hidden">
-                      <div 
-                        className="h-full bg-rose-500 transition-all duration-300" 
-                        style={{ width: `${uploadProgress}%` }}
-                      />
+                    <div className="space-y-1">
+                      <div className="flex justify-between text-[10px] text-[var(--text-muted)] font-bold">
+                        <span>Mengunggah lampiran surat...</span>
+                        <span>{uploadProgress}%</span>
+                      </div>
+                      <div className="h-1.5 w-full bg-zinc-800 rounded-full overflow-hidden">
+                        <div 
+                          className="h-full bg-rose-500 transition-all duration-300" 
+                          style={{ width: `${uploadProgress}%` }}
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {formData.fileUrl && !uploading && (
+                    <div className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <CheckCircle size={15} className="text-emerald-400 shrink-0" />
+                        <span className="font-bold text-[var(--text-main)] truncate">
+                          {formData.fileName || 'Berkas surat terlampir'}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPreviewDoc({
+                              fileUrl: formData.fileUrl,
+                              fileName: formData.fileName,
+                              fileType: formData.fileType,
+                              title: `Pratinjau • ${formData.nomorSurat || 'Draft Surat Keluar'}`,
+                              subtitle: formData.tujuanSurat
+                            })
+                          }
+                          className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[10px] font-bold flex items-center gap-1 whitespace-nowrap shrink-0"
+                        >
+                          <Eye size={12} /> Pratinjau
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setFormData(prev => ({ ...prev, fileUrl: '', fileName: '', fileType: '' }))}
+                          className="p-1 rounded-lg text-zinc-400 hover:text-rose-400"
+                          title="Hapus lampiran"
+                        >
+                          <X size={14} />
+                        </button>
+                      </div>
                     </div>
                   )}
                 </div>
 
-                <div className="flex justify-end gap-3 pt-3 border-t border-[var(--border-main)]">
+                <div className="flex justify-end gap-2.5 pt-2.5 border-t border-[var(--border-main)]">
                   <button
                     type="button"
                     onClick={() => setIsModalOpen(false)}
-                    className="px-5 py-2.5 rounded-xl bg-[var(--bg-app)] text-[var(--text-muted)] hover:text-[var(--text-main)] text-xs font-bold"
+                    className="px-4 py-2 rounded-xl bg-[var(--bg-app)] text-[var(--text-muted)] hover:text-[var(--text-main)] text-xs font-bold whitespace-nowrap shrink-0"
                   >
                     Batal
                   </button>
                   <button
                     type="submit"
-                    className="px-6 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold shadow-md shadow-rose-600/20 active:scale-95"
+                    disabled={uploading}
+                    className="px-5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-xs font-bold shadow-md shadow-rose-600/20 active:scale-95 whitespace-nowrap shrink-0"
                   >
                     Simpan Surat Keluar
                   </button>
@@ -473,6 +770,15 @@ export const SuratKeluar: React.FC = () => {
         onClose={() => setIsScannerOpen(false)}
         onUpload={handleScanUpload}
         title="Scan Surat Keluar"
+      />
+      <FilePreviewModal
+        isOpen={!!previewDoc}
+        onClose={() => setPreviewDoc(null)}
+        fileUrl={previewDoc?.fileUrl || ''}
+        fileName={previewDoc?.fileName}
+        fileType={previewDoc?.fileType}
+        title={previewDoc?.title}
+        subtitle={previewDoc?.subtitle}
       />
     </div>
   );

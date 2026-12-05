@@ -2,6 +2,7 @@
  * Utilities for Web Authentication API (FaceID / Fingerprint / Platform Authenticator)
  * Provides native WebAuthn credentials where supported with robust fallback.
  */
+import { safeLocalStorage } from './safeStorage';
 
 export interface BiometricStatus {
   isSupported: boolean;
@@ -37,8 +38,8 @@ export async function isBiometricAvailable(): Promise<boolean> {
     }
 
     // Check if previously registered device token exists
-    const rememberedEmail = localStorage.getItem('rememberedEmail');
-    if (rememberedEmail && localStorage.getItem(`biometric_cid_${rememberedEmail}`)) {
+    const rememberedEmail = safeLocalStorage.getItem('rememberedEmail');
+    if (rememberedEmail && safeLocalStorage.getItem(`biometric_cid_${rememberedEmail}`)) {
       return true;
     }
 
@@ -125,8 +126,8 @@ export async function registerBiometric(email: string, userDisplayName?: string)
 
         if (credential?.rawId) {
           const rawIdBase64 = bufferToBase64(credential.rawId);
-          localStorage.setItem(`biometric_cid_${cleanEmail}`, rawIdBase64);
-          localStorage.setItem(`biometric_method_${cleanEmail}`, 'webauthn');
+          safeLocalStorage.setItem(`biometric_cid_${cleanEmail}`, rawIdBase64);
+          safeLocalStorage.setItem(`biometric_method_${cleanEmail}`, 'webauthn');
           registeredViaWebAuthn = true;
         }
       } catch (nativeErr: any) {
@@ -139,11 +140,11 @@ export async function registerBiometric(email: string, userDisplayName?: string)
       const entropy = new Uint8Array(24);
       window.crypto.getRandomValues(entropy);
       const deviceToken = bufferToBase64(entropy.buffer);
-      localStorage.setItem(`biometric_cid_${cleanEmail}`, deviceToken);
-      localStorage.setItem(`biometric_method_${cleanEmail}`, 'device_authenticator');
+      safeLocalStorage.setItem(`biometric_cid_${cleanEmail}`, deviceToken);
+      safeLocalStorage.setItem(`biometric_method_${cleanEmail}`, 'device_authenticator');
     }
 
-    localStorage.setItem(`biometric_registered_at_${cleanEmail}`, new Date().toISOString());
+    safeLocalStorage.setItem(`biometric_registered_at_${cleanEmail}`, new Date().toISOString());
     return { success: true };
   } catch (err: any) {
     console.error('Biometric registration failure:', err);
@@ -156,7 +157,7 @@ export async function registerBiometric(email: string, userDisplayName?: string)
  */
 export async function authenticateBiometric(email: string): Promise<{ success: boolean; method: string; message?: string }> {
   const cleanEmail = email.trim().toLowerCase();
-  const savedCid = localStorage.getItem(`biometric_cid_${cleanEmail}`);
+  const savedCid = safeLocalStorage.getItem(`biometric_cid_${cleanEmail}`);
 
   if (!savedCid) {
     return {
@@ -166,7 +167,7 @@ export async function authenticateBiometric(email: string): Promise<{ success: b
     };
   }
 
-  const method = localStorage.getItem(`biometric_method_${cleanEmail}`) || 'device_authenticator';
+  const method = safeLocalStorage.getItem(`biometric_method_${cleanEmail}`) || 'device_authenticator';
 
   // 1. Try native WebAuthn get() if method is webauthn
   if (
@@ -214,8 +215,8 @@ export async function authenticateBiometric(email: string): Promise<{ success: b
  */
 export function removeBiometric(email: string): void {
   const cleanEmail = email.trim().toLowerCase();
-  localStorage.removeItem(`biometric_cid_${cleanEmail}`);
-  localStorage.removeItem(`biometric_method_${cleanEmail}`);
-  localStorage.removeItem(`biometric_registered_at_${cleanEmail}`);
-  localStorage.removeItem(`_secret_p_${btoa(cleanEmail)}`);
+  safeLocalStorage.removeItem(`biometric_cid_${cleanEmail}`);
+  safeLocalStorage.removeItem(`biometric_method_${cleanEmail}`);
+  safeLocalStorage.removeItem(`biometric_registered_at_${cleanEmail}`);
+  safeLocalStorage.removeItem(`_secret_p_${btoa(cleanEmail)}`);
 }

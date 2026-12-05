@@ -1,16 +1,22 @@
 import { initializeApp } from 'firebase/app';
-import { getAuth } from 'firebase/auth';
-import { 
-  initializeFirestore, 
-  persistentLocalCache, 
+import { getAuth, setPersistence, browserLocalPersistence, inMemoryPersistence } from 'firebase/auth';
+import {
+  getFirestore,
+  initializeFirestore,
+  enableNetwork,
+  memoryLocalCache,
+  persistentLocalCache,
   persistentMultipleTabManager,
-  setLogLevel 
+  setLogLevel,
+  doc,
+  getDocFromServer,
 } from 'firebase/firestore';
 import { getStorage } from 'firebase/storage';
-import { getMessaging } from 'firebase/messaging';
+import { getMessaging, type Messaging } from 'firebase/messaging';
 import firebaseConfig from '../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
+const firestoreDatabaseId = (firebaseConfig as any).firestoreDatabaseId;
 
 // Silence verbose connection delay / offline mode logs from the Firestore SDK
 try {
@@ -19,17 +25,141 @@ try {
   // Ignore
 }
 
-// Initialize Firestore with robust multi-tab offline cache and auto-detect long-polling
-export const db = initializeFirestore(app, {
-  localCache: persistentLocalCache({
-    tabManager: persistentMultipleTabManager()
-  }),
-  experimentalAutoDetectLongPolling: true,
-}, (firebaseConfig as any).firestoreDatabaseId);
+const isIframeContext = (() => {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.self !== window.top;
+  } catch {
+    return true;
+  }
+})();
+
+// Initialize Firestore with auto-detected long polling for proxied/iframe environments,
+// and use memoryLocalCache inside iframes to avoid multi-tab IndexedDB lock contention.
+export const db = (() => {
+  try {
+    return initializeFirestore(
+      app,
+      {
+        localCache: isIframeContext
+          ? memoryLocalCache()
+          : persistentLocalCache({
+              tabManager: persistentMultipleTabManager(),
+            }),
+        experimentalAutoDetectLongPolling: true,
+      },
+      firestoreDatabaseId
+    );
+  } catch {
+    try {
+      return initializeFirestore(
+        app,
+        {
+          localCache: memoryLocalCache(),
+          experimentalAutoDetectLongPolling: true,
+        },
+        firestoreDatabaseId
+      );
+    } catch {
+      return getFirestore(app, firestoreDatabaseId);
+    }
+  }
+})();
 
 export const auth = getAuth(app);
+try {
+  setPersistence(auth, isIframeContext ? inMemoryPersistence : browserLocalPersistence).catch(() => {
+    try {
+      setPersistence(auth, inMemoryPersistence);
+    } catch {
+      // Ignore
+    }
+  });
+} catch {
+  // Ignore
+}
 export const storage = getStorage(app, firebaseConfig.storageBucket);
-export const messaging = typeof window !== 'undefined' ? getMessaging(app) : null;
+export const messaging: Messaging | null = (() => {
+  try {
+    if (
+      typeof window !== 'undefined' &&
+      'Notification' in window &&
+      'serviceWorker' in navigator &&
+      'PushManager' in window
+    ) {
+      return getMessaging(app);
+    }
+  } catch {
+    // Browser / iframe context does not support FCM Push API
+  }
+  return null;
+})();
+
+async function verifyFirestoreRestConfig(): Promise<'valid' | 'invalid_config' | 'network_unreachable'> {
+  if (typeof fetch === 'undefined' || !firebaseConfig?.projectId || !firebaseConfig?.apiKey) {
+    return 'invalid_config';
+  }
+  const dbId = firestoreDatabaseId || '(default)';
+  const endpoint = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(firebaseConfig.projectId)}/databases/${encodeURIComponent(dbId)}/documents/test/connection?key=${encodeURIComponent(firebaseConfig.apiKey)}`;
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timeout = controller ? window.setTimeout(() => controller.abort(), 5000) : null;
+  try {
+    const res = await fetch(endpoint, {
+      method: 'GET',
+      cache: 'no-store',
+      signal: controller?.signal,
+    });
+    const text = await res.text().catch(() => '');
+    if (res.status === 200) return 'valid';
+    if (res.status === 403) {
+      if (text.includes('SERVICE_DISABLED') || text.includes('API_KEY_INVALID')) {
+        return 'invalid_config';
+      }
+      return 'valid';
+    }
+    if (res.status === 400 || res.status === 404) {
+      return 'invalid_config';
+    }
+    return 'network_unreachable';
+  } catch {
+    return 'network_unreachable';
+  } finally {
+    if (timeout !== null) window.clearTimeout(timeout);
+  }
+}
+
+async function testConnection() {
+  if (typeof window === 'undefined') return;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return;
+  }
+
+  const probe = () => getDocFromServer(doc(db, 'test', 'connection'));
+  try {
+    await probe();
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('the client is offline')) {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        return;
+      }
+
+      await new Promise((resolve) => setTimeout(resolve, 2500));
+      try {
+        await enableNetwork(db).catch(() => {});
+        await probe();
+        return;
+      } catch (retryError) {
+        if (retryError instanceof Error && retryError.message.includes('the client is offline')) {
+          const restStatus = await verifyFirestoreRestConfig();
+          if (restStatus === 'invalid_config') {
+            console.error('Please check your Firebase configuration.');
+          }
+        }
+      }
+    }
+  }
+}
+void testConnection();
 
 export enum OperationType {
   CREATE = 'create',

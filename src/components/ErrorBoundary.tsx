@@ -1,5 +1,6 @@
 import React, { Component, ErrorInfo, ReactNode } from 'react';
 import { AlertTriangle, RefreshCcw, Home } from 'lucide-react';
+import { safeLocalStorage, safeSessionStorage } from '../utils/safeStorage';
 
 interface Props {
   children: ReactNode;
@@ -22,31 +23,31 @@ class ErrorBoundary extends Component<Props, State> {
 
   public componentDidCatch(error: Error, errorInfo: ErrorInfo) {
     console.error('Uncaught error:', error, errorInfo);
-    
-    const lastCrash = sessionStorage.getItem('last_crash_time');
+
+    const lastCrash = safeSessionStorage.getItem('last_crash_time');
     const now = Date.now();
-    
-    if (!lastCrash || (now - parseInt(lastCrash)) > 30000) {
-      sessionStorage.setItem('last_crash_time', now.toString());
+
+    if (!lastCrash || (now - parseInt(lastCrash, 10)) > 30000) {
+      safeSessionStorage.setItem('last_crash_time', now.toString());
       console.log('Attempting auto-recovery...');
-      
+
       try {
-        const keys = Object.keys(localStorage);
-        keys.forEach(key => {
-          if (!key.includes('firebase:authUser')) {
-            localStorage.removeItem(key);
+        const volatilePrefixes = ['caruban_temp_', 'chunk_load_reload', 'last_route_error'];
+        safeLocalStorage.keys().forEach((key) => {
+          if (volatilePrefixes.some((prefix) => key.startsWith(prefix))) {
+            safeLocalStorage.removeItem(key);
           }
         });
       } catch (e) {
-        console.error('Failed to clear local storage during recovery', e);
+        console.error('Failed to clear volatile storage during recovery', e);
       }
-      
+
       window.location.reload();
     }
   }
 
   private handleReset = () => {
-    sessionStorage.removeItem('last_crash_time');
+    safeSessionStorage.removeItem('last_crash_time');
     this.setState({ hasError: false, error: null });
     window.location.reload();
   };

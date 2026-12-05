@@ -2,8 +2,8 @@ import React, { useState, useEffect } from 'react';
 import { 
   ShieldCheck, Users, Search, Filter, Shield, Key, 
   Trash2, Edit2, CheckCircle2, XCircle, AlertCircle, RefreshCw,
-  Sparkles, UserCheck, Lock, Unlock, Mail, Star, Award,
-  ShieldAlert, Activity, FileLock2, KeyRound
+  UserCheck, Lock, Unlock, Mail, Star, Award,
+  ShieldAlert, Activity, FileLock2, KeyRound, Link2, Unlink, UserPlus, Database, X
 } from 'lucide-react';
 import { collection, onSnapshot, query, orderBy, updateDoc, doc, deleteDoc, setDoc, getDocs, where } from 'firebase/firestore';
 import { db } from '../firebase';
@@ -14,6 +14,28 @@ import { SecurityHealthCheck } from '../components/SecurityHealthCheck';
 import { Role } from '../types';
 import { cn } from '../lib/utils';
 import { motion, AnimatePresence } from 'framer-motion';
+import {
+  FULL_ADMIN_PERMISSIONS,
+  PERMANENT_ADMIN_DEVELOPER_EMAILS,
+  isAdminOrDeveloper,
+  isPermanentAdminDeveloperEmail,
+} from '../utils/rbac';
+import { UserOriginSelector } from '../components/UserOriginSelector';
+import {
+  BanomType,
+  TingkatanPimpinan,
+  formatAsalPimpinan,
+  inferOriginFields,
+  resolveUserOrigin,
+} from '../utils/userOrigin';
+import {
+  createMemberFromUser,
+  decryptMemberRecord,
+  linkUserAndMember,
+  normalizeEmail,
+  unlinkUserAndMember,
+} from '../utils/memberUserSync';
+import { sendAccountRoleVerifiedNotification } from '../utils/adminNotificationService';
 
 export interface AppUserPermissions {
   canManageMembers?: boolean;
@@ -27,14 +49,23 @@ export interface AppUserPermissions {
 export interface AppUser {
   id: string;
   email?: string;
+  phoneNumber?: string;
   displayName?: string;
   role: Role;
+  banom?: 'IPNU' | 'IPPNU';
+  tingkatanPimpinan?: 'PC' | 'PAC' | 'PK' | 'PR';
+  asalPimpinan?: string;
+  namaSekolah?: string;
   photoURL?: string;
   poinSkill?: number;
   statusPimpinan?: string;
+  memberId?: string;
+  nomorIndukAnggota?: string;
+  linkedAt?: string;
   permissions?: AppUserPermissions;
   isAdminSpecial?: boolean;
   passwordLastChanged?: string;
+  lastLogin?: string;
   createdAt?: string;
   updatedAt?: string;
 }
@@ -46,6 +77,7 @@ export const AdminUserManagement: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
   const [roleFilter, setRoleFilter] = useState<string>('Semua');
+  const [banomFilter, setBanomFilter] = useState<'Semua' | 'IPNU' | 'IPPNU'>('Semua');
   const [activeTab, setActiveTab] = useState<'users' | 'security'>('users');
 
   const [selectedUser, setSelectedUser] = useState<AppUser | null>(null);
@@ -59,11 +91,26 @@ export const AdminUserManagement: React.FC = () => {
     canAccessFinancials: false
   });
   const [isRoleModalOpen, setIsRoleModalOpen] = useState(false);
+  const [editBanom, setEditBanom] = useState<BanomType>('IPNU');
+  const [editTingkatan, setEditTingkatan] = useState<TingkatanPimpinan>('PK');
+  const [editKecamatan, setEditKecamatan] = useState('');
+  const [editAsalDetail, setEditAsalDetail] = useState('');
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
 
   // Quick Promote Ahmad Syifaudin State
   const [syifaudinEmailInput, setSyifaudinEmailInput] = useState('arsipdepartemenppk@gmail.com');
   const [isPromotingSyifaudin, setIsPromotingSyifaudin] = useState(false);
+
+  // Member <-> User individual integration state
+  const [membersList, setMembersList] = useState<any[]>([]);
+  const [isLinkModalOpen, setIsLinkModalOpen] = useState(false);
+  const [linkTargetUser, setLinkTargetUser] = useState<AppUser | null>(null);
+  const [memberSearch, setMemberSearch] = useState('');
+  const [isLinkingAction, setIsLinkingAction] = useState(false);
+  const [pendingWaAction, setPendingWaAction] = useState<{
+    name: string;
+    waUrl: string;
+  } | null>(null);
 
   useEffect(() => {
     const q = query(collection(db, 'users'));
@@ -79,63 +126,151 @@ export const AdminUserManagement: React.FC = () => {
     return () => unsub();
   }, []);
 
-  const isSyifaudinAccount = (u: AppUser) => {
-    const email = (u.email || '').toLowerCase().trim();
-    return (
-      email === 'arsipdepartemenppk@gmail.com' ||
-      email === 'arsipdepartemenpendidikan@gmail.com' ||
-      email === 'syifaudina15@gmail.com'
+  useEffect(() => {
+    const unsubMembers = onSnapshot(
+      collection(db, 'members'),
+      (snapshot) => {
+        const list = snapshot.docs
+          .map((d) => decryptMemberRecord(d.data(), d.id))
+          .filter(Boolean);
+        setMembersList(list);
+      },
+      (err) => {
+        console.warn('Error fetching members for user linking:', err);
+      }
     );
+    return () => unsubMembers();
+  }, []);
+
+  const getLinkedMemberForUser = (u: AppUser) => {
+    if (u.memberId) {
+      const byId = membersList.find((m) => m.id === u.memberId);
+      if (byId) return byId;
+    }
+    const byUid = membersList.find((m) => m.userId === u.id);
+    if (byUid) return byUid;
+    if (u.nomorIndukAnggota) {
+      return membersList.find((m) => m.nomorIndukAnggota === u.nomorIndukAnggota);
+    }
+    return undefined;
   };
 
-  const syifaudinUser = users.find(isSyifaudinAccount);
+  const handleOpenLinkModal = (u: AppUser) => {
+    setLinkTargetUser(u);
+    setMemberSearch(u.email || u.displayName || '');
+    setIsLinkModalOpen(true);
+  };
+
+  const handleAdminLinkMember = async (member: any) => {
+    if (!linkTargetUser) return;
+    setIsLinkingAction(true);
+    try {
+      const result = await linkUserAndMember({
+        uid: linkTargetUser.id,
+        userEmail: linkTargetUser.email,
+        userData: linkTargetUser,
+        memberDocId: member.id,
+        memberData: member,
+        isAdminActor: true,
+      });
+      if (!result.ok) {
+        showToast(result.error || 'Gagal menautkan akun', 'error');
+        return;
+      }
+      showToast(
+        `Akun ${linkTargetUser.displayName || linkTargetUser.email} terhubung ke ${member.namaLengkap} (${member.nomorIndukAnggota})`,
+        'success'
+      );
+      setIsLinkModalOpen(false);
+    } catch (err: any) {
+      showToast('Gagal menghubungkan data anggota: ' + err.message, 'error');
+    } finally {
+      setIsLinkingAction(false);
+    }
+  };
+
+  const handleAdminCreateAndLinkMember = async () => {
+    if (!linkTargetUser) return;
+    setIsLinkingAction(true);
+    try {
+      const { nia } = await createMemberFromUser({
+        targetUser: linkTargetUser,
+        existingNias: membersList.map((m) => m.nomorIndukAnggota).filter(Boolean),
+        adminUid: currentUser?.uid,
+      });
+      showToast(
+        `Data anggota baru dibuat (NIA ${nia}) & langsung terhubung dengan ${linkTargetUser.displayName || linkTargetUser.email}!`,
+        'success'
+      );
+      setIsLinkModalOpen(false);
+    } catch (err: any) {
+      showToast('Gagal membuat data anggota: ' + err.message, 'error');
+    } finally {
+      setIsLinkingAction(false);
+    }
+  };
+
+  const handleAdminUnlinkMember = async () => {
+    if (!linkTargetUser) return;
+    const currentLinked = getLinkedMemberForUser(linkTargetUser);
+    setIsLinkingAction(true);
+    try {
+      await unlinkUserAndMember({
+        uid: linkTargetUser.id,
+        memberId: currentLinked?.id || linkTargetUser.memberId,
+      });
+      showToast('Tautan profil pengguna dengan database anggota telah dilepas', 'info');
+      setIsLinkModalOpen(false);
+    } catch (err: any) {
+      showToast('Gagal memutus tautan: ' + err.message, 'error');
+    } finally {
+      setIsLinkingAction(false);
+    }
+  };
+
+  const isSyifaudinAccount = (u: AppUser) => isPermanentAdminDeveloperEmail(u.email);
+
+  const permanentAdminUsers = users.filter(isSyifaudinAccount);
+  const syifaudinUser = permanentAdminUsers[0];
 
   const handleQuickPromoteSyifaudin = async (targetEmail?: string) => {
     const emailToUse = (targetEmail || syifaudinEmailInput || 'arsipdepartemenppk@gmail.com').trim().toLowerCase();
     setIsPromotingSyifaudin(true);
 
     try {
-      // 1. Check if user document already exists
-      const existing = users.find(u => (u.email || '').toLowerCase() === emailToUse || isSyifaudinAccount(u));
-
-      const adminPermissions: AppUserPermissions = {
-        canManageMembers: true,
-        canManageLetters: true,
-        canManageAttendance: true,
-        canManageCore: true,
-        canManageUsers: true,
-        canAccessFinancials: true
-      };
+      const existing = users.find(u => (u.email || '').toLowerCase().trim() === emailToUse);
 
       if (existing) {
+        const nextRole: Role = existing.role === 'developer' ? 'developer' : 'admin';
         await updateDoc(doc(db, 'users', existing.id), {
-          role: 'admin',
-          displayName: existing.displayName || 'Ahmad Syifaudin',
-          permissions: adminPermissions,
+          role: nextRole,
+          displayName: existing.displayName || 'Admin & Developer Tetap',
+          permissions: FULL_ADMIN_PERMISSIONS,
+          isPermanentAdminDeveloper: true,
           isAdminSpecial: true,
           poinSkill: (existing.poinSkill || 0) < 100 ? 100 : existing.poinSkill,
           updatedAt: new Date().toISOString()
         });
-        showToast(`Akun Ahmad Syifaudin (${existing.email || existing.displayName}) berhasil ditetapkan sebagai Admin Utama!`, 'success');
+        showToast(`Akun ${existing.email || existing.displayName} aktif sebagai Admin & Developer Tetap!`, 'success');
       } else {
-        // Create new designated admin record
-        const newId = `admin-syifaudin-${Date.now()}`;
+        const newId = `admin-tetap-${emailToUse.replace(/[^a-z0-9]/g, '-')}`;
         await setDoc(doc(db, 'users', newId), {
           uid: newId,
           email: emailToUse,
-          displayName: 'Ahmad Syifaudin',
+          displayName: 'Admin & Developer Tetap',
           role: 'admin',
-          permissions: adminPermissions,
+          permissions: FULL_ADMIN_PERMISSIONS,
+          isPermanentAdminDeveloper: true,
           isAdminSpecial: true,
           poinSkill: 100,
           createdAt: new Date().toISOString(),
           updatedAt: new Date().toISOString()
         });
-        showToast(`Profil Administrator untuk Ahmad Syifaudin (${emailToUse}) berhasil dibuat & diotorisasi!`, 'success');
+        showToast(`Profil Admin & Developer Tetap untuk ${emailToUse} berhasil dibuat & diotorisasi!`, 'success');
       }
     } catch (err: any) {
-      console.error('Failed to promote Ahmad Syifaudin:', err);
-      showToast('Gagal menetapkan peran admin: ' + err.message, 'error');
+      console.error('Failed to promote permanent admin:', err);
+      showToast('Gagal menetapkan peran admin & developer: ' + err.message, 'error');
     } finally {
       setIsPromotingSyifaudin(false);
     }
@@ -144,35 +279,78 @@ export const AdminUserManagement: React.FC = () => {
   const handleOpenRoleModal = (u: AppUser) => {
     setSelectedUser(u);
     setNewRole(u.role || 'user');
+    const resolved = resolveUserOrigin(u);
+    const effectiveTingkatan = resolved.tingkatanPimpinan || 'PK';
+    const inferred = inferOriginFields(resolved.asalPimpinan, effectiveTingkatan);
+    setEditBanom(resolved.banom || 'IPNU');
+    setEditTingkatan(effectiveTingkatan);
+    setEditKecamatan(inferred.kecamatan);
+    setEditAsalDetail(inferred.detail);
+
+    const targetIsAdmin = isAdminOrDeveloper(u.role);
     setPermissions(u.permissions || {
-      canManageMembers: u.role === 'admin' || u.role === 'PC' || u.role === 'PK',
-      canManageLetters: u.role === 'admin' || u.role === 'PC' || u.role === 'PK',
-      canManageAttendance: u.role === 'admin' || u.role === 'PC' || u.role === 'PK',
-      canManageCore: u.role === 'admin' || u.role === 'PC',
-      canManageUsers: u.role === 'admin',
-      canAccessFinancials: u.role === 'admin'
+      canManageMembers: targetIsAdmin,
+      canManageLetters: targetIsAdmin,
+      canManageAttendance: targetIsAdmin,
+      canManageCore: targetIsAdmin,
+      canManageUsers: targetIsAdmin,
+      canAccessFinancials: targetIsAdmin
     });
     setIsRoleModalOpen(true);
   };
 
   const handleUpdateRole = async () => {
     if (!selectedUser) return;
+    if (isPermanentAdminDeveloperEmail(selectedUser.email) && !isAdminOrDeveloper(newRole)) {
+      showToast('Akun Admin & Developer Tetap tidak dapat diturunkan ke peran di bawah Admin/Developer.', 'error');
+      return;
+    }
     try {
+      const formattedAsal = formatAsalPimpinan(
+        editBanom,
+        editTingkatan,
+        editTingkatan === 'PAC' ? editKecamatan : editAsalDetail,
+        editKecamatan
+      ).slice(0, 160);
+
       await updateDoc(doc(db, 'users', selectedUser.id), {
         role: newRole,
-        permissions: newRole === 'admin' 
-          ? {
-              canManageMembers: true,
-              canManageLetters: true,
-              canManageAttendance: true,
-              canManageCore: true,
-              canManageUsers: true,
-              canAccessFinancials: true
-            }
+        banom: editBanom,
+        tingkatanPimpinan: editTingkatan,
+        asalPimpinan: formattedAsal,
+        statusPimpinan: editTingkatan,
+        namaSekolah: formattedAsal,
+        permissions: isAdminOrDeveloper(newRole)
+          ? FULL_ADMIN_PERMISSIONS
           : permissions,
         updatedAt: new Date().toISOString()
       });
-      showToast(`Peran pengguna berhasil diubah menjadi ${newRole}`, 'success');
+
+      const notifRes = await sendAccountRoleVerifiedNotification({
+        targetUserId: selectedUser.id,
+        targetEmail: selectedUser.email,
+        displayName: selectedUser.displayName || selectedUser.email || 'Pengguna',
+        phoneNumber: selectedUser.phoneNumber,
+        role: newRole,
+        banom: editBanom,
+        tingkatanPimpinan: editTingkatan,
+        asalPimpinan: formattedAsal,
+        nia: selectedUser.nomorIndukAnggota,
+        createdBy: currentUser?.uid,
+      });
+
+      if (notifRes.whatsappSent) {
+        showToast(`Peran diperbarui (${newRole}) & notifikasi WhatsApp terkirim`, 'success');
+        setPendingWaAction(null);
+      } else if (notifRes.waUrl) {
+        setPendingWaAction({
+          name: selectedUser.displayName || selectedUser.email || 'Pengguna',
+          waUrl: notifRes.waUrl,
+        });
+        showToast(`Peran diperbarui (${newRole}) — gunakan tombol WhatsApp untuk kirim manual.`, 'success');
+      } else {
+        showToast(`Peran & identitas pimpinan berhasil diperbarui (${newRole})`, 'success');
+      }
       setIsRoleModalOpen(false);
     } catch (err: any) {
       showToast('Gagal mengubah peran: ' + err.message, 'error');
@@ -181,6 +359,12 @@ export const AdminUserManagement: React.FC = () => {
 
   const handleDeleteUser = async () => {
     if (!deleteConfirmId) return;
+    const targetUser = users.find((u) => u.id === deleteConfirmId);
+    if (targetUser && isPermanentAdminDeveloperEmail(targetUser.email)) {
+      showToast('Akun Admin & Developer Tetap dilindungi dan tidak dapat dihapus.', 'error');
+      setDeleteConfirmId(null);
+      return;
+    }
     try {
       await deleteDoc(doc(db, 'users', deleteConfirmId));
       showToast('Pengguna telah dihapus dari sistem', 'success');
@@ -191,16 +375,26 @@ export const AdminUserManagement: React.FC = () => {
   };
 
   const filteredUsers = users.filter(u => {
-    const matchSearch = (u.displayName || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
-                        (u.email || '').toLowerCase().includes(searchTerm.toLowerCase());
-    const matchRole = roleFilter === 'Semua' || u.role === roleFilter;
-    return matchSearch && matchRole;
+    const q = searchTerm.toLowerCase();
+    const matchSearch =
+      (u.displayName || '').toLowerCase().includes(q) ||
+      (u.email || '').toLowerCase().includes(q) ||
+      (u.asalPimpinan || u.namaSekolah || '').toLowerCase().includes(q);
+    const matchRole =
+      roleFilter === 'Semua' ||
+      u.role === roleFilter ||
+      u.tingkatanPimpinan === roleFilter;
+    const inferredBanom =
+      u.banom ||
+      (/\bIPPNU\b/i.test(u.asalPimpinan || u.namaSekolah || '') ? 'IPPNU' : /\bIPNU\b/i.test(u.asalPimpinan || u.namaSekolah || '') ? 'IPNU' : undefined);
+    const matchBanom = banomFilter === 'Semua' || inferredBanom === banomFilter;
+    return matchSearch && matchRole && matchBanom;
   });
 
   return (
-    <div className="p-4 md:p-8 min-h-screen bg-[var(--bg-app)] text-[var(--text-main)] space-y-6">
+    <div className="text-[var(--text-main)] space-y-5">
       {/* Header */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-[var(--border-main)] pb-6">
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-[var(--border-main)] pb-4">
         <div>
           <div className="flex items-center gap-2 mb-1">
             <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-red-500/10 text-red-400 border border-red-500/20">
@@ -243,7 +437,7 @@ export const AdminUserManagement: React.FC = () => {
           className={cn(
             "px-5 py-2.5 rounded-2xl font-black text-xs uppercase tracking-wider transition-all flex items-center gap-2.5 active:scale-95",
             activeTab === 'security'
-              ? "bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-lg shadow-blue-600/25"
+              ? "bg-emerald-600 text-white shadow-md shadow-emerald-600/20"
               : "bg-[var(--bg-card)] text-[var(--text-muted)] hover:text-[var(--text-main)] border border-[var(--border-main)]"
           )}
         >
@@ -255,6 +449,31 @@ export const AdminUserManagement: React.FC = () => {
         </button>
       </div>
 
+      {pendingWaAction && (
+        <div className="bg-emerald-500/10 border border-emerald-500/30 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <p className="text-xs font-semibold text-emerald-400">
+            Notifikasi pembaruan akun untuk <strong>{pendingWaAction.name}</strong> siap dikirim via WhatsApp.
+          </p>
+          <div className="flex items-center gap-2">
+            <a
+              href={pendingWaAction.waUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold"
+            >
+              Kirim via WhatsApp
+            </a>
+            <button
+              type="button"
+              onClick={() => setPendingWaAction(null)}
+              className="p-1 text-zinc-400 hover:text-white"
+            >
+              <X size={15} />
+            </button>
+          </div>
+        </div>
+      )}
+
       {activeTab === 'users' ? (
         <div className="space-y-6">
           {/* SPECIAL MODULE: Dedicated Ahmad Syifaudin Admin Assignment */}
@@ -264,37 +483,61 @@ export const AdminUserManagement: React.FC = () => {
         <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-6">
           <div className="space-y-2 max-w-2xl">
             <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-red-600 text-white text-[10px] font-black uppercase tracking-widest">
-              <Star size={12} className="fill-current" /> Modul Otorisasi Khusus
+              <Star size={12} className="fill-current" /> Admin & Developer Tetap
             </div>
             <h2 className="text-xl md:text-2xl font-black text-white flex items-center gap-2">
-              Jadikan Ahmad Syifaudin sebagai Administrator
+              2 Akun Tetap Administrator & Developer Sistem
             </h2>
             <p className="text-xs md:text-sm text-zinc-300 leading-relaxed">
-              Modul ini memungkinkan Anda memberikan peran <strong>Administrator Penuh</strong> secara spesifik kepada akun <strong>Ahmad Syifaudin</strong> dengan seluruh hak akses (Master Data, Persuratan, Presensi Lokasi, Visitasi, Keuangan, dan Pengaturan Sistem).
+              Email <strong>arsipdepartemenppk@gmail.com</strong> dan <strong>syifaudina15@gmail.com</strong> ditetapkan permanen sebagai <strong>Admin &amp; Developer Tetap</strong> dengan otoritas penuh serta perlindungan anti-hapus dan anti-penurunan peran di tingkat sistem maupun basis data.
             </p>
 
-            {syifaudinUser ? (
-              <div className="flex items-center gap-3 pt-2">
-                <div className="px-3 py-1.5 rounded-xl bg-emerald-500/20 border border-emerald-500/30 text-emerald-300 text-xs font-bold flex items-center gap-2">
-                  <CheckCircle2 size={15} />
-                  Akun Ditemukan: {syifaudinUser.displayName || 'Ahmad Syifaudin'} ({syifaudinUser.email || syifaudinUser.id})
-                </div>
-                <span className="px-2.5 py-1 rounded-lg text-xs font-black uppercase tracking-wider bg-red-600 text-white">
-                  Peran Saat Ini: {syifaudinUser.role}
-                </span>
-              </div>
-            ) : (
-              <div className="flex items-center gap-2 pt-2 text-xs text-amber-300 font-semibold">
-                <AlertCircle size={15} />
-                Belum terdaftar sebagai dokumen pengguna aktif. Anda dapat mendaftarkan/menetapkan emailnya langsung di bawah ini.
-              </div>
-            )}
+            <div className="flex flex-wrap items-center gap-2 pt-2">
+              {PERMANENT_ADMIN_DEVELOPER_EMAILS.map((permEmail) => {
+                const matched = users.find((u) => (u.email || '').toLowerCase().trim() === permEmail);
+                return (
+                  <div
+                    key={permEmail}
+                    className={cn(
+                      'px-3 py-1.5 rounded-xl border text-xs font-bold flex items-center gap-2',
+                      matched
+                        ? 'bg-emerald-500/20 border-emerald-500/30 text-emerald-300'
+                        : 'bg-amber-500/15 border-amber-500/30 text-amber-300'
+                    )}
+                  >
+                    {matched ? <CheckCircle2 size={14} /> : <Lock size={14} />}
+                    <span className="font-mono">{permEmail}</span>
+                    <span className="px-1.5 py-0.5 rounded bg-black/30 text-[10px] uppercase">
+                      {matched ? matched.role : 'Siap saat login'}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
           </div>
 
           <div className="bg-[var(--bg-card)]/90 backdrop-blur-md p-4 rounded-2xl border border-red-500/30 w-full lg:w-96 space-y-3">
             <label className="text-xs font-black uppercase tracking-wider text-red-300 block">
-              Email Akun Ahmad Syifaudin
+              Sinkronisasi Cepat Akun Tetap
             </label>
+            <div className="grid grid-cols-2 gap-2">
+              {PERMANENT_ADMIN_DEVELOPER_EMAILS.map((permEmail) => (
+                <button
+                  key={`pick-${permEmail}`}
+                  type="button"
+                  onClick={() => setSyifaudinEmailInput(permEmail)}
+                  className={cn(
+                    'px-2.5 py-2 rounded-xl border text-[10px] font-mono truncate transition-colors',
+                    syifaudinEmailInput.toLowerCase().trim() === permEmail
+                      ? 'bg-red-600/20 border-red-500 text-red-200 font-bold'
+                      : 'bg-[var(--bg-app)] border-[var(--border-main)] text-[var(--text-muted)]'
+                  )}
+                  title={permEmail}
+                >
+                  {permEmail.split('@')[0]}
+                </button>
+              ))}
+            </div>
             <div className="relative">
               <Mail size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-zinc-400" />
               <input
@@ -316,7 +559,7 @@ export const AdminUserManagement: React.FC = () => {
                 </>
               ) : (
                 <>
-                  <ShieldCheck size={16} /> Berikan Hak Akses Admin
+                  <ShieldCheck size={16} /> Sinkronkan Admin &amp; Developer
                 </>
               )}
             </button>
@@ -325,19 +568,39 @@ export const AdminUserManagement: React.FC = () => {
       </div>
 
       {/* Search and Filters */}
-      <div className="bg-[var(--bg-card)] p-4 rounded-3xl border border-[var(--border-main)] shadow-sm flex flex-col md:flex-row items-center justify-between gap-4">
-        <div className="relative w-full md:w-96">
-          <Search size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" />
-          <input
-            type="text"
-            placeholder="Cari nama atau email pengguna..."
-            value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-            className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-2xl pl-10 pr-4 py-2.5 text-xs text-[var(--text-main)] placeholder-[var(--text-muted)] focus:outline-none focus:ring-2 focus:ring-red-500/50"
-          />
+      <div className="bg-[var(--bg-card)] p-4 rounded-3xl border border-[var(--border-main)] shadow-sm space-y-3">
+        <div className="flex flex-col md:flex-row items-center justify-between gap-4">
+          <div className="relative w-full md:w-96">
+            <Search size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" />
+            <input
+              type="text"
+              placeholder="Cari nama, email, atau asal PC/PAC/PK/PR..."
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-2xl pl-10 pr-4 py-2.5 text-xs text-[var(--text-main)] placeholder-[var(--text-muted)] focus:outline-none focus:ring-2 focus:ring-red-500/50"
+            />
+          </div>
+
+          <div className="flex items-center gap-1.5 p-1 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] shrink-0">
+            {(['Semua', 'IPNU', 'IPPNU'] as const).map((b) => (
+              <button
+                key={b}
+                type="button"
+                onClick={() => setBanomFilter(b)}
+                className={cn(
+                  'px-3 py-1.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap',
+                  banomFilter === b
+                    ? 'bg-emerald-600 text-white'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-main)]'
+                )}
+              >
+                {b === 'Semua' ? 'Semua Banom' : b}
+              </button>
+            ))}
+          </div>
         </div>
 
-        <div className="flex items-center gap-2 overflow-x-auto pb-1 md:pb-0 scrollbar-none w-full md:w-auto">
+        <div className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-none w-full">
           {['Semua', 'admin', 'developer', 'PC', 'PAC', 'PK', 'PR', 'Pengurus', 'Anggota', 'user'].map((r) => (
             <button
               key={r}
@@ -361,7 +624,7 @@ export const AdminUserManagement: React.FC = () => {
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="border-b border-[var(--border-main)] bg-[var(--bg-app)]/50 text-[11px] uppercase tracking-wider text-[var(--text-muted)] font-black">
-                <th className="py-4 px-6">Pengguna</th>
+                <th className="py-4 px-6">Pengguna & Asal Pimpinan</th>
                 <th className="py-4 px-6">Email Akun</th>
                 <th className="py-4 px-6">Peran (Role)</th>
                 <th className="py-4 px-6">Hak Akses Modul</th>
@@ -411,24 +674,56 @@ export const AdminUserManagement: React.FC = () => {
                               </p>
                               {isSyifaudin && (
                                 <span className="px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider bg-red-600 text-white flex items-center gap-1 shadow-sm">
-                                  <Star size={10} className="fill-current" /> Ahmad Syifaudin
+                                  <Star size={10} className="fill-current" /> Admin &amp; Developer Tetap
                                 </span>
                               )}
                             </div>
-                            <span className="text-[10px] text-[var(--text-muted)] font-mono">{u.id}</span>
+                            <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] mt-0.5 flex-wrap">
+                              <span>{u.banom || 'Banom belum diisi'}</span>
+                              <span aria-hidden="true">·</span>
+                              <span className="font-semibold text-[var(--text-main)]">
+                                {u.tingkatanPimpinan || u.statusPimpinan || 'Belum diatur'}
+                              </span>
+                              {(u.asalPimpinan || u.namaSekolah) && (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <span className="truncate max-w-[180px]">{u.asalPimpinan || u.namaSekolah}</span>
+                                </>
+                              )}
+                            </div>
+                            <div className="mt-1">
+                              {(() => {
+                                const linked = getLinkedMemberForUser(u);
+                                if (linked || u.memberId) {
+                                  return (
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9px] font-bold bg-emerald-500/15 text-emerald-400 border border-emerald-500/25">
+                                      <Link2 size={9} /> DB: {linked?.nomorIndukAnggota || u.nomorIndukAnggota || 'Terhubung'}
+                                    </span>
+                                  );
+                                }
+                                return (
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9px] font-bold bg-amber-500/10 text-amber-400 border border-amber-500/20">
+                                    Belum Terhubung DB Anggota
+                                  </span>
+                                );
+                              })()}
+                            </div>
                           </div>
                         </div>
                       </td>
 
                       <td className="py-4 px-6 font-mono text-xs text-[var(--text-main)]">
-                        {u.email || '-'}
+                        <div>{u.email || '-'}</div>
+                        {u.phoneNumber && (
+                          <div className="text-[11px] text-[var(--text-muted)] mt-0.5">{u.phoneNumber}</div>
+                        )}
                       </td>
 
                       <td className="py-4 px-6">
                         <span className={cn(
                           "px-2.5 py-1 rounded-md text-[10px] font-black uppercase tracking-wider inline-flex items-center gap-1.5",
                           u.role === 'admin' || u.role === 'developer' ? "bg-red-500/10 text-red-400 border border-red-500/20" :
-                          u.role === 'PC' ? "bg-indigo-500/10 text-indigo-400 border border-indigo-500/20" :
+                          u.role === 'PC' ? "bg-sky-500/10 text-sky-600 dark:text-sky-400 border border-sky-500/20" :
                           u.role === 'PAC' ? "bg-blue-500/10 text-blue-400 border border-blue-500/20" :
                           u.role === 'PK' ? "bg-teal-500/10 text-teal-400 border border-teal-500/20" :
                           u.role === 'PR' ? "bg-cyan-500/10 text-cyan-400 border border-cyan-500/20" :
@@ -442,9 +737,9 @@ export const AdminUserManagement: React.FC = () => {
 
                       <td className="py-4 px-6">
                         <div className="flex items-center gap-1.5 flex-wrap">
-                          {u.role === 'admin' ? (
+                          {isAdminOrDeveloper(u.role) ? (
                             <span className="px-2 py-0.5 rounded text-[9px] font-bold bg-red-500/20 text-red-300">
-                              Akses Penuh Semua Modul
+                              Akses Penuh Semua Modul & Database
                             </span>
                           ) : (
                             <>
@@ -456,7 +751,7 @@ export const AdminUserManagement: React.FC = () => {
                               </span>
                               <span className={cn(
                                 "px-1.5 py-0.5 rounded text-[8px] font-bold",
-                                u.permissions?.canManageLetters ? "bg-indigo-500/20 text-indigo-300" : "bg-zinc-800 text-zinc-500"
+                                u.permissions?.canManageLetters ? "bg-sky-500/20 text-sky-600 dark:text-sky-300" : "bg-zinc-800 text-zinc-500"
                               )}>
                                 Surat
                               </span>
@@ -487,18 +782,39 @@ export const AdminUserManagement: React.FC = () => {
                             </button>
                           )}
                           <button
+                            onClick={() => handleOpenLinkModal(u)}
+                            className={cn(
+                              "px-3 py-1.5 rounded-xl font-bold text-xs flex items-center gap-1 transition-colors",
+                              getLinkedMemberForUser(u) || u.memberId
+                                ? "bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 border border-emerald-500/25"
+                                : "bg-[var(--bg-app)] hover:bg-amber-500/20 text-amber-400"
+                            )}
+                            title="Hubungkan atau Kelola Integrasi Database Anggota"
+                          >
+                            <Link2 size={13} /> {getLinkedMemberForUser(u) || u.memberId ? 'DB Terkait' : 'Tautkan DB'}
+                          </button>
+                          <button
                             onClick={() => handleOpenRoleModal(u)}
                             className="px-3 py-1.5 rounded-xl bg-[var(--bg-app)] hover:bg-red-500/20 text-red-400 font-bold text-xs flex items-center gap-1 transition-colors"
                           >
                             <Key size={13} /> Kelola Izin
                           </button>
-                          <button
-                            onClick={() => setDeleteConfirmId(u.id)}
-                            className="p-1.5 rounded-xl bg-[var(--bg-app)] hover:bg-rose-500/20 text-rose-400 transition-colors"
-                            title="Hapus Akun"
-                          >
-                            <Trash2 size={14} />
-                          </button>
+                          {isSyifaudin ? (
+                            <span
+                              className="p-1.5 rounded-xl bg-[var(--bg-app)] text-amber-400 border border-amber-500/20"
+                              title="Akun Admin & Developer Tetap tidak dapat dihapus"
+                            >
+                              <Lock size={14} />
+                            </span>
+                          ) : (
+                            <button
+                              onClick={() => setDeleteConfirmId(u.id)}
+                              className="p-1.5 rounded-xl bg-[var(--bg-app)] hover:bg-rose-500/20 text-rose-400 transition-colors"
+                              title="Hapus Akun"
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -517,88 +833,134 @@ export const AdminUserManagement: React.FC = () => {
   {/* Role & Permissions Change Modal */}
       <AnimatePresence>
         {isRoleModalOpen && selectedUser && (
-          <div className="fixed inset-0 bg-black/80 backdrop-blur-sm flex items-center justify-center z-50 p-4">
+          <div className="fixed inset-0 bg-black/80 backdrop-blur-sm flex items-center justify-center z-50 p-3 sm:p-4">
             <motion.div
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.95 }}
-              className="bg-[var(--bg-card)] border border-[var(--border-main)] rounded-3xl w-full max-w-lg p-6 space-y-5 shadow-2xl max-h-[90vh] overflow-y-auto"
+              className="bg-[var(--bg-card)] border border-[var(--border-main)] rounded-2xl w-full max-w-2xl p-4 sm:p-5 space-y-3 shadow-2xl max-h-[92dvh] overflow-y-auto"
             >
-              <div className="flex justify-between items-center pb-3 border-b border-[var(--border-main)]">
+              <div className="flex justify-between items-center pb-2.5 border-b border-[var(--border-main)]">
                 <h3 className="font-black text-base text-[var(--text-main)] flex items-center gap-2">
                   <Key size={18} className="text-red-400" />
                   Ubah Hak Akses & Peran Pengguna
                 </h3>
-                <button onClick={() => setIsRoleModalOpen(false)} className="text-[var(--text-muted)] hover:text-[var(--text-main)] font-bold">
+                <button onClick={() => setIsRoleModalOpen(false)} className="p-1 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-main)] font-bold">
                   ✕
                 </button>
               </div>
 
-              <div className="bg-[var(--bg-app)] p-3 rounded-2xl border border-[var(--border-main)] space-y-1">
-                <p className="text-[11px] text-[var(--text-muted)]">Pengguna Target:</p>
-                <p className="font-black text-sm text-[var(--text-main)]">{selectedUser.displayName || selectedUser.email}</p>
-                <p className="text-[10px] text-zinc-400 font-mono">{selectedUser.email || selectedUser.id}</p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-stretch">
+                <div className="bg-[var(--bg-app)] p-3 rounded-xl border border-[var(--border-main)] space-y-1">
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">Pengguna Target</p>
+                  <p className="font-black text-sm text-[var(--text-main)] truncate">{selectedUser.displayName || selectedUser.email}</p>
+                  <p className="text-[10px] text-zinc-400 font-mono truncate">{selectedUser.email || selectedUser.id}</p>
+                  <div className="pt-1.5 border-t border-[var(--border-main)] flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
+                    <span className="text-[var(--text-muted)] truncate">
+                      Asal:{' '}
+                      <strong className="text-[var(--text-main)]">
+                        {[selectedUser.banom, selectedUser.tingkatanPimpinan || selectedUser.statusPimpinan, selectedUser.asalPimpinan || selectedUser.namaSekolah]
+                          .filter(Boolean)
+                          .join(' · ') || 'Belum dilengkapi'}
+                      </strong>
+                    </span>
+                    {selectedUser.tingkatanPimpinan && selectedUser.role !== selectedUser.tingkatanPimpinan && (
+                      <button
+                        type="button"
+                        onClick={() => setNewRole(selectedUser.tingkatanPimpinan as Role)}
+                        className="text-[10px] font-bold text-emerald-500 hover:underline cursor-pointer shrink-0"
+                      >
+                        Samakan ke {selectedUser.tingkatanPimpinan}
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="bg-[var(--bg-app)] p-3 rounded-xl border border-[var(--border-main)] flex flex-col justify-center">
+                  <label className="text-[11px] font-bold text-[var(--text-muted)] block mb-1.5">Pilih Tingkat Peran (Role)</label>
+                  <select
+                    value={newRole}
+                    onChange={(e) => {
+                      const r = e.target.value as Role;
+                      setNewRole(r);
+                      if (isAdminOrDeveloper(r)) {
+                        setPermissions({
+                          canManageMembers: true,
+                          canManageLetters: true,
+                          canManageAttendance: true,
+                          canManageCore: true,
+                          canManageUsers: true,
+                          canAccessFinancials: true
+                        });
+                      }
+                    }}
+                    className="w-full bg-[var(--bg-card)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-xs text-[var(--text-main)] font-bold focus:outline-none focus:ring-2 focus:ring-red-500"
+                  >
+                    <option value="admin">Administrator Penuh (Semua Hak Akses)</option>
+                    <option value="developer">Developer Sistem</option>
+                    {!isPermanentAdminDeveloperEmail(selectedUser.email) && (
+                      <>
+                        <option value="PC">PC (Pimpinan Cabang)</option>
+                        <option value="PAC">PAC (Pimpinan Anak Cabang)</option>
+                        <option value="PK">PK (Pimpinan Komisariat)</option>
+                        <option value="PR">PR (Pimpinan Ranting)</option>
+                        <option value="Pengurus">Pengurus / Koordinator</option>
+                        <option value="Anggota">Anggota Terdaftar</option>
+                        <option value="user">User / Tamu Umum</option>
+                      </>
+                    )}
+                  </select>
+                </div>
               </div>
 
               <div>
-                <label className="text-xs font-bold text-[var(--text-muted)] block mb-1.5">Pilih Tingkat Peran (Role)</label>
-                <select
-                  value={newRole}
-                  onChange={(e) => {
-                    const r = e.target.value as Role;
-                    setNewRole(r);
-                    if (r === 'admin') {
-                      setPermissions({
-                        canManageMembers: true,
-                        canManageLetters: true,
-                        canManageAttendance: true,
-                        canManageCore: true,
-                        canManageUsers: true,
-                        canAccessFinancials: true
-                      });
-                    }
+                <label className="text-[11px] font-bold text-[var(--text-muted)] block mb-1">
+                  Identitas Banom & Asal Pimpinan (Otoritas Admin)
+                </label>
+                <UserOriginSelector
+                  variant="profile"
+                  banom={editBanom}
+                  onBanomChange={setEditBanom}
+                  tingkatan={editTingkatan}
+                  onTingkatanChange={(next) => {
+                    setEditTingkatan(next);
+                    setEditAsalDetail('');
+                    if (next === 'PC') setEditKecamatan('');
                   }}
-                  className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl p-3 text-xs text-[var(--text-main)] font-bold focus:outline-none focus:ring-2 focus:ring-red-500"
-                >
-                  <option value="admin">Administrator Penuh (Semua Hak Akses)</option>
-                  <option value="developer">Developer Sistem</option>
-                  <option value="PC">PC (Pimpinan Cabang)</option>
-                  <option value="PAC">PAC (Pimpinan Anak Cabang)</option>
-                  <option value="PK">PK (Pimpinan Komisariat)</option>
-                  <option value="PR">PR (Pimpinan Ranting)</option>
-                  <option value="Pengurus">Pengurus / Koordinator</option>
-                  <option value="Anggota">Anggota Terdaftar</option>
-                  <option value="user">User / Tamu Umum</option>
-                </select>
+                  kecamatan={editKecamatan}
+                  onKecamatanChange={setEditKecamatan}
+                  detail={editAsalDetail}
+                  onDetailChange={setEditAsalDetail}
+                />
               </div>
 
               {/* Granular Permissions Matrix */}
-              <div className="space-y-3">
-                <label className="text-xs font-bold text-[var(--text-muted)] block">
+              <div className="space-y-2">
+                <label className="text-[11px] font-bold text-[var(--text-muted)] block">
                   Matriks Hak Akses Modul Khusus:
                 </label>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 text-xs">
                   {[
                     { key: 'canManageMembers', label: 'Kelola Data Anggota' },
-                    { key: 'canManageLetters', label: 'Kelola Persuratan (Masuk/Keluar)' },
-                    { key: 'canManageAttendance', label: 'Kelola Presensi & Geofence' },
-                    { key: 'canManageCore', label: 'Akses Modul & Leaderboard CORE' },
+                    { key: 'canManageLetters', label: 'Kelola Persuratan' },
+                    { key: 'canManageAttendance', label: 'Kelola Presensi' },
+                    { key: 'canManageCore', label: 'Modul & Leaderboard CORE' },
                     { key: 'canManageUsers', label: 'Kelola Pengguna & Peran' },
                     { key: 'canAccessFinancials', label: 'Akses Keuangan & Kas' },
                   ].map(({ key, label }) => (
                     <label 
                       key={key} 
                       className={cn(
-                        "flex items-center gap-2 p-2.5 rounded-xl border cursor-pointer transition-all",
-                        (permissions as any)[key] || newRole === 'admin'
+                        "flex items-center gap-2 p-2 rounded-xl border cursor-pointer transition-all",
+                        (permissions as any)[key] || isAdminOrDeveloper(newRole)
                           ? "bg-red-500/10 border-red-500/30 text-[var(--text-main)]"
                           : "bg-[var(--bg-app)] border-[var(--border-main)] text-[var(--text-muted)]"
                       )}
                     >
                       <input
                         type="checkbox"
-                        checked={newRole === 'admin' ? true : !!(permissions as any)[key]}
-                        disabled={newRole === 'admin'}
+                        checked={isAdminOrDeveloper(newRole) ? true : !!(permissions as any)[key]}
+                        disabled={isAdminOrDeveloper(newRole)}
                         onChange={(e) => {
                           setPermissions(prev => ({
                             ...prev,
@@ -613,20 +975,182 @@ export const AdminUserManagement: React.FC = () => {
                 </div>
               </div>
 
-              <div className="flex justify-end gap-3 pt-3 border-t border-[var(--border-main)]">
+              <div className="flex justify-end gap-2.5 pt-2.5 border-t border-[var(--border-main)]">
                 <button
                   onClick={() => setIsRoleModalOpen(false)}
-                  className="px-4 py-2.5 rounded-xl bg-[var(--bg-app)] text-[var(--text-muted)] text-xs font-bold hover:text-[var(--text-main)]"
+                  className="px-4 py-2 rounded-xl bg-[var(--bg-app)] text-[var(--text-muted)] text-xs font-bold hover:text-[var(--text-main)] whitespace-nowrap shrink-0"
                 >
                   Batal
                 </button>
                 <button
                   onClick={handleUpdateRole}
-                  className="px-5 py-2.5 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-bold shadow-md shadow-red-600/20 active:scale-95 transition-all"
+                  className="px-5 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-bold shadow-md shadow-red-600/20 active:scale-95 transition-all whitespace-nowrap shrink-0"
                 >
                   Simpan Perubahan Hak Akses
                 </button>
               </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Link User <-> Member Database Modal */}
+      <AnimatePresence>
+        {isLinkModalOpen && linkTargetUser && (
+          <div className="fixed inset-0 bg-black/80 backdrop-blur-sm flex items-center justify-center z-50 p-3 sm:p-4">
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.95 }}
+              className="bg-[var(--bg-card)] border border-[var(--border-main)] rounded-2xl w-full max-w-2xl p-4 sm:p-5 space-y-4 shadow-2xl max-h-[90dvh] flex flex-col"
+            >
+              <div className="flex justify-between items-center pb-3 border-b border-[var(--border-main)] shrink-0">
+                <div>
+                  <h3 className="font-black text-base text-[var(--text-main)] flex items-center gap-2">
+                    <Database size={18} className="text-emerald-400" />
+                    Integrasi Profil Pengguna &amp; Database Anggota
+                  </h3>
+                  <p className="text-xs text-[var(--text-muted)] mt-0.5">
+                    Target akun: <strong className="text-[var(--text-main)]">{linkTargetUser.displayName || linkTargetUser.email}</strong> ({linkTargetUser.email})
+                  </p>
+                </div>
+                <button
+                  onClick={() => setIsLinkModalOpen(false)}
+                  className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-main)]"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+
+              {(() => {
+                const currentLinked = getLinkedMemberForUser(linkTargetUser);
+                const searchLower = memberSearch.toLowerCase().trim();
+                const targetEmailLower = normalizeEmail(linkTargetUser.email);
+                const sortedMembers = [...membersList]
+                  .filter((m) => {
+                    if (!searchLower) return true;
+                    return (
+                      String(m.namaLengkap || '').toLowerCase().includes(searchLower) ||
+                      String(m.nomorIndukAnggota || '').toLowerCase().includes(searchLower) ||
+                      String(m.email || '').toLowerCase().includes(searchLower) ||
+                      String(m.namaSekolah || '').toLowerCase().includes(searchLower)
+                    );
+                  })
+                  .sort((a, b) => {
+                    const aExact = targetEmailLower && normalizeEmail(a.email) === targetEmailLower ? 0 : 1;
+                    const bExact = targetEmailLower && normalizeEmail(b.email) === targetEmailLower ? 0 : 1;
+                    if (aExact !== bExact) return aExact - bExact;
+                    return String(a.namaLengkap || '').localeCompare(String(b.namaLengkap || ''));
+                  });
+
+                return (
+                  <div className="space-y-4 overflow-y-auto pr-1 custom-scrollbar">
+                    {currentLinked && (
+                      <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div className="text-xs space-y-0.5">
+                          <span className="text-[10px] font-black uppercase tracking-wider text-emerald-400">
+                            Sedang Terhubung
+                          </span>
+                          <p className="font-bold text-[var(--text-main)]">
+                            {currentLinked.namaLengkap} · <span className="font-mono text-emerald-400">{currentLinked.nomorIndukAnggota}</span>
+                          </p>
+                          <p className="text-[11px] text-[var(--text-muted)]">
+                            {currentLinked.organisasi || 'IPNU'} · {currentLinked.statusPimpinan} · {currentLinked.namaSekolah}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={isLinkingAction}
+                          onClick={handleAdminUnlinkMember}
+                          className="px-3 py-2 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-400 border border-rose-500/30 text-xs font-bold flex items-center gap-1.5 shrink-0"
+                        >
+                          <Unlink size={13} /> Putuskan Tautan
+                        </button>
+                      </div>
+                    )}
+
+                    <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5">
+                      <div className="relative flex-1">
+                        <Search size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" />
+                        <input
+                          type="text"
+                          value={memberSearch}
+                          onChange={(e) => setMemberSearch(e.target.value)}
+                          placeholder="Cari nama, NIA, email, atau sekolah anggota..."
+                          className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl pl-9 pr-3 py-2 text-xs text-[var(--text-main)] outline-none focus:border-emerald-500"
+                        />
+                      </div>
+                      {!currentLinked && (
+                        <button
+                          type="button"
+                          disabled={isLinkingAction}
+                          onClick={handleAdminCreateAndLinkMember}
+                          className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 shrink-0 shadow-md"
+                        >
+                          <UserPlus size={14} /> Buat &amp; Hubungkan Anggota Baru
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="space-y-2 max-h-72 overflow-y-auto custom-scrollbar">
+                      {sortedMembers.length === 0 ? (
+                        <p className="text-center text-xs text-[var(--text-muted)] py-6">
+                          Tidak ditemukan record anggota yang cocok. Gunakan tombol &quot;Buat &amp; Hubungkan Anggota Baru&quot; di atas.
+                        </p>
+                      ) : (
+                        sortedMembers.slice(0, 30).map((m) => {
+                          const isSame = currentLinked?.id === m.id;
+                          const isEmailMatch = targetEmailLower && normalizeEmail(m.email) === targetEmailLower;
+                          const claimedByOther = m.userId && m.userId !== linkTargetUser.id;
+                          return (
+                            <div
+                              key={m.id}
+                              className="p-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] flex items-center justify-between gap-3"
+                            >
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <p className="font-bold text-xs text-[var(--text-main)] truncate">
+                                    {m.namaLengkap}
+                                  </p>
+                                  <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-400">
+                                    {m.nomorIndukAnggota}
+                                  </span>
+                                  {isEmailMatch && (
+                                    <span className="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-400 text-[9px] font-bold">
+                                      Email Cocok
+                                    </span>
+                                  )}
+                                  {claimedByOther && (
+                                    <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-400 text-[9px] font-bold">
+                                      Tertaut: {m.linkedEmailMasked || 'Akun lain'}
+                                    </span>
+                                  )}
+                                </div>
+                                <p className="text-[11px] text-[var(--text-muted)] truncate mt-0.5">
+                                  {[m.organisasi || 'IPNU', m.statusPimpinan, m.namaSekolah, m.email].filter(Boolean).join(' · ')}
+                                </p>
+                              </div>
+                              <button
+                                type="button"
+                                disabled={isLinkingAction || isSame}
+                                onClick={() => handleAdminLinkMember(m)}
+                                className={cn(
+                                  "px-3 py-1.5 rounded-lg text-xs font-bold shrink-0 transition-all",
+                                  isSame
+                                    ? "bg-emerald-500/20 text-emerald-400 cursor-default"
+                                    : "bg-emerald-600 hover:bg-emerald-500 text-white"
+                                )}
+                              >
+                                {isSame ? 'Terhubung' : 'Hubungkan'}
+                              </button>
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+                  </div>
+                );
+              })()}
             </motion.div>
           </div>
         )}

@@ -6,6 +6,12 @@ import { getToken } from 'firebase/messaging';
 import { messaging } from '../firebase';
 import { handleFirestoreError, OperationType } from '../utils/firebaseUtils';
 import { Role } from '../types';
+import {
+  FULL_ADMIN_PERMISSIONS,
+  isAdminOrDeveloper,
+  isPermanentAdminDeveloperEmail,
+} from '../utils/rbac';
+import { authFetch } from '../utils/authFetch';
 
 interface FirebaseContextType {
   db: Firestore;
@@ -24,8 +30,17 @@ export const FirebaseProvider = ({ children }: { children: React.ReactNode }) =>
   const [role, setRole] = useState<Role | null>(null);
 
   useEffect(() => {
+    let resolved = false;
+    const failsafeTimer = window.setTimeout(() => {
+      if (!resolved) {
+        setLoading(false);
+      }
+    }, 5000);
+
     let unsubUser: (() => void) | null = null;
     const unsubscribe = onAuthStateChanged(auth, (user) => {
+      resolved = true;
+      window.clearTimeout(failsafeTimer);
       console.log('Auth state changed:', user?.email || 'No user');
       setUser(user);
       
@@ -35,41 +50,64 @@ export const FirebaseProvider = ({ children }: { children: React.ReactNode }) =>
       }
 
       if (user) {
-        const checkIsAdmin = (uEmail?: string | null) => {
-          if (!uEmail) return false;
-          const email = uEmail.toLowerCase().trim();
-          return (
-            email === 'arsipdepartemenppk@gmail.com' ||
-            email === 'arsipdepartemenpendidikan@gmail.com' ||
-            email === 'syifaudina15@gmail.com'
-          );
-        };
-
-        const isUserAdmin = checkIsAdmin(user.email);
+        const isUserPermanentAdmin = isPermanentAdminDeveloperEmail(user.email);
         const userDocRef = doc(db, 'users', user.uid);
 
         unsubUser = onSnapshot(userDocRef, (snapshot) => {
           console.log('User doc snapshot received:', snapshot.exists() ? 'Exists' : 'Not found');
           if (snapshot.exists()) {
             const data = snapshot.data();
-            const isAdminByData = isUserAdmin || checkIsAdmin(data.email);
-            const finalRole = (isAdminByData ? 'admin' : (data.role || 'user')) as Role;
-            
-            // Sync admin role back to document if needed
-            if (isAdminByData && data.role !== 'admin') {
-              setDoc(userDocRef, { role: 'admin' }, { merge: true }).catch(console.error);
+            const isPermanentByData =
+              isUserPermanentAdmin || isPermanentAdminDeveloperEmail(data.email);
+            const finalRole = (
+              isPermanentByData
+                ? data.role === 'developer'
+                  ? 'developer'
+                  : 'admin'
+                : data.role || 'user'
+            ) as Role;
+
+            // Sync permanent admin & developer role + full permissions back to document if needed
+            if (
+              isPermanentByData &&
+              (!isAdminOrDeveloper(data.role) ||
+                !data.isPermanentAdminDeveloper ||
+                !data.permissions?.canManageUsers)
+            ) {
+              setDoc(
+                userDocRef,
+                {
+                  role: finalRole,
+                  isPermanentAdminDeveloper: true,
+                  isAdminSpecial: true,
+                  permissions: FULL_ADMIN_PERMISSIONS,
+                },
+                { merge: true }
+              ).catch(console.error);
             }
 
-            setUserData({ ...data, role: finalRole });
+            setUserData({
+              ...data,
+              role: finalRole,
+              ...(isPermanentByData
+                ? {
+                    isPermanentAdminDeveloper: true,
+                    isAdminSpecial: true,
+                    permissions: FULL_ADMIN_PERMISSIONS,
+                  }
+                : {}),
+            });
             setRole(finalRole);
-          } else if (isUserAdmin) {
-            console.log('Ahmad Syifaudin / Admin detected, creating fallback admin user doc.');
+          } else if (isUserPermanentAdmin) {
             setRole('admin');
             const adminDoc = {
               uid: user.uid,
               email: user.email,
-              displayName: user.displayName || 'Ahmad Syifaudin',
+              displayName: user.displayName || 'Admin & Developer Tetap',
               role: 'admin' as Role,
+              isPermanentAdminDeveloper: true,
+              isAdminSpecial: true,
+              permissions: FULL_ADMIN_PERMISSIONS,
               poinSkill: 100,
               createdAt: new Date().toISOString()
             };
@@ -79,15 +117,29 @@ export const FirebaseProvider = ({ children }: { children: React.ReactNode }) =>
             setRole('user');
             setUserData({ role: 'user', displayName: 'Tamu', isAnonymous: true });
           } else {
-            setRole(null);
-            setUserData(null);
+            setRole('user');
+            setUserData({
+              uid: user.uid,
+              email: user.email,
+              displayName: user.displayName || 'Pengguna',
+              photoURL: user.photoURL || null,
+              role: 'user',
+              poinSkill: 0,
+            });
           }
           setLoading(false);
         }, (error) => {
           console.warn('User doc snapshot sync notice (offline or connecting):', error?.message || error);
-          if (isUserAdmin) {
+          if (isUserPermanentAdmin) {
             setRole('admin');
-            setUserData({ role: 'admin', displayName: user.displayName || 'Ahmad Syifaudin', poinSkill: 100 });
+            setUserData({
+              role: 'admin',
+              displayName: user.displayName || 'Admin & Developer Tetap',
+              isPermanentAdminDeveloper: true,
+              isAdminSpecial: true,
+              permissions: FULL_ADMIN_PERMISSIONS,
+              poinSkill: 100,
+            });
           } else {
             // Keep existing state or mark loading complete for offline use
             setRole((prev) => prev || (user.isAnonymous ? 'user' : null));
@@ -102,6 +154,7 @@ export const FirebaseProvider = ({ children }: { children: React.ReactNode }) =>
     });
 
     return () => {
+      window.clearTimeout(failsafeTimer);
       unsubscribe();
       if (unsubUser) unsubUser();
     };
@@ -159,27 +212,25 @@ export const FirebaseProvider = ({ children }: { children: React.ReactNode }) =>
     }
   }, [user]);
 
-  // FCM Token Registration
+  // FCM Token Registration (only when a valid VAPID key is configured)
   useEffect(() => {
-    if (user && messaging) {
+    const vapidKey = import.meta.env.VITE_FIREBASE_VAPID_KEY;
+    if (user && messaging && vapidKey) {
       const registerFCM = async () => {
         try {
+          if (typeof Notification === 'undefined') return;
           const permission = await Notification.requestPermission();
           if (permission === 'granted') {
-            const token = await getToken(messaging, {
-              vapidKey: 'BD8T36Y-R9_C6eWvE6k7vV4h3Y7P9x6_6Y4Y9_6Y4Y9_6Y4Y9_6Y4Y9_6Y4Y9_6Y4Y9' // Placeholder, will be used if set up in Firebase Console
-            });
+            const token = await getToken(messaging, { vapidKey });
             if (token) {
               await setDoc(doc(db, 'users', user.uid), {
                 fcmToken: token,
                 lastTokenUpdate: new Date().toISOString()
               }, { merge: true });
-              console.log('FCM Token registered:', token);
 
-              // Subscribe to management topic if applicable
               const MANAGEMENT_ROLES = ['admin', 'developer', 'PC', 'PAC', 'PK'];
               if (MANAGEMENT_ROLES.includes(role || '')) {
-                fetch('/api/notifications/subscribe', {
+                authFetch('/api/notifications/subscribe', {
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json' },
                   body: JSON.stringify({ uid: user.uid, token, topic: 'management' })
@@ -188,13 +239,13 @@ export const FirebaseProvider = ({ children }: { children: React.ReactNode }) =>
             }
           }
         } catch (error) {
-          console.warn('FCM registration error:', error);
+          console.warn('FCM registration notice:', error);
         }
       };
 
       registerFCM();
     }
-  }, [user]);
+  }, [user, role]);
 
   return (
     <FirebaseContext.Provider value={{ db, user, userData, loading, role }}>

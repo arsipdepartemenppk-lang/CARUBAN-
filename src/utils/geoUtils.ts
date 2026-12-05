@@ -17,14 +17,14 @@ export const PRESET_VENUES: EventVenue[] = [
     name: 'Gedung PCNU Kabupaten Cirebon',
     lat: -6.7588,
     lng: 108.4832,
-    address: 'Jl. Dewi Sartika No. 9 Sumber, Cirebon'
+    address: 'Jl. R. Dewi Sartika No. 9, Sumber, Kab. Cirebon'
   },
   {
     id: 'sekretariat-ipnu',
-    name: 'Sekretariat PC IPNU Kab. Cirebon',
-    lat: -6.7621,
-    lng: 108.4876,
-    address: 'Komplek PCNU Sumber, Cirebon'
+    name: 'Sekretariat Bersama PC IPNU–IPPNU Kab. Cirebon',
+    lat: -6.7076,
+    lng: 108.5048,
+    address: 'Jl. Pengayoman No. 09 (Depan MAN 1 Cirebon), Weru Kidul, Kab. Cirebon'
   },
   {
     id: 'islamic-centre',

@@ -1,24 +1,32 @@
 import React, { useState, useEffect } from 'react';
 import { 
   Calendar as CalendarIcon, Plus, Search, MapPin, Clock, 
-  Trash2, Edit2, Users, CheckCircle, X, ChevronLeft, ChevronRight, Share2, QrCode, 
-  Bell, BellOff, ExternalLink, Sparkles, Download, Wand2, FileDown, Check
+  Trash2, Edit2, Users, CheckCircle, X, Share2, QrCode, 
+  Bell, BellOff, ExternalLink, CalendarPlus, ClipboardList, Download, RefreshCw, Check,
+  ArrowUp, ArrowDown, Copy, AlertTriangle
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
-import { collection, onSnapshot, query, orderBy, addDoc, updateDoc, deleteDoc, doc } from 'firebase/firestore';
-import { db } from '../firebase';
+import { collection, onSnapshot, query, orderBy, addDoc, updateDoc, deleteDoc, doc, where, getDocs } from 'firebase/firestore';
+import { db, auth } from '../firebase';
 import { useFirebase } from '../components/FirebaseProvider';
+import { safeLocalStorage } from '../utils/safeStorage';
 import { useToast } from '../components/Toast';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { EventQRModal } from '../components/EventQRModal';
 import { motion, AnimatePresence } from 'framer-motion';
 import { cn } from '../lib/utils';
 import { toJSDate, formatDisplayDate } from '../utils/dateUtils';
+import { broadcastAgendaNotification, isWithinQuietHours } from '../utils/adminNotificationService';
+import { handleFirestoreError, OperationType } from '../utils/firebaseUtils';
+import { isAdminOrDeveloper, canCreateAgenda, getAllowedOrgTiers, getDefaultOrgTier, type OrgTier } from '../utils/rbac';
+import { ReadOnlyBanner } from '../components/ReadOnlyBanner';
+import { authFetch } from '../utils/authFetch';
 
 export interface AgendaItem {
   id: string;
   title: string;
   category: 'Kaderisasi' | 'Rapat' | 'PHBI' | 'Konferensi' | 'Umum';
+  tingkat?: OrgTier;
   date: string;
   time: string; // Keep for legacy/compat
   startTime?: string;
@@ -29,6 +37,7 @@ export interface AgendaItem {
   targetParticipants?: string;
   status: 'Akan Datang' | 'Berlangsung' | 'Selesai';
   createdAt?: string;
+  createdBy?: string;
 }
 
 export const createGoogleCalendarUrl = (item: AgendaItem) => {
@@ -92,15 +101,31 @@ export const downloadCalendarIcs = (items: AgendaItem[], filename = 'agenda_ipnu
 export const Agenda: React.FC = () => {
   const { user, role, userData } = useFirebase();
   const { showToast } = useToast();
+  const canEditDatabase = isAdminOrDeveloper(role);
+  const canCreateAgendaData = canCreateAgenda(role);
+  const allowedTiers = getAllowedOrgTiers(role);
+  const defaultTier = getDefaultOrgTier(role);
+  const selectableTiers: OrgTier[] = canEditDatabase
+    ? ['PC', 'PAC', 'PK', 'PR']
+    : allowedTiers.length > 0
+      ? allowedTiers
+      : ['PR'];
   const [agendas, setAgendas] = useState<AgendaItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('Semua');
-  const [reminders, setReminders] = useState<string[]>(JSON.parse(localStorage.getItem('agenda_reminders') || '[]'));
+  const [reminders, setReminders] = useState<string[]>(() => {
+    try {
+      const parsed = JSON.parse(safeLocalStorage.getItem('agenda_reminders') || '[]');
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  });
   const [selectedQRItem, setSelectedQRItem] = useState<AgendaItem | null>(null);
 
   useEffect(() => {
-    localStorage.setItem('agenda_reminders', JSON.stringify(reminders));
+    safeLocalStorage.setItem('agenda_reminders', JSON.stringify(reminders));
     
     // Simple scheduling for active reminders if they are within today's range
     const timers: any[] = [];
@@ -114,7 +139,11 @@ export const Agenda: React.FC = () => {
 
       if (remindTime > now) {
         const timeout = setTimeout(() => {
-          if (Notification.permission === 'granted') {
+          if (
+            typeof Notification !== 'undefined' &&
+            Notification.permission === 'granted' &&
+            !isWithinQuietHours(userData?.notificationPreferences)
+          ) {
             new Notification(`Pengingat Agenda: ${agenda.title}`, {
               body: `Kegiatan akan dimulai dalam 30 menit di ${agenda.location}.`,
               icon: '/icon.png'
@@ -126,7 +155,7 @@ export const Agenda: React.FC = () => {
     });
 
     return () => timers.forEach(clearTimeout);
-  }, [reminders, agendas]);
+  }, [reminders, agendas, userData?.notificationPreferences]);
 
   const toggleReminder = async (id: string) => {
     if (Notification.permission !== 'granted') {
@@ -171,6 +200,7 @@ export const Agenda: React.FC = () => {
   const [formData, setFormData] = useState<{
     title: string;
     category: AgendaItem['category'];
+    tingkat: OrgTier;
     date: string;
     startTime: string;
     endTime: string;
@@ -182,15 +212,31 @@ export const Agenda: React.FC = () => {
   }>({
     title: '',
     category: 'Rapat',
+    tingkat: defaultTier,
     date: new Date().toISOString().slice(0, 10),
     startTime: '19:30',
     endTime: '22:00',
     location: 'Gedung PCNU Kab. Cirebon',
     description: '',
-    organizer: 'PC IPNU Kab. Cirebon',
+    organizer: `${defaultTier} IPNU Kab. Cirebon`,
     targetParticipants: 'Pengurus Harian & Lembaga',
     status: 'Akan Datang'
   });
+
+  useEffect(() => {
+    if (!canEditDatabase && allowedTiers.length > 0) {
+      setFormData(prev =>
+        allowedTiers.includes(prev.tingkat)
+          ? prev
+          : { ...prev, tingkat: defaultTier, organizer: `${defaultTier} IPNU Kab. Cirebon` }
+      );
+      setAiForm(prev =>
+        allowedTiers.includes(prev.tingkat as OrgTier)
+          ? prev
+          : { ...prev, tingkat: defaultTier }
+      );
+    }
+  }, [role, defaultTier, canEditDatabase]);
 
   useEffect(() => {
     if (!user) return;
@@ -207,13 +253,47 @@ export const Agenda: React.FC = () => {
     return () => unsub();
   }, [user]);
 
+  const extractFriendlyFirestoreMessage = (err: unknown, op: OperationType, path: string): string => {
+    try {
+      handleFirestoreError(err, op, path, auth);
+    } catch (fErr: any) {
+      if (fErr?.message?.startsWith('{')) {
+        try {
+          const parsed = JSON.parse(fErr.message);
+          return parsed.userFriendlyMessage || parsed.error || 'Terjadi kesalahan database.';
+        } catch {
+          // Ignore parse error
+        }
+      }
+    }
+    return err instanceof Error ? err.message : 'Terjadi kesalahan tidak terduga.';
+  };
+
+  const editingAgendaItem = editingId ? agendas.find(a => a.id === editingId) : null;
+  const canEditAgendaItem = (item: AgendaItem) =>
+    canEditDatabase || Boolean(canCreateAgendaData && user?.uid && item.createdBy === user.uid);
+
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    const isCreatorEditing = Boolean(editingAgendaItem && canEditAgendaItem(editingAgendaItem));
+    if (editingId && !canEditDatabase && !isCreatorEditing) {
+      showToast('Akses ditolak: Anda hanya dapat mengedit agenda yang Anda buat atau melalui Admin.', 'error');
+      return;
+    }
+    if (!editingId && !canCreateAgendaData) {
+      showToast('Akses ditolak: Akun Anda hanya memiliki mode baca untuk agenda.', 'error');
+      return;
+    }
+    if (!editingId && !canEditDatabase && !allowedTiers.includes(formData.tingkat)) {
+      showToast(`Akses ditolak: Tingkatan ${role} hanya berwenang membuat agenda tingkat ${allowedTiers.join(', ')}.`, 'error');
+      return;
+    }
     if (!formData.title.trim()) {
       showToast('Judul agenda wajib diisi', 'error');
       return;
     }
 
+    const opPath = editingId ? `agendas/${editingId}` : 'agendas';
     try {
       const submissionData = {
         ...formData,
@@ -225,34 +305,90 @@ export const Agenda: React.FC = () => {
         await updateDoc(doc(db, 'agendas', editingId), submissionData);
         showToast('Agenda berhasil diperbarui', 'success');
       } else {
-        await addDoc(collection(db, 'agendas'), {
+        const docRef = await addDoc(collection(db, 'agendas'), {
           ...submissionData,
+          tingkat: formData.tingkat,
           createdAt: new Date().toISOString(),
           createdBy: user?.uid || 'system'
         });
-        showToast('Agenda baru berhasil ditambahkan', 'success');
+
+        await broadcastAgendaNotification({
+          agendaId: docRef.id,
+          title: submissionData.title,
+          date: formatDisplayDate(submissionData.date),
+          timeRange: submissionData.time,
+          location: submissionData.location,
+          category: submissionData.category,
+          tingkat: formData.tingkat,
+          organizer: submissionData.organizer || 'PC IPNU Kab. Cirebon',
+          senderName: userData?.displayName || user?.displayName || user?.email || 'Pengurus',
+          senderRole: role || 'Pengurus',
+          createdBy: user?.uid || 'system'
+        });
+
+        showToast('Agenda baru berhasil ditambahkan & notifikasi dikirim ke semua pengguna', 'success');
       }
       setIsModalOpen(false);
       setEditingId(null);
     } catch (err: any) {
-      showToast('Gagal menyimpan: ' + err.message, 'error');
+      const msg = extractFriendlyFirestoreMessage(err, editingId ? OperationType.UPDATE : OperationType.CREATE, opPath);
+      showToast('Gagal menyimpan: ' + msg, 'error');
     }
   };
 
   const handleDelete = async () => {
-    if (!deleteConfirmId) return;
+    if (!canEditDatabase) {
+      showToast('Akses ditolak: Hanya Admin dan Developer yang dapat menghapus agenda.', 'error');
+      setDeleteConfirmId(null);
+      return;
+    }
+    const targetId = deleteConfirmId;
+    if (!targetId) return;
     try {
-      await deleteDoc(doc(db, 'agendas', deleteConfirmId));
-      showToast('Agenda dihapus', 'success');
+      await deleteDoc(doc(db, 'agendas', targetId));
+      // Bersihkan juga log presensi yatim yang terhubung ke agenda yang dihapus
+      try {
+        const orphanAttSnap = await getDocs(
+          query(collection(db, 'attendances'), where('meetingId', '==', targetId))
+        );
+        if (!orphanAttSnap.empty) {
+          await Promise.all(orphanAttSnap.docs.map((d) => deleteDoc(d.ref)));
+        }
+      } catch (cleanupErr) {
+        console.warn('Agenda attendance cleanup notice:', cleanupErr);
+      }
+      setReminders(prev => prev.filter(id => id !== targetId));
+      if (selectedQRItem?.id === targetId) {
+        setSelectedQRItem(null);
+      }
+      showToast('Agenda dan data presensi terkait berhasil dihapus', 'success');
       setDeleteConfirmId(null);
     } catch (err: any) {
-      showToast('Gagal menghapus: ' + err.message, 'error');
+      const msg = extractFriendlyFirestoreMessage(err, OperationType.DELETE, `agendas/${targetId}`);
+      showToast('Gagal menghapus agenda: ' + msg, 'error');
+      setDeleteConfirmId(null);
     }
   };
 
-  // AI Agenda Automation States
+  // AI & Panitia Rundown Builder States
+  type RundownDraftItem = {
+    id: string;
+    title: string;
+    category: AgendaItem['category'];
+    date: string;
+    startTime: string;
+    endTime: string;
+    location: string;
+    organizer: string;
+    description: string;
+    targetParticipants: string;
+  };
+
   const [isAIModalOpen, setIsAIModalOpen] = useState(false);
   const [isAIGenerating, setIsAIGenerating] = useState(false);
+  const [isSavingAISchedule, setIsSavingAISchedule] = useState(false);
+  const [aiError, setAiError] = useState<{ message: string; code?: string } | null>(null);
+  const [editingSessionIdx, setEditingSessionIdx] = useState<number | null>(null);
   const [aiForm, setAiForm] = useState({
     templatePreset: 'MAKESTA',
     namaKegiatan: 'Masa Kesetiaan Anggota (MAKESTA)',
@@ -268,8 +404,30 @@ export const Agenda: React.FC = () => {
   const [aiGeneratedSchedule, setAiGeneratedSchedule] = useState<{
     ringkasanAcara?: string;
     totalSesi?: number;
-    items: any[];
+    items: RundownDraftItem[];
   } | null>(null);
+
+  const addDaysToIsoDate = (baseIso: string, offsetDays: number): string => {
+    const parts = (baseIso || '').split('-').map(Number);
+    const d =
+      parts.length === 3 && parts.every((n) => Number.isFinite(n))
+        ? new Date(parts[0], parts[1] - 1, parts[2])
+        : new Date();
+    d.setDate(d.getDate() + Math.max(0, offsetDays));
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  };
+
+  const normalizeAgendaCategory = (raw?: string): AgendaItem['category'] => {
+    const lower = (raw || '').toLowerCase();
+    if (lower.includes('rapat') || lower.includes('raker') || lower.includes('sidang') || lower.includes('pleno')) return 'Rapat';
+    if (lower.includes('phbi') || lower.includes('sholawat') || lower.includes('harlah')) return 'PHBI';
+    if (lower.includes('konferensi') || lower.includes('kongres')) return 'Konferensi';
+    if (lower.includes('umum') || lower.includes('istirahat') || lower.includes('ishoma') || lower.includes('registrasi')) return 'Umum';
+    return 'Kaderisasi';
+  };
 
   const applyAIPreset = (preset: string) => {
     if (preset === 'MAKESTA') {
@@ -350,52 +508,258 @@ export const Agenda: React.FC = () => {
     }
   };
 
+  const normalizeHHMM = (raw: any, fallback: string): string => {
+    const cleaned = String(raw || '').replace(/\./g, ':').trim();
+    const match = cleaned.match(/(\d{1,2}):(\d{2})/);
+    if (!match) return fallback;
+    const hh = Math.min(23, Math.max(0, Number(match[1]))).toString().padStart(2, '0');
+    const mm = Math.min(59, Math.max(0, Number(match[2]))).toString().padStart(2, '0');
+    return `${hh}:${mm}`;
+  };
+
   const handleGenerateAISchedule = async () => {
     if (!aiForm.namaKegiatan.trim()) {
-      showToast('Nama kegiatan wajib diisi', 'error');
+      const msg = 'Nama kegiatan wajib diisi sebelum menyusun jadwal otomatis.';
+      setAiError({ message: msg });
+      showToast(msg, 'error');
       return;
     }
 
+    setAiError(null);
     setIsAIGenerating(true);
     try {
-      const res = await fetch('/api/gemini/generate-agenda', {
+      const res = await authFetch('/api/gemini/generate-agenda', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(aiForm)
       });
 
+      const payload = await res.json().catch(() => null);
+
       if (!res.ok) {
-        throw new Error(`Server returned status ${res.status}`);
+        const errMsg = payload?.message || payload?.error || `Server mengembalikan status ${res.status}`;
+        const err: any = new Error(errMsg);
+        err.code = payload?.error;
+        err.status = res.status;
+        throw err;
       }
 
-      const data = await res.json();
-      if (!data.items || data.items.length === 0) {
-        throw new Error('Draf jadwal tidak berhasil dihasilkan');
+      if (!payload?.items || !Array.isArray(payload.items) || payload.items.length === 0) {
+        throw new Error('Draf jadwal tidak berhasil dihasilkan oleh AI. Silakan coba lagi.');
       }
 
-      setAiGeneratedSchedule(data);
-      showToast(`Berhasil menyusun draf jadwal (${data.items.length} sesi kegiatan)`, 'success');
+      const defaultOrganizer = `${aiForm.tingkat} ${aiForm.organisasi} ${aiForm.wilayah}`.trim();
+      const normalizedItems: RundownDraftItem[] = payload.items.map((rawItem: any, idx: number) => {
+        const dayNum = Number(rawItem.dayNumber);
+        const computedDate =
+          typeof rawItem.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(rawItem.date)
+            ? rawItem.date
+            : addDaysToIsoDate(aiForm.tanggalMulai, Number.isFinite(dayNum) && dayNum > 0 ? dayNum - 1 : 0);
+
+        return {
+          id: `sesi-${Date.now()}-${idx}`,
+          title: String(rawItem.title || `Sesi ${idx + 1}`),
+          category: normalizeAgendaCategory(rawItem.category),
+          date: computedDate,
+          startTime: normalizeHHMM(rawItem.startTime, '08:00'),
+          endTime: normalizeHHMM(rawItem.endTime, '09:30'),
+          location: String(rawItem.location || aiForm.lokasi || 'Venue Kegiatan'),
+          organizer: String(rawItem.organizer || defaultOrganizer),
+          description: String(rawItem.description || ''),
+          targetParticipants: String(rawItem.targetParticipants || aiForm.targetPeserta || ''),
+        };
+      });
+
+      setAiGeneratedSchedule({
+        ringkasanAcara: String(payload.ringkasanAcara || payload.summary || `Rundown ${aiForm.namaKegiatan}`),
+        totalSesi: normalizedItems.length,
+        items: normalizedItems,
+      });
+      setEditingSessionIdx(null);
+      showToast(`Berhasil menyusun draf jadwal (${normalizedItems.length} sesi) — silakan sesuaikan bila perlu`, 'success');
     } catch (err: any) {
       console.error('Error generate AI schedule:', err);
-      showToast('Gagal menghasilkan jadwal AI: ' + err.message, 'error');
+      const errMessage = err?.message || 'Terjadi gangguan saat menghubungi layanan AI.';
+      setAiError({ message: errMessage, code: err?.code });
+      showToast('Gagal menghasilkan jadwal AI: ' + errMessage, 'error');
     } finally {
       setIsAIGenerating(false);
     }
   };
 
+  const handleInitManualRundown = () => {
+    const defaultOrganizer = `${aiForm.tingkat} ${aiForm.organisasi} ${aiForm.wilayah}`.trim();
+    const initialSessions: RundownDraftItem[] = [
+      {
+        id: `sesi-${Date.now()}-0`,
+        title: `Registrasi & Check-in Peserta ${aiForm.namaKegiatan || 'Kegiatan'}`,
+        category: 'Umum',
+        date: aiForm.tanggalMulai || new Date().toISOString().slice(0, 10),
+        startTime: '08:00',
+        endTime: '08:30',
+        location: aiForm.lokasi || 'Meja Registrasi',
+        organizer: `Panitia Pelaksana ${defaultOrganizer}`,
+        description: 'Pendataan peserta, pembagian kit/ID card, dan persiapan pembukaan.',
+        targetParticipants: aiForm.targetPeserta || 'Seluruh Peserta',
+      },
+      {
+        id: `sesi-${Date.now()}-1`,
+        title: `Seremonial Pembukaan ${aiForm.namaKegiatan || 'Kegiatan'}`,
+        category: 'Kaderisasi',
+        date: aiForm.tanggalMulai || new Date().toISOString().slice(0, 10),
+        startTime: '08:30',
+        endTime: '10:00',
+        location: aiForm.lokasi || 'Aula Utama',
+        organizer: defaultOrganizer,
+        description: 'Pembacaan ayat suci Al-Quran, menyanyikan Indonesia Raya, Mars IPNU-IPPNU, sambutan-sambutan, dan doa.',
+        targetParticipants: aiForm.targetPeserta || 'Peserta & Tamu Undangan',
+      },
+    ];
+    setAiGeneratedSchedule({
+      ringkasanAcara: `Rencana susunan kegiatan ${aiForm.namaKegiatan || 'Panitia Pelaksana'} (${defaultOrganizer})`,
+      totalSesi: initialSessions.length,
+      items: initialSessions,
+    });
+    setEditingSessionIdx(0);
+    showToast('Draf manual siap disusun dan diedit sesuai rencana panitia.', 'info');
+  };
+
+  const updateDraftSession = (index: number, patch: Partial<RundownDraftItem>) => {
+    setAiGeneratedSchedule((prev) => {
+      if (!prev) return prev;
+      const nextItems = prev.items.map((item, idx) => (idx === index ? { ...item, ...patch } : item));
+      return { ...prev, items: nextItems, totalSesi: nextItems.length };
+    });
+  };
+
+  const addDraftSession = () => {
+    setAiGeneratedSchedule((prev) => {
+      if (!prev) return prev;
+      const lastItem = prev.items[prev.items.length - 1];
+      const defaultOrganizer = `${aiForm.tingkat} ${aiForm.organisasi} ${aiForm.wilayah}`.trim();
+      const newSession: RundownDraftItem = {
+        id: `sesi-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        title: 'Sesi Kegiatan Baru',
+        category: lastItem?.category || 'Kaderisasi',
+        date: lastItem?.date || aiForm.tanggalMulai || new Date().toISOString().slice(0, 10),
+        startTime: lastItem?.endTime || '10:00',
+        endTime: '11:30',
+        location: lastItem?.location || aiForm.lokasi || 'Venue Kegiatan',
+        organizer: lastItem?.organizer || defaultOrganizer,
+        description: '',
+        targetParticipants: lastItem?.targetParticipants || aiForm.targetPeserta || '',
+      };
+      const nextItems = [...prev.items, newSession];
+      setEditingSessionIdx(nextItems.length - 1);
+      return { ...prev, items: nextItems, totalSesi: nextItems.length };
+    });
+  };
+
+  const duplicateDraftSession = (index: number) => {
+    setAiGeneratedSchedule((prev) => {
+      if (!prev || !prev.items[index]) return prev;
+      const source = prev.items[index];
+      const copyItem: RundownDraftItem = {
+        ...source,
+        id: `sesi-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        title: `${source.title} (Salinan)`,
+      };
+      const nextItems = [
+        ...prev.items.slice(0, index + 1),
+        copyItem,
+        ...prev.items.slice(index + 1),
+      ];
+      setEditingSessionIdx(index + 1);
+      return { ...prev, items: nextItems, totalSesi: nextItems.length };
+    });
+  };
+
+  const moveDraftSession = (index: number, direction: -1 | 1) => {
+    setAiGeneratedSchedule((prev) => {
+      if (!prev) return prev;
+      const targetIdx = index + direction;
+      if (targetIdx < 0 || targetIdx >= prev.items.length) return prev;
+      const nextItems = [...prev.items];
+      const [moved] = nextItems.splice(index, 1);
+      nextItems.splice(targetIdx, 0, moved);
+      if (editingSessionIdx === index) setEditingSessionIdx(targetIdx);
+      else if (editingSessionIdx === targetIdx) setEditingSessionIdx(index);
+      return { ...prev, items: nextItems };
+    });
+  };
+
+  const removeDraftSession = (index: number) => {
+    setAiGeneratedSchedule((prev) => {
+      if (!prev) return prev;
+      const nextItems = prev.items.filter((_, idx) => idx !== index);
+      setEditingSessionIdx((curr) => (curr === index ? null : curr !== null && curr > index ? curr - 1 : curr));
+      return { ...prev, items: nextItems, totalSesi: nextItems.length };
+    });
+  };
+
+  const sortDraftSessionsByTime = () => {
+    setAiGeneratedSchedule((prev) => {
+      if (!prev) return prev;
+      const sorted = [...prev.items].sort((a, b) => {
+        const dCmp = (a.date || '').localeCompare(b.date || '');
+        if (dCmp !== 0) return dCmp;
+        return (a.startTime || '').localeCompare(b.startTime || '');
+      });
+      setEditingSessionIdx(null);
+      return { ...prev, items: sorted };
+    });
+    showToast('Susunan sesi diurutkan berdasarkan tanggal dan jam mulai', 'success');
+  };
+
+  const copyRundownText = () => {
+    if (!aiGeneratedSchedule?.items?.length) return;
+    const lines: string[] = [
+      `*SUSUNAN KEGIATAN: ${aiForm.namaKegiatan.toUpperCase()}*`,
+      `${aiForm.tingkat} ${aiForm.organisasi} ${aiForm.wilayah}`,
+      `Lokasi: ${aiForm.lokasi}`,
+      '',
+    ];
+    aiGeneratedSchedule.items.forEach((s, idx) => {
+      lines.push(`${idx + 1}. *${s.title}*`);
+      lines.push(`   Tanggal: ${formatDisplayDate(s.date, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}`);
+      lines.push(`   Waktu  : ${s.startTime} - ${s.endTime} WIB`);
+      lines.push(`   Tempat : ${s.location}`);
+      if (s.organizer) lines.push(`   PJ/Pemateri: ${s.organizer}`);
+      if (s.description) lines.push(`   Ket    : ${s.description}`);
+      lines.push('');
+    });
+    navigator.clipboard.writeText(lines.join('\n'));
+    showToast('Teks susunan kegiatan disalin ke clipboard', 'success');
+  };
+
   const handleSaveAllAIToAgenda = async () => {
+    if (isSavingAISchedule) return;
+    if (!canCreateAgendaData) {
+      showToast('Akses ditolak: Role Anda hanya memiliki akses baca pada agenda.', 'error');
+      return;
+    }
+    if (!canEditDatabase && !allowedTiers.includes(aiForm.tingkat as OrgTier)) {
+      showToast(`Akses ditolak: Role ${role} tidak berwenang membuat agenda tingkat ${aiForm.tingkat}.`, 'error');
+      return;
+    }
     if (!aiGeneratedSchedule?.items || aiGeneratedSchedule.items.length === 0) return;
 
+    setIsSavingAISchedule(true);
     try {
       let savedCount = 0;
+      let firstAgendaId = '';
       for (const item of aiGeneratedSchedule.items) {
-        await addDoc(collection(db, 'agendas'), {
-          title: item.title,
+        const safeDate = item.date || aiForm.tanggalMulai || new Date().toISOString().slice(0, 10);
+        const startT = normalizeHHMM(item.startTime, '08:00');
+        const endT = normalizeHHMM(item.endTime, '10:00');
+        const docRef = await addDoc(collection(db, 'agendas'), {
+          title: item.title.trim() || 'Sesi Kegiatan',
           category: item.category || 'Kaderisasi',
-          date: item.date,
-          startTime: item.startTime || '08:00',
-          endTime: item.endTime || '10:00',
-          time: `${item.startTime || '08:00'} - ${item.endTime || '10:00'}`,
+          tingkat: aiForm.tingkat,
+          date: safeDate,
+          startTime: startT,
+          endTime: endT,
+          time: `${startT} - ${endT}`,
           location: item.location || aiForm.lokasi,
           description: item.description || '',
           organizer: item.organizer || `${aiForm.tingkat} ${aiForm.organisasi} ${aiForm.wilayah}`,
@@ -404,14 +768,37 @@ export const Agenda: React.FC = () => {
           createdAt: new Date().toISOString(),
           createdBy: user?.uid || 'ai-system'
         });
+        if (!firstAgendaId) firstAgendaId = docRef.id;
         savedCount++;
       }
 
-      showToast(`Sukses! ${savedCount} sesi agenda kegiatan telah tersimpan ke sistem`, 'success');
+      if (savedCount > 0) {
+        await broadcastAgendaNotification({
+          agendaId: firstAgendaId,
+          title: aiForm.namaKegiatan,
+          date: formatDisplayDate(aiForm.tanggalMulai),
+          timeRange: 'Sesuai Rundown',
+          location: aiForm.lokasi,
+          category: aiGeneratedSchedule.items[0]?.category || 'Kaderisasi',
+          tingkat: aiForm.tingkat,
+          organisasi: aiForm.organisasi,
+          organizer: `${aiForm.tingkat} ${aiForm.organisasi} ${aiForm.wilayah}`,
+          senderName: userData?.displayName || user?.displayName || user?.email || 'Pengurus',
+          senderRole: role || 'Pengurus',
+          createdBy: user?.uid || 'ai-system',
+          sessionCount: savedCount
+        });
+      }
+
+      showToast(`Sukses! ${savedCount} sesi agenda tersimpan & notifikasi dikirim ke semua pengguna`, 'success');
       setIsAIModalOpen(false);
       setAiGeneratedSchedule(null);
+      setAiError(null);
     } catch (err: any) {
-      showToast('Gagal menyimpan sebagian agenda: ' + err.message, 'error');
+      const msg = extractFriendlyFirestoreMessage(err, OperationType.CREATE, 'agendas');
+      showToast('Gagal menyimpan sebagian agenda: ' + msg, 'error');
+    } finally {
+      setIsSavingAISchedule(false);
     }
   };
 
@@ -423,36 +810,38 @@ export const Agenda: React.FC = () => {
   });
 
   return (
-    <div className="p-4 md:p-8 min-h-screen bg-[var(--bg-app)] text-[var(--text-main)] space-y-6">
+    <div className="text-[var(--text-main)] space-y-5">
       {/* Header */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-[var(--border-main)] pb-6">
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-[var(--border-main)] pb-4">
         <div>
-          <div className="flex items-center gap-2 mb-1">
-            <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-orange-500/10 text-orange-400 border border-orange-500/20">
-              Jadwal Organisasi
-            </span>
-          </div>
           <h1 className="text-2xl md:text-3xl font-black tracking-tight text-[var(--text-main)] flex items-center gap-3">
             <CalendarIcon className="text-orange-400" />
-            Agenda & Kalender Kegiatan
+            Agenda &amp; Kalender Kegiatan
           </h1>
-          <p className="text-sm text-[var(--text-muted)]">
-            Seluruh agenda kaderisasi, rapat koordinasi, dan kegiatan cabang se-Kabupaten Cirebon.
+          <p className="text-sm text-[var(--text-muted)] mt-1">
+            Jadwal kegiatan kaderisasi &amp; rapat cabang.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          <button
-            type="button"
-            onClick={() => {
-              applyAIPreset('MAKESTA');
-              setIsAIModalOpen(true);
-            }}
-            className="flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-gradient-to-r from-orange-600 via-amber-600 to-yellow-600 hover:from-orange-500 hover:to-amber-500 text-white font-bold text-xs shadow-lg shadow-orange-950/40 active:scale-95 transition-all"
-          >
-            <Sparkles size={16} className="text-yellow-200 animate-pulse" />
-            <span>Draf AI Jadwal Kegiatan</span>
-          </button>
+          {canCreateAgendaData && (
+            <button
+              type="button"
+              onClick={() => {
+                applyAIPreset('MAKESTA');
+                setAiError(null);
+                setAiForm(prev => ({
+                  ...prev,
+                  tingkat: selectableTiers.includes(prev.tingkat as OrgTier) ? prev.tingkat : defaultTier
+                }));
+                setIsAIModalOpen(true);
+              }}
+              className="flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-amber-600 hover:bg-amber-500 text-white font-bold text-xs shadow-md shadow-amber-950/20 active:scale-95 transition-all"
+            >
+              <ClipboardList size={16} />
+              <span>Susun Draf Rundown (AI)</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -467,29 +856,41 @@ export const Agenda: React.FC = () => {
             <span>Ekspor Kalender (.ics)</span>
           </button>
 
-          <button
-            onClick={() => {
-              setEditingId(null);
-              setFormData({
-                title: '',
-                category: 'Rapat',
-                date: new Date().toISOString().slice(0, 10),
-                startTime: '19:30',
-                endTime: '22:00',
-                location: 'Gedung PCNU Kab. Cirebon',
-                description: '',
-                organizer: 'PC IPNU Kab. Cirebon',
-                targetParticipants: 'Pengurus Harian & Lembaga',
-                status: 'Akan Datang'
-              });
-              setIsModalOpen(true);
-            }}
-            className="flex items-center gap-1.5 px-4 py-2.5 rounded-2xl bg-orange-600 hover:bg-orange-500 text-white font-bold text-xs shadow-lg shadow-orange-600/20 active:scale-95 transition-all"
-          >
-            <Plus size={16} /> Tambah Manual
-          </button>
+          {canCreateAgendaData && (
+            <button
+              onClick={() => {
+                setEditingId(null);
+                setFormData({
+                  title: '',
+                  category: 'Rapat',
+                  tingkat: defaultTier,
+                  date: new Date().toISOString().slice(0, 10),
+                  startTime: '19:30',
+                  endTime: '22:00',
+                  location: 'Gedung PCNU Kab. Cirebon',
+                  description: '',
+                  organizer: `${defaultTier} IPNU Kab. Cirebon`,
+                  targetParticipants: 'Pengurus Harian & Lembaga',
+                  status: 'Akan Datang'
+                });
+                setIsModalOpen(true);
+              }}
+              className="flex items-center gap-1.5 px-4 py-2.5 rounded-2xl bg-orange-600 hover:bg-orange-500 text-white font-bold text-xs shadow-lg shadow-orange-600/20 active:scale-95 transition-all"
+            >
+              <Plus size={16} /> Tambah Manual
+            </button>
+          )}
         </div>
       </div>
+
+      {!canEditDatabase && (
+        <ReadOnlyBanner
+          role={role}
+          moduleName="Agenda & Kalender Kegiatan"
+          allowedTiers={canCreateAgendaData ? allowedTiers : undefined}
+          actionLabel="agenda kegiatan & notifikasi siaran"
+        />
+      )}
 
       {/* Filter and Category Pills */}
       <div className="bg-[var(--bg-card)] p-4 rounded-3xl border border-[var(--border-main)] shadow-sm flex flex-col md:flex-row items-center justify-between gap-4">
@@ -546,7 +947,7 @@ export const Agenda: React.FC = () => {
 
                 <span className={cn(
                   "text-[10px] font-bold px-2 py-0.5 rounded-md",
-                  item.status === 'Berlangsung' ? "bg-emerald-500/10 text-emerald-400 animate-pulse" :
+                  item.status === 'Berlangsung' ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/25" :
                   item.status === 'Selesai' ? "bg-zinc-500/10 text-zinc-400" :
                   "bg-orange-500/10 text-orange-400"
                 )}>
@@ -621,11 +1022,11 @@ export const Agenda: React.FC = () => {
 
                   <button
                     onClick={() => setSelectedQRItem(item)}
-                    className="p-2 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 border border-emerald-500/20 transition-all active:scale-95 flex items-center gap-1"
-                    title="Tampilkan & Unduh QR Code Presensi"
+                    className="p-2 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 border border-emerald-500/25 transition-all active:scale-95 flex items-center gap-1"
+                    title="Tampilkan Kode QR Dinamis Presensi Agenda"
                   >
                     <QrCode size={14} />
-                    <span className="text-[10px] font-bold hidden sm:inline">QR Presensi</span>
+                    <span className="text-[10px] font-bold hidden sm:inline">QR Dinamis</span>
                   </button>
 
                   <button
@@ -646,35 +1047,44 @@ export const Agenda: React.FC = () => {
                 </div>
               </div>
 
-              <div className="flex items-center justify-end gap-2 pt-2 border-t border-[var(--border-main)]">
-                <button
-                  onClick={() => {
-                    setEditingId(item.id);
-                    setFormData({
-                      title: item.title,
-                      category: item.category,
-                      date: item.date,
-                      startTime: item.startTime || item.time.split(' - ')[0] || '19:30',
-                      endTime: item.endTime || item.time.split(' - ')[1] || '21:00',
-                      location: item.location,
-                      description: item.description || '',
-                      organizer: item.organizer || 'PC IPNU',
-                      targetParticipants: item.targetParticipants || '',
-                      status: item.status
-                    });
-                    setIsModalOpen(true);
-                  }}
-                  className="p-2 rounded-xl bg-[var(--bg-app)] hover:text-orange-400 text-xs font-bold text-[var(--text-muted)] flex items-center gap-1.5 transition-colors"
-                >
-                  <Edit2 size={13} /> Edit
-                </button>
-                <button
-                  onClick={() => setDeleteConfirmId(item.id)}
-                  className="p-2 rounded-xl bg-[var(--bg-app)] hover:text-rose-400 text-xs font-bold text-[var(--text-muted)] flex items-center gap-1.5 transition-colors"
-                >
-                  <Trash2 size={13} /> Hapus
-                </button>
-              </div>
+              {(canEditAgendaItem(item) || canEditDatabase) && (
+                <div className="flex items-center justify-end gap-2 pt-2 border-t border-[var(--border-main)]">
+                  {canEditAgendaItem(item) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingId(item.id);
+                        setFormData({
+                          title: item.title,
+                          category: item.category,
+                          tingkat: item.tingkat || defaultTier,
+                          date: item.date,
+                          startTime: item.startTime || item.time.split(' - ')[0] || '19:30',
+                          endTime: item.endTime || item.time.split(' - ')[1] || '21:00',
+                          location: item.location,
+                          description: item.description || '',
+                          organizer: item.organizer || `${defaultTier} IPNU`,
+                          targetParticipants: item.targetParticipants || '',
+                          status: item.status
+                        });
+                        setIsModalOpen(true);
+                      }}
+                      className="p-2 rounded-xl bg-[var(--bg-app)] hover:text-orange-400 text-xs font-bold text-[var(--text-muted)] flex items-center gap-1.5 transition-colors"
+                    >
+                      <Edit2 size={13} /> Edit
+                    </button>
+                  )}
+                  {canEditDatabase && (
+                    <button
+                      type="button"
+                      onClick={() => setDeleteConfirmId(item.id)}
+                      className="p-2 rounded-xl bg-[var(--bg-app)] hover:text-rose-400 text-xs font-bold text-[var(--text-muted)] flex items-center gap-1.5 transition-colors"
+                    >
+                      <Trash2 size={13} /> Hapus
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
           ))
         )}
@@ -683,43 +1093,56 @@ export const Agenda: React.FC = () => {
       {/* Modal Add / Edit */}
       <AnimatePresence>
         {isModalOpen && (
-          <div className="fixed inset-0 bg-black/80 backdrop-blur-sm flex items-center justify-center z-50 p-4">
+          <div className="fixed inset-0 bg-black/80 backdrop-blur-sm flex items-center justify-center z-50 p-2 sm:p-4">
             <motion.div
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.95 }}
-              className="bg-[var(--bg-card)] border border-[var(--border-main)] rounded-3xl w-full max-w-xl p-6 md:p-8 space-y-4 shadow-2xl max-h-[90vh] overflow-y-auto"
+              className="bg-[var(--bg-card)] border border-[var(--border-main)] rounded-2xl w-full max-w-2xl p-4 sm:p-5 space-y-3 shadow-2xl max-h-[92dvh] overflow-y-auto"
             >
-              <div className="flex justify-between items-center pb-3 border-b border-[var(--border-main)]">
-                <h3 className="text-lg font-black text-[var(--text-main)] flex items-center gap-2">
-                  <CalendarIcon className="text-orange-400" />
+              <div className="flex justify-between items-center pb-2.5 border-b border-[var(--border-main)]">
+                <h3 className="text-base sm:text-lg font-black text-[var(--text-main)] flex items-center gap-2">
+                  <CalendarIcon size={18} className="text-orange-400" />
                   {editingId ? 'Edit Agenda' : 'Tambah Agenda Baru'}
                 </h3>
                 <button onClick={() => setIsModalOpen(false)} className="text-[var(--text-muted)] hover:text-[var(--text-main)]">
-                  <X size={20} />
+                  <X size={18} />
                 </button>
               </div>
 
-              <form onSubmit={handleSave} className="space-y-4">
-                <div>
-                  <label className="text-xs font-bold text-[var(--text-muted)] block mb-1">Nama / Judul Agenda</label>
-                  <input
-                    type="text"
-                    required
-                    value={formData.title}
-                    onChange={(e) => setFormData({ ...formData, title: e.target.value })}
-                    placeholder="Contoh: Rapat Pleno Cabang I"
-                    className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl p-2.5 text-xs text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-orange-500"
-                  />
+              <form onSubmit={handleSave} className="space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="text-xs font-bold text-[var(--text-muted)] block mb-1">Nama / Judul Agenda</label>
+                    <input
+                      type="text"
+                      required
+                      value={formData.title}
+                      onChange={(e) => setFormData({ ...formData, title: e.target.value })}
+                      placeholder="Contoh: Rapat Pleno Cabang I"
+                      className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-xs text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-orange-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-xs font-bold text-[var(--text-muted)] block mb-1">Venue / Tempat Pelaksanaan</label>
+                    <input
+                      type="text"
+                      required
+                      value={formData.location}
+                      onChange={(e) => setFormData({ ...formData, location: e.target.value })}
+                      placeholder="Contoh: Gedung PCNU Kab. Cirebon"
+                      className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-xs text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-orange-500"
+                    />
+                  </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-3">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                   <div>
                     <label className="text-xs font-bold text-[var(--text-muted)] block mb-1">Kategori</label>
                     <select
                       value={formData.category}
                       onChange={(e) => setFormData({ ...formData, category: e.target.value as any })}
-                      className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl p-2.5 text-xs text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-orange-500"
+                      className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-2.5 py-2 text-xs text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-orange-500"
                     >
                       <option value="Rapat">Rapat</option>
                       <option value="Kaderisasi">Kaderisasi</option>
@@ -734,16 +1157,55 @@ export const Agenda: React.FC = () => {
                     <select
                       value={formData.status}
                       onChange={(e) => setFormData({ ...formData, status: e.target.value as any })}
-                      className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl p-2.5 text-xs text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-orange-500"
+                      className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-2.5 py-2 text-xs text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-orange-500"
                     >
                       <option value="Akan Datang">Akan Datang</option>
                       <option value="Berlangsung">Berlangsung</option>
                       <option value="Selesai">Selesai</option>
                     </select>
                   </div>
+
+                  <div>
+                    <label className="text-xs font-bold text-[var(--text-muted)] block mb-1">Tingkatan</label>
+                    <select
+                      value={formData.tingkat}
+                      onChange={(e) => {
+                        const newTier = e.target.value as OrgTier;
+                        setFormData(prev => ({
+                          ...prev,
+                          tingkat: newTier,
+                          organizer: prev.organizer.match(/^(PC|PAC|PK|PR)\s/)
+                            ? prev.organizer.replace(/^(PC|PAC|PK|PR)/, newTier)
+                            : `${newTier} IPNU Kab. Cirebon`
+                        }));
+                      }}
+                      className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-2.5 py-2 text-xs text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-orange-500"
+                    >
+                      {selectableTiers.map(tier => (
+                        <option key={tier} value={tier}>
+                          {tier === 'PC' ? 'PC (Cabang)' :
+                           tier === 'PAC' ? 'PAC (Kec.)' :
+                           tier === 'PK' ? 'PK (Sekolah)' :
+                           'PR (Desa)'}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="text-xs font-bold text-[var(--text-muted)] block mb-1">Penyelenggara</label>
+                    <input
+                      type="text"
+                      required
+                      value={formData.organizer}
+                      onChange={(e) => setFormData({ ...formData, organizer: e.target.value })}
+                      placeholder={`Contoh: ${formData.tingkat} IPNU-IPPNU`}
+                      className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-2.5 py-2 text-xs text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-orange-500"
+                    />
+                  </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                   <div>
                     <label className="text-xs font-bold text-[var(--text-muted)] block mb-1">Tanggal</label>
                     <input
@@ -751,12 +1213,10 @@ export const Agenda: React.FC = () => {
                       required
                       value={formData.date}
                       onChange={(e) => setFormData({ ...formData, date: e.target.value })}
-                      className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl p-2.5 text-xs text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-orange-500"
+                      className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-2.5 py-2 text-xs text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-orange-500"
                     />
                   </div>
-                </div>
 
-                <div className="grid grid-cols-2 gap-3">
                   <div>
                     <label className="text-xs font-bold text-[var(--text-muted)] block mb-1">Jam Mulai</label>
                     <input
@@ -764,7 +1224,7 @@ export const Agenda: React.FC = () => {
                       required
                       value={formData.startTime}
                       onChange={(e) => setFormData({ ...formData, startTime: e.target.value })}
-                      className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl p-2.5 text-xs text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-orange-500"
+                      className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-2.5 py-2 text-xs text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-orange-500"
                     />
                   </div>
 
@@ -775,45 +1235,33 @@ export const Agenda: React.FC = () => {
                       required
                       value={formData.endTime}
                       onChange={(e) => setFormData({ ...formData, endTime: e.target.value })}
-                      className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl p-2.5 text-xs text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-orange-500"
+                      className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-2.5 py-2 text-xs text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-orange-500"
                     />
                   </div>
                 </div>
 
                 <div>
-                  <label className="text-xs font-bold text-[var(--text-muted)] block mb-1">Venue / Tempat Pelaksanaan</label>
-                  <input
-                    type="text"
-                    required
-                    value={formData.location}
-                    onChange={(e) => setFormData({ ...formData, location: e.target.value })}
-                    placeholder="Contoh: Gedung PCNU Kab. Cirebon"
-                    className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl p-2.5 text-xs text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-orange-500"
-                  />
-                </div>
-
-                <div>
-                  <label className="text-xs font-bold text-[var(--text-muted)] block mb-1">Deskripsi & Detail Acara</label>
+                  <label className="text-xs font-bold text-[var(--text-muted)] block mb-1">Deskripsi &amp; Detail Acara</label>
                   <textarea
-                    rows={4}
+                    rows={3}
                     value={formData.description}
                     onChange={(e) => setFormData({ ...formData, description: e.target.value })}
                     placeholder="Agenda pembahasan, dresscode, dan perlengkapan yang wajib dibawa..."
-                    className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl p-2.5 text-xs text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-orange-500"
+                    className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-xs text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-orange-500"
                   />
                 </div>
 
-                <div className="flex justify-end gap-3 pt-3 border-t border-[var(--border-main)]">
+                <div className="flex justify-end gap-2.5 pt-2.5 border-t border-[var(--border-main)]">
                   <button
                     type="button"
                     onClick={() => setIsModalOpen(false)}
-                    className="px-5 py-2.5 rounded-xl bg-[var(--bg-app)] text-[var(--text-muted)] hover:text-[var(--text-main)] text-xs font-bold"
+                    className="px-4 py-2 rounded-xl bg-[var(--bg-app)] text-[var(--text-muted)] hover:text-[var(--text-main)] text-xs font-bold whitespace-nowrap shrink-0"
                   >
                     Batal
                   </button>
                   <button
                     type="submit"
-                    className="px-6 py-2.5 rounded-xl bg-orange-600 hover:bg-orange-500 text-white text-xs font-bold shadow-md shadow-orange-600/20 active:scale-95"
+                    className="px-5 py-2 rounded-xl bg-orange-600 hover:bg-orange-500 text-white text-xs font-bold shadow-md shadow-orange-600/20 active:scale-95 whitespace-nowrap shrink-0"
                   >
                     Simpan Agenda
                   </button>
@@ -840,48 +1288,55 @@ export const Agenda: React.FC = () => {
         agendaTitle={selectedQRItem?.title || ''}
         agendaDate={selectedQRItem?.date}
         agendaLocation={selectedQRItem?.location}
+        agendaTime={
+          selectedQRItem
+            ? `${selectedQRItem.startTime || selectedQRItem.time?.split(' - ')[0] || ''} - ${selectedQRItem.endTime || selectedQRItem.time?.split(' - ')[1] || ''}`.replace(/^\s*-\s*|\s*-\s*$/g, '')
+            : undefined
+        }
+        agendaOrganizer={selectedQRItem?.organizer}
+        agendaCategory={selectedQRItem?.category}
       />
 
       {/* Modal Otomatisasi AI Jadwal Kegiatan Organisasi */}
       <AnimatePresence>
         {isAIModalOpen && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/80 backdrop-blur-md overflow-y-auto">
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/80 backdrop-blur-md overflow-y-auto">
             <motion.div
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.95 }}
-              className="relative w-full max-w-3xl bg-[var(--bg-card)] border border-[var(--border-main)] rounded-3xl overflow-hidden shadow-2xl my-8 flex flex-col max-h-[90vh]"
+              className="relative w-full max-w-4xl bg-[var(--bg-card)] border border-[var(--border-main)] rounded-2xl overflow-hidden shadow-2xl flex flex-col max-h-[92dvh]"
             >
               {/* Header */}
-              <div className="p-4 sm:p-5 bg-gradient-to-r from-orange-950/60 to-amber-950/40 border-b border-[var(--border-main)] flex items-center justify-between shrink-0">
-                <div className="flex items-center gap-3">
-                  <div className="p-2.5 rounded-2xl bg-orange-500/20 text-orange-400 border border-orange-500/30">
-                    <Sparkles size={20} className="animate-pulse" />
+              <div className="px-4 py-3 bg-[var(--bg-app)] border-b border-[var(--border-main)] flex items-center justify-between shrink-0">
+                <div className="flex items-center gap-2.5">
+                  <div className="p-2 rounded-xl bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/25">
+                    <CalendarPlus size={18} />
                   </div>
                   <div>
-                    <h3 className="font-black text-sm text-[var(--text-main)] flex items-center gap-2">
-                      Draf Otomatisasi Jadwal Kegiatan (Gemini AI)
+                    <h3 className="font-bold text-sm text-[var(--text-main)] flex items-center gap-2">
+                      Penyusun Draf Jadwal Kegiatan
                     </h3>
                     <p className="text-[11px] text-[var(--text-muted)]">
-                      Hasilkan rundown kegiatan terstandarisasi (MAKESTA, LAKMUD, Konferensi, Raker) siap ekspor ke Google Calendar
+                      Rundown terstandarisasi siap ekspor ke Google Calendar
                     </p>
                   </div>
                 </div>
                 <button
                   type="button"
                   onClick={() => setIsAIModalOpen(false)}
-                  className="p-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-400 hover:text-white transition-all"
+                  className="p-1.5 rounded-lg bg-[var(--bg-card)] border border-[var(--border-main)] hover:border-orange-500/40 text-[var(--text-muted)] hover:text-[var(--text-main)] transition-all cursor-pointer"
                 >
-                  <X size={18} />
+                  <X size={16} />
                 </button>
               </div>
 
               {/* Form & Result Body */}
-              <div className="p-5 sm:p-6 overflow-y-auto space-y-5 custom-scrollbar text-xs">
+              <div className="p-4 sm:p-5 overflow-y-auto space-y-3.5 custom-scrollbar text-xs">
                 {/* 1. Pilih Template Acara Resmi */}
                 <div>
-                  <label className="text-[11px] font-bold text-zinc-300 block mb-1.5">
-                    Pilih Template Acara Resmi IPNU & IPPNU:
+                  <label className="text-[11px] font-bold text-[var(--text-main)] block mb-1.5">
+                    Pilih Template Acara Resmi IPNU &amp; IPPNU:
                   </label>
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                     {[
@@ -897,12 +1352,15 @@ export const Agenda: React.FC = () => {
                       <button
                         key={preset.id}
                         type="button"
-                        onClick={() => applyAIPreset(preset.id)}
+                        onClick={() => {
+                          setAiError(null);
+                          applyAIPreset(preset.id);
+                        }}
                         className={cn(
-                          "px-2.5 py-2 rounded-xl border text-[11px] font-bold text-center transition-all",
+                          "px-2.5 py-2 rounded-xl border text-[11px] font-bold text-center transition-all cursor-pointer",
                           aiForm.templatePreset === preset.id
                             ? "bg-orange-600 border-orange-500 text-white shadow-sm"
-                            : "bg-[var(--bg-app)] border-[var(--border-main)] text-zinc-300 hover:border-orange-500/40"
+                            : "bg-[var(--bg-app)] border-[var(--border-main)] text-[var(--text-main)] hover:border-orange-500/40"
                         )}
                       >
                         {preset.label}
@@ -914,35 +1372,39 @@ export const Agenda: React.FC = () => {
                 {/* Form Konfigurasi Acara */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 p-4 rounded-2xl bg-[var(--bg-app)] border border-[var(--border-main)]">
                   <div>
-                    <label className="text-[10px] font-bold text-zinc-400 block mb-1">Nama Kegiatan</label>
+                    <label className="text-[10px] font-bold text-[var(--text-muted)] block mb-1">Nama Kegiatan</label>
                     <input
                       type="text"
                       value={aiForm.namaKegiatan}
                       onChange={(e) => setAiForm({ ...aiForm, namaKegiatan: e.target.value })}
                       placeholder="Masa Kesetiaan Anggota (MAKESTA)"
-                      className="w-full bg-[var(--bg-card)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-xs font-bold text-[var(--text-main)] focus:outline-none"
+                      className="w-full bg-[var(--bg-card)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-xs font-bold text-[var(--text-main)] focus:outline-none focus:border-orange-500"
                     />
                   </div>
 
                   <div>
-                    <label className="text-[10px] font-bold text-zinc-400 block mb-1">Tingkatan & Organisasi</label>
+                    <label className="text-[10px] font-bold text-[var(--text-muted)] block mb-1">Tingkatan &amp; Organisasi</label>
                     <div className="grid grid-cols-2 gap-2">
                       <select
                         value={aiForm.tingkat}
                         onChange={(e) => setAiForm({ ...aiForm, tingkat: e.target.value as any })}
                         className="bg-[var(--bg-card)] border border-[var(--border-main)] rounded-xl px-2.5 py-2 text-xs font-bold text-[var(--text-main)]"
                       >
-                        <option value="PAC">PAC (Kecamatan)</option>
-                        <option value="PR">PR (Ranting Desa)</option>
-                        <option value="PK">PK (Sekolah/Pesantren)</option>
-                        <option value="PC">PC (Cabang)</option>
+                        {selectableTiers.map(tier => (
+                          <option key={tier} value={tier}>
+                            {tier === 'PAC' ? 'PAC (Kecamatan)' :
+                             tier === 'PR' ? 'PR (Ranting Desa)' :
+                             tier === 'PK' ? 'PK (Sekolah/Pesantren)' :
+                             'PC (Cabang)'}
+                          </option>
+                        ))}
                       </select>
                       <select
                         value={aiForm.organisasi}
                         onChange={(e) => setAiForm({ ...aiForm, organisasi: e.target.value as any })}
                         className="bg-[var(--bg-card)] border border-[var(--border-main)] rounded-xl px-2.5 py-2 text-xs font-bold text-[var(--text-main)]"
                       >
-                        <option value="BERSAMA">BERSAMA (IPNU & IPPNU)</option>
+                        <option value="BERSAMA">BERSAMA (IPNU &amp; IPPNU)</option>
                         <option value="IPNU">IPNU Saja</option>
                         <option value="IPPNU">IPPNU Saja</option>
                       </select>
@@ -950,18 +1412,18 @@ export const Agenda: React.FC = () => {
                   </div>
 
                   <div>
-                    <label className="text-[10px] font-bold text-zinc-400 block mb-1">Nama Wilayah / Lembaga</label>
+                    <label className="text-[10px] font-bold text-[var(--text-muted)] block mb-1">Nama Wilayah / Lembaga</label>
                     <input
                       type="text"
                       value={aiForm.wilayah}
                       onChange={(e) => setAiForm({ ...aiForm, wilayah: e.target.value })}
                       placeholder="Kecamatan Palimanan / SMK Bina Insan Mulia"
-                      className="w-full bg-[var(--bg-card)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-xs text-[var(--text-main)] focus:outline-none"
+                      className="w-full bg-[var(--bg-card)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-xs text-[var(--text-main)] focus:outline-none focus:border-orange-500"
                     />
                   </div>
 
                   <div>
-                    <label className="text-[10px] font-bold text-zinc-400 block mb-1">Tanggal Mulai & Durasi</label>
+                    <label className="text-[10px] font-bold text-[var(--text-muted)] block mb-1">Tanggal Mulai &amp; Durasi</label>
                     <div className="grid grid-cols-2 gap-2">
                       <input
                         type="date"
@@ -977,123 +1439,393 @@ export const Agenda: React.FC = () => {
                         <option value={1}>1 Hari</option>
                         <option value={2}>2 Hari (1 Malam)</option>
                         <option value={3}>3 Hari (2 Malam)</option>
+                        <option value={4}>4 Hari</option>
+                        <option value={5}>5 Hari</option>
+                        <option value={6}>6 Hari</option>
+                        <option value={7}>7 Hari</option>
                       </select>
                     </div>
                   </div>
 
                   <div>
-                    <label className="text-[10px] font-bold text-zinc-400 block mb-1">Lokasi Venue Kegiatan</label>
+                    <label className="text-[10px] font-bold text-[var(--text-muted)] block mb-1">Lokasi Venue Kegiatan</label>
                     <input
                       type="text"
                       value={aiForm.lokasi}
                       onChange={(e) => setAiForm({ ...aiForm, lokasi: e.target.value })}
                       placeholder="Gedung MWC NU / Balai Desa / Pondok Pesantren"
-                      className="w-full bg-[var(--bg-card)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-xs text-[var(--text-main)] focus:outline-none"
+                      className="w-full bg-[var(--bg-card)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-xs text-[var(--text-main)] focus:outline-none focus:border-orange-500"
                     />
                   </div>
 
                   <div>
-                    <label className="text-[10px] font-bold text-zinc-400 block mb-1">Sasaran / Target Peserta</label>
+                    <label className="text-[10px] font-bold text-[var(--text-muted)] block mb-1">Sasaran / Target Peserta</label>
                     <input
                       type="text"
                       value={aiForm.targetPeserta}
                       onChange={(e) => setAiForm({ ...aiForm, targetPeserta: e.target.value })}
                       placeholder="Pelajar SLTP/SLTA, Santri, dan Pemuda Desa"
-                      className="w-full bg-[var(--bg-card)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-xs text-[var(--text-main)] focus:outline-none"
+                      className="w-full bg-[var(--bg-card)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-xs text-[var(--text-main)] focus:outline-none focus:border-orange-500"
+                    />
+                  </div>
+
+                  <div className="sm:col-span-2">
+                    <label className="text-[10px] font-bold text-[var(--text-muted)] block mb-1">
+                      Catatan / Rencana Khusus Panitia (Opsional)
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={aiForm.catatanKhusus}
+                      onChange={(e) => setAiForm({ ...aiForm, catatanKhusus: e.target.value })}
+                      placeholder="Contoh: Hari 1 mulai pukul 13.00 WIB, ada sesi malam keakraban, hari 2 penutupan pukul 15.00 WIB..."
+                      className="w-full bg-[var(--bg-card)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-xs text-[var(--text-main)] focus:outline-none focus:border-orange-500"
                     />
                   </div>
                 </div>
 
-                <div className="flex justify-end">
+                {aiError && (
+                  <div className="p-3.5 rounded-2xl bg-rose-500/10 border border-rose-500/30 flex items-start justify-between gap-3">
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      <AlertTriangle size={16} className="text-rose-500 shrink-0 mt-0.5" />
+                      <div className="space-y-1 min-w-0">
+                        <p className="text-xs font-bold text-rose-600 dark:text-rose-400">
+                          Penyusunan Jadwal AI Tidak Dapat Dilanjutkan
+                        </p>
+                        <p className="text-[11px] text-[var(--text-main)] leading-relaxed">
+                          {aiError.message}
+                        </p>
+                        {aiError.code === 'MISSING_GEMINI_API_KEY' && (
+                          <p className="text-[11px] text-[var(--text-muted)]">
+                            Tambahkan kunci <code className="font-mono font-semibold">GEMINI_API_KEY</code> pada panel Settings &rarr; Secrets, atau klik <strong>Susun Manual Sendiri</strong> di bawah untuk langsung menulis rundown tanpa AI.
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setAiError(null)}
+                      className="p-1 text-[var(--text-muted)] hover:text-[var(--text-main)] shrink-0 cursor-pointer"
+                      aria-label="Tutup pesan kesalahan"
+                    >
+                      <X size={14} />
+                    </button>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAiError(null);
+                      handleInitManualRundown();
+                    }}
+                    className="flex items-center gap-1.5 px-4 py-2.5 rounded-2xl bg-[var(--bg-app)] border border-[var(--border-main)] hover:border-orange-500/40 text-[var(--text-main)] text-xs font-bold transition-all cursor-pointer"
+                  >
+                    <Plus size={15} className="text-orange-500" />
+                    <span>Susun Manual Sendiri</span>
+                  </button>
+
                   <button
                     type="button"
                     onClick={handleGenerateAISchedule}
                     disabled={isAIGenerating}
                     className={cn(
-                      "flex items-center gap-2 px-5 py-2.5 rounded-2xl text-xs font-black shadow-lg transition-all",
+                      "flex items-center gap-2 px-5 py-2.5 rounded-2xl text-xs font-black shadow-lg transition-all cursor-pointer",
                       isAIGenerating
-                        ? "bg-zinc-800 text-zinc-400 cursor-not-allowed"
-                        : "bg-gradient-to-r from-orange-600 to-amber-600 hover:from-orange-500 hover:to-amber-500 text-white shadow-orange-950 active:scale-95"
+                        ? "bg-zinc-500/20 text-[var(--text-muted)] cursor-not-allowed"
+                        : "bg-emerald-600 hover:bg-emerald-500 text-white shadow-md active:scale-95"
                     )}
                   >
-                    <Wand2 size={16} className={isAIGenerating ? "animate-spin" : ""} />
-                    <span>{isAIGenerating ? 'Sedang Menyusun Jadwal Organisasi...' : 'Hasilkan Draf Jadwal AI'}</span>
+                    {isAIGenerating ? <RefreshCw size={16} className="animate-spin" /> : <CalendarPlus size={16} />}
+                    <span>{isAIGenerating ? 'Sedang Menyusun Jadwal AI...' : 'Susun Draf Rundown (AI)'}</span>
                   </button>
                 </div>
 
-                {/* Hasil Rundown AI */}
+                {/* Hasil Rundown AI — Dapat Diedit Penuh oleh Panitia Pelaksana */}
                 {aiGeneratedSchedule && (
                   <div className="space-y-4 pt-4 border-t border-[var(--border-main)]">
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 bg-orange-500/10 border border-orange-500/20 rounded-2xl">
-                      <div>
-                        <h4 className="font-black text-xs text-orange-400">
-                          {aiGeneratedSchedule.items?.length || 0} Sesi Kegiatan Telah Terstruktur
+                    <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 p-3.5 bg-orange-500/10 border border-orange-500/25 rounded-2xl">
+                      <div className="flex-1 min-w-0 space-y-1">
+                        <h4 className="font-black text-xs text-orange-600 dark:text-orange-400">
+                          {aiGeneratedSchedule.items?.length || 0} Sesi Kegiatan (Dapat Diedit Sesuai Rencana Panitia)
                         </h4>
-                        <p className="text-[11px] text-zinc-300 mt-0.5">
-                          {aiGeneratedSchedule.ringkasanAcara || 'Rundown kegiatan lengkap siap dimasukkan ke sistem dan diekspor ke Google Calendar.'}
-                        </p>
+                        <input
+                          type="text"
+                          value={aiGeneratedSchedule.ringkasanAcara || ''}
+                          onChange={(e) =>
+                            setAiGeneratedSchedule((prev) => (prev ? { ...prev, ringkasanAcara: e.target.value } : prev))
+                          }
+                          placeholder="Ringkasan susunan kegiatan panitia..."
+                          className="w-full bg-[var(--bg-card)] border border-orange-500/25 rounded-lg px-2.5 py-1 text-[11px] text-[var(--text-main)] focus:outline-none focus:border-orange-500"
+                        />
                       </div>
 
-                      <div className="flex items-center gap-2 shrink-0">
+                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={sortDraftSessionsByTime}
+                          className="px-2.5 py-1.5 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-main)] hover:border-orange-500/40 text-[11px] font-bold flex items-center gap-1 transition-all cursor-pointer"
+                          title="Urutkan sesi berdasarkan tanggal dan jam mulai"
+                        >
+                          <Clock size={12} className="text-orange-500" /> Urutkan
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={copyRundownText}
+                          className="px-2.5 py-1.5 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-main)] hover:border-emerald-500/40 text-[11px] font-bold flex items-center gap-1 transition-all cursor-pointer"
+                          title="Salin susunan acara ke WhatsApp atau Surat"
+                        >
+                          <Copy size={12} className="text-emerald-500" /> Salin Teks
+                        </button>
+
                         <button
                           type="button"
                           onClick={() => {
-                            downloadCalendarIcs(aiGeneratedSchedule.items, `jadwal_${aiForm.namaKegiatan.toLowerCase().replace(/[^a-z0-9]/g, '_')}.ics`);
+                            downloadCalendarIcs(
+                              aiGeneratedSchedule.items.map((item) => ({
+                                id: item.id,
+                                title: item.title,
+                                category: item.category,
+                                date: item.date,
+                                time: `${item.startTime} - ${item.endTime}`,
+                                startTime: item.startTime,
+                                endTime: item.endTime,
+                                location: item.location,
+                                description: item.description,
+                                organizer: item.organizer,
+                                status: 'Akan Datang',
+                              })),
+                              `jadwal_${aiForm.namaKegiatan.toLowerCase().replace(/[^a-z0-9]/g, '_')}.ics`
+                            );
                             showToast('File Google Calendar (.ics) berhasil diunduh', 'success');
                           }}
-                          className="px-3 py-1.5 rounded-xl bg-blue-600/20 hover:bg-blue-600/30 text-blue-300 border border-blue-500/30 text-xs font-bold flex items-center gap-1.5 transition-all"
+                          className="px-2.5 py-1.5 rounded-xl bg-blue-500/10 hover:bg-blue-500/20 text-blue-600 dark:text-blue-300 border border-blue-500/25 text-[11px] font-bold flex items-center gap-1 transition-all cursor-pointer"
                         >
-                          <CalendarIcon size={13} /> Ekspor .ICS
+                          <CalendarIcon size={12} /> .ICS
                         </button>
 
                         <button
                           type="button"
                           onClick={handleSaveAllAIToAgenda}
-                          className="px-4 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black shadow flex items-center gap-1.5 transition-all"
+                          disabled={aiGeneratedSchedule.items.length === 0 || isSavingAISchedule}
+                          className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-[11px] font-black shadow flex items-center gap-1.5 transition-all cursor-pointer"
                         >
-                          <Check size={14} /> Simpan Semua ke Agenda
+                          {isSavingAISchedule ? <RefreshCw size={13} className="animate-spin" /> : <Check size={13} />}
+                          <span>{isSavingAISchedule ? 'Menyimpan...' : `Simpan Semua (${aiGeneratedSchedule.items.length})`}</span>
                         </button>
                       </div>
                     </div>
 
-                    {/* Sesi List */}
-                    <div className="space-y-2 max-h-72 overflow-y-auto pr-1 custom-scrollbar">
-                      {aiGeneratedSchedule.items?.map((sesi: any, sIdx: number) => (
-                        <div
-                          key={sIdx}
-                          className="p-3 bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl flex items-start justify-between gap-3"
-                        >
-                          <div className="space-y-1">
-                            <div className="flex items-center gap-2">
-                              <span className="font-mono text-[10px] font-bold px-2 py-0.5 rounded bg-orange-500/10 text-orange-400 border border-orange-500/20">
-                                {sesi.startTime} - {sesi.endTime} WIB
-                              </span>
-                              <span className="text-[10px] text-zinc-400 font-mono">
-                                {sesi.date}
-                              </span>
-                              <span className="text-[9px] font-bold px-2 py-0.5 rounded bg-zinc-800 text-zinc-300">
-                                {sesi.category}
-                              </span>
-                            </div>
-                            <h5 className="font-bold text-xs text-[var(--text-main)]">
-                              {sesi.title}
-                            </h5>
-                            <p className="text-[11px] text-[var(--text-muted)] line-clamp-2">
-                              {sesi.description}
-                            </p>
-                          </div>
-
-                          <a
-                            href={createGoogleCalendarUrl(sesi)}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="p-1.5 rounded-lg bg-blue-600/10 hover:bg-blue-600/20 text-blue-400 border border-blue-500/20 shrink-0"
-                            title="Tambahkan sesi ini ke Google Calendar"
+                    {/* Sesi List (Editable) */}
+                    <div className="space-y-2.5 max-h-[360px] overflow-y-auto pr-1 custom-scrollbar">
+                      {aiGeneratedSchedule.items?.map((sesi, sIdx) => {
+                        const isEditingRow = editingSessionIdx === sIdx;
+                        return (
+                          <div
+                            key={sesi.id || sIdx}
+                            className={cn(
+                              "p-3 bg-[var(--bg-app)] border rounded-xl space-y-2.5 transition-all",
+                              isEditingRow ? "border-orange-500/70 ring-1 ring-orange-500/30" : "border-[var(--border-main)]"
+                            )}
                           >
-                            <CalendarIcon size={14} />
-                          </a>
-                        </div>
-                      ))}
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="space-y-1 min-w-0 flex-1">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="font-mono text-[10px] font-bold px-2 py-0.5 rounded bg-orange-500/10 text-orange-600 dark:text-orange-400 border border-orange-500/25">
+                                    #{sIdx + 1} · {sesi.startTime} - {sesi.endTime} WIB
+                                  </span>
+                                  <span className="text-[10px] text-[var(--text-muted)] font-mono">
+                                    {sesi.date}
+                                  </span>
+                                  <span className="text-[10px] font-semibold text-[var(--text-muted)]">
+                                    · {sesi.category}
+                                  </span>
+                                </div>
+                                <h5 className="font-bold text-xs text-[var(--text-main)]">
+                                  {sesi.title}
+                                </h5>
+                                <p className="text-[10.5px] text-[var(--text-muted)]">
+                                  Lokasi: <span className="text-[var(--text-main)] font-medium">{sesi.location}</span>
+                                  {sesi.organizer ? ` · PJ/Pemateri: ${sesi.organizer}` : ''}
+                                </p>
+                                {sesi.description && !isEditingRow && (
+                                  <p className="text-[11px] text-[var(--text-muted)] line-clamp-2">
+                                    {sesi.description}
+                                  </p>
+                                )}
+                              </div>
+
+                              <div className="flex items-center gap-1 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => moveDraftSession(sIdx, -1)}
+                                  disabled={sIdx === 0}
+                                  className="p-1.5 rounded-lg bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-muted)] hover:text-[var(--text-main)] disabled:opacity-30 cursor-pointer"
+                                  title="Geser ke atas"
+                                >
+                                  <ArrowUp size={13} />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => moveDraftSession(sIdx, 1)}
+                                  disabled={sIdx === aiGeneratedSchedule.items.length - 1}
+                                  className="p-1.5 rounded-lg bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-muted)] hover:text-[var(--text-main)] disabled:opacity-30 cursor-pointer"
+                                  title="Geser ke bawah"
+                                >
+                                  <ArrowDown size={13} />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingSessionIdx(isEditingRow ? null : sIdx)}
+                                  className={cn(
+                                    "px-2 py-1 rounded-lg border text-[10px] font-bold flex items-center gap-1 transition-all cursor-pointer",
+                                    isEditingRow
+                                      ? "bg-orange-600 text-white border-orange-500"
+                                      : "bg-[var(--bg-card)] border-[var(--border-main)] text-orange-600 dark:text-orange-400 hover:border-orange-500/50"
+                                  )}
+                                  title="Edit sesi kegiatan"
+                                >
+                                  <Edit2 size={12} />
+                                  <span>{isEditingRow ? 'Tutup' : 'Edit'}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => duplicateDraftSession(sIdx)}
+                                  className="p-1.5 rounded-lg bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-muted)] hover:text-emerald-500 cursor-pointer"
+                                  title="Duplikat sesi"
+                                >
+                                  <Copy size={13} />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => removeDraftSession(sIdx)}
+                                  className="p-1.5 rounded-lg bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-muted)] hover:text-rose-500 cursor-pointer"
+                                  title="Hapus sesi"
+                                >
+                                  <Trash2 size={13} />
+                                </button>
+                                <a
+                                  href={createGoogleCalendarUrl({
+                                    id: sesi.id,
+                                    title: sesi.title,
+                                    category: sesi.category,
+                                    date: sesi.date,
+                                    time: `${sesi.startTime} - ${sesi.endTime}`,
+                                    startTime: sesi.startTime,
+                                    endTime: sesi.endTime,
+                                    location: sesi.location,
+                                    description: sesi.description,
+                                    organizer: sesi.organizer,
+                                    status: 'Akan Datang',
+                                  })}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="p-1.5 rounded-lg bg-blue-500/10 hover:bg-blue-500/20 text-blue-600 dark:text-blue-400 border border-blue-500/20 shrink-0"
+                                  title="Tambahkan sesi ini ke Google Calendar"
+                                >
+                                  <CalendarIcon size={13} />
+                                </a>
+                              </div>
+                            </div>
+
+                            {isEditingRow && (
+                              <div className="pt-2.5 border-t border-[var(--border-main)] grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                                <div className="sm:col-span-2">
+                                  <label className="text-[10px] font-bold text-[var(--text-muted)] block mb-1">Judul Sesi / Materi</label>
+                                  <input
+                                    type="text"
+                                    value={sesi.title}
+                                    onChange={(e) => updateDraftSession(sIdx, { title: e.target.value })}
+                                    className="w-full bg-[var(--bg-card)] border border-[var(--border-main)] rounded-lg px-2.5 py-1.5 text-xs font-semibold text-[var(--text-main)]"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="text-[10px] font-bold text-[var(--text-muted)] block mb-1">Tanggal</label>
+                                  <input
+                                    type="date"
+                                    value={sesi.date}
+                                    onChange={(e) => updateDraftSession(sIdx, { date: e.target.value })}
+                                    className="w-full bg-[var(--bg-card)] border border-[var(--border-main)] rounded-lg px-2.5 py-1.5 text-xs font-mono text-[var(--text-main)]"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="text-[10px] font-bold text-[var(--text-muted)] block mb-1">Kategori</label>
+                                  <select
+                                    value={sesi.category}
+                                    onChange={(e) => updateDraftSession(sIdx, { category: e.target.value as AgendaItem['category'] })}
+                                    className="w-full bg-[var(--bg-card)] border border-[var(--border-main)] rounded-lg px-2.5 py-1.5 text-xs text-[var(--text-main)]"
+                                  >
+                                    <option value="Kaderisasi">Kaderisasi</option>
+                                    <option value="Rapat">Rapat</option>
+                                    <option value="PHBI">PHBI</option>
+                                    <option value="Konferensi">Konferensi</option>
+                                    <option value="Umum">Umum</option>
+                                  </select>
+                                </div>
+                                <div>
+                                  <label className="text-[10px] font-bold text-[var(--text-muted)] block mb-1">Jam Mulai</label>
+                                  <input
+                                    type="time"
+                                    value={sesi.startTime}
+                                    onChange={(e) => updateDraftSession(sIdx, { startTime: e.target.value })}
+                                    className="w-full bg-[var(--bg-card)] border border-[var(--border-main)] rounded-lg px-2.5 py-1.5 text-xs font-mono text-[var(--text-main)]"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="text-[10px] font-bold text-[var(--text-muted)] block mb-1">Jam Selesai</label>
+                                  <input
+                                    type="time"
+                                    value={sesi.endTime}
+                                    onChange={(e) => updateDraftSession(sIdx, { endTime: e.target.value })}
+                                    className="w-full bg-[var(--bg-card)] border border-[var(--border-main)] rounded-lg px-2.5 py-1.5 text-xs font-mono text-[var(--text-main)]"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="text-[10px] font-bold text-[var(--text-muted)] block mb-1">Lokasi / Ruang</label>
+                                  <input
+                                    type="text"
+                                    value={sesi.location}
+                                    onChange={(e) => updateDraftSession(sIdx, { location: e.target.value })}
+                                    className="w-full bg-[var(--bg-card)] border border-[var(--border-main)] rounded-lg px-2.5 py-1.5 text-xs text-[var(--text-main)]"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="text-[10px] font-bold text-[var(--text-muted)] block mb-1">PJ / Pemateri</label>
+                                  <input
+                                    type="text"
+                                    value={sesi.organizer}
+                                    onChange={(e) => updateDraftSession(sIdx, { organizer: e.target.value })}
+                                    className="w-full bg-[var(--bg-card)] border border-[var(--border-main)] rounded-lg px-2.5 py-1.5 text-xs text-[var(--text-main)]"
+                                  />
+                                </div>
+                                <div className="sm:col-span-2 lg:col-span-4">
+                                  <label className="text-[10px] font-bold text-[var(--text-muted)] block mb-1">Deskripsi / Teknis Pelaksanaan</label>
+                                  <textarea
+                                    rows={2}
+                                    value={sesi.description}
+                                    onChange={(e) => updateDraftSession(sIdx, { description: e.target.value })}
+                                    className="w-full bg-[var(--bg-card)] border border-[var(--border-main)] rounded-lg px-2.5 py-1.5 text-xs text-[var(--text-main)]"
+                                  />
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    <div className="flex items-center justify-between pt-1">
+                      <button
+                        type="button"
+                        onClick={addDraftSession}
+                        className="px-3.5 py-2 rounded-xl bg-orange-600/15 hover:bg-orange-600/25 text-orange-400 border border-orange-500/30 text-xs font-bold flex items-center gap-1.5 transition-all"
+                      >
+                        <Plus size={14} /> Tambah Sesi Kegiatan
+                      </button>
+                      <span className="text-[11px] text-[var(--text-muted)]">
+                        Klik <strong>Edit</strong> pada sesi mana saja sebelum klik <strong>Simpan Semua</strong>.
+                      </span>
                     </div>
                   </div>
                 )}

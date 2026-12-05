@@ -1,10 +1,11 @@
 import React, { useState, useEffect } from 'react';
-import { ShieldAlert, KeyRound, Mail, Clock, CheckCircle2, ChevronRight, X, AlertTriangle, Sparkles } from 'lucide-react';
+import { ShieldAlert, KeyRound, Mail, Clock, CheckCircle2, ChevronRight, X, AlertTriangle } from 'lucide-react';
 import { useFirebase } from './FirebaseProvider';
 import { auth, db } from '../firebase';
 import { doc, updateDoc } from 'firebase/firestore';
 import { sendPasswordResetEmail } from 'firebase/auth';
 import { useToast } from './Toast';
+import { safeLocalStorage } from '../utils/safeStorage';
 import { logSecurityAudit } from '../utils/securityEncryption';
 import { cn } from '../lib/utils';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -45,10 +46,10 @@ export const PasswordRotationReminder: React.FC = () => {
 
   const { days, isOverdue, lastChangedDate } = calculateDaysSinceChange();
 
-  // Check snooze status from sessionStorage
+  // Check snooze status from storage
   useEffect(() => {
     if (user?.uid) {
-      const snoozeUntil = localStorage.getItem(`pw_snooze_${user.uid}`);
+      const snoozeUntil = safeLocalStorage.getItem(`pw_snooze_${user.uid}`);
       if (snoozeUntil && Number(snoozeUntil) > Date.now()) {
         setIsDismissed(true);
       }
@@ -63,7 +64,7 @@ export const PasswordRotationReminder: React.FC = () => {
     if (user?.uid) {
       // Snooze for 3 days
       const snoozeTime = Date.now() + 3 * 24 * 60 * 60 * 1000;
-      localStorage.setItem(`pw_snooze_${user.uid}`, snoozeTime.toString());
+      safeLocalStorage.setItem(`pw_snooze_${user.uid}`, snoozeTime.toString());
     }
     setIsDismissed(true);
     showToast('Pengingat ditunda selama 3 hari.', 'info');

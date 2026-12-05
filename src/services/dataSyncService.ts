@@ -3,6 +3,7 @@ import { db, auth } from '../firebase';
 import { MasterPK } from './pkService';
 import { decryptData, encryptData } from '../utils/securityEncryption';
 import { logActivity } from '../utils/activityLogger';
+import { isDefaultCirebonPlaceholder, resolveEntityCoordinates } from '../utils/coordinateSync';
 
 export interface SyncReport {
   success: boolean;
@@ -117,13 +118,34 @@ export const syncAllData = async (user?: { uid?: string; email?: string }): Prom
 
       const actualMemberCount = matchingMembers.length;
 
-      // Update jumlahAnggota in pks if different
+      const resolvedCoords = resolveEntityCoordinates({
+        primaryLat: pk.lat,
+        primaryLng: pk.lng,
+        secondaryLat: existingPimpinan?.lat,
+        secondaryLng: existingPimpinan?.lng,
+        kecamatan: pk.kecamatan || existingPimpinan?.kecamatan,
+        alamat: pk.alamat || existingPimpinan?.alamatDomisili,
+        organisasi: pk.organisasi || existingPimpinan?.organisasi,
+      });
+
+      const pkUpdates: Record<string, any> = {};
       if (pk.jumlahAnggota !== actualMemberCount) {
-        await updateDoc(doc(db, 'pks', pk.id), {
-          jumlahAnggota: actualMemberCount,
-          lastSyncedAt: new Date().toISOString()
-        });
+        pkUpdates.jumlahAnggota = actualMemberCount;
         memberCountsUpdated++;
+      }
+      if (
+        (isDefaultCirebonPlaceholder(pk.lat, pk.lng) && (pk.kecamatan || pk.alamat || !resolvedCoords.isApproximate)) ||
+        pk.lat !== resolvedCoords.lat ||
+        pk.lng !== resolvedCoords.lng
+      ) {
+        if (isDefaultCirebonPlaceholder(pk.lat, pk.lng) || (existingPimpinan && !isDefaultCirebonPlaceholder(existingPimpinan.lat, existingPimpinan.lng))) {
+          pkUpdates.lat = resolvedCoords.lat;
+          pkUpdates.lng = resolvedCoords.lng;
+        }
+      }
+      if (Object.keys(pkUpdates).length > 0) {
+        pkUpdates.lastSyncedAt = new Date().toISOString();
+        await updateDoc(doc(db, 'pks', pk.id), pkUpdates);
       }
 
       if (!existingPimpinan) {
@@ -141,6 +163,8 @@ export const syncAllData = async (user?: { uid?: string; email?: string }): Prom
           kecamatan: pk.kecamatan || '',
           zona: pk.zona || '',
           koorzon: pk.koorzon || '',
+          lat: resolvedCoords.lat,
+          lng: resolvedCoords.lng,
           pkDocId: pk.id,
           pkId: pk.pkId || '',
           jumlahAnggota: actualMemberCount,
@@ -162,7 +186,7 @@ export const syncAllData = async (user?: { uid?: string; email?: string }): Prom
         pksToPimpinanCount++;
         details.push(`Komisariat "${pk.namaPK}" disinkronkan ke Database Pimpinan.`);
       } else {
-        // Update existing pimpinan with fresh PK info and member count
+        // Update existing pimpinan with fresh PK info, coordinates, and member count
         const updatePayload: any = {
           pkDocId: pk.id,
           pkId: pk.pkId || '',
@@ -170,9 +194,17 @@ export const syncAllData = async (user?: { uid?: string; email?: string }): Prom
           koorzon: pk.koorzon || existingPimpinan.koorzon || '',
           kecamatan: pk.kecamatan || existingPimpinan.kecamatan || '',
           statusPimpinan: pk.status || existingPimpinan.statusPimpinan || 'Aktif',
+          lat: resolvedCoords.lat,
+          lng: resolvedCoords.lng,
           jumlahAnggota: actualMemberCount,
           lastSyncedAt: new Date().toISOString()
         };
+
+        if (pk.alamat && (!existingPimpinan.alamatDomisili || existingPimpinan.alamatDomisili === '-')) {
+          const { encrypted } = encryptData(pk.alamat);
+          updatePayload.alamatDomisili = encrypted;
+          updatePayload._isEncrypted = true;
+        }
 
         if (pk.namaKetua && (!existingPimpinan.namaKetua || existingPimpinan.namaKetua === '-')) {
           const { encrypted } = encryptData(pk.namaKetua);
@@ -210,6 +242,14 @@ export const syncAllData = async (user?: { uid?: string; email?: string }): Prom
             );
           });
 
+          const pimCoords = resolveEntityCoordinates({
+            primaryLat: p.lat,
+            primaryLng: p.lng,
+            kecamatan: p.kecamatan,
+            alamat: p.alamatDomisili,
+            organisasi: p.organisasi,
+          });
+
           const newPKRef = await addDoc(collection(db, 'pks'), {
             pkId: p.pkId || generatedPkId,
             namaPK: p.namaLembaga,
@@ -227,8 +267,8 @@ export const syncAllData = async (user?: { uid?: string; email?: string }): Prom
             statusVisitasi: 'Unvisited',
             priority: 'Medium',
             taskType: 'Regular Visit',
-            lat: -6.7372,
-            lng: 108.5507,
+            lat: pimCoords.lat,
+            lng: pimCoords.lng,
             createdAt: new Date().toISOString(),
             createdBy: user?.uid || 'system_sync'
           });
@@ -237,6 +277,8 @@ export const syncAllData = async (user?: { uid?: string; email?: string }): Prom
           await updateDoc(doc(db, 'pimpinan', p.id), {
             pkDocId: newPKRef.id,
             pkId: p.pkId || generatedPkId,
+            lat: pimCoords.lat,
+            lng: pimCoords.lng,
             jumlahAnggota: matchingMembers.length,
             lastSyncedAt: new Date().toISOString()
           });

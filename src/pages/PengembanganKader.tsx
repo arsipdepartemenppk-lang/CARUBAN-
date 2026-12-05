@@ -1,541 +1,2527 @@
-import React, { useState, useEffect } from 'react';
-import { Brain, Target, Heart, MessageSquare, Users, Bot, Video, BarChart2, Megaphone, Code, Repeat, Plus, Trash2, Save, X, Loader2, Zap, Send, FileText } from 'lucide-react';
-import { motion, AnimatePresence } from 'framer-motion';
-import { collection, onSnapshot, query, addDoc, deleteDoc, doc, serverTimestamp } from 'firebase/firestore';
-import { db, auth, handleFirestoreError, OperationType } from '../firebase';
+import React, { useState, useEffect, useMemo } from 'react';
+import { Link } from 'react-router-dom';
+import {
+  TrendingUp,
+  Calendar,
+  Award,
+  Compass,
+  Plus,
+  Search,
+  Printer,
+  CheckCircle2,
+  X,
+  Users,
+  BookOpen,
+  QrCode,
+  MapPin,
+  Clock,
+  UserCheck,
+  Trash2,
+  Edit2,
+  ArrowUpRight,
+  GraduationCap,
+  FileDown,
+} from 'lucide-react';
+import {
+  collection,
+  onSnapshot,
+  query,
+  where,
+  getDocs,
+  addDoc,
+  updateDoc,
+  deleteDoc,
+  doc,
+} from 'firebase/firestore';
+import { db, auth } from '../firebase';
+import { handleFirestoreError, OperationType } from '../utils/firebaseUtils';
 import { useFirebase } from '../components/FirebaseProvider';
 import { useToast } from '../components/Toast';
-import { sendNotification } from '../lib/notifications';
-import { analyzeSystemData } from '../services/aiAnalysisService';
-import { SoftSkillsVisualization } from '../components/SoftSkillsVisualization';
+import { isAdminOrDeveloper } from '../utils/rbac';
+import { ReadOnlyBanner } from '../components/ReadOnlyBanner';
+import { decryptData, encryptData } from '../utils/securityEncryption';
+import { cn } from '../lib/utils';
+import {
+  ResponsiveContainer,
+  BarChart,
+  Bar,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip,
+  Cell,
+} from 'recharts';
+import {
+  FormalJenjang,
+  JENJANG_DETAILS,
+  SyahadahPayload,
+  generateSyahadahNumber,
+  generateSyahadahPDF,
+  generateBatchSyahadahPDF,
+} from '../utils/syahadahPdf';
+
+type SubMenuTab = 'statistik' | 'diklat' | 'syahadah' | 'penugasan';
+type StatusDiklat = 'Akan Datang' | 'Berlangsung' | 'Selesai';
+type StatusKelulusan = 'Lulus' | 'Belum Lulus' | 'Mengulang';
+type StatusPenugasan = 'Belum Ditugaskan' | 'Dalam Pendampingan' | 'Aktif Ditugaskan';
+
+interface MemberRecord {
+  id: string;
+  namaLengkap: string;
+  nomorIndukAnggota: string;
+  organisasi: 'IPNU' | 'IPPNU';
+  statusPimpinan: string;
+  namaSekolah?: string;
+  jenjangKaderisasi: FormalJenjang | 'Belum Kaderisasi';
+  statusKelulusan?: string;
+  waktuKaderisasi?: string;
+  tempatKaderisasi?: string;
+}
+
+interface DiklatEvent {
+  id: string;
+  type: 'diklat';
+  namaDiklat: string;
+  jenjang: FormalJenjang;
+  penyelenggara: string;
+  tanggal: string;
+  waktu?: string;
+  lokasi: string;
+  instruktur: string;
+  kuota?: number;
+  status: StatusDiklat;
+  linkedAgendaId?: string;
+  catatan?: string;
+  createdAt?: string;
+}
+
+interface DiklatPeserta {
+  id: string;
+  type: 'peserta';
+  diklatId: string;
+  diklatNama: string;
+  jenjang: FormalJenjang;
+  memberId?: string;
+  namaPeserta: string;
+  nia?: string;
+  organisasi: 'IPNU' | 'IPPNU';
+  asalPimpinan: string;
+  hadir: boolean;
+  statusKelulusan: StatusKelulusan;
+  predikat?: string;
+  nomorSyahadah?: string;
+  tanggalSyahadah?: string;
+  statusPenugasan: StatusPenugasan;
+  unitPenugasan?: string;
+  jabatanPenugasan?: string;
+  catatanTindakLanjut?: string;
+  createdAt?: string;
+}
+
+interface PenugasanManual {
+  id: string;
+  type: 'penugasan';
+  memberId: string;
+  jenjang: FormalJenjang;
+  statusPenugasan: StatusPenugasan;
+  unitPenugasan: string;
+  jabatanPenugasan: string;
+  catatanTindakLanjut?: string;
+  updatedAt?: string;
+}
+
+const JENJANG_SEQUENCE: FormalJenjang[] = ['MAKESTA', 'LAKMUD', 'LAKUT', 'LAKNAS'];
+
+const JENJANG_CHART_COLORS: Record<FormalJenjang | 'Belum Kaderisasi', string> = {
+  MAKESTA: '#10b981',
+  LAKMUD: '#0ea5e9',
+  LAKUT: '#f59e0b',
+  LAKNAS: '#6366f1',
+  'Belum Kaderisasi': '#64748b',
+};
+
+const normalizeMemberJenjang = (raw: any): FormalJenjang | 'Belum Kaderisasi' => {
+  const val = String(raw?.jenjangKaderisasi || '').toUpperCase().trim();
+  if (val === 'LAKNAS' || val === 'LATIN') return 'LAKNAS';
+  if (val === 'LAKUT') return 'LAKUT';
+  if (val === 'LAKMUD') return 'LAKMUD';
+  if (val === 'MAKESTA') return 'MAKESTA';
+
+  const riwayat = raw?.riwayatKaderisasi;
+  if (riwayat) {
+    if (riwayat.laknas?.diikuti || riwayat.latin?.diikuti) return 'LAKNAS';
+    if (riwayat.lakut?.diikuti) return 'LAKUT';
+    if (riwayat.lakmud?.diikuti) return 'LAKMUD';
+    if (riwayat.makesta?.diikuti) return 'MAKESTA';
+  }
+  return 'Belum Kaderisasi';
+};
+
+const decryptMemberRecord = (id: string, raw: any): MemberRecord => {
+  const copy = { ...raw };
+  if (raw._isEncrypted) {
+    ['namaLengkap', 'tempatKaderisasi'].forEach((field) => {
+      if (raw[field]) {
+        try {
+          copy[field] = decryptData(raw[field]);
+        } catch {
+          // keep fallback value
+        }
+      }
+    });
+  }
+  return {
+    id,
+    namaLengkap: copy.namaLengkap || 'Tanpa Nama',
+    nomorIndukAnggota: copy.nomorIndukAnggota || '-',
+    organisasi: copy.organisasi === 'IPPNU' ? 'IPPNU' : 'IPNU',
+    statusPimpinan: copy.statusPimpinan || 'Anggota',
+    namaSekolah: copy.namaSekolah || '',
+    jenjangKaderisasi: normalizeMemberJenjang(copy),
+    statusKelulusan: copy.statusKelulusan || '',
+    waktuKaderisasi: copy.waktuKaderisasi || '',
+    tempatKaderisasi: copy.tempatKaderisasi || '',
+  };
+};
 
 const PengembanganKader: React.FC = () => {
-  const { user } = useFirebase();
+  const { user, role } = useFirebase();
   const { showToast } = useToast();
-  const [activeTab, setActiveTab] = useState<'soft' | 'hard' | 'feedback' | 'automation' | 'guide' | 'training'>('training');
-  const [simulationSkill, setSimulationSkill] = useState<string>('');
-  const [scenario, setScenario] = useState<string>('');
-  const [userResponse, setUserResponse] = useState('');
-  const [simulationFeedback, setSimulationFeedback] = useState<string>('');
-  const [isGeneratingScenario, setIsGeneratingScenario] = useState(false);
-  const [isEvaluating, setIsEvaluating] = useState(false);
+  const canEditDatabase = isAdminOrDeveloper(role);
 
-  const skillLevels = {
-    'Adaptabilitas': 4,
-    'Berpikir Kritis': 6,
-    'EQ': 5,
-    'AI Prompting': 3,
-    'Content Creation': 7
-  };
+  const [activeTab, setActiveTab] = useState<SubMenuTab>('statistik');
+  const [loading, setLoading] = useState(true);
 
-  const [logs, setLogs] = useState<any[]>([]);
-  const [prompts, setPrompts] = useState<any[]>([]);
-  const [isModalOpen, setIsModalOpen] = useState(false);
-  const [modalType, setModalType] = useState<'log' | 'prompt' | null>(null);
-  const [formData, setFormData] = useState({ title: '', content: '' });
+  // Core Data States (connected cleanly to existing Caruban CORE collections)
+  const [members, setMembers] = useState<MemberRecord[]>([]);
+  const [diklatList, setDiklatList] = useState<DiklatEvent[]>([]);
+  const [pesertaList, setPesertaList] = useState<DiklatPeserta[]>([]);
+  const [manualPenugasan, setManualPenugasan] = useState<PenugasanManual[]>([]);
+  const [kaderisasiAgendas, setKaderisasiAgendas] = useState<any[]>([]);
+  const [attendances, setAttendances] = useState<any[]>([]);
+
+  // Filters
+  const [statFilterJenjang, setStatFilterJenjang] = useState<'Semua' | FormalJenjang | 'Belum Kaderisasi'>('Semua');
+  const [statSearch, setStatSearch] = useState('');
+  const [selectedDiklatId, setSelectedDiklatId] = useState<string>('');
+  const [syahadahFilterDiklat, setSyahadahFilterDiklat] = useState<string>('Semua');
+  const [syahadahFilterStatus, setSyahadahFilterStatus] = useState<'Semua' | StatusKelulusan>('Semua');
+  const [penugasanFilterJenjang, setPenugasanFilterJenjang] = useState<'Semua' | FormalJenjang>('Semua');
+  const [penugasanFilterStatus, setPenugasanFilterStatus] = useState<'Semua' | StatusPenugasan>('Semua');
+
+  // Modals
+  const [isDiklatModalOpen, setIsDiklatModalOpen] = useState(false);
+  const [editingDiklatId, setEditingDiklatId] = useState<string | null>(null);
+  const [diklatForm, setDiklatForm] = useState({
+    namaDiklat: '',
+    jenjang: 'MAKESTA' as FormalJenjang,
+    penyelenggara: 'PC IPNU-IPPNU Kabupaten Cirebon',
+    tanggal: new Date().toISOString().slice(0, 10),
+    waktu: '08:00 WIB',
+    lokasi: '',
+    instruktur: '',
+    kuota: 60,
+    status: 'Akan Datang' as StatusDiklat,
+    linkedAgendaId: '',
+    catatan: '',
+  });
+
+  const [isPesertaModalOpen, setIsPesertaModalOpen] = useState(false);
+  const [pesertaForm, setPesertaForm] = useState({
+    memberId: '',
+    namaPeserta: '',
+    nia: '',
+    organisasi: 'IPNU' as 'IPNU' | 'IPPNU',
+    asalPimpinan: '',
+  });
+
+  const [editingKelulusan, setEditingKelulusan] = useState<DiklatPeserta | null>(null);
+  const [kelulusanForm, setKelulusanForm] = useState({
+    statusKelulusan: 'Lulus' as StatusKelulusan,
+    predikat: 'Sangat Baik',
+    nomorSyahadah: '',
+  });
+
+  const [editingFollowUp, setEditingFollowUp] = useState<{
+    pesertaDocId?: string;
+    manualDocId?: string;
+    memberId?: string;
+    nama: string;
+    jenjang: FormalJenjang;
+    statusPenugasan: StatusPenugasan;
+    unitPenugasan: string;
+    jabatanPenugasan: string;
+    catatanTindakLanjut: string;
+  } | null>(null);
+
   const [isSaving, setIsSaving] = useState(false);
-  const [aiSummary, setAiSummary] = useState<string>('');
-  const [isSummarizing, setIsSummarizing] = useState(false);
-  const [webhookUrl, setWebhookUrl] = useState('');
-  const [botToken, setBotToken] = useState('');
-  const [isTriggering, setIsTriggering] = useState(false);
+  const [isExportingBatch, setIsExportingBatch] = useState(false);
 
-  const softSkills = [
-    { title: 'Adaptabilitas & Resiliensi', method: 'Scenario-Based Planning', icon: Target },
-    { title: 'Berpikir Kritis', method: 'First Principles Thinking', icon: Brain },
-    { title: 'Kecerdasan Emosional (EQ)', method: 'Mood Tracker & Notification', icon: Heart },
-    { title: 'Komunikasi Efektif', method: 'AI Transcription Review', icon: MessageSquare },
-    { title: 'Kolaborasi & Kerja Sama', method: 'Automated Project Management', icon: Users },
-  ];
-
-  const hardSkills = [
-    { title: 'AI & Prompt Engineering', method: 'Prompt Library & API Integration', icon: Bot },
-    { title: 'Pembuatan Konten & Video', method: 'Templates & AI Generators', icon: Video },
-    { title: 'Literasi & Visualisasi Data', method: 'Automated Dashboards', icon: BarChart2 },
-    { title: 'Digital Marketing', method: 'Scheduling & Automated Bidding', icon: Megaphone },
-    { title: 'Pemrograman & Keamanan', method: 'CI/CD & Vulnerability Scanners', icon: Code },
-  ];
-
+  // Subscriptions
   useEffect(() => {
-    if (!user?.uid) return;
-    const qLogs = query(collection(db, 'users', user.uid, 'kader_logs'));
-    const unsubLogs = onSnapshot(qLogs, (s) => setLogs(s.docs.map(d => ({ id: d.id, ...d.data() }))), (error) => console.warn('kader_logs sync notice:', error));
-    
-    const qPrompts = query(collection(db, 'users', user.uid, 'prompt_library'));
-    const unsubPrompts = onSnapshot(qPrompts, (s) => setPrompts(s.docs.map(d => ({ id: d.id, ...d.data() }))), (error) => console.warn('prompt_library sync notice:', error));
-    
-    return () => { unsubLogs(); unsubPrompts(); };
-  }, [user?.uid]);
+    if (!user) return;
 
-  const summarizeReflections = async () => {
-    setIsSummarizing(true);
-    try {
-      const prompt = `Ringkas data refleksi mingguan berikut menjadi ringkasan eksekutif tentang adaptabilitas dan pola emosi: ${JSON.stringify(logs.map(l => l.content))}`;
-      const response = await fetch('/api/gemini/generate', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ prompt })
-      });
-      const data = await response.json();
-      setAiSummary(data.text || 'Tidak ada ringkasan tersedia.');
-    } catch (error: any) {
-      if (error?.message?.includes("429") || error?.message?.includes("quota") || error?.message?.includes("RESOURCE_EXHAUSTED")) {
-        console.warn("AI Generation Quota Exceeded");
-        showToast('Kuota AI Habis. Silakan periksa penagihan Anda.', 'error');
-      } else {
-        console.error(error);
-        showToast('Gagal meringkas refleksi', 'error');
+    const unsubMembers = onSnapshot(
+      query(collection(db, 'members')),
+      (snap) => {
+        const list = snap.docs
+          .map((d) => decryptMemberRecord(d.id, d.data()))
+          .sort((a, b) => a.namaLengkap.localeCompare(b.namaLengkap));
+        setMembers(list);
+        setLoading(false);
+      },
+      (err) => {
+        console.warn('Members sync notice:', err);
+        setLoading(false);
       }
-    } finally {
-      setIsSummarizing(false);
-    }
+    );
+
+    const unsubKaderisasi = onSnapshot(
+      query(collection(db, 'kaderisasi')),
+      (snap) => {
+        const diklats: DiklatEvent[] = [];
+        const pesertas: DiklatPeserta[] = [];
+        const penugasans: PenugasanManual[] = [];
+
+        snap.docs.forEach((d) => {
+          const data = d.data() as any;
+          if (data.type === 'diklat') {
+            diklats.push({ id: d.id, ...data } as DiklatEvent);
+          } else if (data.type === 'penugasan') {
+            penugasans.push({ id: d.id, ...data } as PenugasanManual);
+          } else if (data.type === 'peserta' || data.statusKelulusan || data.namaPeserta) {
+            const normalizedJenjang = normalizeMemberJenjang({ jenjangKaderisasi: data.jenjang });
+            pesertas.push({
+              id: d.id,
+              type: 'peserta',
+              diklatId: data.diklatId || '',
+              diklatNama: data.diklatNama || data.namaDiklat || 'Diklat Kaderisasi',
+              jenjang: normalizedJenjang === 'Belum Kaderisasi' ? 'MAKESTA' : normalizedJenjang,
+              memberId: data.memberId || '',
+              namaPeserta: data.namaPeserta || data.namaLengkap || data.nama || 'Tanpa Nama',
+              nia: data.nia || data.nomorIndukAnggota || '-',
+              organisasi: data.organisasi === 'IPPNU' ? 'IPPNU' : 'IPNU',
+              asalPimpinan: data.asalPimpinan || data.pimpinan || 'Utusan Pimpinan',
+              hadir: data.hadir ?? true,
+              statusKelulusan:
+                data.statusKelulusan === 'Lulus' || data.statusKelulusan === 'Mengulang'
+                  ? data.statusKelulusan
+                  : 'Belum Lulus',
+              predikat: data.predikat || 'Baik',
+              nomorSyahadah: data.nomorSyahadah || '',
+              tanggalSyahadah: data.tanggalSyahadah || '',
+              statusPenugasan: data.statusPenugasan || 'Belum Ditugaskan',
+              unitPenugasan: data.unitPenugasan || '',
+              jabatanPenugasan: data.jabatanPenugasan || '',
+              catatanTindakLanjut: data.catatanTindakLanjut || '',
+              createdAt: data.createdAt || '',
+            });
+          }
+        });
+
+        diklats.sort((a, b) => (b.tanggal || '').localeCompare(a.tanggal || ''));
+        pesertas.sort((a, b) => (a.namaPeserta || '').localeCompare(b.namaPeserta || ''));
+
+        setDiklatList(diklats);
+        setPesertaList(pesertas);
+        setManualPenugasan(penugasans);
+
+        setSelectedDiklatId((prev) => {
+          if (prev && diklats.some((dk) => dk.id === prev)) return prev;
+          return diklats[0]?.id || '';
+        });
+      },
+      (err) => {
+        console.warn('Kaderisasi sync notice:', err);
+      }
+    );
+
+    const unsubAgendas = onSnapshot(
+      query(collection(db, 'agendas')),
+      (snap) => {
+        const list = snap.docs
+          .map((d) => ({ id: d.id, ...d.data() }))
+          .filter((a: any) => (a.category || '').toLowerCase() === 'kaderisasi');
+        setKaderisasiAgendas(list);
+      },
+      (err) => console.warn('Agendas sync notice:', err)
+    );
+
+    const unsubAttendances = onSnapshot(
+      query(collection(db, 'attendances')),
+      (snap) => {
+        setAttendances(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
+      },
+      (err) => console.warn('Attendances sync notice:', err)
+    );
+
+    return () => {
+      unsubMembers();
+      unsubKaderisasi();
+      unsubAgendas();
+      unsubAttendances();
+    };
+  }, [user]);
+
+  // 1. Statistik per Jenjang (Otomatis dari Menu Anggota)
+  const jenjangStats = useMemo(() => {
+    const counts: Record<FormalJenjang | 'Belum Kaderisasi', number> = {
+      MAKESTA: 0,
+      LAKMUD: 0,
+      LAKUT: 0,
+      LAKNAS: 0,
+      'Belum Kaderisasi': 0,
+    };
+
+    members.forEach((m) => {
+      counts[m.jenjangKaderisasi] += 1;
+    });
+
+    const total = members.length;
+    const totalTerkader =
+      counts.MAKESTA + counts.LAKMUD + counts.LAKUT + counts.LAKNAS;
+
+    return {
+      counts,
+      total,
+      totalTerkader,
+      chartData: [
+        { jenjang: 'MAKESTA', jumlah: counts.MAKESTA, label: 'Level Dasar' },
+        { jenjang: 'LAKMUD', jumlah: counts.LAKMUD, label: 'Level Menengah' },
+        { jenjang: 'LAKUT', jumlah: counts.LAKUT, label: 'Level Wilayah/Cabang' },
+        { jenjang: 'LAKNAS', jumlah: counts.LAKNAS, label: 'Level Pucuk Pimpinan' },
+        { jenjang: 'Belum Kaderisasi', jumlah: counts['Belum Kaderisasi'], label: 'Calon Makesta' },
+      ],
+    };
+  }, [members]);
+
+  const filteredStatMembers = useMemo(() => {
+    const q = statSearch.trim().toLowerCase();
+    return members.filter((m) => {
+      const matchJenjang =
+        statFilterJenjang === 'Semua' || m.jenjangKaderisasi === statFilterJenjang;
+      const matchSearch =
+        !q ||
+        m.namaLengkap.toLowerCase().includes(q) ||
+        m.nomorIndukAnggota.toLowerCase().includes(q) ||
+        m.statusPimpinan.toLowerCase().includes(q) ||
+        (m.namaSekolah || '').toLowerCase().includes(q);
+      return matchJenjang && matchSearch;
+    });
+  }, [members, statFilterJenjang, statSearch]);
+
+  // Selected Diklat & its participants + attendance from Menu Presensi QR
+  const activeDiklat = useMemo(
+    () => diklatList.find((d) => d.id === selectedDiklatId) || null,
+    [diklatList, selectedDiklatId]
+  );
+
+  const activeDiklatPeserta = useMemo(
+    () => pesertaList.filter((p) => p.diklatId === selectedDiklatId),
+    [pesertaList, selectedDiklatId]
+  );
+
+  const syncedAgendaAttendances = useMemo(() => {
+    if (!activeDiklat) return [];
+    return attendances.filter((att) => {
+      if (activeDiklat.linkedAgendaId && att.meetingId === activeDiklat.linkedAgendaId) {
+        return true;
+      }
+      const titleA = (att.meetingTitle || '').toLowerCase();
+      const titleB = (activeDiklat.namaDiklat || '').toLowerCase();
+      return titleA && titleB && (titleA.includes(titleB) || titleB.includes(titleA));
+    });
+  }, [activeDiklat, attendances]);
+
+  // 3. Kelulusan & Syahadah (gabungan peserta diklat + anggota berstatus 'Lulus' di Firestore)
+  const syahadahCandidates = useMemo(() => {
+    const coveredMembers = new Set(
+      pesertaList.map((p) => p.memberId).filter(Boolean) as string[]
+    );
+    const memberLulusRows: DiklatPeserta[] = members
+      .filter((m) => m.statusKelulusan === 'Lulus' && !coveredMembers.has(m.id))
+      .map((m) => ({
+        id: `member-${m.id}`,
+        type: 'peserta',
+        diklatId: '',
+        diklatNama: m.tempatKaderisasi || 'Diklat Kaderisasi Resmi',
+        jenjang:
+          m.jenjangKaderisasi === 'Belum Kaderisasi' ? 'MAKESTA' : m.jenjangKaderisasi,
+        memberId: m.id,
+        namaPeserta: m.namaLengkap,
+        nia: m.nomorIndukAnggota,
+        organisasi: m.organisasi,
+        asalPimpinan: m.namaSekolah || m.statusPimpinan,
+        hadir: true,
+        statusKelulusan: 'Lulus',
+        predikat: 'Baik',
+        nomorSyahadah: '',
+        tanggalSyahadah: m.waktuKaderisasi || '',
+        statusPenugasan: 'Belum Ditugaskan',
+      }));
+
+    return [...pesertaList, ...memberLulusRows];
+  }, [pesertaList, members]);
+
+  const filteredSyahadahPeserta = useMemo(() => {
+    return syahadahCandidates.filter((p) => {
+      const matchDiklat =
+        syahadahFilterDiklat === 'Semua' || p.diklatId === syahadahFilterDiklat;
+      const matchStatus =
+        syahadahFilterStatus === 'Semua' || p.statusKelulusan === syahadahFilterStatus;
+      return matchDiklat && matchStatus;
+    });
+  }, [syahadahCandidates, syahadahFilterDiklat, syahadahFilterStatus]);
+
+  const graduatedVisibleCount = useMemo(
+    () => filteredSyahadahPeserta.filter((p) => p.statusKelulusan === 'Lulus').length,
+    [filteredSyahadahPeserta]
+  );
+
+  // 4. Penugasan & Follow-Up Kader (Lulusan Diklat + Kader Terkader dari Menu Anggota)
+  const followUpRows = useMemo(() => {
+    const rows: {
+      key: string;
+      pesertaDocId?: string;
+      manualDocId?: string;
+      memberId?: string;
+      nama: string;
+      nia: string;
+      organisasi: 'IPNU' | 'IPPNU';
+      jenjang: FormalJenjang;
+      asalPimpinan: string;
+      diklatAsal: string;
+      rekomendasi: string;
+      statusPenugasan: StatusPenugasan;
+      unitPenugasan: string;
+      jabatanPenugasan: string;
+      catatanTindakLanjut: string;
+    }[] = [];
+
+    const coveredMemberIds = new Set<string>();
+
+    // First: Graduates recorded via Diklat Pesertas
+    pesertaList
+      .filter((p) => p.statusKelulusan === 'Lulus')
+      .forEach((p) => {
+        if (p.memberId) coveredMemberIds.add(p.memberId);
+        const detail = JENJANG_DETAILS[p.jenjang];
+        rows.push({
+          key: `peserta-${p.id}`,
+          pesertaDocId: p.id,
+          memberId: p.memberId,
+          nama: p.namaPeserta,
+          nia: p.nia || '-',
+          organisasi: p.organisasi,
+          jenjang: p.jenjang,
+          asalPimpinan: p.asalPimpinan,
+          diklatAsal: p.diklatNama,
+          rekomendasi: detail.followUpRoles[0],
+          statusPenugasan: p.statusPenugasan || 'Belum Ditugaskan',
+          unitPenugasan: p.unitPenugasan || detail.targetUnit,
+          jabatanPenugasan: p.jabatanPenugasan || '-',
+          catatanTindakLanjut: p.catatanTindakLanjut || '',
+        });
+      });
+
+    // Second: Graduated members from Menu Anggota not yet in a Diklat record
+    members
+      .filter((m) => m.jenjangKaderisasi !== 'Belum Kaderisasi' && !coveredMemberIds.has(m.id))
+      .forEach((m) => {
+        const jenjang = m.jenjangKaderisasi as FormalJenjang;
+        const detail = JENJANG_DETAILS[jenjang];
+        const manual = manualPenugasan.find((pm) => pm.memberId === m.id);
+        rows.push({
+          key: `member-${m.id}`,
+          manualDocId: manual?.id,
+          memberId: m.id,
+          nama: m.namaLengkap,
+          nia: m.nomorIndukAnggota,
+          organisasi: m.organisasi,
+          jenjang,
+          asalPimpinan: m.namaSekolah || m.statusPimpinan,
+          diklatAsal: m.tempatKaderisasi || 'Data Profil Anggota',
+          rekomendasi: detail.followUpRoles[0],
+          statusPenugasan: manual?.statusPenugasan || 'Belum Ditugaskan',
+          unitPenugasan: manual?.unitPenugasan || detail.targetUnit,
+          jabatanPenugasan: manual?.jabatanPenugasan || '-',
+          catatanTindakLanjut: manual?.catatanTindakLanjut || '',
+        });
+      });
+
+    return rows.filter((r) => {
+      const matchJenjang =
+        penugasanFilterJenjang === 'Semua' || r.jenjang === penugasanFilterJenjang;
+      const matchStatus =
+        penugasanFilterStatus === 'Semua' || r.statusPenugasan === penugasanFilterStatus;
+      return matchJenjang && matchStatus;
+    });
+  }, [pesertaList, members, manualPenugasan, penugasanFilterJenjang, penugasanFilterStatus]);
+
+  // Handlers
+  const openCreateDiklat = () => {
+    setEditingDiklatId(null);
+    setDiklatForm({
+      namaDiklat: '',
+      jenjang: 'MAKESTA',
+      penyelenggara: 'PC IPNU-IPPNU Kabupaten Cirebon',
+      tanggal: new Date().toISOString().slice(0, 10),
+      waktu: '08:00 WIB',
+      lokasi: '',
+      instruktur: '',
+      kuota: 60,
+      status: 'Akan Datang',
+      linkedAgendaId: '',
+      catatan: '',
+    });
+    setIsDiklatModalOpen(true);
   };
 
-  const handleSave = async () => {
-    if (!user?.uid) return;
+  const openEditDiklat = (d: DiklatEvent) => {
+    setEditingDiklatId(d.id);
+    setDiklatForm({
+      namaDiklat: d.namaDiklat,
+      jenjang: d.jenjang,
+      penyelenggara: d.penyelenggara,
+      tanggal: d.tanggal,
+      waktu: d.waktu || '08:00 WIB',
+      lokasi: d.lokasi,
+      instruktur: d.instruktur,
+      kuota: d.kuota || 60,
+      status: d.status,
+      linkedAgendaId: d.linkedAgendaId || '',
+      catatan: d.catatan || '',
+    });
+    setIsDiklatModalOpen(true);
+  };
+
+  const handleSaveDiklat = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canEditDatabase) {
+      showToast('Perubahan data diklat hanya diizinkan untuk Admin/Developer.', 'error');
+      return;
+    }
+    if (!diklatForm.namaDiklat.trim() || !diklatForm.lokasi.trim()) {
+      showToast('Nama diklat dan lokasi wajib diisi.', 'error');
+      return;
+    }
     setIsSaving(true);
     try {
-      const col = modalType === 'log' ? 'kader_logs' : 'prompt_library';
-      await addDoc(collection(db, 'users', user.uid, col), { ...formData, createdAt: serverTimestamp(), author: user.email });
-      
-      if (modalType === 'log') {
-        await addDoc(collection(db, 'kader_logs'), { action: 'create_log', title: formData.title, author: user.email, createdAt: serverTimestamp() });
-        await sendNotification('Aktivitas Kaderisasi Baru', `Admin ${user.email} menambahkan log: ${formData.title}`, 'admin');
-        await analyzeSystemData();
+      if (editingDiklatId) {
+        await updateDoc(doc(db, 'kaderisasi', editingDiklatId), {
+          ...diklatForm,
+          updatedAt: new Date().toISOString(),
+        });
+        showToast('Data diklat berhasil diperbarui.', 'success');
+      } else {
+        const ref = await addDoc(collection(db, 'kaderisasi'), {
+          type: 'diklat',
+          ...diklatForm,
+          createdAt: new Date().toISOString(),
+          createdBy: user?.uid || null,
+        });
+        setSelectedDiklatId(ref.id);
+        showToast('Kegiatan diklat berhasil disimpan.', 'success');
       }
-      setIsModalOpen(false);
-      setFormData({ title: '', content: '' });
-      showToast('Data berhasil disimpan', 'success');
-    } catch (error) {
+      setIsDiklatModalOpen(false);
+    } catch (error: any) {
       console.error(error);
-      showToast('Gagal menyimpan data', 'error');
+      showToast('Gagal menyimpan data diklat: ' + error.message, 'error');
     } finally {
       setIsSaving(false);
     }
   };
 
-  const handleDelete = async (id: string, type: 'log' | 'prompt') => {
-    if (!user?.uid) return;
-    const col = type === 'log' ? 'kader_logs' : 'prompt_library';
-    await deleteDoc(doc(db, 'users', user.uid, col, id));
-    showToast('Data berhasil dihapus', 'success');
-  };
-
-  const usePrompt = (content: string) => {
-    navigator.clipboard.writeText(content);
-    showToast('Prompt disalin ke clipboard', 'success');
-  };
-
-  const triggerAutomation = async (type: 'zapier' | 'bot') => {
-    if (type === 'zapier' && !webhookUrl) return showToast('Webhook URL diperlukan', 'error');
-    if (type === 'bot' && !botToken) return showToast('Bot Token diperlukan', 'error');
-    
-    setIsTriggering(true);
+  const handleDeleteDiklat = async (id: string) => {
+    if (!canEditDatabase) return;
     try {
-      await new Promise(r => setTimeout(r, 1500));
-      
-      if (type === 'zapier') {
-        await addDoc(collection(db, 'users', user?.uid!, 'kader_logs'), { 
-          title: 'Otomatisasi Konten Media Sosial', 
-          content: `Trigger dikirim ke Zapier: ${webhookUrl}`,
-          createdAt: serverTimestamp(),
-          author: user?.email 
-        });
-        showToast('Draf artikel & template video berhasil dikirim ke Zapier', 'success');
-      } else {
-        await addDoc(collection(db, 'users', user?.uid!, 'kader_logs'), { 
-          title: 'Notifikasi Tantangan Harian', 
-          content: 'Bot Telegram/WA berhasil dijadwalkan untuk tantangan harian.',
-          createdAt: serverTimestamp(),
-          author: user?.email 
-        });
-        showToast('Bot Telegram/WA berhasil dijadwalkan', 'success');
-      }
-    } catch (error) {
-      showToast('Gagal memicu otomatisasi', 'error');
-    } finally {
-      setIsTriggering(false);
-    }
-  };
-
-  const sendFeedbackForms = async () => {
-    setIsTriggering(true);
-    try {
-      await new Promise(r => setTimeout(r, 1500));
-      await addDoc(collection(db, 'users', user?.uid!, 'kader_logs'), { 
-        title: 'Pengiriman Formulir Evaluasi 360', 
-        content: 'Formulir evaluasi otomatis dikirim ke rekan tim.',
-        createdAt: serverTimestamp(),
-        author: user?.email 
-      });
-      showToast('Formulir evaluasi telah dikirim ke seluruh rekan tim', 'success');
-    } catch (error) {
-      showToast('Gagal mengirim formulir', 'error');
-    } finally {
-      setIsTriggering(false);
-    }
-  };
-
-  const generateScenario = async (skill: string) => {
-    setSimulationSkill(skill);
-    setIsGeneratingScenario(true);
-    setSimulationFeedback('');
-    setUserResponse('');
-    try {
-      const prompt = `Berikan satu skenario masalah dunia nyata yang menantang untuk melatih skill "${skill}" bagi seorang kader organisasi IPNU IPPNU. Skenario harus spesifik dan membutuhkan solusi taktis.`;
-      const response = await fetch('/api/gemini/generate', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ prompt })
-      });
-      const data = await response.json();
-      setScenario(data.text || 'Gagal memuat skenario.');
+      await deleteDoc(doc(db, 'kaderisasi', id));
+      showToast('Kegiatan diklat dihapus.', 'success');
     } catch (error: any) {
-      if (error?.message?.includes("429") || error?.message?.includes("quota") || error?.message?.includes("RESOURCE_EXHAUSTED")) {
-        console.warn("AI Generation Quota Exceeded");
-        showToast('Kuota AI Habis. Silakan periksa penagihan Anda.', 'error');
-      } else {
-        console.error(error);
-        showToast('Gagal memuat skenario', 'error');
-      }
-    } finally {
-      setIsGeneratingScenario(false);
+      showToast('Gagal menghapus diklat: ' + error.message, 'error');
     }
   };
 
-  const evaluateResponse = async () => {
-    if (!userResponse.trim()) return;
-    setIsEvaluating(true);
-    try {
-      const prompt = `Skenario: ${scenario}\n\nJawaban Kader: ${userResponse}\n\nEvaluasi jawaban ini berdasarkan skill "${simulationSkill}". Berikan skor 1-100 dan saran perbaikan yang tajam namun memotivasi.`;
-      const response = await fetch('/api/gemini/generate', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ prompt })
+  const handleSelectMemberForPeserta = (memberId: string) => {
+    const found = members.find((m) => m.id === memberId);
+    if (found) {
+      setPesertaForm({
+        memberId: found.id,
+        namaPeserta: found.namaLengkap,
+        nia: found.nomorIndukAnggota,
+        organisasi: found.organisasi,
+        asalPimpinan: found.namaSekolah || found.statusPimpinan,
       });
-      const data = await response.json();
-      setSimulationFeedback(data.text || 'Gagal mengevaluasi.');
-      showToast('Evaluasi selesai! XP bertambah.', 'success');
-    } catch (error: any) {
-      if (error?.message?.includes("429") || error?.message?.includes("quota") || error?.message?.includes("RESOURCE_EXHAUSTED")) {
-        console.warn("AI Generation Quota Exceeded");
-        showToast('Kuota AI Habis. Silakan periksa penagihan Anda.', 'error');
-      } else {
-        console.error(error);
-        showToast('Gagal mengevaluasi', 'error');
-      }
-    } finally {
-      setIsEvaluating(false);
+    } else {
+      setPesertaForm((prev) => ({ ...prev, memberId: '' }));
     }
   };
 
-  const TabButton = ({ tab, label, icon: Icon }: { tab: typeof activeTab, label: string, icon: any }) => (
-    <button 
-      onClick={() => setActiveTab(tab)} 
-      className={`flex items-center gap-2 px-4 py-3 rounded-2xl font-bold transition-all ${activeTab === tab ? 'bg-[var(--accent-primary)] text-white shadow-lg shadow-[var(--accent-primary)]/20' : 'bg-[var(--bg-card)] text-[var(--text-muted)] hover:bg-[var(--bg-app)] border border-[var(--border-main)]'}`}
-    >
-      <Icon size={18} /> {label}
-    </button>
-  );
+  const handleAddPeserta = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canEditDatabase) {
+      showToast('Pendaftaran peserta oleh sistem hanya untuk Admin/Developer.', 'error');
+      return;
+    }
+    if (!activeDiklat) {
+      showToast('Pilih kegiatan diklat terlebih dahulu.', 'error');
+      return;
+    }
+    if (!pesertaForm.namaPeserta.trim()) {
+      showToast('Nama peserta wajib diisi.', 'error');
+      return;
+    }
+
+    const alreadyRegistered = activeDiklatPeserta.some(
+      (p) =>
+        (pesertaForm.memberId && p.memberId === pesertaForm.memberId) ||
+        p.namaPeserta.toLowerCase() === pesertaForm.namaPeserta.trim().toLowerCase()
+    );
+    if (alreadyRegistered) {
+      showToast('Peserta ini sudah terdaftar pada diklat yang dipilih.', 'error');
+      return;
+    }
+
+    setIsSaving(true);
+    try {
+      await addDoc(collection(db, 'kaderisasi'), {
+        type: 'peserta',
+        diklatId: activeDiklat.id,
+        diklatNama: activeDiklat.namaDiklat,
+        jenjang: activeDiklat.jenjang,
+        memberId: pesertaForm.memberId || '',
+        namaPeserta: pesertaForm.namaPeserta.trim(),
+        nia: pesertaForm.nia.trim() || '-',
+        organisasi: pesertaForm.organisasi,
+        asalPimpinan: pesertaForm.asalPimpinan.trim() || 'Utusan Pimpinan',
+        hadir: true,
+        statusKelulusan: 'Belum Lulus',
+        predikat: 'Baik',
+        nomorSyahadah: '',
+        statusPenugasan: 'Belum Ditugaskan',
+        createdAt: new Date().toISOString(),
+      });
+      setIsPesertaModalOpen(false);
+      setPesertaForm({
+        memberId: '',
+        namaPeserta: '',
+        nia: '',
+        organisasi: 'IPNU',
+        asalPimpinan: '',
+      });
+      showToast('Peserta diklat berhasil didaftarkan.', 'success');
+    } catch (error: any) {
+      showToast('Gagal mendaftarkan peserta: ' + error.message, 'error');
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleToggleHadir = async (peserta: DiklatPeserta) => {
+    if (!canEditDatabase) return;
+    try {
+      await updateDoc(doc(db, 'kaderisasi', peserta.id), {
+        hadir: !peserta.hadir,
+      });
+    } catch (error: any) {
+      showToast('Gagal memperbarui kehadiran: ' + error.message, 'error');
+    }
+  };
+
+  const openKelulusanModal = (peserta: DiklatPeserta) => {
+    const existingGradCount = pesertaList.filter(
+      (p) => p.jenjang === peserta.jenjang && p.nomorSyahadah
+    ).length;
+    const diklat = diklatList.find((d) => d.id === peserta.diklatId);
+    const autoNo =
+      peserta.nomorSyahadah ||
+      generateSyahadahNumber(peserta.jenjang, existingGradCount + 1, diklat?.tanggal);
+
+    setEditingKelulusan(peserta);
+    setKelulusanForm({
+      statusKelulusan: peserta.statusKelulusan === 'Belum Lulus' ? 'Lulus' : peserta.statusKelulusan,
+      predikat: peserta.predikat || 'Sangat Baik',
+      nomorSyahadah: autoNo,
+    });
+  };
+
+  const handleSaveKelulusan = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canEditDatabase || !editingKelulusan) return;
+    setIsSaving(true);
+    try {
+      const issuedDate = new Date().toISOString().slice(0, 10);
+      const finalNomor =
+        kelulusanForm.statusKelulusan === 'Lulus'
+          ? kelulusanForm.nomorSyahadah.trim() ||
+            generateSyahadahNumber(editingKelulusan.jenjang, pesertaList.length + 1)
+          : '';
+
+      await updateDoc(doc(db, 'kaderisasi', editingKelulusan.id), {
+        statusKelulusan: kelulusanForm.statusKelulusan,
+        predikat: kelulusanForm.predikat,
+        nomorSyahadah: finalNomor,
+        tanggalSyahadah: kelulusanForm.statusKelulusan === 'Lulus' ? issuedDate : '',
+      });
+
+      // Automatically sync graduated level back to Member profile in Menu Anggota
+      if (kelulusanForm.statusKelulusan === 'Lulus' && editingKelulusan.memberId) {
+        const diklat = diklatList.find((d) => d.id === editingKelulusan.diklatId);
+        const keyLower = editingKelulusan.jenjang.toLowerCase();
+        const placeText = diklat
+          ? `${diklat.namaDiklat} (${diklat.lokasi})`
+          : editingKelulusan.diklatNama;
+        const encryptedPlace = encryptData(placeText).encrypted;
+
+        await updateDoc(doc(db, 'members', editingKelulusan.memberId), {
+          jenjangKaderisasi: editingKelulusan.jenjang,
+          waktuKaderisasi: diklat?.tanggal || issuedDate,
+          tempatKaderisasi: encryptedPlace,
+          [`riwayatKaderisasi.${keyLower}`]: {
+            diikuti: true,
+            waktu: diklat?.tanggal || issuedDate,
+            tempat: placeText,
+          },
+          updatedAt: new Date().toISOString(),
+        });
+      }
+
+      setEditingKelulusan(null);
+      showToast(
+        kelulusanForm.statusKelulusan === 'Lulus'
+          ? 'Kelulusan & Nomor Syahadah berhasil diterbitkan.'
+          : 'Status kelulusan peserta diperbarui.',
+        'success'
+      );
+    } catch (error: any) {
+      showToast('Gagal menyimpan kelulusan: ' + error.message, 'error');
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const buildSyahadahPayload = (
+    peserta: DiklatPeserta,
+    allGraduates: DiklatPeserta[],
+    allDiklats: DiklatEvent[]
+  ): SyahadahPayload => {
+    const diklat = allDiklats.find((d) => d.id === peserta.diklatId);
+    const sameJenjangGraduates = allGraduates.filter((p) => p.jenjang === peserta.jenjang);
+    const seqIdx = sameJenjangGraduates.findIndex((p) => p.id === peserta.id);
+    const fallbackSeq = seqIdx >= 0 ? seqIdx + 1 : sameJenjangGraduates.length + 1;
+
+    return {
+      nomorSyahadah:
+        peserta.nomorSyahadah ||
+        generateSyahadahNumber(peserta.jenjang, Math.max(1, fallbackSeq), diklat?.tanggal),
+      namaPeserta: peserta.namaPeserta,
+      nia: peserta.nia,
+      organisasi: peserta.organisasi,
+      asalPimpinan: peserta.asalPimpinan,
+      jenjang: peserta.jenjang,
+      namaDiklat: diklat?.namaDiklat || peserta.diklatNama || `Diklat ${peserta.jenjang}`,
+      penyelenggara: diklat?.penyelenggara || 'PC IPNU-IPPNU Kabupaten Cirebon',
+      tanggalDiklat:
+        diklat?.tanggal ||
+        peserta.tanggalSyahadah ||
+        new Date().toISOString().slice(0, 10),
+      lokasiDiklat: diklat?.lokasi || 'Kabupaten Cirebon',
+      predikat: peserta.predikat || 'Baik',
+      instruktur: diklat?.instruktur || 'Tim Instruktur PC IPNU-IPPNU',
+      tanggalTerbit: peserta.tanggalSyahadah
+        ? new Date(peserta.tanggalSyahadah).toLocaleDateString('id-ID', {
+            day: 'numeric',
+            month: 'long',
+            year: 'numeric',
+          })
+        : undefined,
+    };
+  };
+
+  const handlePrintSyahadah = (peserta: DiklatPeserta) => {
+    const allGraduates = syahadahCandidates.filter((p) => p.statusKelulusan === 'Lulus');
+    const payload = buildSyahadahPayload(peserta, allGraduates, diklatList);
+    generateSyahadahPDF(payload);
+    showToast(`Syahadah PDF untuk ${peserta.namaPeserta} berhasil diekspor.`, 'success');
+  };
+
+  const handleExportAllGraduatedSyahadah = async () => {
+    setIsExportingBatch(true);
+    try {
+      const kaderisasiSnap = await getDocs(
+        query(collection(db, 'kaderisasi'), where('statusKelulusan', '==', 'Lulus'))
+      );
+
+      const graduatesFromKaderisasi: DiklatPeserta[] = kaderisasiSnap.docs.map((d) => {
+        const data = d.data() as any;
+        const normJenjang = normalizeMemberJenjang({ jenjangKaderisasi: data.jenjang });
+        return {
+          id: d.id,
+          type: 'peserta',
+          diklatId: data.diklatId || '',
+          diklatNama: data.diklatNama || data.namaDiklat || 'Diklat Kaderisasi',
+          jenjang: normJenjang === 'Belum Kaderisasi' ? 'MAKESTA' : normJenjang,
+          memberId: data.memberId || '',
+          namaPeserta: data.namaPeserta || data.namaLengkap || data.nama || 'Tanpa Nama',
+          nia: data.nia || data.nomorIndukAnggota || '-',
+          organisasi: data.organisasi === 'IPPNU' ? 'IPPNU' : 'IPNU',
+          asalPimpinan: data.asalPimpinan || data.pimpinan || 'Utusan Pimpinan',
+          hadir: data.hadir ?? true,
+          statusKelulusan: 'Lulus',
+          predikat: data.predikat || 'Baik',
+          nomorSyahadah: data.nomorSyahadah || '',
+          tanggalSyahadah: data.tanggalSyahadah || '',
+          statusPenugasan: data.statusPenugasan || 'Belum Ditugaskan',
+        };
+      });
+
+      const coveredMemberIds = new Set(
+        graduatesFromKaderisasi.map((p) => p.memberId).filter(Boolean) as string[]
+      );
+
+      const membersSnap = await getDocs(
+        query(collection(db, 'members'), where('statusKelulusan', '==', 'Lulus'))
+      );
+
+      const graduatesFromMembers: DiklatPeserta[] = membersSnap.docs
+        .filter((d) => !coveredMemberIds.has(d.id))
+        .map((d) => {
+          const m = decryptMemberRecord(d.id, d.data());
+          return {
+            id: `member-${m.id}`,
+            type: 'peserta',
+            diklatId: '',
+            diklatNama: m.tempatKaderisasi || 'Diklat Kaderisasi Resmi',
+            jenjang:
+              m.jenjangKaderisasi === 'Belum Kaderisasi' ? 'MAKESTA' : m.jenjangKaderisasi,
+            memberId: m.id,
+            namaPeserta: m.namaLengkap,
+            nia: m.nomorIndukAnggota,
+            organisasi: m.organisasi,
+            asalPimpinan: m.namaSekolah || m.statusPimpinan,
+            hadir: true,
+            statusKelulusan: 'Lulus',
+            predikat: 'Baik',
+            nomorSyahadah: '',
+            tanggalSyahadah: m.waktuKaderisasi || '',
+            statusPenugasan: 'Belum Ditugaskan',
+          };
+        });
+
+      const combinedGraduates = [...graduatesFromKaderisasi, ...graduatesFromMembers]
+        .filter(
+          (p) => syahadahFilterDiklat === 'Semua' || p.diklatId === syahadahFilterDiklat
+        )
+        .sort((a, b) => a.namaPeserta.localeCompare(b.namaPeserta));
+
+      if (combinedGraduates.length === 0) {
+        showToast(
+          'Belum ada kader dengan status kelulusan "Lulus" di Firestore untuk filter ini.',
+          'info'
+        );
+        return;
+      }
+
+      const payloads = combinedGraduates.map((p) =>
+        buildSyahadahPayload(p, combinedGraduates, diklatList)
+      );
+
+      const selectedDiklat = diklatList.find((d) => d.id === syahadahFilterDiklat);
+      const customFileName = selectedDiklat
+        ? `Syahadah_${selectedDiklat.jenjang}_${selectedDiklat.namaDiklat
+            .replace(/[^a-zA-Z0-9]+/g, '_')
+            .replace(/^_|_$/g, '')}.pdf`
+        : undefined;
+
+      const exportedCount = generateBatchSyahadahPDF(payloads, customFileName);
+      showToast(
+        `${exportedCount} sertifikat Syahadah kader berstatus Lulus berhasil diekspor ke PDF.`,
+        'success'
+      );
+    } catch (error: any) {
+      try {
+        handleFirestoreError(error, OperationType.GET, 'kaderisasi', auth);
+      } catch (formatted: any) {
+        let msg = 'Gagal mengekspor Syahadah dari Firestore.';
+        try {
+          const parsed = JSON.parse(formatted.message);
+          if (parsed.userFriendlyMessage) msg = parsed.userFriendlyMessage;
+        } catch {
+          // keep fallback message
+        }
+        showToast(msg, 'error');
+      }
+    } finally {
+      setIsExportingBatch(false);
+    }
+  };
+
+  const handleSaveFollowUp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canEditDatabase || !editingFollowUp) return;
+    setIsSaving(true);
+    try {
+      if (editingFollowUp.pesertaDocId) {
+        await updateDoc(doc(db, 'kaderisasi', editingFollowUp.pesertaDocId), {
+          statusPenugasan: editingFollowUp.statusPenugasan,
+          unitPenugasan: editingFollowUp.unitPenugasan,
+          jabatanPenugasan: editingFollowUp.jabatanPenugasan,
+          catatanTindakLanjut: editingFollowUp.catatanTindakLanjut,
+        });
+      } else if (editingFollowUp.manualDocId) {
+        await updateDoc(doc(db, 'kaderisasi', editingFollowUp.manualDocId), {
+          statusPenugasan: editingFollowUp.statusPenugasan,
+          unitPenugasan: editingFollowUp.unitPenugasan,
+          jabatanPenugasan: editingFollowUp.jabatanPenugasan,
+          catatanTindakLanjut: editingFollowUp.catatanTindakLanjut,
+          updatedAt: new Date().toISOString(),
+        });
+      } else if (editingFollowUp.memberId) {
+        await addDoc(collection(db, 'kaderisasi'), {
+          type: 'penugasan',
+          memberId: editingFollowUp.memberId,
+          jenjang: editingFollowUp.jenjang,
+          statusPenugasan: editingFollowUp.statusPenugasan,
+          unitPenugasan: editingFollowUp.unitPenugasan,
+          jabatanPenugasan: editingFollowUp.jabatanPenugasan,
+          catatanTindakLanjut: editingFollowUp.catatanTindakLanjut,
+          updatedAt: new Date().toISOString(),
+        });
+      }
+      setEditingFollowUp(null);
+      showToast('Penugasan & tindak lanjut kader berhasil disimpan.', 'success');
+    } catch (error: any) {
+      showToast('Gagal menyimpan tindak lanjut: ' + error.message, 'error');
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const subMenus: { id: SubMenuTab; label: string; shortLabel: string; icon: any }[] = [
+    { id: 'statistik', label: 'Statistik & Jenjang Kader', shortLabel: 'Statistik & Jenjang', icon: TrendingUp },
+    { id: 'diklat', label: 'Manajemen Diklat & Pelatihan', shortLabel: 'Manajemen Diklat', icon: Calendar },
+    { id: 'syahadah', label: 'Kelulusan & Syahadah', shortLabel: 'Syahadah', icon: Award },
+    { id: 'penugasan', label: 'Penugasan & Follow-Up Kader', shortLabel: 'Follow-Up Kader', icon: Compass },
+  ];
 
   return (
-    <div className="p-4 md:p-8 pb-24 min-h-screen bg-[var(--bg-app)] text-[var(--text-main)] font-sans">
-      <header className="mb-8">
-        <h1 className="text-4xl font-black tracking-tighter mb-6">Pengembangan Kader</h1>
-        <div className="flex flex-wrap gap-2">
-          <TabButton tab="training" label="Asah Skill" icon={Target} />
-          <TabButton tab="soft" label="Soft Skills" icon={Heart} />
-          <TabButton tab="hard" label="Hard Skills" icon={Code} />
-          <TabButton tab="feedback" label="Feedback 360" icon={Users} />
-          <TabButton tab="automation" label="Otomatisasi" icon={Zap} />
-          <TabButton tab="guide" label="Panduan" icon={FileText} />
-        </div>
-      </header>
+    <div className="text-[var(--text-main)] font-sans">
+      <div className="max-w-7xl mx-auto space-y-5">
+        {/* Header */}
+        <header className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 border-b border-[var(--border-main)] pb-4">
+          <div className="space-y-1.5 max-w-2xl">
+            <p className="text-xs font-semibold text-emerald-500">
+              Jalur Kader Formal IPNU–IPPNU
+            </p>
+            <h1 className="text-3xl sm:text-4xl font-black tracking-tight leading-tight text-balance">
+              Kaderisasi Berjenjang
+            </h1>
+            <p className="text-sm text-[var(--text-muted)] leading-relaxed">
+              Pemantauan jenjang formal MAKESTA → LAKMUD → LAKUT → LAKNAS, pengelolaan diklat, penerbitan syahadah, dan tindak lanjut penugasan kader.
+            </p>
+          </div>
 
-      <main className="grid gap-8">
-        {activeTab === 'training' && (
-          <div className="grid lg:grid-cols-3 gap-8">
-            <div className="lg:col-span-1 space-y-6">
-              <div className="bg-[var(--bg-card)] p-8 rounded-[32px] border border-[var(--border-main)] shadow-2xl">
-                <h2 className="text-xl font-black mb-6 text-[var(--accent-primary)] uppercase tracking-tighter">Level Keahlian Anda</h2>
-                <div className="space-y-6">
-                  {Object.entries(skillLevels).map(([name, level]) => (
-                    <div key={name}>
-                      <div className="flex justify-between text-xs font-bold uppercase tracking-widest mb-2">
-                        <span className="text-zinc-400">{name}</span>
-                        <span className="text-[var(--accent-primary)]">LVL {level}</span>
+          {/* Connected Cross-Menu Shortcuts (Anti-Duplication Links) */}
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <Link
+              to="/anggota"
+              className="px-3.5 py-2 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] text-xs font-semibold text-[var(--text-main)] hover:border-emerald-500/50 transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
+            >
+              <Users size={14} className="text-emerald-500" />
+              Biodata Anggota
+              <ArrowUpRight size={13} className="text-[var(--text-muted)]" />
+            </Link>
+            <Link
+              to="/perpustakaan"
+              className="px-3.5 py-2 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] text-xs font-semibold text-[var(--text-main)] hover:border-emerald-500/50 transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
+            >
+              <BookOpen size={14} className="text-emerald-500" />
+              Modul Materi Perpustakaan
+              <ArrowUpRight size={13} className="text-[var(--text-muted)]" />
+            </Link>
+            <Link
+              to="/presensi"
+              className="px-3.5 py-2 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] text-xs font-semibold text-[var(--text-main)] hover:border-emerald-500/50 transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
+            >
+              <QrCode size={14} className="text-emerald-500" />
+              Presensi QR
+              <ArrowUpRight size={13} className="text-[var(--text-muted)]" />
+            </Link>
+          </div>
+        </header>
+
+        {!canEditDatabase && (
+          <ReadOnlyBanner role={role} moduleName="Jalur Kader Formal" />
+        )}
+
+        {/* 4 Focused Sub-Menu Navigation */}
+        <nav
+          aria-label="Sub-menu Kaderisasi Formal"
+          className="grid grid-cols-2 lg:grid-cols-4 gap-2 p-1.5 bg-[var(--bg-card)] border border-[var(--border-main)] rounded-2xl"
+        >
+          {subMenus.map((tab) => {
+            const Icon = tab.icon;
+            const isActive = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setActiveTab(tab.id)}
+                className={cn(
+                  'px-3.5 py-2.5 rounded-xl text-xs font-bold transition-all flex items-center justify-center lg:justify-start gap-2 whitespace-nowrap',
+                  isActive
+                    ? 'bg-emerald-600 text-white shadow-sm'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-main)] hover:bg-[var(--bg-app)]'
+                )}
+              >
+                <Icon size={15} className="shrink-0" />
+                <span className="truncate hidden sm:inline">{tab.label}</span>
+                <span className="truncate sm:hidden">{tab.shortLabel}</span>
+              </button>
+            );
+          })}
+        </nav>
+
+        {/* SUB-MENU 1: STATISTIK & JENJANG KADER */}
+        {activeTab === 'statistik' && (
+          <div className="space-y-6">
+            {/* 4 Formal Progression Cards + Total */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+              {JENJANG_SEQUENCE.map((code, idx) => {
+                const detail = JENJANG_DETAILS[code];
+                const count = jenjangStats.counts[code];
+                const pct =
+                  jenjangStats.total > 0
+                    ? Math.round((count / jenjangStats.total) * 100)
+                    : 0;
+
+                return (
+                  <button
+                    key={code}
+                    type="button"
+                    onClick={() =>
+                      setStatFilterJenjang(statFilterJenjang === code ? 'Semua' : code)
+                    }
+                    className={cn(
+                      'text-left p-5 rounded-2xl bg-[var(--bg-card)] border transition-all',
+                      statFilterJenjang === code
+                        ? 'border-emerald-500 ring-1 ring-emerald-500/40'
+                        : 'border-[var(--border-main)] hover:border-emerald-500/40'
+                    )}
+                  >
+                    <div className="flex items-center justify-between text-xs text-[var(--text-muted)] mb-2">
+                      <span>
+                        0{idx + 1}. {detail.levelLabel}
+                      </span>
+                      <span className="font-mono tabular-nums font-semibold">
+                        {pct}%
+                      </span>
+                    </div>
+                    <div className="flex items-baseline justify-between gap-2">
+                      <h2 className="text-xl font-black tracking-tight text-[var(--text-main)]">
+                        {detail.code}
+                      </h2>
+                      <span className="text-3xl font-black font-mono tabular-nums text-emerald-500">
+                        {count}
+                      </span>
+                    </div>
+                    <p className="text-xs font-semibold text-[var(--text-main)] mt-1">
+                      {detail.fullName}
+                    </p>
+                    <p className="text-xs text-[var(--text-muted)] mt-1 line-clamp-2">
+                      {detail.tingkat}
+                    </p>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Chart & Ringkasan Pipeline */}
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+              <div className="lg:col-span-2 p-5 sm:p-6 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-main)]">
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+                  <div>
+                    <h3 className="text-base font-bold text-[var(--text-main)]">
+                      Sebaran Kader Berdasarkan Jenjang Formal
+                    </h3>
+                    <p className="text-xs text-[var(--text-muted)]">
+                      Tersinkronisasi langsung dengan data profil pada Menu Anggota ({jenjangStats.total} kader terdata)
+                    </p>
+                  </div>
+                  <span className="text-xs font-mono tabular-nums font-semibold text-emerald-500">
+                    {jenjangStats.totalTerkader} Terkader · {jenjangStats.counts['Belum Kaderisasi']} Belum Diklat
+                  </span>
+                </div>
+
+                <div className="h-64 w-full">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart
+                      data={jenjangStats.chartData}
+                      margin={{ top: 8, right: 16, left: -16, bottom: 4 }}
+                    >
+                      <CartesianGrid strokeDasharray="3 3" stroke="rgba(148,163,184,0.15)" />
+                      <XAxis
+                        dataKey="jenjang"
+                        tick={{ fill: '#94a3b8', fontSize: 11, fontWeight: 600 }}
+                      />
+                      <YAxis
+                        allowDecimals={false}
+                        tick={{ fill: '#94a3b8', fontSize: 11 }}
+                      />
+                      <Tooltip
+                        contentStyle={{
+                          backgroundColor: '#0f172a',
+                          borderColor: '#334155',
+                          borderRadius: '12px',
+                          fontSize: '12px',
+                          color: '#f8fafc',
+                        }}
+                      />
+                      <Bar dataKey="jumlah" name="Jumlah Kader" radius={[8, 8, 0, 0]}>
+                        {jenjangStats.chartData.map((entry) => (
+                          <Cell
+                            key={entry.jenjang}
+                            fill={
+                              JENJANG_CHART_COLORS[
+                                entry.jenjang as FormalJenjang | 'Belum Kaderisasi'
+                              ]
+                            }
+                          />
+                        ))}
+                      </Bar>
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+              </div>
+
+              {/* Alur Penjenjangan Formal & Modul Resmi */}
+              <div className="p-5 sm:p-6 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-main)] flex flex-col justify-between space-y-4">
+                <div>
+                  <h3 className="text-base font-bold text-[var(--text-main)] mb-3">
+                    Alur Pengkaderan & Bahan Ajar
+                  </h3>
+                  <div className="space-y-3 text-xs">
+                    {JENJANG_SEQUENCE.map((code) => {
+                      const d = JENJANG_DETAILS[code];
+                      return (
+                        <div
+                          key={code}
+                          className="pb-2.5 border-b border-[var(--border-main)] last:border-b-0 last:pb-0"
+                        >
+                          <div className="flex items-center justify-between font-bold text-[var(--text-main)]">
+                            <span>
+                              {d.code} — {d.fullName}
+                            </span>
+                            <span className="font-mono tabular-nums text-emerald-500">
+                              {jenjangStats.counts[code]}
+                            </span>
+                          </div>
+                          <p className="text-[var(--text-muted)] mt-0.5 leading-relaxed">
+                            {d.summary}
+                          </p>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <Link
+                  to="/perpustakaan"
+                  className="w-full py-2.5 px-4 rounded-xl bg-emerald-600/10 border border-emerald-500/30 text-emerald-400 text-xs font-bold hover:bg-emerald-600/20 transition-colors flex items-center justify-center gap-2"
+                >
+                  <BookOpen size={14} />
+                  Unduh Modul Aswaja & Ke-NU-an di Perpustakaan
+                </Link>
+              </div>
+            </div>
+
+            {/* Tabel Tracking Kader per Jenjang */}
+            <div className="rounded-2xl bg-[var(--bg-card)] border border-[var(--border-main)] overflow-hidden">
+              <div className="p-4 sm:p-5 border-b border-[var(--border-main)] flex flex-col md:flex-row md:items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(['Semua', ...JENJANG_SEQUENCE, 'Belum Kaderisasi'] as const).map((lvl) => (
+                    <button
+                      key={lvl}
+                      type="button"
+                      onClick={() => setStatFilterJenjang(lvl)}
+                      className={cn(
+                        'px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap',
+                        statFilterJenjang === lvl
+                          ? 'bg-emerald-600 text-white'
+                          : 'bg-[var(--bg-app)] text-[var(--text-muted)] hover:text-[var(--text-main)]'
+                      )}
+                    >
+                      {lvl}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="relative w-full md:w-72">
+                  <Search
+                    size={14}
+                    className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)]"
+                  />
+                  <input
+                    type="text"
+                    value={statSearch}
+                    onChange={(e) => setStatSearch(e.target.value)}
+                    placeholder="Cari nama, NIA, atau pimpinan..."
+                    className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl py-2 pl-8 pr-3 text-xs text-[var(--text-main)] focus:outline-none focus:border-emerald-500"
+                  />
+                </div>
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-[var(--border-main)] text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)] bg-[var(--bg-app)]/50">
+                      <th className="py-3 px-4">Nama Kader</th>
+                      <th className="py-3 px-4">NIA</th>
+                      <th className="py-3 px-4">Org</th>
+                      <th className="py-3 px-4">Asal Pimpinan / Sekolah</th>
+                      <th className="py-3 px-4">Jenjang Terakhir</th>
+                      <th className="py-3 px-4">Riwayat Pelaksanaan</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--border-main)] text-xs">
+                    {loading ? (
+                      <tr>
+                        <td colSpan={6} className="py-10 text-center text-[var(--text-muted)]">
+                          Memuat rekap jenjang kader dari Menu Anggota...
+                        </td>
+                      </tr>
+                    ) : filteredStatMembers.length === 0 ? (
+                      <tr>
+                        <td colSpan={6} className="py-10 text-center text-[var(--text-muted)]">
+                          Tidak ada kader ditemukan pada filter jenjang ini. Data kader dikelola melalui{' '}
+                          <Link to="/anggota" className="text-emerald-400 underline">
+                            Menu Anggota
+                          </Link>
+                          .
+                        </td>
+                      </tr>
+                    ) : (
+                      filteredStatMembers.slice(0, 50).map((m) => (
+                        <tr
+                          key={m.id}
+                          className="hover:bg-[var(--bg-app)]/40 transition-colors"
+                        >
+                          <td className="py-3 px-4 font-bold text-[var(--text-main)]">
+                            {m.namaLengkap}
+                          </td>
+                          <td className="py-3 px-4 font-mono tabular-nums text-[var(--text-muted)]">
+                            {m.nomorIndukAnggota}
+                          </td>
+                          <td className="py-3 px-4 font-semibold">{m.organisasi}</td>
+                          <td className="py-3 px-4 text-[var(--text-muted)]">
+                            {m.namaSekolah || m.statusPimpinan}
+                          </td>
+                          <td className="py-3 px-4 font-bold text-emerald-400">
+                            {m.jenjangKaderisasi}
+                          </td>
+                          <td className="py-3 px-4 text-[var(--text-muted)]">
+                            {[m.tempatKaderisasi, m.waktuKaderisasi].filter(Boolean).join(' · ') || '-'}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+              {filteredStatMembers.length > 50 && (
+                <div className="px-4 py-3 border-t border-[var(--border-main)] text-xs text-[var(--text-muted)] flex items-center justify-between">
+                  <span>Menampilkan 50 dari {filteredStatMembers.length} kader.</span>
+                  <Link to="/anggota" className="text-emerald-400 font-semibold hover:underline">
+                    Lihat Lengkap di Menu Anggota
+                  </Link>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* SUB-MENU 2: MANAJEMEN DIKLAT & PELATIHAN */}
+        {activeTab === 'diklat' && (
+          <div className="space-y-6">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h2 className="text-lg font-bold text-[var(--text-main)]">
+                  Daftar Kegiatan & Riwayat Diklat Kaderisasi
+                </h2>
+                <p className="text-xs text-[var(--text-muted)]">
+                  Pusat pencatatan penyelenggaraan Makesta, Lakmud, Lakut, Laknas, pendaftaran peserta, dan daftar hadir.
+                </p>
+              </div>
+              {canEditDatabase && (
+                <button
+                  type="button"
+                  onClick={openCreateDiklat}
+                  className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition-colors flex items-center gap-2 whitespace-nowrap shrink-0"
+                >
+                  <Plus size={15} />
+                  Catat Diklat Baru
+                </button>
+              )}
+            </div>
+
+            {diklatList.length === 0 ? (
+              <div className="p-10 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-main)] text-center space-y-3">
+                <GraduationCap size={32} className="mx-auto text-emerald-500/70" />
+                <div className="space-y-1">
+                  <p className="text-sm font-bold text-[var(--text-main)]">
+                    Belum ada kegiatan diklat kaderisasi tercatat
+                  </p>
+                  <p className="text-xs text-[var(--text-muted)] max-w-md mx-auto">
+                    Tambahkan jadwal atau arsip penyelenggaraan Makesta, Lakmud, Lakut, maupun Laknas untuk mulai mendaftarkan peserta dan menerbitkan syahadah.
+                  </p>
+                </div>
+                {canEditDatabase && (
+                  <button
+                    type="button"
+                    onClick={openCreateDiklat}
+                    className="px-4 py-2 rounded-xl bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-500 transition-colors inline-flex items-center gap-1.5"
+                  >
+                    <Plus size={14} /> Buat Diklat Pertama
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+                {/* Left Column: Diklat List */}
+                <div className="lg:col-span-5 space-y-3">
+                  {diklatList.map((d) => {
+                    const countPeserta = pesertaList.filter((p) => p.diklatId === d.id).length;
+                    const isSelected = d.id === selectedDiklatId;
+                    return (
+                      <div
+                        key={d.id}
+                        onClick={() => setSelectedDiklatId(d.id)}
+                        className={cn(
+                          'p-4 rounded-2xl bg-[var(--bg-card)] border cursor-pointer transition-all space-y-2',
+                          isSelected
+                            ? 'border-emerald-500 ring-1 ring-emerald-500/40'
+                            : 'border-[var(--border-main)] hover:border-emerald-500/40'
+                        )}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="text-xs text-[var(--text-muted)] flex flex-wrap items-center gap-1.5">
+                            <span className="font-bold text-emerald-400">{d.jenjang}</span>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-mono tabular-nums">{d.tanggal}</span>
+                            <span aria-hidden="true">·</span>
+                            <span>{d.status}</span>
+                          </div>
+                          {canEditDatabase && (
+                            <div
+                              className="flex items-center gap-1 shrink-0"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => openEditDiklat(d)}
+                                className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-emerald-400 hover:bg-[var(--bg-app)]"
+                                title="Edit Diklat"
+                              >
+                                <Edit2 size={13} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteDiklat(d.id)}
+                                className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-rose-400 hover:bg-[var(--bg-app)]"
+                                title="Hapus Diklat"
+                              >
+                                <Trash2 size={13} />
+                              </button>
+                            </div>
+                          )}
+                        </div>
+
+                        <h3 className="text-sm font-bold text-[var(--text-main)] leading-snug">
+                          {d.namaDiklat}
+                        </h3>
+
+                        <div className="text-xs text-[var(--text-muted)] space-y-1">
+                          <p className="flex items-center gap-1.5">
+                            <MapPin size={12} className="shrink-0" />
+                            <span className="truncate">{d.lokasi}</span>
+                          </p>
+                          <p className="flex items-center justify-between gap-2">
+                            <span className="truncate">Instruktur: {d.instruktur || '-'}</span>
+                            <span className="font-mono tabular-nums font-semibold text-[var(--text-main)] shrink-0">
+                              {countPeserta}/{d.kuota || 60} peserta
+                            </span>
+                          </p>
+                        </div>
                       </div>
-                      <div className="h-2 bg-[var(--bg-app)] rounded-full overflow-hidden">
-                        <motion.div 
-                          initial={{ width: 0 }}
-                          animate={{ width: `${level * 10}%` }}
-                          className="h-full bg-[var(--accent-primary)] shadow-[0_0_10px_rgba(var(--accent-primary-rgb),0.5)]"
-                        />
+                    );
+                  })}
+                </div>
+
+                {/* Right Column: Selected Diklat Details, Registration & Attendance */}
+                <div className="lg:col-span-7 space-y-4">
+                  {activeDiklat && (
+                    <div className="p-5 sm:p-6 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-main)] space-y-5">
+                      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 pb-4 border-b border-[var(--border-main)]">
+                        <div>
+                          <div className="text-xs text-emerald-400 font-semibold mb-1">
+                            {activeDiklat.jenjang} · {activeDiklat.penyelenggara} · {activeDiklat.status}
+                          </div>
+                          <h3 className="text-xl font-black text-[var(--text-main)]">
+                            {activeDiklat.namaDiklat}
+                          </h3>
+                          <p className="text-xs text-[var(--text-muted)] mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
+                            <span className="inline-flex items-center gap-1">
+                              <Clock size={12} /> {activeDiklat.tanggal} {activeDiklat.waktu || ''}
+                            </span>
+                            <span className="inline-flex items-center gap-1">
+                              <MapPin size={12} /> {activeDiklat.lokasi}
+                            </span>
+                          </p>
+                          {activeDiklat.instruktur && (
+                            <p className="text-xs text-[var(--text-muted)] mt-1">
+                              Instruktur / Fasilitator: <strong className="text-[var(--text-main)]">{activeDiklat.instruktur}</strong>
+                            </p>
+                          )}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          {canEditDatabase && (
+                            <button
+                              type="button"
+                              onClick={() => setIsPesertaModalOpen(true)}
+                              className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5 whitespace-nowrap"
+                            >
+                              <Plus size={14} /> Daftarkan Peserta
+                            </button>
+                          )}
+                          <Link
+                            to="/presensi"
+                            className="px-3.5 py-2 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-xs font-semibold text-[var(--text-main)] hover:border-emerald-500/40 flex items-center gap-1.5 whitespace-nowrap"
+                          >
+                            <QrCode size={14} className="text-emerald-500" />
+                            Presensi QR
+                          </Link>
+                        </div>
+                      </div>
+
+                      {/* Daftar Hadir Khusus Peserta Diklat */}
+                      <div className="space-y-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <h4 className="text-sm font-bold text-[var(--text-main)] flex items-center gap-2">
+                            <UserCheck size={15} className="text-emerald-500" />
+                            Daftar Peserta & Kehadiran Diklat
+                          </h4>
+                          <span className="text-xs font-mono tabular-nums text-[var(--text-muted)]">
+                            Hadir: {activeDiklatPeserta.filter((p) => p.hadir).length}/{activeDiklatPeserta.length}
+                          </span>
+                        </div>
+
+                        {activeDiklatPeserta.length === 0 ? (
+                          <div className="py-8 text-center text-xs text-[var(--text-muted)] border border-dashed border-[var(--border-main)] rounded-xl">
+                            Belum ada peserta terdaftar pada diklat ini.
+                          </div>
+                        ) : (
+                          <div className="overflow-x-auto border border-[var(--border-main)] rounded-xl">
+                            <table className="w-full text-left border-collapse text-xs">
+                              <thead>
+                                <tr className="border-b border-[var(--border-main)] text-[11px] font-bold uppercase text-[var(--text-muted)] bg-[var(--bg-app)]/60">
+                                  <th className="py-2.5 px-3">Peserta</th>
+                                  <th className="py-2.5 px-3">Asal Pimpinan</th>
+                                  <th className="py-2.5 px-3">Kehadiran</th>
+                                  <th className="py-2.5 px-3 text-right">Aksi</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-[var(--border-main)]">
+                                {activeDiklatPeserta.map((p) => (
+                                  <tr key={p.id}>
+                                    <td className="py-2.5 px-3">
+                                      <p className="font-bold text-[var(--text-main)]">{p.namaPeserta}</p>
+                                      <p className="text-[11px] text-[var(--text-muted)]">
+                                        {p.organisasi} · NIA {p.nia || '-'}
+                                      </p>
+                                    </td>
+                                    <td className="py-2.5 px-3 text-[var(--text-muted)]">
+                                      {p.asalPimpinan}
+                                    </td>
+                                    <td className="py-2.5 px-3">
+                                      {canEditDatabase ? (
+                                        <button
+                                          type="button"
+                                          onClick={() => handleToggleHadir(p)}
+                                          className={cn(
+                                            'px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors',
+                                            p.hadir
+                                              ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
+                                              : 'bg-amber-500/15 text-amber-400 border-amber-500/30'
+                                          )}
+                                        >
+                                          {p.hadir ? 'Hadir' : 'Belum Hadir'}
+                                        </button>
+                                      ) : (
+                                        <span className={p.hadir ? 'text-emerald-400 font-semibold' : 'text-amber-400 font-semibold'}>
+                                          {p.hadir ? 'Hadir' : 'Belum Hadir'}
+                                        </span>
+                                      )}
+                                    </td>
+                                    <td className="py-2.5 px-3 text-right">
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setActiveTab('syahadah');
+                                          setSyahadahFilterDiklat(activeDiklat.id);
+                                        }}
+                                        className="text-xs font-semibold text-emerald-400 hover:underline"
+                                      >
+                                        Kelulusan
+                                      </button>
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        )}
+
+                        {/* Synced Check-Ins from Menu Presensi QR */}
+                        {syncedAgendaAttendances.length > 0 && (
+                          <div className="pt-3 border-t border-[var(--border-main)] space-y-2">
+                            <p className="text-xs font-bold text-[var(--text-main)]">
+                              Presensi QR Tersinkron ({syncedAgendaAttendances.length} check-in dari Menu Presensi)
+                            </p>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                              {syncedAgendaAttendances.slice(0, 6).map((att) => (
+                                <div
+                                  key={att.id}
+                                  className="px-3 py-2 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-xs flex items-center justify-between"
+                                >
+                                  <span className="font-semibold truncate">{att.memberName}</span>
+                                  <span className="text-emerald-400 font-bold shrink-0">{att.status}</span>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
                       </div>
                     </div>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* SUB-MENU 3: KELULUSAN & PENERBITAN SYAHADAH */}
+        {activeTab === 'syahadah' && (
+          <div className="space-y-5">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div>
+                <h2 className="text-lg font-bold text-[var(--text-main)]">
+                  Penilaian Kelulusan & Penerbitan Syahadah
+                </h2>
+                <p className="text-xs text-[var(--text-muted)]">
+                  Tetapkan status kelulusan peserta diklat, terbitkan nomor syahadah otomatis, dan ekspor sertifikat PDF resmi ({graduatedVisibleCount} kader Lulus siap ekspor).
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleExportAllGraduatedSyahadah}
+                  disabled={isExportingBatch || graduatedVisibleCount === 0}
+                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold transition-colors flex items-center gap-1.5 whitespace-nowrap"
+                >
+                  <FileDown size={14} />
+                  {isExportingBatch
+                    ? 'Mengekspor PDF...'
+                    : `Ekspor Semua Lulus (${graduatedVisibleCount}) ke PDF`}
+                </button>
+
+                <select
+                  value={syahadahFilterDiklat}
+                  onChange={(e) => setSyahadahFilterDiklat(e.target.value)}
+                  className="bg-[var(--bg-card)] border border-[var(--border-main)] rounded-xl py-2 px-3 text-xs font-semibold text-[var(--text-main)] focus:outline-none focus:border-emerald-500"
+                >
+                  <option value="Semua">Semua Diklat</option>
+                  {diklatList.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.jenjang} — {d.namaDiklat}
+                    </option>
+                  ))}
+                </select>
+
+                <div className="flex items-center gap-1 p-1 bg-[var(--bg-card)] border border-[var(--border-main)] rounded-xl">
+                  {(['Semua', 'Lulus', 'Belum Lulus', 'Mengulang'] as const).map((st) => (
+                    <button
+                      key={st}
+                      type="button"
+                      onClick={() => setSyahadahFilterStatus(st)}
+                      className={cn(
+                        'px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap',
+                        syahadahFilterStatus === st
+                          ? 'bg-emerald-600 text-white'
+                          : 'text-[var(--text-muted)] hover:text-[var(--text-main)]'
+                      )}
+                    >
+                      {st}
+                    </button>
                   ))}
                 </div>
               </div>
             </div>
 
-            <div className="lg:col-span-2 space-y-6">
-              <div className="bg-[var(--bg-card)] p-8 rounded-[32px] border border-[var(--border-main)] shadow-2xl">
-                <h2 className="text-2xl font-black mb-6 text-[var(--accent-primary)] uppercase tracking-tighter">Simulasi Masalah (AI Mentor)</h2>
-                
-                {!scenario ? (
-                  <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
-                    {['Adaptabilitas', 'Berpikir Kritis', 'EQ', 'Kepemimpinan', 'Resolusi Konflik'].map(skill => (
-                      <button 
-                        key={skill}
-                        onClick={() => generateScenario(skill)}
-                        disabled={isGeneratingScenario}
-                        className="p-6 bg-zinc-950 border border-zinc-800 rounded-3xl hover:border-[var(--accent-primary)] transition-all text-center group"
-                      >
-                        <Brain className="mx-auto mb-3 text-zinc-600 group-hover:text-[var(--accent-primary)] transition-colors" />
-                        <span className="text-xs font-black uppercase tracking-widest">{skill}</span>
-                      </button>
-                    ))}
-                  </div>
-                ) : (
-                  <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="space-y-6">
-                    <div className="p-6 bg-zinc-950 rounded-3xl border border-[var(--accent-primary)]/30 relative">
-                      <div className="absolute -top-3 left-6 bg-[var(--accent-primary)] text-black text-[10px] font-black px-3 py-1 rounded-full uppercase tracking-widest">
-                        Skenario: {simulationSkill}
-                      </div>
-                      <p className="text-zinc-300 leading-relaxed italic">"{scenario}"</p>
-                    </div>
-                    <textarea 
-                      placeholder="Ketikkan solusi atau tindakan Anda di sini..."
-                      value={userResponse}
-                      onChange={(e) => setUserResponse(e.target.value)}
-                      className="w-full bg-zinc-950 border border-zinc-800 rounded-3xl p-6 h-40 focus:border-[var(--accent-primary)] outline-none transition-all text-sm leading-relaxed"
-                    />
-                    <div className="flex gap-4">
-                      <button 
-                        onClick={() => setScenario('')}
-                        className="px-6 py-4 rounded-2xl font-black uppercase tracking-widest text-xs bg-zinc-800 hover:bg-zinc-700 transition-all"
-                      >
-                        Ganti Skill
-                      </button>
-                      <button 
-                        onClick={evaluateResponse}
-                        disabled={isEvaluating || !userResponse.trim()}
-                        className="flex-1 bg-[var(--accent-primary)] hover:opacity-90 py-4 rounded-2xl font-black uppercase tracking-widest text-xs flex items-center justify-center gap-2 transition-all disabled:opacity-50"
-                      >
-                        {isEvaluating ? <Loader2 className="animate-spin" /> : <Send size={16} />} Evaluasi Jawaban
-                      </button>
-                    </div>
-                    {simulationFeedback && (
-                      <motion.div initial={{ y: 20, opacity: 0 }} animate={{ y: 0, opacity: 1 }} className="p-8 bg-[var(--accent-primary)]/10 rounded-[32px] border border-[var(--accent-primary)]/20">
-                        <div className="flex items-center gap-2 mb-4 font-black uppercase text-xs tracking-widest text-[var(--accent-primary)]">
-                          <Bot size={18} /> Feedback AI Mentor
-                        </div>
-                        <div className="prose prose-invert prose-sm max-w-none text-[var(--text-main)] leading-relaxed">
-                          {simulationFeedback}
-                        </div>
-                      </motion.div>
+            <div className="rounded-2xl bg-[var(--bg-card)] border border-[var(--border-main)] overflow-hidden">
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-[var(--border-main)] text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)] bg-[var(--bg-app)]/50">
+                      <th className="py-3 px-4">Nama Peserta</th>
+                      <th className="py-3 px-4">Diklat & Jenjang</th>
+                      <th className="py-3 px-4">Asal Pimpinan</th>
+                      <th className="py-3 px-4">Status Kelulusan</th>
+                      <th className="py-3 px-4">Nomor Syahadah</th>
+                      <th className="py-3 px-4 text-right">Aksi</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--border-main)]">
+                    {filteredSyahadahPeserta.length === 0 ? (
+                      <tr>
+                        <td colSpan={6} className="py-10 text-center text-[var(--text-muted)]">
+                          Belum ada data peserta diklat. Daftarkan peserta terlebih dahulu pada sub-menu{' '}
+                          <button
+                            type="button"
+                            onClick={() => setActiveTab('diklat')}
+                            className="text-emerald-400 underline font-semibold"
+                          >
+                            Manajemen Diklat
+                          </button>
+                          .
+                        </td>
+                      </tr>
+                    ) : (
+                      filteredSyahadahPeserta.map((p) => (
+                        <tr key={p.id} className="hover:bg-[var(--bg-app)]/40 transition-colors">
+                          <td className="py-3 px-4">
+                            <p className="font-bold text-[var(--text-main)]">{p.namaPeserta}</p>
+                            <p className="text-[11px] text-[var(--text-muted)] font-mono tabular-nums">
+                              {p.organisasi} · {p.nia || '-'}
+                            </p>
+                          </td>
+                          <td className="py-3 px-4">
+                            <p className="font-bold text-emerald-400">{p.jenjang}</p>
+                            <p className="text-[11px] text-[var(--text-muted)]">{p.diklatNama}</p>
+                          </td>
+                          <td className="py-3 px-4 text-[var(--text-muted)]">{p.asalPimpinan}</td>
+                          <td className="py-3 px-4">
+                            <span
+                              className={cn(
+                                'font-bold',
+                                p.statusKelulusan === 'Lulus'
+                                  ? 'text-emerald-400'
+                                  : p.statusKelulusan === 'Mengulang'
+                                    ? 'text-rose-400'
+                                    : 'text-amber-400'
+                              )}
+                            >
+                              {p.statusKelulusan}
+                            </span>
+                            {p.statusKelulusan === 'Lulus' && p.predikat && (
+                              <p className="text-[11px] text-[var(--text-muted)]">
+                                Predikat: {p.predikat}
+                              </p>
+                            )}
+                          </td>
+                          <td className="py-3 px-4 font-mono tabular-nums text-[var(--text-main)]">
+                            {p.nomorSyahadah || '-'}
+                          </td>
+                          <td className="py-3 px-4">
+                            <div className="flex items-center justify-end gap-2">
+                              {canEditDatabase && !p.id.startsWith('member-') && (
+                                <button
+                                  type="button"
+                                  onClick={() => openKelulusanModal(p)}
+                                  className="px-3 py-1.5 rounded-lg bg-[var(--bg-app)] border border-[var(--border-main)] hover:border-emerald-500/50 text-xs font-semibold text-[var(--text-main)] whitespace-nowrap"
+                                >
+                                  {p.statusKelulusan === 'Lulus' ? 'Ubah Status' : 'Tetapkan Lulus'}
+                                </button>
+                              )}
+                              {p.statusKelulusan === 'Lulus' && (
+                                <button
+                                  type="button"
+                                  onClick={() => handlePrintSyahadah(p)}
+                                  className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5 whitespace-nowrap"
+                                >
+                                  <Printer size={13} />
+                                  Ekspor Syahadah PDF
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      ))
                     )}
-                  </motion.div>
-                )}
-                {isGeneratingScenario && (
-                  <div className="py-20 text-center space-y-4">
-                    <Loader2 className="mx-auto animate-spin text-[var(--accent-primary)]" size={40} />
-                    <p className="text-zinc-500 font-black uppercase tracking-widest text-xs">AI sedang merancang skenario untuk Anda...</p>
-                  </div>
-                )}
+                  </tbody>
+                </table>
               </div>
             </div>
           </div>
         )}
 
-        {activeTab === 'guide' && (
-          <section className="bg-zinc-900 p-8 rounded-[32px] border border-zinc-800 shadow-2xl">
-            <h2 className="text-2xl font-black mb-6 text-[var(--accent-primary)] uppercase tracking-tighter">Panduan Pengguna</h2>
-            <div className="grid md:grid-cols-2 gap-8">
-              <div className="space-y-4">
-                <h3 className="font-bold text-lg text-white flex items-center gap-2"><Heart className="text-[var(--accent-primary)]" size={20} /> Untuk Kader</h3>
-                <ul className="space-y-2 text-zinc-400 text-sm list-disc pl-5">
-                  <li>Gunakan <b>Soft Skills</b> untuk mengisi jurnal refleksi mingguan.</li>
-                  <li>Klik <b>Ringkas dengan AI</b> untuk melihat analisis perkembangan mental Anda.</li>
-                </ul>
-              </div>
-              <div className="space-y-4">
-                <h3 className="font-bold text-lg text-white flex items-center gap-2"><Code className="text-[var(--accent-primary)]" size={20} /> Untuk Keahlian</h3>
-                <ul className="space-y-2 text-zinc-400 text-sm list-disc pl-5">
-                  <li>Gunakan <b>Hard Skills</b> untuk menyimpan instruksi AI (Prompt) yang berhasil.</li>
-                </ul>
-              </div>
-            </div>
-          </section>
-        )}
-
-        {activeTab === 'soft' && (
-          <section>
-            <h2 className="text-2xl font-bold mb-6 text-[var(--accent-primary)]">Strategi Otomatisasi Soft Skills</h2>
-            <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-4">
-              {softSkills.map((skill, i) => (
-                <div key={i} className="bg-zinc-900 p-6 rounded-3xl border border-zinc-800">
-                  <skill.icon className="text-[var(--accent-primary)] mb-4" size={32} />
-                  <h3 className="font-bold text-lg mb-2">{skill.title}</h3>
-                  <p className="text-zinc-400 text-sm">{skill.method}</p>
-                </div>
-              ))}
-            </div>
-            
-            <div className="mt-8">
-              <SoftSkillsVisualization logs={logs} />
+        {/* SUB-MENU 4: PENUGASAN & FOLLOW-UP KADER */}
+        {activeTab === 'penugasan' && (
+          <div className="space-y-6">
+            <div>
+              <h2 className="text-lg font-bold text-[var(--text-main)]">
+                Rekomendasi Penugasan & Tindak Lanjut Pasca-Diklat
+              </h2>
+              <p className="text-xs text-[var(--text-muted)]">
+                Memastikan kader yang telah lulus MAKESTA hingga LAKNAS langsung diproyeksikan ke peran kepengurusan organisasi.
+              </p>
             </div>
 
-            <div className="mt-8 bg-zinc-900 p-6 rounded-3xl border border-zinc-800">
-              <div className="flex justify-between items-center mb-6">
-                <h3 className="text-xl font-bold">Jurnal Refleksi</h3>
-                <button onClick={() => { setModalType('log'); setIsModalOpen(true); }} className="bg-[var(--accent-primary)] p-2 rounded-xl hover:opacity-90 transition-colors"><Plus /></button>
-              </div>
-              <div className="grid gap-4">
-                {logs.map(log => (
-                  <div key={log.id} className="bg-zinc-950 p-4 rounded-xl border border-zinc-800 flex justify-between items-center hover:border-[var(--accent-primary)]/30 transition-all">
-                    <div>
-                      <h3 className="font-bold">{log.title}</h3>
-                      <p className="text-zinc-400 text-sm">{log.content}</p>
+            {/* Matrix Panduan Proyeksi per Jenjang */}
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
+              {JENJANG_SEQUENCE.map((code) => {
+                const detail = JENJANG_DETAILS[code];
+                return (
+                  <div
+                    key={code}
+                    className="p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-main)] space-y-2.5"
+                  >
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-black text-emerald-400">Lulusan {detail.code}</span>
+                      <span className="text-[var(--text-muted)] font-semibold">{detail.targetUnit}</span>
                     </div>
-                    <button onClick={() => handleDelete(log.id, 'log')} className="text-rose-500 hover:bg-rose-500/10 p-2 rounded-lg transition-colors"><Trash2 size={18} /></button>
+                    <ul className="space-y-1.5 text-xs text-[var(--text-muted)]">
+                      {detail.followUpRoles.map((roleName, idx) => (
+                        <li key={idx} className="leading-snug">
+                          • {roleName}
+                        </li>
+                      ))}
+                    </ul>
                   </div>
+                );
+              })}
+            </div>
+
+            {/* Filters */}
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(['Semua', ...JENJANG_SEQUENCE] as const).map((j) => (
+                  <button
+                    key={j}
+                    type="button"
+                    onClick={() => setPenugasanFilterJenjang(j)}
+                    className={cn(
+                      'px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors',
+                      penugasanFilterJenjang === j
+                        ? 'bg-emerald-600 text-white'
+                        : 'bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-muted)] hover:text-[var(--text-main)]'
+                    )}
+                  >
+                    {j}
+                  </button>
                 ))}
               </div>
-              <button onClick={summarizeReflections} disabled={isSummarizing || logs.length === 0} className="mt-4 w-full bg-zinc-800 py-3 rounded-xl font-bold flex items-center justify-center gap-2 hover:bg-zinc-700 transition-colors disabled:opacity-50">
-                {isSummarizing ? <Loader2 className="animate-spin" /> : <Brain size={20} />} Ringkas dengan AI
-              </button>
-              {aiSummary && (
-                <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="mt-4 p-6 bg-[var(--accent-primary)]/10 rounded-2xl border border-[var(--accent-primary)]/20 text-[var(--text-main)] text-sm leading-relaxed">
-                  <div className="flex items-center gap-2 mb-2 font-black uppercase text-[10px] tracking-widest text-[var(--accent-primary)]">
-                    <Bot size={14} /> AI Executive Summary
-                  </div>
-                  {aiSummary}
-                </motion.div>
-              )}
-            </div>
-          </section>
-        )}
 
-        {activeTab === 'hard' && (
-          <section>
-            <h2 className="text-2xl font-bold mb-6 text-[var(--accent-primary)]">Strategi Otomatisasi Hard Skills</h2>
-            <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-4">
-              {hardSkills.map((skill, i) => (
-                <div key={i} className="bg-zinc-900 p-6 rounded-3xl border border-zinc-800">
-                  <skill.icon className="text-[var(--accent-primary)] mb-4" size={32} />
-                  <h3 className="font-bold text-lg mb-2">{skill.title}</h3>
-                  <p className="text-zinc-400 text-sm">{skill.method}</p>
-                </div>
-              ))}
-            </div>
-
-            <div className="mt-8 bg-zinc-900 p-6 rounded-3xl border border-zinc-800">
-              <div className="flex justify-between items-center mb-6">
-                <h3 className="text-xl font-bold">Prompt Library</h3>
-                <button onClick={() => { setModalType('prompt'); setIsModalOpen(true); }} className="bg-[var(--accent-primary)] p-2 rounded-xl hover:opacity-90 transition-colors"><Plus /></button>
-              </div>
-              <div className="grid gap-4">
-                {prompts.map(p => (
-                  <div key={p.id} className="bg-zinc-950 p-4 rounded-xl border border-zinc-800 flex justify-between items-center hover:border-[var(--accent-primary)]/30 transition-all">
-                    <div className="flex-1">
-                      <h3 className="font-bold">{p.title}</h3>
-                      <p className="text-zinc-400 text-sm line-clamp-1">{p.content}</p>
-                    </div>
-                    <div className="flex gap-2">
-                      <button onClick={() => usePrompt(p.content)} className="text-[var(--accent-primary)] hover:bg-[var(--accent-primary)]/10 p-2 rounded-lg transition-colors"><Repeat size={18} /></button>
-                      <button onClick={() => handleDelete(p.id, 'prompt')} className="text-rose-500 hover:bg-rose-500/10 p-2 rounded-lg transition-colors"><Trash2 size={18} /></button>
-                    </div>
-                  </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(['Semua', 'Belum Ditugaskan', 'Dalam Pendampingan', 'Aktif Ditugaskan'] as const).map((st) => (
+                  <button
+                    key={st}
+                    type="button"
+                    onClick={() => setPenugasanFilterStatus(st)}
+                    className={cn(
+                      'px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors',
+                      penugasanFilterStatus === st
+                        ? 'bg-[var(--text-main)] text-[var(--bg-app)]'
+                        : 'bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-muted)] hover:text-[var(--text-main)]'
+                    )}
+                  >
+                    {st}
+                  </button>
                 ))}
               </div>
             </div>
-          </section>
-        )}
 
-        {activeTab === 'feedback' && (
-          <section className="bg-zinc-900 p-8 rounded-[32px] border border-zinc-800 shadow-2xl">
-            <h2 className="text-2xl font-black mb-6 text-[var(--accent-primary)] uppercase tracking-tighter">Feedback 360 Derajat</h2>
-            <p className="text-zinc-400 mb-8 leading-relaxed">Sistem feedback otomatis yang terintegrasi dengan Google Forms. AI akan merangkum skor EQ dan efektivitas komunikasi setelah proyek selesai.</p>
-            <div className="flex flex-wrap gap-4">
-              <button 
-                onClick={sendFeedbackForms} 
-                disabled={isTriggering}
-                className="inline-flex items-center gap-2 bg-[var(--accent-primary)] hover:opacity-90 px-6 py-4 rounded-2xl font-bold transition-all disabled:opacity-50"
+            {/* Follow-Up Table */}
+            <div className="rounded-2xl bg-[var(--bg-card)] border border-[var(--border-main)] overflow-hidden">
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-[var(--border-main)] text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)] bg-[var(--bg-app)]/50">
+                      <th className="py-3 px-4">Kader</th>
+                      <th className="py-3 px-4">Jenjang Lulus</th>
+                      <th className="py-3 px-4">Rekomendasi Penempatan</th>
+                      <th className="py-3 px-4">Penugasan Aktual</th>
+                      <th className="py-3 px-4">Status Tindak Lanjut</th>
+                      <th className="py-3 px-4 text-right">Aksi</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--border-main)]">
+                    {followUpRows.length === 0 ? (
+                      <tr>
+                        <td colSpan={6} className="py-10 text-center text-[var(--text-muted)]">
+                          Belum ada kader lulus diklat pada filter ini.
+                        </td>
+                      </tr>
+                    ) : (
+                      followUpRows.map((row) => {
+                        const matchedPeserta = row.pesertaDocId
+                          ? syahadahCandidates.find((p) => p.id === row.pesertaDocId)
+                          : row.memberId
+                            ? syahadahCandidates.find((p) => p.id === `member-${row.memberId}`)
+                            : undefined;
+                        return (
+                        <tr key={row.key} className="hover:bg-[var(--bg-app)]/40 transition-colors">
+                          <td className="py-3 px-4">
+                            <p className="font-bold text-[var(--text-main)]">{row.nama}</p>
+                            <p className="text-[11px] text-[var(--text-muted)]">
+                              {row.organisasi} · {row.asalPimpinan}
+                            </p>
+                          </td>
+                          <td className="py-3 px-4">
+                            <p className="font-bold text-emerald-400">{row.jenjang}</p>
+                            <p className="text-[11px] text-[var(--text-muted)]">{row.diklatAsal}</p>
+                          </td>
+                          <td className="py-3 px-4 text-[var(--text-muted)] max-w-xs">
+                            {row.rekomendasi}
+                          </td>
+                          <td className="py-3 px-4">
+                            <p className="font-semibold text-[var(--text-main)]">
+                              {row.jabatanPenugasan !== '-' ? row.jabatanPenugasan : 'Belum ditetapkan'}
+                            </p>
+                            <p className="text-[11px] text-[var(--text-muted)]">
+                              Unit: {row.unitPenugasan}
+                            </p>
+                          </td>
+                          <td className="py-3 px-4">
+                            <span
+                              className={cn(
+                                'font-bold',
+                                row.statusPenugasan === 'Aktif Ditugaskan'
+                                  ? 'text-emerald-400'
+                                  : row.statusPenugasan === 'Dalam Pendampingan'
+                                    ? 'text-sky-400'
+                                    : 'text-amber-400'
+                              )}
+                            >
+                              {row.statusPenugasan}
+                            </span>
+                            {row.catatanTindakLanjut && (
+                              <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
+                                {row.catatanTindakLanjut}
+                              </p>
+                            )}
+                          </td>
+                          <td className="py-3 px-4 text-right">
+                            <div className="flex items-center justify-end gap-2">
+                              {matchedPeserta && (
+                                <button
+                                  type="button"
+                                  onClick={() => handlePrintSyahadah(matchedPeserta)}
+                                  className="px-2.5 py-1.5 rounded-lg bg-emerald-600/15 border border-emerald-500/30 hover:bg-emerald-600 hover:text-white text-xs font-semibold text-emerald-400 inline-flex items-center gap-1 whitespace-nowrap transition-colors"
+                                  title="Ekspor Syahadah PDF"
+                                >
+                                  <Printer size={12} />
+                                  Syahadah
+                                </button>
+                              )}
+                              {canEditDatabase && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setEditingFollowUp({
+                                      pesertaDocId: row.pesertaDocId,
+                                      manualDocId: row.manualDocId,
+                                      memberId: row.memberId,
+                                      nama: row.nama,
+                                      jenjang: row.jenjang,
+                                      statusPenugasan: row.statusPenugasan,
+                                      unitPenugasan: row.unitPenugasan,
+                                      jabatanPenugasan:
+                                        row.jabatanPenugasan === '-' ? '' : row.jabatanPenugasan,
+                                      catatanTindakLanjut: row.catatanTindakLanjut,
+                                    })
+                                  }
+                                  className="px-3 py-1.5 rounded-lg bg-[var(--bg-app)] border border-[var(--border-main)] hover:border-emerald-500/50 text-xs font-semibold text-[var(--text-main)] whitespace-nowrap"
+                                >
+                                  Atur Penugasan
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Modal: Tambah / Edit Diklat */}
+      {isDiklatModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/80 backdrop-blur-sm">
+          <div className="w-full max-w-2xl bg-[var(--bg-card)] border border-[var(--border-main)] rounded-2xl p-4 sm:p-5 space-y-3 max-h-[92dvh] overflow-y-auto">
+            <div className="flex items-center justify-between pb-2.5 border-b border-[var(--border-main)]">
+              <h3 className="text-base font-black text-[var(--text-main)]">
+                {editingDiklatId ? 'Edit Kegiatan Diklat' : 'Catat Kegiatan Diklat Formal'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setIsDiklatModalOpen(false)}
+                className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-main)]"
               >
-                {isTriggering ? <Loader2 className="animate-spin" /> : <Send size={20} />} Kirim ke Rekan Tim
+                <X size={18} />
               </button>
             </div>
-          </section>
-        )}
 
-        {activeTab === 'automation' && (
-          <section className="bg-zinc-900 p-8 rounded-[32px] border border-zinc-800 shadow-2xl">
-            <h2 className="text-2xl font-black mb-6 text-[var(--accent-primary)] uppercase tracking-tighter">Integrasi Otomatisasi</h2>
-            <div className="grid md:grid-cols-2 gap-8">
-              <div className="p-8 bg-zinc-950 rounded-[32px] border border-zinc-800 hover:border-[var(--accent-primary)]/30 transition-all">
-                <h3 className="font-black text-lg mb-4 flex items-center gap-2 uppercase tracking-tighter"><Zap className="text-[var(--accent-primary)]" /> Zapier / Make.com</h3>
-                <p className="text-zinc-500 text-xs font-bold uppercase tracking-widest mb-6">Otomatisasi Konten Media Sosial</p>
-                <div className="space-y-4">
-                  <input 
-                    type="text" 
-                    placeholder="Webhook URL" 
-                    value={webhookUrl}
-                    onChange={(e) => setWebhookUrl(e.target.value)}
-                    className="w-full bg-zinc-900 border border-zinc-800 rounded-2xl p-4 focus:border-[var(--accent-primary)] outline-none transition-all" 
-                  />
-                  <button 
-                    onClick={() => triggerAutomation('zapier')}
-                    disabled={isTriggering}
-                    className="w-full bg-[var(--accent-primary)] hover:opacity-90 py-4 rounded-2xl font-black uppercase tracking-widest text-xs flex items-center justify-center gap-2 transition-all disabled:opacity-50"
+            <form onSubmit={handleSaveDiklat} className="space-y-3 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label className="font-bold text-[var(--text-muted)] block mb-1">
+                    Jenjang Kaderisasi
+                  </label>
+                  <select
+                    value={diklatForm.jenjang}
+                    onChange={(e) =>
+                      setDiklatForm({ ...diklatForm, jenjang: e.target.value as FormalJenjang })
+                    }
+                    className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-[var(--text-main)] font-semibold"
                   >
-                    {isTriggering ? <Loader2 className="animate-spin" /> : <Repeat size={16} />} Jalankan Otomatisasi
-                  </button>
+                    {JENJANG_SEQUENCE.map((j) => (
+                      <option key={j} value={j}>
+                        {j} — {JENJANG_DETAILS[j].fullName}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="font-bold text-[var(--text-muted)] block mb-1">
+                    Status Penyelenggaraan
+                  </label>
+                  <select
+                    value={diklatForm.status}
+                    onChange={(e) =>
+                      setDiklatForm({ ...diklatForm, status: e.target.value as StatusDiklat })
+                    }
+                    className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-[var(--text-main)] font-semibold"
+                  >
+                    <option value="Akan Datang">Akan Datang</option>
+                    <option value="Berlangsung">Berlangsung</option>
+                    <option value="Selesai">Selesai</option>
+                  </select>
                 </div>
               </div>
-              
-              <div className="p-8 bg-zinc-950 rounded-[32px] border border-zinc-800 hover:border-[var(--accent-primary)]/30 transition-all">
-                <h3 className="font-black text-lg mb-4 flex items-center gap-2 uppercase tracking-tighter"><Bot className="text-[var(--accent-primary)]" /> Bot Telegram / WA</h3>
-                <p className="text-zinc-500 text-xs font-bold uppercase tracking-widest mb-6">Tantangan Harian & Resiliensi</p>
-                <div className="space-y-4">
-                  <input 
-                    type="text" 
-                    placeholder="Bot Token" 
-                    value={botToken}
-                    onChange={(e) => setBotToken(e.target.value)}
-                    className="w-full bg-zinc-900 border border-zinc-800 rounded-2xl p-4 focus:border-[var(--accent-primary)] outline-none transition-all" 
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label className="font-bold text-[var(--text-muted)] block mb-1">
+                    Nama Kegiatan Diklat
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={diklatForm.namaDiklat}
+                    onChange={(e) => setDiklatForm({ ...diklatForm, namaDiklat: e.target.value })}
+                    placeholder="Contoh: Makesta PAC Palimanan Angkatan IV"
+                    className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-[var(--text-main)]"
                   />
-                  <button 
-                    onClick={() => triggerAutomation('bot')}
-                    disabled={isTriggering}
-                    className="w-full bg-[var(--accent-primary)] hover:opacity-90 py-4 rounded-2xl font-black uppercase tracking-widest text-xs flex items-center justify-center gap-2 transition-all disabled:opacity-50"
-                  >
-                    {isTriggering ? <Loader2 className="animate-spin" /> : <Send size={16} />} Aktifkan Bot Harian
-                  </button>
+                </div>
+                <div>
+                  <label className="font-bold text-[var(--text-muted)] block mb-1">
+                    Lokasi Penyelenggaraan
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={diklatForm.lokasi}
+                    onChange={(e) => setDiklatForm({ ...diklatForm, lokasi: e.target.value })}
+                    placeholder="Contoh: Ponpes / Gedung MWC NU..."
+                    className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-[var(--text-main)]"
+                  />
                 </div>
               </div>
-            </div>
-          </section>
-        )}
-      </main>
 
-      <AnimatePresence>
-        {isModalOpen && (
-          <div className="fixed inset-0 bg-black/80 flex items-center justify-center z-50 p-4">
-            <motion.div initial={{ opacity: 0, scale: 0.9 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.9 }} className="bg-zinc-900 p-6 rounded-3xl w-full max-w-lg border border-zinc-800">
-              <div className="flex justify-between items-center mb-6">
-                <h2 className="text-xl font-black">{modalType === 'log' ? 'Tambah Jurnal' : 'Tambah Prompt'}</h2>
-                <button onClick={() => setIsModalOpen(false)}><X /></button>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label className="font-bold text-[var(--text-muted)] block mb-1">
+                    Penyelenggara
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={diklatForm.penyelenggara}
+                    onChange={(e) =>
+                      setDiklatForm({ ...diklatForm, penyelenggara: e.target.value })
+                    }
+                    placeholder="PC / PAC / PK..."
+                    className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-[var(--text-main)]"
+                  />
+                </div>
+                <div>
+                  <label className="font-bold text-[var(--text-muted)] block mb-1">
+                    Instruktur / Fasilitator
+                  </label>
+                  <input
+                    type="text"
+                    value={diklatForm.instruktur}
+                    onChange={(e) => setDiklatForm({ ...diklatForm, instruktur: e.target.value })}
+                    placeholder="Nama Koordinator Instruktur"
+                    className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-[var(--text-main)]"
+                  />
+                </div>
               </div>
-              <input type="text" placeholder="Judul" value={formData.title} onChange={(e) => setFormData({...formData, title: e.target.value})} className="w-full bg-zinc-950 border border-zinc-800 rounded-xl p-3 mb-4" />
-              <textarea placeholder="Isi" value={formData.content} onChange={(e) => setFormData({...formData, content: e.target.value})} className="w-full bg-zinc-950 border border-zinc-800 rounded-xl p-3 mb-4 h-32" />
-              <button onClick={handleSave} disabled={isSaving} className="w-full bg-[var(--accent-primary)] py-3 rounded-xl font-bold flex items-center justify-center gap-2">
-                {isSaving ? <Loader2 className="animate-spin" /> : <Save size={20} />} {isSaving ? 'Menyimpan...' : 'Simpan'}
-              </button>
-            </motion.div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <div>
+                  <label className="font-bold text-[var(--text-muted)] block mb-1">
+                    Tanggal Pelaksanaan
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    value={diklatForm.tanggal}
+                    onChange={(e) => setDiklatForm({ ...diklatForm, tanggal: e.target.value })}
+                    className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-2.5 py-2 text-[var(--text-main)]"
+                  />
+                </div>
+                <div>
+                  <label className="font-bold text-[var(--text-muted)] block mb-1">
+                    Waktu Mulai
+                  </label>
+                  <input
+                    type="text"
+                    value={diklatForm.waktu}
+                    onChange={(e) => setDiklatForm({ ...diklatForm, waktu: e.target.value })}
+                    placeholder="08:00 WIB"
+                    className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-2.5 py-2 text-[var(--text-main)]"
+                  />
+                </div>
+                <div>
+                  <label className="font-bold text-[var(--text-muted)] block mb-1">
+                    Kuota Peserta
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    value={diklatForm.kuota}
+                    onChange={(e) =>
+                      setDiklatForm({ ...diklatForm, kuota: Number(e.target.value) || 60 })
+                    }
+                    className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-2.5 py-2 text-[var(--text-main)]"
+                  />
+                </div>
+              </div>
+
+              {kaderisasiAgendas.length > 0 && (
+                <div>
+                  <label className="font-bold text-[var(--text-muted)] block mb-1">
+                    Tautkan ke Agenda & Presensi QR (Opsional)
+                  </label>
+                  <select
+                    value={diklatForm.linkedAgendaId}
+                    onChange={(e) =>
+                      setDiklatForm({ ...diklatForm, linkedAgendaId: e.target.value })
+                    }
+                    className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-[var(--text-main)]"
+                  >
+                    <option value="">-- Tidak ditautkan --</option>
+                    {kaderisasiAgendas.map((ag) => (
+                      <option key={ag.id} value={ag.id}>
+                        {ag.title} ({ag.date})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2 pt-2.5 border-t border-[var(--border-main)]">
+                <button
+                  type="button"
+                  onClick={() => setIsDiklatModalOpen(false)}
+                  className="px-4 py-2 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] font-semibold text-[var(--text-muted)] whitespace-nowrap shrink-0"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSaving}
+                  className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold disabled:opacity-50 whitespace-nowrap shrink-0"
+                >
+                  {isSaving ? 'Menyimpan...' : 'Simpan Diklat'}
+                </button>
+              </div>
+            </form>
           </div>
-        )}
-      </AnimatePresence>
+        </div>
+      )}
+
+      {/* Modal: Daftarkan Peserta Diklat */}
+      {isPesertaModalOpen && activeDiklat && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/80 backdrop-blur-sm">
+          <div className="w-full max-w-2xl bg-[var(--bg-card)] border border-[var(--border-main)] rounded-2xl p-4 sm:p-5 space-y-3 max-h-[92dvh] overflow-y-auto">
+            <div className="flex items-center justify-between pb-2.5 border-b border-[var(--border-main)]">
+              <div>
+                <h3 className="text-base font-black text-[var(--text-main)]">
+                  Pendaftaran Peserta Diklat
+                </h3>
+                <p className="text-[11px] text-[var(--text-muted)]">
+                  {activeDiklat.jenjang} — {activeDiklat.namaDiklat}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsPesertaModalOpen(false)}
+                className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-main)]"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <form onSubmit={handleAddPeserta} className="space-y-3 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label className="font-bold text-[var(--text-muted)] block mb-1">
+                    Ambil dari Database Menu Anggota
+                  </label>
+                  <select
+                    value={pesertaForm.memberId}
+                    onChange={(e) => handleSelectMemberForPeserta(e.target.value)}
+                    className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-[var(--text-main)]"
+                  >
+                    <option value="">-- Input Manual atau Pilih Kader --</option>
+                    {members.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.namaLengkap} ({m.organisasi} · {m.jenjangKaderisasi})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="font-bold text-[var(--text-muted)] block mb-1">
+                    Nama Lengkap Peserta
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={pesertaForm.namaPeserta}
+                    onChange={(e) =>
+                      setPesertaForm({ ...pesertaForm, namaPeserta: e.target.value })
+                    }
+                    placeholder="Nama lengkap sesuai identitas"
+                    className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-[var(--text-main)]"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <div>
+                  <label className="font-bold text-[var(--text-muted)] block mb-1">
+                    Organisasi
+                  </label>
+                  <select
+                    value={pesertaForm.organisasi}
+                    onChange={(e) =>
+                      setPesertaForm({
+                        ...pesertaForm,
+                        organisasi: e.target.value as 'IPNU' | 'IPPNU',
+                      })
+                    }
+                    className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-2.5 py-2 text-[var(--text-main)]"
+                  >
+                    <option value="IPNU">IPNU</option>
+                    <option value="IPPNU">IPPNU</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="font-bold text-[var(--text-muted)] block mb-1">
+                    NIA (Jika Ada)
+                  </label>
+                  <input
+                    type="text"
+                    value={pesertaForm.nia}
+                    onChange={(e) => setPesertaForm({ ...pesertaForm, nia: e.target.value })}
+                    placeholder="Nomor Induk Anggota"
+                    className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-2.5 py-2 text-[var(--text-main)]"
+                  />
+                </div>
+                <div>
+                  <label className="font-bold text-[var(--text-muted)] block mb-1">
+                    Utusan / Asal Pimpinan
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={pesertaForm.asalPimpinan}
+                    onChange={(e) =>
+                      setPesertaForm({ ...pesertaForm, asalPimpinan: e.target.value })
+                    }
+                    placeholder="PK MA / PAC / PR"
+                    className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-2.5 py-2 text-[var(--text-main)]"
+                  />
+                </div>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2.5 border-t border-[var(--border-main)]">
+                <button
+                  type="button"
+                  onClick={() => setIsPesertaModalOpen(false)}
+                  className="px-4 py-2 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] font-semibold text-[var(--text-muted)] whitespace-nowrap shrink-0"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSaving}
+                  className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold disabled:opacity-50 whitespace-nowrap shrink-0"
+                >
+                  {isSaving ? 'Mendaftarkan...' : 'Simpan Peserta'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Tetapkan Kelulusan & Nomor Syahadah */}
+      {editingKelulusan && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/80 backdrop-blur-sm">
+          <div className="w-full max-w-lg bg-[var(--bg-card)] border border-[var(--border-main)] rounded-2xl p-4 sm:p-5 space-y-3 max-h-[92dvh] overflow-y-auto">
+            <div className="flex items-center justify-between pb-2.5 border-b border-[var(--border-main)]">
+              <div>
+                <h3 className="text-base font-black text-[var(--text-main)]">
+                  Penetapan Kelulusan & Syahadah
+                </h3>
+                <p className="text-[11px] text-[var(--text-muted)]">
+                  {editingKelulusan.namaPeserta} · {editingKelulusan.jenjang}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingKelulusan(null)}
+                className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-main)]"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveKelulusan} className="space-y-3 text-xs">
+              <div>
+                <label className="font-bold text-[var(--text-muted)] block mb-1">
+                  Status Kelulusan Ujian Diklat
+                </label>
+                <select
+                  value={kelulusanForm.statusKelulusan}
+                  onChange={(e) =>
+                    setKelulusanForm({
+                      ...kelulusanForm,
+                      statusKelulusan: e.target.value as StatusKelulusan,
+                    })
+                  }
+                  className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-[var(--text-main)] font-semibold"
+                >
+                  <option value="Lulus">Lulus</option>
+                  <option value="Belum Lulus">Belum Lulus</option>
+                  <option value="Mengulang">Mengulang</option>
+                </select>
+              </div>
+
+              {kelulusanForm.statusKelulusan === 'Lulus' && (
+                <>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="font-bold text-[var(--text-muted)] block mb-1">
+                        Predikat Kelulusan
+                      </label>
+                      <select
+                        value={kelulusanForm.predikat}
+                        onChange={(e) =>
+                          setKelulusanForm({ ...kelulusanForm, predikat: e.target.value })
+                        }
+                        className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-[var(--text-main)] font-semibold"
+                      >
+                        <option value="Mumtaz / Sangat Baik">Mumtaz / Sangat Baik</option>
+                        <option value="Sangat Baik">Sangat Baik</option>
+                        <option value="Baik">Baik</option>
+                        <option value="Cukup">Cukup</option>
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="font-bold text-[var(--text-muted)] block mb-1">
+                        Nomor Syahadah
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={kelulusanForm.nomorSyahadah}
+                        onChange={(e) =>
+                          setKelulusanForm({
+                            ...kelulusanForm,
+                            nomorSyahadah: e.target.value,
+                          })
+                        }
+                        className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-[var(--text-main)] font-mono"
+                      />
+                    </div>
+                  </div>
+
+                  {editingKelulusan.memberId && (
+                    <p className="text-[11px] text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 rounded-xl p-2.5">
+                      <CheckCircle2 size={13} className="inline mr-1" />
+                      Status jenjang kaderisasi pada profil anggota di Menu Anggota akan otomatis diperbarui ke{' '}
+                      <strong>{editingKelulusan.jenjang}</strong>.
+                    </p>
+                  )}
+                </>
+              )}
+
+              <div className="flex justify-end gap-2 pt-2.5 border-t border-[var(--border-main)]">
+                <button
+                  type="button"
+                  onClick={() => setEditingKelulusan(null)}
+                  className="px-4 py-2 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] font-semibold text-[var(--text-muted)] whitespace-nowrap shrink-0"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSaving}
+                  className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold disabled:opacity-50 whitespace-nowrap shrink-0"
+                >
+                  {isSaving ? 'Menyimpan...' : 'Simpan Kelulusan'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Atur Penugasan & Follow-Up Kader */}
+      {editingFollowUp && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/80 backdrop-blur-sm">
+          <div className="w-full max-w-xl bg-[var(--bg-card)] border border-[var(--border-main)] rounded-2xl p-4 sm:p-5 space-y-3 max-h-[92dvh] overflow-y-auto">
+            <div className="flex items-center justify-between pb-2.5 border-b border-[var(--border-main)]">
+              <div>
+                <h3 className="text-base font-black text-[var(--text-main)]">
+                  Penugasan & Follow-Up Kader
+                </h3>
+                <p className="text-[11px] text-[var(--text-muted)]">
+                  {editingFollowUp.nama} · Lulusan {editingFollowUp.jenjang}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingFollowUp(null)}
+                className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-main)]"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveFollowUp} className="space-y-3 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label className="font-bold text-[var(--text-muted)] block mb-1">
+                    Status Tindak Lanjut
+                  </label>
+                  <select
+                    value={editingFollowUp.statusPenugasan}
+                    onChange={(e) =>
+                      setEditingFollowUp({
+                        ...editingFollowUp,
+                        statusPenugasan: e.target.value as StatusPenugasan,
+                      })
+                    }
+                    className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-[var(--text-main)] font-semibold"
+                  >
+                    <option value="Belum Ditugaskan">Belum Ditugaskan</option>
+                    <option value="Dalam Pendampingan">Dalam Pendampingan (RTL)</option>
+                    <option value="Aktif Ditugaskan">Aktif Ditugaskan</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="font-bold text-[var(--text-muted)] block mb-1">
+                    Unit Penempatan Kepengurusan
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={editingFollowUp.unitPenugasan}
+                    onChange={(e) =>
+                      setEditingFollowUp({
+                        ...editingFollowUp,
+                        unitPenugasan: e.target.value,
+                      })
+                    }
+                    placeholder="PAC Sumber / PR Tegalgubug"
+                    className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-[var(--text-main)]"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="font-bold text-[var(--text-muted)] block mb-1">
+                  Jabatan / Proyeksi Amanah
+                </label>
+                <input
+                  type="text"
+                  value={editingFollowUp.jabatanPenugasan}
+                  onChange={(e) =>
+                    setEditingFollowUp({
+                      ...editingFollowUp,
+                      jabatanPenugasan: e.target.value,
+                    })
+                  }
+                  placeholder="Contoh: Wakil Ketua Bidang Kaderisasi / Ketua PK"
+                  className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-[var(--text-main)]"
+                />
+              </div>
+
+              <div>
+                <label className="font-bold text-[var(--text-muted)] block mb-1">
+                  Catatan Tindak Lanjut (RTL)
+                </label>
+                <textarea
+                  rows={2}
+                  value={editingFollowUp.catatanTindakLanjut}
+                  onChange={(e) =>
+                    setEditingFollowUp({
+                      ...editingFollowUp,
+                      catatanTindakLanjut: e.target.value,
+                    })
+                  }
+                  placeholder="Catatan penugasan atau pendampingan pasca-diklat..."
+                  className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-[var(--text-main)]"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2.5 border-t border-[var(--border-main)]">
+                <button
+                  type="button"
+                  onClick={() => setEditingFollowUp(null)}
+                  className="px-4 py-2 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] font-semibold text-[var(--text-muted)] whitespace-nowrap shrink-0"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSaving}
+                  className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold disabled:opacity-50 whitespace-nowrap shrink-0"
+                >
+                  {isSaving ? 'Menyimpan...' : 'Simpan Penugasan'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

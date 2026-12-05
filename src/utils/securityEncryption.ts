@@ -1,6 +1,7 @@
 import CryptoJS from 'crypto-js';
 import { collection, addDoc, serverTimestamp } from 'firebase/firestore';
 import { db } from '../firebase';
+import { isPermanentAdminDeveloperEmail } from './rbac';
 
 // AES-256 Salted Master Encryption Secret for Sensitive Organizational Audit Logs
 // In production, this can also combine environment variables and client entropy
@@ -117,11 +118,7 @@ export function decryptLogWithRoleMiddleware(
   context: DecryptionMiddlewareContext,
   integrityHash?: string
 ): AuthorizedDecryptionResult {
-  const emailLower = (context.email || '').trim().toLowerCase();
-  const isSuperAdminEmail = 
-    emailLower === 'arsipdepartemenppk@gmail.com' ||
-    emailLower === 'arsipdepartemenpendidikan@gmail.com' ||
-    emailLower === 'syifaudina15@gmail.com';
+  const isSuperAdminEmail = isPermanentAdminDeveloperEmail(context.email);
 
   const isAuthorizedRole = context.role === 'admin' || context.role === 'developer' || isSuperAdminEmail;
 

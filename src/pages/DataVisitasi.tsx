@@ -13,9 +13,13 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { cn } from '../lib/utils';
 import * as XLSX from 'xlsx';
 import { jsPDF } from 'jspdf';
-import 'jspdf-autotable';
+import autoTable from 'jspdf-autotable';
 import { syncQueue } from '../services/syncQueue';
 import { addBrandedHeader } from '../utils/pdfUtils';
+import { isAdminOrDeveloper } from '../utils/rbac';
+import { ReadOnlyBanner } from '../components/ReadOnlyBanner';
+import { authFetch } from '../utils/authFetch';
+import { sendVisitasiNotification } from '../utils/adminNotificationService';
 
 export interface Visitasi {
   id: string;
@@ -28,6 +32,7 @@ export interface Visitasi {
   catatanKaderisasi?: string;
   catatanAdministrasi?: string;
   rekomendasi?: string;
+  contactPhone?: string;
   dokumentasiUrl?: string;
   createdBy?: string;
   createdAt?: string;
@@ -97,8 +102,9 @@ export const downloadIcsCalendar = (items: Visitasi[], filename = 'Jadwal_Visita
 };
 
 export const DataVisitasi: React.FC = () => {
-  const { user } = useFirebase();
+  const { user, role } = useFirebase();
   const { showToast } = useToast();
+  const canEditDatabase = isAdminOrDeveloper(role);
   const [visitasis, setVisitasis] = useState<Visitasi[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
@@ -110,6 +116,10 @@ export const DataVisitasi: React.FC = () => {
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
   const [isOffline, setIsOffline] = useState(!navigator.onLine);
   const [pendingSyncCount, setPendingSyncCount] = useState(0);
+  const [pendingWaVisitasi, setPendingWaVisitasi] = useState<{
+    targetLembaga: string;
+    waUrl: string;
+  } | null>(null);
 
   const [formData, setFormData] = useState<{
     targetLembaga: string;
@@ -121,6 +131,7 @@ export const DataVisitasi: React.FC = () => {
     catatanKaderisasi: string;
     catatanAdministrasi: string;
     rekomendasi: string;
+    contactPhone: string;
     dokumentasiUrl: string;
   }>({
     targetLembaga: '',
@@ -132,6 +143,7 @@ export const DataVisitasi: React.FC = () => {
     catatanKaderisasi: '',
     catatanAdministrasi: '',
     rekomendasi: '',
+    contactPhone: '',
     dokumentasiUrl: ''
   });
 
@@ -150,7 +162,9 @@ export const DataVisitasi: React.FC = () => {
 
     const handleOnline = () => {
       setIsOffline(false);
-      processSyncQueue();
+      if (canEditDatabase) {
+        processSyncQueue();
+      }
     };
     const handleOffline = () => setIsOffline(true);
 
@@ -165,7 +179,7 @@ export const DataVisitasi: React.FC = () => {
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
     };
-  }, [user]);
+  }, [user, canEditDatabase]);
 
   const updatePendingCount = async () => {
     try {
@@ -177,6 +191,7 @@ export const DataVisitasi: React.FC = () => {
   };
 
   const processSyncQueue = async () => {
+    if (!canEditDatabase) return;
     const queue = await syncQueue.getQueue();
     const visitasiQueue = queue.filter(item => item.type === 'visitasi');
     if (visitasiQueue.length === 0) return;
@@ -202,6 +217,10 @@ export const DataVisitasi: React.FC = () => {
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canEditDatabase) {
+      showToast('Akses ditolak: Hanya Admin dan Developer yang dapat mengubah database visitasi.', 'error');
+      return;
+    }
     if (!formData.targetLembaga.trim()) {
       showToast('Target lembaga wajib diisi', 'error');
       return;
@@ -219,7 +238,29 @@ export const DataVisitasi: React.FC = () => {
           ...payload,
           updatedAt: new Date().toISOString()
         });
-        showToast('Data visitasi diperbarui', 'success');
+        const waRes = await sendVisitasiNotification({
+          targetLembaga: formData.targetLembaga,
+          tanggalVisitasi: formData.tanggalVisitasi,
+          waktu: formData.waktu,
+          zona: formData.zona,
+          status: formData.status,
+          timVisitasi: payload.timVisitasi,
+          rekomendasi: formData.rekomendasi,
+          contactPhone: formData.contactPhone,
+          isUpdate: true,
+          createdBy: user?.uid || 'system',
+          senderName: user?.displayName || user?.email || 'Tim Visitasi PC',
+          senderRole: role || 'PC',
+        });
+        if (!waRes.whatsappSent && waRes.waUrl) {
+          setPendingWaVisitasi({ targetLembaga: formData.targetLembaga, waUrl: waRes.waUrl });
+        }
+        showToast(
+          waRes.whatsappSent
+            ? 'Data visitasi diperbarui & notifikasi WhatsApp terkirim'
+            : 'Data visitasi diperbarui & notifikasi tersimpan',
+          'success'
+        );
       } else {
         if (!navigator.onLine) {
           await syncQueue.addToQueue({
@@ -235,24 +276,35 @@ export const DataVisitasi: React.FC = () => {
             createdBy: user?.uid || 'system'
           });
           visitasiId = docRef.id;
-          showToast('Jadwal visitasi baru berhasil dibuat', 'success');
-          
-          // Push Notification for new visitasi
-          fetch('/api/notifications/send', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              title: 'Jadwal Visitasi Baru 📅',
-              body: `Visitasi ke ${formData.targetLembaga} dijadwalkan pada ${formData.tanggalVisitasi}`,
-              url: '/visitasi'
-            })
-          }).catch(err => console.warn('Failed to send notification:', err));
+          const waRes = await sendVisitasiNotification({
+            targetLembaga: formData.targetLembaga,
+            tanggalVisitasi: formData.tanggalVisitasi,
+            waktu: formData.waktu,
+            zona: formData.zona,
+            status: formData.status,
+            timVisitasi: payload.timVisitasi,
+            rekomendasi: formData.rekomendasi,
+            contactPhone: formData.contactPhone,
+            isUpdate: false,
+            createdBy: user?.uid || 'system',
+            senderName: user?.displayName || user?.email || 'Tim Visitasi PC',
+            senderRole: role || 'PC',
+          });
+          if (!waRes.whatsappSent && waRes.waUrl) {
+            setPendingWaVisitasi({ targetLembaga: formData.targetLembaga, waUrl: waRes.waUrl });
+          }
+          showToast(
+            waRes.whatsappSent
+              ? 'Jadwal visitasi dibuat & notifikasi WhatsApp terkirim'
+              : 'Jadwal visitasi baru berhasil dibuat & notifikasi dikirim',
+            'success'
+          );
         }
       }
 
       // Sync with Google Calendar
       if (user) {
-        fetch('/api/calendar/sync', {
+        authFetch('/api/calendar/sync', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -278,6 +330,11 @@ export const DataVisitasi: React.FC = () => {
   };
 
   const handleDelete = async () => {
+    if (!canEditDatabase) {
+      showToast('Akses ditolak: Hanya Admin dan Developer yang dapat menghapus data visitasi.', 'error');
+      setDeleteConfirmId(null);
+      return;
+    }
     if (!deleteConfirmId) return;
     try {
       await deleteDoc(doc(db, 'visitasis', deleteConfirmId));
@@ -324,7 +381,7 @@ export const DataVisitasi: React.FC = () => {
       v.status,
     ]);
 
-    (doc as any).autoTable({
+    autoTable(doc, {
       startY: startY,
       head: [['Lembaga', 'Zona', 'Tanggal', 'Status', 'Tim Delegasi']],
       body: tableData,
@@ -345,21 +402,16 @@ export const DataVisitasi: React.FC = () => {
   });
 
   return (
-    <div className="p-4 md:p-8 min-h-screen bg-[var(--bg-app)] text-[var(--text-main)] space-y-6">
+    <div className="text-[var(--text-main)] space-y-5">
       {/* Header */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-[var(--border-main)] pb-6">
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-[var(--border-main)] pb-4">
         <div>
-          <div className="flex items-center gap-2 mb-1">
-            <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-amber-500/10 text-amber-400 border border-amber-500/20">
-              Monitoring Lapangan
-            </span>
-          </div>
           <h1 className="text-2xl md:text-3xl font-black tracking-tight text-[var(--text-main)] flex items-center gap-3">
             <Compass className="text-amber-400" />
-            Data Visitasi & Supervisi Cabang
+            Data Visitasi &amp; Supervisi Cabang
           </h1>
-          <p className="text-sm text-[var(--text-muted)]">
-            Pendampingan langsung PC IPNU & IPPNU Kabupaten Cirebon ke Pimpinan Anak Cabang dan Pimpinan Komisariat.
+          <p className="text-sm text-[var(--text-muted)] mt-1">
+            Jadwal &amp; laporan visitasi PAC dan PK.
           </p>
         </div>
 
@@ -388,29 +440,61 @@ export const DataVisitasi: React.FC = () => {
             Hubungkan Kalender
           </button>
 
-          <button
-            onClick={() => {
-              setEditingId(null);
-              setFormData({
-                targetLembaga: '',
-                zona: 'Zona 1',
-                tanggalVisitasi: new Date().toISOString().slice(0, 10),
-                waktu: '09:00',
-                status: 'Terjadwal',
-                timVisitasi: 'Departemen Organisasi, Departemen Kaderisasi',
-                catatanKaderisasi: '',
-                catatanAdministrasi: '',
-                rekomendasi: '',
-                dokumentasiUrl: ''
-              });
-              setIsModalOpen(true);
-            }}
-            className="flex items-center gap-2 px-5 py-2.5 rounded-2xl bg-amber-600 hover:bg-amber-500 text-white font-bold text-xs shadow-lg shadow-amber-600/20 active:scale-95 transition-all"
-          >
-            <Plus size={16} /> Jadwalkan Visitasi
-          </button>
+          {canEditDatabase && (
+            <button
+              onClick={() => {
+                setEditingId(null);
+                setFormData({
+                  targetLembaga: '',
+                  zona: 'Zona 1',
+                  tanggalVisitasi: new Date().toISOString().slice(0, 10),
+                  waktu: '09:00',
+                  status: 'Terjadwal',
+                  timVisitasi: 'Departemen Organisasi, Departemen Kaderisasi',
+                  catatanKaderisasi: '',
+                  catatanAdministrasi: '',
+                  rekomendasi: '',
+                  contactPhone: '',
+                  dokumentasiUrl: ''
+                });
+                setIsModalOpen(true);
+              }}
+              className="flex items-center gap-2 px-5 py-2.5 rounded-2xl bg-amber-600 hover:bg-amber-500 text-white font-bold text-xs shadow-lg shadow-amber-600/20 active:scale-95 transition-all"
+            >
+              <Plus size={16} /> Jadwalkan Visitasi
+            </button>
+          )}
         </div>
       </div>
+
+      {pendingWaVisitasi && (
+        <div className="bg-emerald-500/10 border border-emerald-500/30 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <p className="text-xs font-semibold text-emerald-400">
+            Pemberitahuan visitasi untuk <strong>{pendingWaVisitasi.targetLembaga}</strong> siap dikirim via WhatsApp.
+          </p>
+          <div className="flex items-center gap-2">
+            <a
+              href={pendingWaVisitasi.waUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold"
+            >
+              Kirim via WhatsApp
+            </a>
+            <button
+              type="button"
+              onClick={() => setPendingWaVisitasi(null)}
+              className="p-1 text-zinc-400 hover:text-white"
+            >
+              <X size={15} />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {!canEditDatabase && (
+        <ReadOnlyBanner role={role} moduleName="Data Visitasi & Supervisi" />
+      )}
 
       {/* Search and Filters */}
       <div className="bg-[var(--bg-card)] p-4 rounded-3xl border border-[var(--border-main)] shadow-sm flex flex-col md:flex-row items-center justify-between gap-4">
@@ -513,33 +597,38 @@ export const DataVisitasi: React.FC = () => {
                 >
                   <Calendar size={13} /> Kalender
                 </a>
-                <button
-                  onClick={() => {
-                    setEditingId(item.id);
-                    setFormData({
-                      targetLembaga: item.targetLembaga,
-                      zona: item.zona,
-                      tanggalVisitasi: item.tanggalVisitasi,
-                      waktu: item.waktu,
-                      status: item.status,
-                      timVisitasi: Array.isArray(item.timVisitasi) ? item.timVisitasi.join(', ') : item.timVisitasi,
-                      catatanKaderisasi: item.catatanKaderisasi || '',
-                      catatanAdministrasi: item.catatanAdministrasi || '',
-                      rekomendasi: item.rekomendasi || '',
-                      dokumentasiUrl: item.dokumentasiUrl || ''
-                    });
-                    setIsModalOpen(true);
-                  }}
-                  className="p-2 rounded-xl bg-[var(--bg-app)] hover:text-amber-400 text-xs font-bold text-[var(--text-muted)] flex items-center gap-1.5 transition-colors"
-                >
-                  <Edit2 size={14} /> Edit
-                </button>
-                <button
-                  onClick={() => setDeleteConfirmId(item.id)}
-                  className="p-2 rounded-xl bg-[var(--bg-app)] hover:text-rose-400 text-xs font-bold text-[var(--text-muted)] flex items-center gap-1.5 transition-colors"
-                >
-                  <Trash2 size={14} /> Hapus
-                </button>
+                {canEditDatabase && (
+                  <>
+                    <button
+                      onClick={() => {
+                        setEditingId(item.id);
+                        setFormData({
+                          targetLembaga: item.targetLembaga,
+                          zona: item.zona,
+                          tanggalVisitasi: item.tanggalVisitasi,
+                          waktu: item.waktu,
+                          status: item.status,
+                          timVisitasi: Array.isArray(item.timVisitasi) ? item.timVisitasi.join(', ') : item.timVisitasi,
+                          catatanKaderisasi: item.catatanKaderisasi || '',
+                          catatanAdministrasi: item.catatanAdministrasi || '',
+                          rekomendasi: item.rekomendasi || '',
+                          contactPhone: item.contactPhone || '',
+                          dokumentasiUrl: item.dokumentasiUrl || ''
+                        });
+                        setIsModalOpen(true);
+                      }}
+                      className="p-2 rounded-xl bg-[var(--bg-app)] hover:text-amber-400 text-xs font-bold text-[var(--text-muted)] flex items-center gap-1.5 transition-colors"
+                    >
+                      <Edit2 size={14} /> Edit
+                    </button>
+                    <button
+                      onClick={() => setDeleteConfirmId(item.id)}
+                      className="p-2 rounded-xl bg-[var(--bg-app)] hover:text-rose-400 text-xs font-bold text-[var(--text-muted)] flex items-center gap-1.5 transition-colors"
+                    >
+                      <Trash2 size={14} /> Hapus
+                    </button>
+                  </>
+                )}
               </div>
             </div>
           ))
@@ -549,78 +638,88 @@ export const DataVisitasi: React.FC = () => {
       {/* Modal Add / Edit */}
       <AnimatePresence>
         {isModalOpen && (
-          <div className="fixed inset-0 bg-black/80 backdrop-blur-sm flex items-center justify-center z-50 p-4">
+          <div className="fixed inset-0 bg-black/80 backdrop-blur-sm flex items-center justify-center z-50 p-3 sm:p-4">
             <motion.div
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.95 }}
-              className="bg-[var(--bg-card)] border border-[var(--border-main)] rounded-3xl w-full max-w-xl p-6 md:p-8 space-y-4 shadow-2xl max-h-[90vh] overflow-y-auto"
+              className="bg-[var(--bg-card)] border border-[var(--border-main)] rounded-2xl w-full max-w-2xl p-4 sm:p-5 space-y-3 shadow-2xl max-h-[92dvh] overflow-y-auto"
             >
-              <div className="flex justify-between items-center pb-3 border-b border-[var(--border-main)]">
-                <h3 className="text-lg font-black text-[var(--text-main)] flex items-center gap-2">
-                  <Compass className="text-amber-400" />
+              <div className="flex justify-between items-center pb-2.5 border-b border-[var(--border-main)]">
+                <h3 className="text-base font-black text-[var(--text-main)] flex items-center gap-2">
+                  <Compass size={18} className="text-amber-400" />
                   {editingId ? 'Edit Data Visitasi' : 'Jadwalkan Visitasi Baru'}
                 </h3>
-                <button onClick={() => setIsModalOpen(false)} className="text-[var(--text-muted)] hover:text-[var(--text-main)]">
-                  <X size={20} />
+                <button onClick={() => setIsModalOpen(false)} className="p-1 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-main)]">
+                  <X size={18} />
                 </button>
               </div>
 
-              <form onSubmit={handleSave} className="space-y-4">
-                <div>
-                  <label className="text-xs font-bold text-[var(--text-muted)] block mb-1">Target Lembaga / PK / PAC</label>
-                  <input
-                    type="text"
-                    required
-                    value={formData.targetLembaga}
-                    onChange={(e) => setFormData({ ...formData, targetLembaga: e.target.value })}
-                    placeholder="Contoh: PK IPNU MAN 1 Cirebon"
-                    className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl p-2.5 text-xs text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-amber-500"
-                  />
+              <form onSubmit={handleSave} className="space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="text-[11px] font-bold text-[var(--text-muted)] block mb-1">Target Lembaga / PK / PAC</label>
+                    <input
+                      type="text"
+                      required
+                      value={formData.targetLembaga}
+                      onChange={(e) => setFormData({ ...formData, targetLembaga: e.target.value })}
+                      placeholder="Contoh: PK IPNU MAN 1 Cirebon"
+                      className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-xs text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-amber-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-bold text-[var(--text-muted)] block mb-1">Tim Delegasi Cabang</label>
+                    <input
+                      type="text"
+                      value={formData.timVisitasi}
+                      onChange={(e) => setFormData({ ...formData, timVisitasi: e.target.value })}
+                      placeholder="Pisahkan dengan koma"
+                      className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-xs text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-amber-500"
+                    />
+                  </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-3">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                   <div>
-                    <label className="text-xs font-bold text-[var(--text-muted)] block mb-1">Tanggal</label>
+                    <label className="text-[11px] font-bold text-[var(--text-muted)] block mb-1">Tanggal</label>
                     <input
                       type="date"
                       required
                       value={formData.tanggalVisitasi}
                       onChange={(e) => setFormData({ ...formData, tanggalVisitasi: e.target.value })}
-                      className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl p-2.5 text-xs text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-amber-500"
+                      className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-2.5 py-2 text-xs text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-amber-500"
                     />
                   </div>
 
                   <div>
-                    <label className="text-xs font-bold text-[var(--text-muted)] block mb-1">Waktu (WIB)</label>
+                    <label className="text-[11px] font-bold text-[var(--text-muted)] block mb-1">Waktu (WIB)</label>
                     <input
                       type="text"
                       value={formData.waktu}
                       onChange={(e) => setFormData({ ...formData, waktu: e.target.value })}
                       placeholder="09:00"
-                      className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl p-2.5 text-xs text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-amber-500"
+                      className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-2.5 py-2 text-xs text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-amber-500"
                     />
                   </div>
-                </div>
 
-                <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <label className="text-xs font-bold text-[var(--text-muted)] block mb-1">Zona</label>
+                    <label className="text-[11px] font-bold text-[var(--text-muted)] block mb-1">Zona</label>
                     <input
                       type="text"
                       value={formData.zona}
                       onChange={(e) => setFormData({ ...formData, zona: e.target.value })}
                       placeholder="Zona 1"
-                      className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl p-2.5 text-xs text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-amber-500"
+                      className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-2.5 py-2 text-xs text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-amber-500"
                     />
                   </div>
 
                   <div>
-                    <label className="text-xs font-bold text-[var(--text-muted)] block mb-1">Status</label>
+                    <label className="text-[11px] font-bold text-[var(--text-muted)] block mb-1">Status</label>
                     <select
                       value={formData.status}
                       onChange={(e) => setFormData({ ...formData, status: e.target.value as any })}
-                      className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl p-2.5 text-xs text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-amber-500"
+                      className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-2.5 py-2 text-xs text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-amber-500"
                     >
                       <option value="Terjadwal">Terjadwal</option>
                       <option value="Selesai">Selesai</option>
@@ -629,39 +728,40 @@ export const DataVisitasi: React.FC = () => {
                   </div>
                 </div>
 
-                <div>
-                  <label className="text-xs font-bold text-[var(--text-muted)] block mb-1">Tim Delegasi Cabang</label>
-                  <input
-                    type="text"
-                    value={formData.timVisitasi}
-                    onChange={(e) => setFormData({ ...formData, timVisitasi: e.target.value })}
-                    placeholder="Pisahkan dengan koma"
-                    className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl p-2.5 text-xs text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-amber-500"
-                  />
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="text-[11px] font-bold text-[var(--text-muted)] block mb-1">No. WhatsApp Kontak PK/PAC (Opsional)</label>
+                    <input
+                      type="tel"
+                      value={formData.contactPhone}
+                      onChange={(e) => setFormData({ ...formData, contactPhone: e.target.value })}
+                      placeholder="Contoh: 081234567890"
+                      className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-xs text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-amber-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-bold text-[var(--text-muted)] block mb-1">Catatan & Rekomendasi</label>
+                    <textarea
+                      rows={2}
+                      value={formData.rekomendasi}
+                      onChange={(e) => setFormData({ ...formData, rekomendasi: e.target.value })}
+                      placeholder="Hasil supervisi dan tindak lanjut..."
+                      className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-xs text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-amber-500"
+                    />
+                  </div>
                 </div>
 
-                <div>
-                  <label className="text-xs font-bold text-[var(--text-muted)] block mb-1">Catatan & Rekomendasi</label>
-                  <textarea
-                    rows={3}
-                    value={formData.rekomendasi}
-                    onChange={(e) => setFormData({ ...formData, rekomendasi: e.target.value })}
-                    placeholder="Hasil supervisi dan tindak lanjut..."
-                    className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl p-2.5 text-xs text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-amber-500"
-                  />
-                </div>
-
-                <div className="flex justify-end gap-3 pt-3 border-t border-[var(--border-main)]">
+                <div className="flex justify-end gap-2.5 pt-2.5 border-t border-[var(--border-main)]">
                   <button
                     type="button"
                     onClick={() => setIsModalOpen(false)}
-                    className="px-5 py-2.5 rounded-xl bg-[var(--bg-app)] text-[var(--text-muted)] hover:text-[var(--text-main)] text-xs font-bold"
+                    className="px-4 py-2 rounded-xl bg-[var(--bg-app)] text-[var(--text-muted)] hover:text-[var(--text-main)] text-xs font-bold whitespace-nowrap shrink-0"
                   >
                     Batal
                   </button>
                   <button
                     type="submit"
-                    className="px-6 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold shadow-md shadow-amber-600/20 active:scale-95"
+                    className="px-5 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold shadow-md shadow-amber-600/20 active:scale-95 whitespace-nowrap shrink-0"
                   >
                     Simpan Visitasi
                   </button>
@@ -675,17 +775,17 @@ export const DataVisitasi: React.FC = () => {
       {/* Modal Integrasi Kalender */}
       <AnimatePresence>
         {isCalendarModalOpen && (
-          <div className="fixed inset-0 bg-black/80 backdrop-blur-sm flex items-center justify-center z-50 p-4">
+          <div className="fixed inset-0 bg-black/80 backdrop-blur-sm flex items-center justify-center z-50 p-3 sm:p-4">
             <motion.div
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.95 }}
-              className="bg-[var(--bg-card)] border border-[var(--border-main)] rounded-3xl w-full max-w-lg overflow-hidden shadow-2xl flex flex-col max-h-[85vh]"
+              className="bg-[var(--bg-card)] border border-[var(--border-main)] rounded-2xl w-full max-w-xl overflow-hidden shadow-2xl flex flex-col max-h-[92dvh]"
             >
-              <div className="p-5 border-b border-[var(--border-main)] flex items-center justify-between">
+              <div className="px-4 py-3 border-b border-[var(--border-main)] flex items-center justify-between">
                 <div className="flex items-center gap-2.5">
-                  <div className="w-10 h-10 rounded-xl bg-blue-500/10 text-blue-400 flex items-center justify-center border border-blue-500/20">
-                    <Calendar size={20} />
+                  <div className="w-9 h-9 rounded-xl bg-blue-500/10 text-blue-400 flex items-center justify-center border border-blue-500/20 shrink-0">
+                    <Calendar size={18} />
                   </div>
                   <div>
                     <h3 className="font-bold text-sm text-[var(--text-main)]">Integrasi & Sinkronisasi Kalender</h3>
@@ -694,13 +794,13 @@ export const DataVisitasi: React.FC = () => {
                 </div>
                 <button
                   onClick={() => setIsCalendarModalOpen(false)}
-                  className="p-2 rounded-xl bg-[var(--bg-app)] text-[var(--text-muted)] hover:text-white"
+                  className="p-1.5 rounded-xl bg-[var(--bg-app)] text-[var(--text-muted)] hover:text-white"
                 >
                   <X size={16} />
                 </button>
               </div>
 
-              <div className="p-6 overflow-y-auto space-y-5 custom-scrollbar">
+              <div className="p-4 sm:p-5 overflow-y-auto space-y-3.5 custom-scrollbar">
                 {/* Opsi 1: Unduh Berkas iCalendar (.ics) */}
                 <div className="p-4 rounded-2xl bg-blue-500/5 border border-blue-500/20 space-y-3">
                   <div className="flex items-start justify-between gap-3">

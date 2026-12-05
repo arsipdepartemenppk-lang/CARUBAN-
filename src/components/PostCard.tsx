@@ -349,7 +349,7 @@ const PostCardComponent: React.FC<PostCardProps> = ({
                   "p-6 sm:p-10 flex flex-col items-center gap-6 backdrop-blur-md w-full",
                   isDark ? "bg-zinc-900/50" : "bg-emerald-50/30"
                 )}>
-                  <div className="w-20 h-20 rounded-3xl bg-emerald-500/10 flex items-center justify-center text-emerald-600 animate-pulse shadow-inner border border-emerald-500/20">
+                  <div className="w-20 h-20 rounded-3xl bg-emerald-500/10 flex items-center justify-center text-emerald-600 shadow-inner border border-emerald-500/20">
                     <Music size={36} />
                   </div>
                   <div className="w-full">
@@ -373,7 +373,8 @@ const PostCardComponent: React.FC<PostCardProps> = ({
                       loading="lazy"
                       referrerPolicy="no-referrer"
                       onError={(e) => {
-                        (e.target as HTMLImageElement).src = 'https://picsum.photos/seed/error/800/600';
+                        const img = e.currentTarget;
+                        img.style.display = 'none';
                       }}
                     />
                     <div className="absolute inset-0 bg-black/10 opacity-0 group-hover:opacity-100 transition-opacity duration-300" />
@@ -505,8 +506,8 @@ const PostCardComponent: React.FC<PostCardProps> = ({
             className={cn(
               "flex items-center gap-2 px-4 py-2.5 rounded-2xl transition-all duration-300 group border shadow-sm",
               isDark 
-                ? "text-zinc-500 bg-zinc-900/60 border-zinc-800 hover:text-purple-500" 
-                : "bg-white/60 border-emerald-100/50 text-emerald-600 hover:text-purple-500 hover:bg-purple-50"
+                ? "text-zinc-500 bg-zinc-900/60 border-zinc-800 hover:text-emerald-400" 
+                : "bg-white/60 border-emerald-100/50 text-emerald-600 hover:text-emerald-700 hover:bg-emerald-50"
             )}
           >
             <Share2 size={20} className="group-hover:scale-110 transition-transform" />

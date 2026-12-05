@@ -7,8 +7,8 @@ import { Timestamp } from 'firebase/firestore';
 export function toJSDate(date: any): Date {
   if (!date) return new Date();
   
-  // Firestore Timestamp
-  if (date instanceof Timestamp) {
+  // Firestore Timestamp or duck-typed Timestamp
+  if (date instanceof Timestamp || typeof date?.toDate === 'function') {
     return date.toDate();
   }
   

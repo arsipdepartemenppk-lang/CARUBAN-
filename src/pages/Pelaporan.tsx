@@ -1,8 +1,8 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { useFirebase } from '../components/FirebaseProvider';
 import { useTheme } from '../components/ThemeProvider';
 import { collection, onSnapshot } from 'firebase/firestore';
-import { handleFirestoreError, OperationType } from '../utils/firebaseUtils';
 import { auth } from '../firebase';
 import { 
   BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell,
@@ -11,22 +11,33 @@ import {
 } from 'recharts';
 import { 
   Users, FileText, Compass, Activity, Database, Trophy, Medal, Wifi, WifiOff,
-  TrendingUp, Calendar, CheckCircle2, Clock, AlertTriangle, BarChart3, Filter, Sparkles
+  TrendingUp, Calendar, CheckCircle2, Clock, AlertTriangle, BarChart3,
+  Bell, Send, X, ExternalLink, MapPin
 } from 'lucide-react';
-import { motion } from 'framer-motion';
+import { motion, AnimatePresence } from 'framer-motion';
 import { cn } from '../lib/utils';
 import { jsPDF } from 'jspdf';
-import 'jspdf-autotable';
+import autoTable from 'jspdf-autotable';
 import * as XLSX from 'xlsx';
 import { addBrandedHeader } from '../utils/pdfUtils';
-import { getDocs, query, where, orderBy, limit } from 'firebase/firestore';
 import { toJSDate, formatDisplayDate } from '../utils/dateUtils';
+import { authFetch } from '../utils/authFetch';
+import { useToast } from '../components/Toast';
+import { analyzeReportReminders, type VisitReminderItem } from '../utils/reportReminders';
+import { sendVisitasiNotification, sendAdminNotification } from '../utils/adminNotificationService';
+import { isPKOrAbove } from '../utils/rbac';
 
 const Pelaporan: React.FC = () => {
-  const { db } = useFirebase();
+  const { showToast } = useToast();
+  const navigate = useNavigate();
+  const { db, user, userData, role } = useFirebase();
   const { theme } = useTheme();
   const isDark = theme === 'dark';
   const [isOnline, setIsOnline] = useState(navigator.onLine);
+  const [isReminderModalOpen, setIsReminderModalOpen] = useState(false);
+  const [isSendingReminders, setIsSendingReminders] = useState(false);
+  const [sentReminderIds, setSentReminderIds] = useState<Record<string, boolean>>({});
+  const [reminderWaLink, setReminderWaLink] = useState<{ label: string; url: string } | null>(null);
   const [stats, setStats] = useState([
     { name: 'Anggota', count: 0, color: '#10b981', icon: Users, coll: 'members' },
     { name: 'S. Masuk', count: 0, color: '#6366f1', icon: FileText, coll: 'suratMasuk' },
@@ -86,16 +97,24 @@ const Pelaporan: React.FC = () => {
   }, [db, auth.currentUser]);
 
   const leaderboard = pks.map(pk => {
-    const pkVisitasis = visitasis.filter(v => v.idPK === pk.id);
+    const pkVisitasis = visitasis.filter(v =>
+      v.idPK === pk.id ||
+      (pk.pkId && v.idPK === pk.pkId) ||
+      (v.targetLembaga && pk.namaPK && v.targetLembaga.toLowerCase().trim() === pk.namaPK.toLowerCase().trim())
+    );
     let totalScore = 0;
     let latestVisitasiDate = null;
     if (pkVisitasis.length > 0) {
-      const latestVisitasi = pkVisitasis.sort((a, b) => toJSDate(b.tglVisitasi).getTime() - toJSDate(a.tglVisitasi).getTime())[0];
-      totalScore = (latestVisitasi.skorAdministrasi || 0) + 
-                   (latestVisitasi.skorKaderisasi || 0) + 
-                   (latestVisitasi.skorKeuangan || 0) + 
-                   (latestVisitasi.skorInovasi || 0);
-      latestVisitasiDate = latestVisitasi.tglVisitasi;
+      const latestVisitasi = pkVisitasis.sort(
+        (a, b) => toJSDate(b.tanggalVisitasi || b.tglVisitasi).getTime() - toJSDate(a.tanggalVisitasi || a.tglVisitasi).getTime()
+      )[0];
+      totalScore = latestVisitasi.skor ?? (
+        (latestVisitasi.skorAdministrasi || 0) +
+        (latestVisitasi.skorKaderisasi || 0) +
+        (latestVisitasi.skorKeuangan || 0) +
+        (latestVisitasi.skorInovasi || 0)
+      );
+      latestVisitasiDate = latestVisitasi.tanggalVisitasi || latestVisitasi.tglVisitasi;
     }
     return {
       ...pk,
@@ -106,11 +125,17 @@ const Pelaporan: React.FC = () => {
 
   const zoneScores: Record<string, { totalScore: number; count: number }> = {};
   visitasis.forEach(v => {
-    if (v.zona && v.skor !== undefined) {
+    const computedScore = v.skor ?? (
+      (v.skorAdministrasi || 0) +
+      (v.skorKaderisasi || 0) +
+      (v.skorKeuangan || 0) +
+      (v.skorInovasi || 0)
+    );
+    if (v.zona && (v.skor !== undefined || computedScore > 0)) {
       if (!zoneScores[v.zona]) {
         zoneScores[v.zona] = { totalScore: 0, count: 0 };
       }
-      zoneScores[v.zona].totalScore += v.skor;
+      zoneScores[v.zona].totalScore += computedScore;
       zoneScores[v.zona].count += 1;
     }
   });
@@ -207,6 +232,116 @@ const Pelaporan: React.FC = () => {
     return timeline;
   }, [visitasis, timeFilter]);
 
+  const reminderSummary = useMemo(() => {
+    const prefs = userData?.notificationPreferences;
+    const scheduledReminders = Array.isArray(prefs?.scheduledReminders) ? prefs.scheduledReminders : [];
+    return analyzeReportReminders({
+      visitasis,
+      pks,
+      scheduledReminders,
+    });
+  }, [visitasis, pks, userData?.notificationPreferences]);
+
+  const dispatchSingleVisitReminder = async (item: VisitReminderItem): Promise<{ ok: boolean; waUrl: string }> => {
+    const canWriteFirestore = isPKOrAbove(role);
+    let ok = false;
+    let waUrl = '';
+
+    if (canWriteFirestore) {
+      const res = await sendVisitasiNotification({
+        targetLembaga: item.targetLembaga,
+        tanggalVisitasi: item.tanggalVisitasi,
+        waktu: item.waktu,
+        zona: item.zona,
+        status: item.status,
+        timVisitasi: item.timVisitasi,
+        rekomendasi: item.rekomendasi,
+        contactPhone: item.contactPhone,
+        isUpdate: true,
+        createdBy: user?.uid || 'system',
+        senderName: user?.displayName || userData?.namaLengkap || 'Tim Pelaporan PC',
+        senderRole: role || 'PC',
+      });
+      ok = res.ok;
+      waUrl = res.waUrl;
+    }
+
+    if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
+      try {
+        new Notification(`Pengingat Visitasi: ${item.targetLembaga}`, {
+          body: `${item.tanggalVisitasi} pukul ${item.waktu} WIB • ${item.zona} (${item.status})`,
+        });
+        ok = true;
+      } catch {
+        // Ignore browser notification errors in restricted contexts
+      }
+    }
+
+    if (ok) {
+      setSentReminderIds((prev) => ({ ...prev, [item.id]: true }));
+    }
+    if (waUrl) {
+      setReminderWaLink({ label: item.targetLembaga, url: waUrl });
+    }
+    return { ok, waUrl };
+  };
+
+  const handleDispatchAllVisitReminders = async () => {
+    if (isSendingReminders) return;
+    setIsSendingReminders(true);
+    try {
+      const targets = reminderSummary.allActionableVisits;
+      let dispatchedCount = 0;
+
+      for (const item of targets.slice(0, 10)) {
+        const res = await dispatchSingleVisitReminder(item);
+        if (res.ok) dispatchedCount++;
+      }
+
+      if (targets.length === 0 && reminderSummary.unvisitedPks.length > 0 && isPKOrAbove(role)) {
+        const sampleNames = reminderSummary.unvisitedPks.slice(0, 5).map((p) => p.namaPK).join(', ');
+        const sent = await sendAdminNotification({
+          title: `Pengingat Penjadwalan Visitasi (${reminderSummary.unvisitedPks.length} PK)`,
+          message: `Terdapat ${reminderSummary.unvisitedPks.length} Komisariat yang belum memiliki catatan visitasi (${sampleNames}${reminderSummary.unvisitedPks.length > 5 ? ', dll.' : ''}).`,
+          category: 'VISITASI',
+          statusTag: 'INFORMASI',
+          targetRole: 'pengurus',
+          targetRoles: ['admin', 'developer', 'PC', 'PAC'],
+          senderName: user?.displayName || userData?.namaLengkap || 'Tim Pelaporan PC',
+          senderRole: role || 'PC',
+          createdBy: user?.uid || 'system',
+          link: '/visitasi',
+        });
+        if (sent) dispatchedCount = 1;
+      }
+
+      // Best-effort backend FCM push without failing on Starter Tier
+      let serverSent = 0;
+      try {
+        const res = await authFetch('/api/notifications/reminders');
+        if (res.ok) {
+          const data = await res.json().catch(() => ({}));
+          if (typeof data?.remindersSent === 'number') {
+            serverSent = data.remindersSent;
+          }
+        }
+      } catch {
+        // Client-side Firestore notification remains primary
+      }
+
+      const finalCount = Math.max(dispatchedCount, serverSent);
+      if (finalCount > 0) {
+        showToast(`Berhasil mengirim ${finalCount} pengingat supervisi & visitasi.`, 'success');
+      } else {
+        showToast('Semua agenda visitasi saat ini sudah selesai atau tidak ada antrean mendesak.', 'info');
+      }
+    } catch {
+      showToast('Gagal mengirim pengingat visitasi.', 'error');
+    } finally {
+      setIsSendingReminders(false);
+    }
+  };
+
   // Overall visit KPI calculations
   const totalVisits = visitStatsOverTime.reduce((sum, item) => sum + item.total, 0);
   const totalCompleted = visitStatsOverTime.reduce((sum, item) => sum + item.selesai, 0);
@@ -258,7 +393,7 @@ const Pelaporan: React.FC = () => {
     doc.text('Ringkasan Eksekutif', 14, startY + 10);
     
     const overviewData = stats.map(s => [s.name, s.count]);
-    (doc as any).autoTable({
+    autoTable(doc, {
       startY: startY + 15,
       head: [['Kategori', 'Total']],
       body: overviewData,
@@ -267,7 +402,7 @@ const Pelaporan: React.FC = () => {
       styles: { fontSize: 10 }
     });
 
-    const nextY = (doc as any).lastAutoTable.finalY + 15;
+    const nextY = ((doc as any).lastAutoTable?.finalY || (startY + 50)) + 15;
 
     // Leaderboard Table
     doc.setFontSize(14);
@@ -281,7 +416,7 @@ const Pelaporan: React.FC = () => {
       pk.latestVisitasiDate ? formatDisplayDate(pk.latestVisitasiDate, { day: 'numeric', month: 'short', year: 'numeric' }) : 'Belum'
     ]);
 
-    (doc as any).autoTable({
+    autoTable(doc, {
       startY: nextY + 5,
       head: [['Rank', 'Nama PK', 'Skor Total', 'Visitasi Terakhir']],
       body: leaderboardData,
@@ -307,7 +442,7 @@ const Pelaporan: React.FC = () => {
       t.avgScore
     ]);
 
-    (doc as any).autoTable({
+    autoTable(doc, {
       startY: 50,
       head: [['Bulan', 'Selesai', 'Terjadwal', 'Tertunda', 'Total', 'Avg Skor']],
       body: statsData,
@@ -320,45 +455,41 @@ const Pelaporan: React.FC = () => {
   };
 
   return (
-    <div className={cn(
-      "p-4 pb-24 min-h-screen font-sans transition-colors duration-500 bg-[var(--bg-app)] text-[var(--text-main)]",
-    )}>
-      <div className="mb-12 pt-12 flex justify-between items-end">
+    <div className="font-sans transition-colors duration-500 text-[var(--text-main)] space-y-5">
+      <div className="flex flex-col md:flex-row md:justify-between md:items-end gap-4">
         <div>
-          <h1 className="text-3xl font-black tracking-tighter">PELAPORAN & ANALITIK</h1>
-          <p className="text-zinc-500 text-sm font-bold uppercase tracking-widest">Visualisasi Data & Statistik Real-time</p>
+          <h1 className="text-2xl md:text-3xl font-black tracking-tighter">PELAPORAN &amp; ANALITIK</h1>
+          <p className="text-zinc-500 text-xs md:text-sm font-bold uppercase tracking-widest">Visualisasi Data &amp; Statistik Real-time</p>
         </div>
-        <div className="flex items-center gap-3">
-          <div className="hidden md:flex items-center bg-[var(--bg-app)] p-1 rounded-2xl border border-[var(--border-main)] mr-2">
-            <button 
-              onClick={handleExportPDF}
-              className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-emerald-600 text-white text-[10px] font-black uppercase tracking-widest shadow-lg shadow-emerald-600/20 transition-all"
-              title="Export PDF Summary"
-            >
-              <FileText size={14} />
-              Quick PDF
-            </button>
-          </div>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <button 
+            type="button"
+            onClick={handleExportPDF}
+            className="flex items-center gap-2 px-3.5 py-2 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-black uppercase tracking-widest shadow-lg shadow-emerald-600/20 transition-all cursor-pointer"
+            title="Export PDF Summary"
+          >
+            <FileText size={14} />
+            Quick PDF
+          </button>
 
           <button
-            onClick={() => {
-              fetch('/api/notifications/reminders')
-                .then(res => res.json())
-                .then(data => {
-                  if (data.success) {
-                    alert(`Berhasil mengirim ${data.remindersSent} pengingat visitasi.`);
-                  }
-                });
-            }}
-            className="flex items-center gap-2 px-4 py-2 rounded-2xl bg-amber-500/10 text-amber-500 border border-amber-500/20 text-[10px] font-black uppercase tracking-widest hover:bg-amber-500/20 transition-all"
+            type="button"
+            onClick={() => setIsReminderModalOpen(true)}
+            className="flex items-center gap-2 px-4 py-2 rounded-2xl bg-amber-500/15 text-amber-500 border border-amber-500/30 text-[10px] font-black uppercase tracking-widest hover:bg-amber-500/25 transition-all cursor-pointer"
           >
-            <AlertTriangle size={14} />
-            Reminders
+            <Bell size={14} />
+            <span>Reminders</span>
+            {reminderSummary.totalActionableCount > 0 && (
+              <span className="px-1.5 py-0.5 rounded-md bg-amber-500 text-black text-[9px] font-black leading-none">
+                {reminderSummary.totalActionableCount}
+              </span>
+            )}
           </button>
           
           <button
+            type="button"
             onClick={handleExportCSV}
-            className="flex items-center gap-2 px-4 py-2 rounded-2xl bg-blue-500/10 text-blue-500 border border-blue-500/20 text-[10px] font-black uppercase tracking-widest hover:bg-blue-500/20 transition-all"
+            className="flex items-center gap-2 px-4 py-2 rounded-2xl bg-blue-500/10 text-blue-500 border border-blue-500/20 text-[10px] font-black uppercase tracking-widest hover:bg-blue-500/20 transition-all cursor-pointer"
           >
             <Database size={14} />
             CSV
@@ -366,8 +497,8 @@ const Pelaporan: React.FC = () => {
           <div className={cn(
             "flex items-center gap-2 px-4 py-2 rounded-2xl border text-[10px] font-black uppercase tracking-widest transition-all",
             isOnline 
-              ? "bg-emerald-500/10 text-emerald-500 border-emerald-500/20" 
-              : "bg-rose-500/10 text-rose-500 border-rose-500/20 animate-pulse"
+              ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20" 
+              : "bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-500/20"
           )}>
             {isOnline ? <Wifi size={14} /> : <WifiOff size={14} />}
             {isOnline ? 'Online' : 'Offline'}
@@ -376,7 +507,7 @@ const Pelaporan: React.FC = () => {
       </div>
 
       {/* Main KPI Stats Cards */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-12">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
         {stats.map((stat) => (
           <motion.div
             initial={{ opacity: 0, scale: 0.9 }}
@@ -406,19 +537,14 @@ const Pelaporan: React.FC = () => {
       {/* NEW DASHBOARD SECTION: STATISTIK VISITASI SEPANJANG WAKTU (VISITS OVER TIME) */}
       {/* ========================================================================= */}
       <div className={cn(
-        "border rounded-[40px] p-6 md:p-8 mb-12 transition-all bg-[var(--bg-card)] border-[var(--border-main)] shadow-lg"
+        "border rounded-2xl p-4 sm:p-5 mb-5 transition-all bg-[var(--bg-card)] border-[var(--border-main)] shadow-lg"
       )}>
         {/* Section Header with Controls */}
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 mb-8 pb-6 border-b border-[var(--border-main)]">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 mb-4 pb-4 border-b border-[var(--border-main)]">
           <div>
-            <div className="flex items-center gap-2 mb-1">
-              <span className="px-3 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-amber-500/10 text-amber-400 border border-amber-500/20 flex items-center gap-1.5">
-                <Compass size={13} /> Analitika Supervisi
-              </span>
-              <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/10 text-emerald-400">
-                Live Data
-              </span>
-            </div>
+            <p className="text-[11px] font-bold uppercase tracking-[0.18em] text-amber-600 dark:text-amber-400 mb-1 flex items-center gap-1.5">
+              <Compass size={13} /> Analitika Supervisi · Data Terkini
+            </p>
             <h2 className="text-xl md:text-2xl font-black tracking-tight text-[var(--text-main)] flex items-center gap-2">
               <TrendingUp className="text-amber-400" size={26} />
               Statistik Kunjungan Visitasi Sepanjang Waktu
@@ -487,7 +613,7 @@ const Pelaporan: React.FC = () => {
         </div>
 
         {/* Highlight KPI Cards */}
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-8">
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-5">
           <div className="bg-[var(--bg-app)]/60 border border-[var(--border-main)] p-4 rounded-2xl">
             <div className="flex items-center justify-between text-zinc-500 text-[10px] font-black uppercase tracking-wider mb-1">
               <span>Total Kunjungan</span>
@@ -518,9 +644,9 @@ const Pelaporan: React.FC = () => {
           <div className="bg-[var(--bg-app)]/60 border border-[var(--border-main)] p-4 rounded-2xl">
             <div className="flex items-center justify-between text-zinc-500 text-[10px] font-black uppercase tracking-wider mb-1">
               <span>Puncak Supervisi</span>
-              <Sparkles size={14} className="text-purple-400" />
+              <Calendar size={14} className="text-amber-600 dark:text-amber-400" />
             </div>
-            <p className="text-2xl font-black text-purple-400">{peakMonth?.label || '-'}</p>
+            <p className="text-2xl font-black text-amber-600 dark:text-amber-400">{peakMonth?.label || '-'}</p>
             <p className="text-[10px] text-zinc-500 mt-0.5">{peakMonth?.total || 0} agenda visitasi</p>
           </div>
         </div>
@@ -660,8 +786,8 @@ const Pelaporan: React.FC = () => {
         </div>
 
         {/* NEW DASHBOARD SECTION: ANALISIS KUALITAS VISITASI (QUALITY TREND) */}
-        <div className="mt-12 pt-12 border-t border-[var(--border-main)]">
-          <div className="flex items-center gap-2 mb-6">
+        <div className="mt-6 pt-6 border-t border-[var(--border-main)]">
+          <div className="flex items-center gap-2 mb-4">
             <Activity className="text-emerald-400" size={24} />
             <h3 className="text-lg font-black text-[var(--text-main)] uppercase tracking-tight">Tren Kualitas & Efektivitas Visitasi</h3>
           </div>
@@ -698,11 +824,11 @@ const Pelaporan: React.FC = () => {
       </div>
 
       {/* Leaderboard and Mini Stats Grid */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-8 mb-12">
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 mb-5">
         <div className={cn(
-          "lg:col-span-1 border rounded-[40px] p-8 relative overflow-hidden transition-all flex flex-col bg-[var(--bg-card)] border-[var(--border-main)] shadow-sm",
+          "lg:col-span-1 border rounded-2xl p-4 sm:p-5 relative overflow-hidden transition-all flex flex-col bg-[var(--bg-card)] border-[var(--border-main)] shadow-sm",
         )}>
-          <div className="flex justify-between items-center mb-8">
+          <div className="flex justify-between items-center mb-4">
             <h2 className="text-xl font-black tracking-tight flex items-center gap-2">
               <Trophy className="text-amber-500" size={24} />
               Leaderboard CORE
@@ -751,10 +877,10 @@ const Pelaporan: React.FC = () => {
           </div>
         </div>
 
-        <div className="lg:col-span-2 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+        <div className="lg:col-span-2 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
           {stats.map((stat) => (
             <div key={stat.name} className={cn(
-              "border rounded-[32px] p-6 transition-all",
+              "border rounded-2xl p-4 transition-all",
               isDark ? "bg-zinc-900/30 border-zinc-800" : "bg-white border-zinc-200 shadow-sm"
             )}>
               <div className="flex items-center justify-between mb-4">
@@ -813,10 +939,10 @@ const Pelaporan: React.FC = () => {
       </div>
 
       <div className={cn(
-        "border rounded-[40px] p-8 mb-12 transition-all",
+        "border rounded-2xl p-4 sm:p-5 mb-4 transition-all",
         isDark ? "bg-zinc-900/30 border-zinc-800" : "bg-white border-zinc-200 shadow-sm"
       )}>
-        <div className="flex justify-between items-center mb-8">
+        <div className="flex justify-between items-center mb-4">
           <h2 className="text-xl font-black tracking-tight flex items-center gap-2">
             <Activity className="text-emerald-500" size={24} />
             Rata-rata Skor Visitasi per Zona
@@ -841,6 +967,262 @@ const Pelaporan: React.FC = () => {
           </ResponsiveContainer>
         </div>
       </div>
+
+      {/* Reminders Modal for Laporan & Supervisi */}
+      <AnimatePresence>
+        {isReminderModalOpen && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/80 backdrop-blur-md">
+            <motion.div
+              initial={{ opacity: 0, scale: 0.96 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.96 }}
+              className="w-full max-w-2xl bg-[var(--bg-card)] border border-[var(--border-main)] rounded-3xl shadow-2xl overflow-hidden flex flex-col max-h-[88dvh]"
+            >
+              <div className="p-4 sm:p-5 bg-[var(--bg-app)] border-b border-[var(--border-main)] flex items-center justify-between gap-3 shrink-0">
+                <div className="flex items-center gap-3">
+                  <div className="p-2.5 rounded-2xl bg-amber-500/15 text-amber-500 border border-amber-500/30">
+                    <Bell size={20} />
+                  </div>
+                  <div>
+                    <h3 className="text-sm sm:text-base font-black text-[var(--text-main)]">
+                      Pengingat Supervisi &amp; Visitasi
+                    </h3>
+                    <p className="text-[11px] text-[var(--text-muted)]">
+                      Pantau jadwal visitasi mendesak, agenda tertunda, dan PK belum divisitasi.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsReminderModalOpen(false)}
+                  className="p-2 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-muted)] hover:text-[var(--text-main)] cursor-pointer"
+                  aria-label="Tutup modal pengingat"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+
+              <div className="p-4 sm:p-5 overflow-y-auto space-y-5 flex-1">
+                {reminderWaLink && (
+                  <div className="p-3 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="text-emerald-400 font-semibold">
+                      Tautan WhatsApp pengingat untuk <strong>{reminderWaLink.label}</strong> siap dibuka.
+                    </span>
+                    <a
+                      href={reminderWaLink.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[11px] inline-flex items-center gap-1"
+                    >
+                      <span>Buka WhatsApp</span>
+                      <ExternalLink size={12} />
+                    </a>
+                  </div>
+                )}
+
+                {/* Summary Strip */}
+                <div className="grid grid-cols-3 gap-2.5">
+                  <div className="p-3 rounded-2xl bg-[var(--bg-app)] border border-[var(--border-main)] text-center">
+                    <p className="text-[10px] font-bold uppercase text-amber-500">Terjadwal / H-1</p>
+                    <p className="text-xl font-black text-[var(--text-main)] mt-0.5">{reminderSummary.urgentVisits.length}</p>
+                  </div>
+                  <div className="p-3 rounded-2xl bg-[var(--bg-app)] border border-[var(--border-main)] text-center">
+                    <p className="text-[10px] font-bold uppercase text-rose-500">Tertunda / Lewat</p>
+                    <p className="text-xl font-black text-[var(--text-main)] mt-0.5">{reminderSummary.overdueOrPendingVisits.length}</p>
+                  </div>
+                  <div className="p-3 rounded-2xl bg-[var(--bg-app)] border border-[var(--border-main)] text-center">
+                    <p className="text-[10px] font-bold uppercase text-sky-500">Belum Visitasi</p>
+                    <p className="text-xl font-black text-[var(--text-main)] mt-0.5">{reminderSummary.unvisitedPks.length}</p>
+                  </div>
+                </div>
+
+                {/* Actionable Visitasi Reminders */}
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <h4 className="text-xs font-black uppercase tracking-wider text-[var(--text-main)] flex items-center gap-1.5">
+                      <Clock size={14} className="text-amber-500" />
+                      Antrean Visitasi Perlu Tindak Lanjut
+                    </h4>
+                  </div>
+
+                  {reminderSummary.allActionableVisits.length === 0 ? (
+                    <div className="p-4 rounded-2xl bg-[var(--bg-app)] border border-[var(--border-main)] text-xs text-[var(--text-muted)] text-center">
+                      Tidak ada jadwal visitasi mendesak atau tertunda dalam 14 hari ke depan.
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {reminderSummary.allActionableVisits.map((item) => {
+                        const alreadySent = Boolean(sentReminderIds[item.id]);
+                        const urgencyLabel =
+                          item.urgency === 'HARI_INI'
+                            ? 'Hari Ini'
+                            : item.urgency === 'BESOK'
+                            ? 'Besok'
+                            : item.urgency === 'TERLEWAT'
+                            ? 'Terlewat'
+                            : item.urgency === 'TERTUNDA'
+                            ? 'Tertunda'
+                            : `H+${item.daysDiff}`;
+                        const urgencyTone =
+                          item.urgency === 'TERLEWAT' || item.urgency === 'TERTUNDA'
+                            ? 'bg-rose-500/15 text-rose-400 border-rose-500/30'
+                            : item.urgency === 'HARI_INI' || item.urgency === 'BESOK'
+                            ? 'bg-amber-500/15 text-amber-400 border-amber-500/30'
+                            : 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30';
+
+                        return (
+                          <div
+                            key={item.id}
+                            className="p-3 rounded-2xl bg-[var(--bg-app)] border border-[var(--border-main)] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                          >
+                            <div className="space-y-1 min-w-0">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className={cn('px-2 py-0.5 rounded-md text-[10px] font-black uppercase border', urgencyTone)}>
+                                  {urgencyLabel}
+                                </span>
+                                <span className="font-bold text-xs text-[var(--text-main)] truncate">
+                                  {item.targetLembaga}
+                                </span>
+                              </div>
+                              <p className="text-[11px] text-[var(--text-muted)] flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                                <span className="inline-flex items-center gap-1">
+                                  <Calendar size={11} /> {formatDisplayDate(item.tanggalVisitasi, { day: 'numeric', month: 'short', year: 'numeric' })} ({item.waktu} WIB)
+                                </span>
+                                <span>•</span>
+                                <span className="inline-flex items-center gap-1">
+                                  <MapPin size={11} /> {item.zona}
+                                </span>
+                              </p>
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                dispatchSingleVisitReminder(item).then(({ ok }) => {
+                                  if (ok) {
+                                    showToast(`Pengingat visitasi untuk ${item.targetLembaga} terkirim.`, 'success');
+                                  } else {
+                                    showToast('Aktifkan izin notifikasi atau gunakan akun pimpinan untuk mengirim.', 'info');
+                                  }
+                                });
+                              }}
+                              className={cn(
+                                'px-3 py-1.5 rounded-xl text-[11px] font-bold inline-flex items-center justify-center gap-1.5 shrink-0 transition-colors cursor-pointer',
+                                alreadySent
+                                  ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
+                                  : 'bg-amber-500 hover:bg-amber-400 text-black'
+                              )}
+                            >
+                              {alreadySent ? <CheckCircle2 size={13} /> : <Send size={13} />}
+                              <span>{alreadySent ? 'Terkirim' : 'Kirim Pengingat'}</span>
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* Unvisited PKs */}
+                {reminderSummary.unvisitedPks.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <h4 className="text-xs font-black uppercase tracking-wider text-[var(--text-main)] flex items-center gap-1.5">
+                        <AlertTriangle size={14} className="text-sky-400" />
+                        Komisariat Belum Divisitasi ({reminderSummary.unvisitedPks.length})
+                      </h4>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsReminderModalOpen(false);
+                          navigate('/visitasi');
+                        }}
+                        className="text-[11px] font-bold text-emerald-400 hover:underline cursor-pointer"
+                      >
+                        Jadwalkan di Visitasi →
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {reminderSummary.unvisitedPks.slice(0, 6).map((pk) => (
+                        <div
+                          key={pk.id}
+                          className="p-2.5 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] flex items-center justify-between gap-2 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <p className="font-bold text-[var(--text-main)] truncate">{pk.namaPK}</p>
+                            <p className="text-[10px] text-[var(--text-muted)] truncate">{pk.zona}</p>
+                          </div>
+                          <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-sky-500/15 text-sky-400 shrink-0">
+                            Belum
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                    {reminderSummary.unvisitedPks.length > 6 && (
+                      <p className="text-[11px] text-[var(--text-muted)]">
+                        +{reminderSummary.unvisitedPks.length - 6} komisariat lainnya menunggu penjadwalan visitasi.
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {/* Personal Scheduled Reminders from Settings */}
+                {reminderSummary.personalReminders.length > 0 && (
+                  <div className="space-y-2">
+                    <h4 className="text-xs font-black uppercase tracking-wider text-[var(--text-main)]">
+                      Pengingat Pribadi Terjadwal
+                    </h4>
+                    <div className="space-y-1.5">
+                      {reminderSummary.personalReminders.slice(0, 4).map((r) => (
+                        <div
+                          key={r.id}
+                          className="p-2.5 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] flex items-center justify-between gap-2 text-xs"
+                        >
+                          <span className="font-semibold text-[var(--text-main)] truncate">{r.title}</span>
+                          <span className="text-[10px] text-[var(--text-muted)] shrink-0">
+                            {formatDisplayDate(r.date, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="p-4 bg-[var(--bg-app)] border-t border-[var(--border-main)] flex flex-wrap items-center justify-between gap-2.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsReminderModalOpen(false);
+                    navigate('/settings');
+                  }}
+                  className="px-3.5 py-2 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] text-xs font-bold text-[var(--text-main)] hover:bg-[var(--bg-app)] cursor-pointer"
+                >
+                  Atur Pengingat
+                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setIsReminderModalOpen(false)}
+                    className="px-3.5 py-2 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] text-xs font-bold text-[var(--text-muted)] hover:text-[var(--text-main)] cursor-pointer"
+                  >
+                    Tutup
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleDispatchAllVisitReminders()}
+                    disabled={isSendingReminders || reminderSummary.totalActionableCount === 0}
+                    className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-black text-xs font-black inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Send size={14} />
+                    <span>{isSendingReminders ? 'Mengirim...' : 'Kirim Semua Pengingat'}</span>
+                  </button>
+                </div>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
     </div>
   );
 };

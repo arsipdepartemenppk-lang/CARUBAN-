@@ -1,77 +1,410 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
+import { execFile } from 'child_process';
+import fs from 'fs';
+import { createRequire } from 'module';
 import { fileURLToPath } from 'url';
+import os from 'os';
 import path from 'path';
-import { defineConfig, loadEnv } from 'vite';
+import { promisify } from 'util';
+import { defineConfig, type Plugin } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
-import { nodePolyfills } from 'vite-plugin-node-polyfills';
 
+const execFileAsync = promisify(execFile);
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+const require = createRequire(import.meta.url);
 
-export default defineConfig(({ mode }) => {
-  plugins: [react()],
-  base: '/CARUBAN-/' // arsipdepartemenppk-lang/
-  });
-  const env = loadEnv(mode, '.', '');
+function createLucideDirectImportsPlugin(): Plugin {
+  const iconExportMap = new Map<string, { file: string; exported: string }>();
+  const lucideEsmDir = path.resolve(__dirname, 'node_modules/lucide-react/dist/esm');
+  const lucideEntryPath = path.join(lucideEsmDir, 'lucide-react.mjs');
+
+  const ensureLoaded = () => {
+    if (iconExportMap.size > 0 || !fs.existsSync(lucideEntryPath)) return;
+    const raw = fs.readFileSync(lucideEntryPath, 'utf8');
+    const lineRe = /^export\s+\{([^}]+)\}\s+from\s+['"]\.\/([^'"]+)['"];?/gm;
+    let match: RegExpExecArray | null;
+    while ((match = lineRe.exec(raw)) !== null) {
+      const specifiers = match[1].split(',');
+      const relFile = match[2];
+      const absFile = path.resolve(lucideEsmDir, relFile);
+      for (const spec of specifiers) {
+        const parts = spec.trim().split(/\s+as\s+/);
+        const orig = parts[0]?.trim();
+        const alias = (parts[1] || parts[0])?.trim();
+        if (orig && alias) {
+          iconExportMap.set(alias, { file: absFile, exported: orig });
+        }
+      }
+    }
+  };
+
+  return {
+    name: 'lucide-direct-imports',
+    apply: 'build',
+    enforce: 'pre',
+    buildStart() {
+      ensureLoaded();
+    },
+    transform(code, id) {
+      if (id.includes('node_modules') || !code.includes('lucide-react')) return null;
+      ensureLoaded();
+      if (iconExportMap.size === 0) return null;
+
+      let changed = false;
+      const rewritten = code.replace(
+        /import\s*\{([^}]+)\}\s*from\s*['"]lucide-react['"]\s*;?/g,
+        (full, specBlock: string) => {
+          const origNewlines = (full.match(/\n/g) || []).length;
+          const specs = specBlock
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean);
+          const outStatements: string[] = [];
+          for (const spec of specs) {
+            if (spec.startsWith('type ')) continue;
+            const [rawImported, rawLocal] = spec.split(/\s+as\s+/).map((s) => s.trim());
+            const entry = iconExportMap.get(rawImported);
+            if (!entry) {
+              return full;
+            }
+            const localName = rawLocal || rawImported;
+            outStatements.push(
+              `import { ${entry.exported} as ${localName} } from ${JSON.stringify(entry.file)};`
+            );
+          }
+          changed = true;
+          return outStatements.join(' ') + '\n'.repeat(origNewlines);
+        }
+      );
+
+      return changed ? { code: rewritten, map: null } : null;
+    },
+  };
+}
+
+const ESBUILD_VENDOR_ENTRIES: Record<string, string> = {
+  'react': 'react',
+  'react-dom': 'react-dom',
+  'react-dom-client': 'react-dom/client',
+  'react-jsx-runtime': 'react/jsx-runtime',
+  'react-router-dom': 'react-router-dom',
+  'recharts': 'recharts',
+  'framer-motion': 'framer-motion',
+  'react-markdown': 'react-markdown',
+  'leaflet': 'leaflet',
+  'react-leaflet': 'react-leaflet',
+  'react-qr-code': 'react-qr-code',
+  'react-joyride': 'react-joyride',
+  'react-easy-crop': 'react-easy-crop',
+  'qrcode': 'qrcode',
+  'date-fns': 'date-fns',
+  'date-fns-locale': 'date-fns/locale',
+  'xlsx': 'xlsx',
+  'pdfjs-dist': 'pdfjs-dist',
+  'html5-qrcode': 'html5-qrcode',
+  'jspdf': 'jspdf',
+  'jspdf-autotable': 'jspdf-autotable',
+  'html2canvas': 'html2canvas',
+  'jszip': 'jszip',
+  'crypto-js': 'crypto-js',
+  'fuse-js': 'fuse.js',
+  'idb': 'idb',
+  'browser-image-compression': 'browser-image-compression',
+  'firebase-app': 'firebase/app',
+  'firebase-auth': 'firebase/auth',
+  'firebase-firestore': 'firebase/firestore',
+  'firebase-storage': 'firebase/storage',
+  'firebase-messaging': 'firebase/messaging',
+};
+
+const CJS_NAMED_WRAPPER_SPECS = [
+  'react',
+  'react-dom',
+  'react-dom/client',
+  'react/jsx-runtime',
+];
+
+function getCjsNamedExports(specifier: string): string[] {
+  const prevEnv = process.env.NODE_ENV;
+  process.env.NODE_ENV = 'production';
+  try {
+    const resolved = require.resolve(specifier);
+    delete require.cache[resolved];
+    const mod = require(resolved);
+    return Object.keys(mod).filter(
+      (k) =>
+        /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(k) &&
+        k !== 'default' &&
+        k !== '__esModule' &&
+        k !== 'act' &&
+        k !== 'captureOwnerStack'
+    );
+  } finally {
+    process.env.NODE_ENV = prevEnv;
+  }
+}
+
+function createEsbuildVendorPlugin(): Plugin {
+  const specifierToUrl = new Map<string, string>();
+  let tempOutDir: string | null = null;
+  let outputFileNames: string[] = [];
+
+  return {
+    name: 'esbuild-vendor-prebundle',
+    apply: 'build',
+    enforce: 'pre',
+    async buildStart() {
+      specifierToUrl.clear();
+      outputFileNames = [];
+      if (tempOutDir) {
+        fs.rmSync(tempOutDir, { recursive: true, force: true });
+      }
+      tempOutDir = fs.mkdtempSync(path.join(os.tmpdir(), 'caruban-vendor-'));
+
+      const shimExports: Record<string, string[]> = {};
+      for (const spec of CJS_NAMED_WRAPPER_SPECS) {
+        shimExports[spec] = getCjsNamedExports(spec);
+      }
+
+      const runnerScript = `
+import * as esbuild from 'esbuild';
+import fs from 'fs';
+import path from 'path';
+
+const entries = ${JSON.stringify(ESBUILD_VENDOR_ENTRIES)};
+const shimExports = ${JSON.stringify(shimExports)};
+const rootDir = ${JSON.stringify(__dirname)};
+const outDir = ${JSON.stringify(tempOutDir)};
+
+const shimPlugin = {
+  name: 'cjs-named-shim',
+  setup(build) {
+    build.onResolve({ filter: /.*/ }, (args) => {
+      if (args.kind !== 'entry-point') return null;
+      if (shimExports[args.path] || args.path === 'date-fns/locale') {
+        return { path: args.path, namespace: 'esbuild-vendor-shim' };
+      }
+      return null;
+    });
+    build.onLoad({ filter: /.*/, namespace: 'esbuild-vendor-shim' }, (args) => {
+      if (args.path === 'date-fns/locale') {
+        return {
+          contents: "export { id } from 'date-fns/locale/id';",
+          resolveDir: rootDir,
+          loader: 'js',
+        };
+      }
+      const names = shimExports[args.path] || [];
+      const contents = [
+        'import mod from ' + JSON.stringify(args.path) + ';',
+        'export default mod;',
+        names.length > 0 ? 'export const { ' + names.join(', ') + ' } = mod;' : '',
+      ].join('\\n');
+      return { contents, resolveDir: rootDir, loader: 'js' };
+    });
+  },
+};
+
+await esbuild.build({
+  entryPoints: entries,
+  bundle: true,
+  splitting: true,
+  format: 'esm',
+  platform: 'browser',
+  target: ['es2022'],
+  minify: true,
+  treeShaking: true,
+  legalComments: 'none',
+  define: {
+    'process.env.NODE_ENV': '"production"',
+  },
+  mainFields: ['browser', 'module', 'main'],
+  conditions: ['browser', 'import', 'module', 'default'],
+  outdir: outDir,
+  entryNames: 'vendor-[name]-[hash]',
+  chunkNames: 'vendor-chunk-[hash]',
+  plugins: [shimPlugin],
+  write: true,
+});
+`;
+
+      // Run esbuild in an isolated short-lived subprocess so its ~330MB service exits before Rollup runs
+      await execFileAsync(process.execPath, ['--input-type=module', '-e', runnerScript], {
+        cwd: __dirname,
+        env: { ...process.env, NODE_OPTIONS: '' },
+        maxBuffer: 10 * 1024 * 1024,
+      });
+
+      const sortedKeys = Object.keys(ESBUILD_VENDOR_ENTRIES).sort((a, b) => b.length - a.length);
+      const files = fs.readdirSync(tempOutDir).filter((f) => f.endsWith('.js'));
+      outputFileNames = files;
+
+      const entryNameToUrl = new Map<string, string>();
+      for (const baseName of files) {
+        for (const key of sortedKeys) {
+          if (baseName.startsWith(`vendor-${key}-`) && baseName.endsWith('.js')) {
+            entryNameToUrl.set(key, `/assets/${baseName}`);
+            break;
+          }
+        }
+      }
+
+      for (const [entryKey, specifier] of Object.entries(ESBUILD_VENDOR_ENTRIES)) {
+        const url = entryNameToUrl.get(entryKey);
+        if (url) {
+          specifierToUrl.set(specifier, url);
+        }
+      }
+    },
+    resolveId(source) {
+      const prebundledUrl = specifierToUrl.get(source);
+      if (prebundledUrl) {
+        return { id: prebundledUrl, external: true };
+      }
+      return null;
+    },
+    generateBundle() {
+      if (!tempOutDir) return;
+      for (const baseName of outputFileNames) {
+        const filePath = path.join(tempOutDir, baseName);
+        if (fs.existsSync(filePath)) {
+          this.emitFile({
+            type: 'asset',
+            fileName: `assets/${baseName}`,
+            source: fs.readFileSync(filePath),
+          });
+        }
+      }
+    },
+    closeBundle() {
+      if (tempOutDir) {
+        fs.rmSync(tempOutDir, { recursive: true, force: true });
+        tempOutDir = null;
+      }
+    },
+  };
+}
+
+export default defineConfig(({ command, mode }) => {
+  const isProdBuild = command === 'build' || mode === 'production';
+  if (command === 'build') {
+    process.env.NODE_ENV = 'production';
+  }
   return {
     define: {
-      'process.env.NODE_ENV': JSON.stringify(mode || 'development'),
+      'process.env.NODE_ENV': JSON.stringify(isProdBuild ? 'production' : mode || 'development'),
     },
     build: {
       outDir: 'dist',
+      minify: 'esbuild',
+      cssMinify: 'esbuild',
+      reportCompressedSize: false,
+      sourcemap: false,
+      chunkSizeWarningLimit: 3000,
+      rollupOptions: {
+        cache: false,
+        maxParallelFileOps: 2,
+        output: {
+          manualChunks(id) {
+            if (!id.includes('node_modules')) return undefined;
+            if (id.includes('/node_modules/lucide-react/')) {
+              return 'vendor-icons';
+            }
+            return 'vendor-misc';
+          },
+        },
+      },
     },
     plugins: [
-      react(), 
+      react(),
       tailwindcss(),
-      nodePolyfills({
-        globals: {
-          process: false,
-          Buffer: true,
-          global: true,
-        },
-      }),
+      createLucideDirectImportsPlugin(),
+      createEsbuildVendorPlugin(),
       VitePWA({
         strategies: 'injectManifest',
         srcDir: 'src',
         filename: 'sw.ts',
         registerType: 'autoUpdate',
+        includeAssets: [
+          'favicon.ico',
+          'apple-touch-icon.png',
+          'pwa-192x192.png',
+          'pwa-512x512.png',
+          'pwa-maskable-512x512.png',
+        ],
         devOptions: {
-          enabled: true,
-          type: 'module'
+          enabled: false,
+          type: 'module',
         },
         manifest: {
-          name: 'Caruban Digital',
-          short_name: 'Caruban',
-          description: 'Aplikasi Manajemen Organisasi PC IPNU Cirebon',
-          theme_color: '#09090b',
-          background_color: '#09090b',
+          id: '/',
+          name: 'Caruban Core — PC IPNU IPPNU Kabupaten Cirebon',
+          short_name: 'CarubanCore',
+          description:
+            'Pusat komando digital resmi PC IPNU IPPNU Kabupaten Cirebon. Kelola keanggotaan, akreditasi komisariat, presensi, dan pemetaan wilayah.',
+          theme_color: '#059669',
+          background_color: '#020617',
           display: 'standalone',
+          orientation: 'portrait-primary',
+          start_url: '/',
+          scope: '/',
           icons: [
             {
-              src: 'https://cdn-icons-png.flaticon.com/512/1043/1043306.png',
+              src: '/pwa-192x192.png',
+              sizes: '192x192',
+              type: 'image/png',
+              purpose: 'any',
+            },
+            {
+              src: '/pwa-512x512.png',
               sizes: '512x512',
               type: 'image/png',
-              purpose: 'any maskable'
-            }
-          ]
+              purpose: 'any',
+            },
+            {
+              src: '/pwa-maskable-512x512.png',
+              sizes: '512x512',
+              type: 'image/png',
+              purpose: 'maskable',
+            },
+          ],
         },
         injectManifest: {
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,json}'],
-          maximumFileSizeToCacheInBytes: 50000000
-        }
-      })
+          globPatterns: ['**/*.{js,css,html,ico,png,svg,json,webmanifest}'],
+          globIgnores: ['**/books/**', '**/data/**', '**/pdf.worker.min.mjs', '**/cmaps/**', '**/standard_fonts/**'],
+          maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
+        },
+      }),
     ],
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),
-        'react': path.resolve(__dirname, 'node_modules/react'),
-        'react-dom': path.resolve(__dirname, 'node_modules/react-dom'),
       },
-      dedupe: ['react', 'react-dom'],
+      dedupe: ['react', 'react-dom', 'react/jsx-runtime', 'react/jsx-dev-runtime'],
     },
     optimizeDeps: {
-      include: ['react', 'react-dom'],
+      include: [
+        'react',
+        'react-dom',
+        'react-dom/client',
+        'react/jsx-runtime',
+        'react/jsx-dev-runtime',
+        'react-router-dom',
+        'lucide-react',
+        'framer-motion',
+        'clsx',
+        'tailwind-merge',
+        'firebase/app',
+        'firebase/auth',
+        'firebase/firestore',
+        'firebase/storage',
+        'react-markdown',
+        'react-qr-code',
+        'html5-qrcode',
+        'jszip',
+      ],
     },
     server: {
       hmr: false,

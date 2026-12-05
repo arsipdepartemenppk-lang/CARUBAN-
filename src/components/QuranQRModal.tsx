@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { X, QrCode, Copy, Check, Download, Share2, Camera, Upload, AlertCircle, Sparkles } from 'lucide-react';
+import { X, QrCode, Copy, Check, Download, Share2, Camera, Upload, AlertCircle } from 'lucide-react';
 import QRCode from 'react-qr-code';
 import { Html5Qrcode, Html5QrcodeSupportedFormats } from 'html5-qrcode';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -97,7 +97,7 @@ export const QuranQRModal: React.FC<QuranQRModalProps> = ({ isOpen, onClose, dat
 
   return (
     <AnimatePresence>
-      <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+      <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-[950] flex items-center justify-center p-4">
         <motion.div
           initial={{ opacity: 0, scale: 0.95 }}
           animate={{ opacity: 1, scale: 1 }}
@@ -335,7 +335,7 @@ export const QuranQRScanner: React.FC<QuranQRScannerProps> = ({ isOpen, onClose,
 
   return (
     <AnimatePresence>
-      <div className="fixed inset-0 bg-black/85 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+      <div className="fixed inset-0 bg-black/85 backdrop-blur-sm z-[950] flex items-center justify-center p-4">
         <motion.div
           initial={{ opacity: 0, scale: 0.95 }}
           animate={{ opacity: 1, scale: 1 }}
@@ -373,7 +373,7 @@ export const QuranQRScanner: React.FC<QuranQRScannerProps> = ({ isOpen, onClose,
 
               {/* Overlay Finder Box */}
               <div className="absolute inset-0 pointer-events-none flex items-center justify-center">
-                <div className="w-48 h-48 border-2 border-emerald-400 rounded-2xl relative animate-pulse">
+                <div className="w-48 h-48 border-2 border-emerald-400 rounded-2xl relative">
                   <div className="absolute -top-1 -left-1 w-4 h-4 border-t-2 border-l-2 border-emerald-400" />
                   <div className="absolute -top-1 -right-1 w-4 h-4 border-t-2 border-r-2 border-emerald-400" />
                   <div className="absolute -bottom-1 -left-1 w-4 h-4 border-b-2 border-l-2 border-emerald-400" />

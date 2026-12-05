@@ -1,91 +1,59 @@
 import React, { useState, useEffect } from 'react';
-import { Joyride, Step } from 'react-joyride';
+import { EVENTS, Joyride, STATUS, type EventData, type Step } from 'react-joyride';
 
 const OnboardingTour: React.FC = () => {
   const [run, setRun] = useState(false);
 
   useEffect(() => {
-    const hasSeenTour = localStorage.getItem('hasSeenTour');
-    if (!hasSeenTour) {
-      setRun(true);
+    try {
+      const hasSeenTour = localStorage.getItem('hasSeenTour');
+      if (hasSeenTour) return;
+
+      if (typeof window !== 'undefined' && window.innerWidth >= 1024) {
+        const timer = window.setTimeout(() => {
+          const targetEl = document.querySelector('#tour-logo');
+          if (targetEl && targetEl.getBoundingClientRect().width > 0) {
+            setRun(true);
+          }
+        }, 400);
+        return () => window.clearTimeout(timer);
+      }
+    } catch {
+      // ignore storage errors
     }
   }, []);
 
   const steps: Step[] = [
     {
       target: '#tour-logo',
-      content: 'Selamat datang di CARUBAN Core Platform! Ini adalah pusat kendali Anda.',
-    },
-    {
-      target: '#tour-nav-home',
-      content: 'Beranda: Akses ringkasan dan informasi terbaru di sini.',
-    },
-    {
-      target: '#tour-nav-anggota',
-      content: 'Anggota: Lihat daftar dan kelola data anggota.',
-    },
-    {
-      target: '#tour-nav-agenda',
-      content: 'Agenda: Pantau jadwal kegiatan dan acara penting.',
-    },
-    {
-      target: '#tour-nav-alquran',
-      content: 'Al-Quran: Baca dan pelajari Al-Quran dengan fitur pendukung.',
-    },
-    {
-      target: '#tour-nav-amaliah',
-      content: 'Amaliah: Catat dan pantau kegiatan amaliah harian.',
-    },
-    {
-      target: '#tour-nav-perpustakaan',
-      content: 'Perpustakaan: Akses koleksi buku dan materi pembelajaran.',
-    },
-    {
-      target: '#tour-nav-chat',
-      content: 'Chat E2EE: Komunikasi aman antar anggota.',
-    },
-    {
-      target: '#tour-nav-kaderisasi',
-      content: 'Kaderisasi: Pantau proses pengembangan kader.',
-    },
-    {
-      target: '#tour-nav-beasiswa',
-      content: 'Beasiswa: Informasi dan pengajuan beasiswa.',
-    },
-    {
-      target: '#tour-nav-core',
-      content: 'Modul CORE: Akses aturan dan leaderboard CORE.',
-    },
-    {
-      target: '#tour-nav-database-pimpinan',
-      content: 'Database Pimpinan: Kelola data pimpinan organisasi.',
-    },
-    {
-      target: '#tour-nav-visitasi',
-      content: 'Visitasi: Jadwal dan laporan kunjungan.',
+      content: 'Selamat datang di Caruban Core, pusat layanan PC IPNU & IPPNU Kab. Cirebon.',
     },
     {
       target: '#tour-nav-maps',
-      content: 'Peta PK: Lihat persebaran Pimpinan Komisariat.',
-    },
-    {
-      target: '#tour-nav-laporan',
-      content: 'Dashboard: Analisis data dan laporan kinerja.',
+      content: 'Lihat sebaran PAC, PR & PK per zona di menu Peta.',
     },
     {
       target: '#tour-notifications',
-      content: 'Pantau notifikasi penting dan update terbaru di sini.',
+      content: 'Pantau notifikasi agenda dan surat masuk di sini.',
     },
     {
       target: '#tour-profile',
-      content: 'Kelola profil, pengaturan, dan logout dari akun Anda.',
+      content: 'Atur profil dan akun Anda kapan saja.',
     },
   ];
 
-  const handleJoyrideCallback = (data: any) => {
-    const { status } = data;
-    if (status === 'finished' || status === 'skipped') {
-      localStorage.setItem('hasSeenTour', 'true');
+  const handleJoyrideEvent = (data: EventData) => {
+    if (
+      data.status === STATUS.FINISHED ||
+      data.status === STATUS.SKIPPED ||
+      data.type === EVENTS.TARGET_NOT_FOUND ||
+      data.type === EVENTS.ERROR
+    ) {
+      try {
+        localStorage.setItem('hasSeenTour', 'true');
+      } catch {
+        // ignore storage errors
+      }
       setRun(false);
     }
   };
@@ -94,6 +62,20 @@ const OnboardingTour: React.FC = () => {
     <Joyride
       steps={steps}
       run={run}
+      continuous
+      onEvent={handleJoyrideEvent}
+      options={{
+        buttons: ['back', 'primary', 'skip'],
+        skipBeacon: true,
+        primaryColor: '#059669',
+      }}
+      locale={{
+        back: 'Kembali',
+        next: 'Lanjut',
+        last: 'Selesai',
+        skip: 'Lewati',
+        close: 'Tutup',
+      }}
     />
   );
 };

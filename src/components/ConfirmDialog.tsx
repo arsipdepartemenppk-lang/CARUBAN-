@@ -28,9 +28,11 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
   const confirmButtonRef = useRef<HTMLButtonElement>(null);
   const { resolvedTheme } = useTheme();
   const isDark = resolvedTheme === 'dark';
+  const [isSubmitting, setIsSubmitting] = React.useState(false);
 
   useEffect(() => {
     if (isOpen) {
+      setIsSubmitting(false);
       const timer = setTimeout(() => {
         confirmButtonRef.current?.focus();
       }, 100);
@@ -46,7 +48,9 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            onClick={onCancel}
+            onClick={() => {
+              if (!isSubmitting) onCancel();
+            }}
             className="absolute inset-0 bg-black/80 backdrop-blur-sm"
           />
           <motion.div
@@ -68,9 +72,11 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
                   {isDestructive ? <ShieldAlert size={28} /> : <Info size={28} />}
                 </div>
                 <button 
+                  type="button"
+                  disabled={isSubmitting}
                   onClick={onCancel}
                   className={cn(
-                    "p-2 rounded-xl transition-colors",
+                    "p-2 rounded-xl transition-colors disabled:opacity-50",
                     isDark ? "hover:bg-zinc-900 text-zinc-600 hover:text-zinc-400" : "hover:bg-zinc-100 text-zinc-400 hover:text-zinc-900"
                   )}
                 >
@@ -87,9 +93,11 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
 
               <div className="flex flex-col sm:flex-row gap-3 dialog-buttons">
                 <button
+                  type="button"
+                  disabled={isSubmitting}
                   onClick={onCancel}
                   className={cn(
-                    "flex-1 px-6 py-4 rounded-2xl border font-bold transition-all active:scale-95 text-sm uppercase tracking-widest",
+                    "flex-1 px-6 py-4 rounded-2xl border font-bold transition-all active:scale-95 text-sm uppercase tracking-widest disabled:opacity-50",
                     isDark ? "border-zinc-900 hover:bg-zinc-900 text-zinc-500 hover:text-white" : "border-zinc-200 hover:bg-zinc-50 text-zinc-400 hover:text-zinc-700"
                   )}
                 >
@@ -97,21 +105,27 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
                 </button>
                 <button
                   ref={confirmButtonRef}
+                  type="button"
+                  disabled={isSubmitting}
                   onClick={async () => {
+                    if (isSubmitting) return;
+                    setIsSubmitting(true);
                     try {
                       await onConfirm();
                     } catch (error) {
                       console.error('Confirm error:', error);
+                    } finally {
+                      setIsSubmitting(false);
                     }
                   }}
                   className={cn(
-                    "flex-1 px-6 py-4 rounded-2xl font-black transition-all active:scale-95 text-white text-sm uppercase tracking-widest shadow-xl",
+                    "flex-1 px-6 py-4 rounded-2xl font-black transition-all active:scale-95 text-white text-sm uppercase tracking-widest shadow-xl disabled:opacity-60",
                     isDestructive 
                       ? "bg-rose-600 hover:bg-rose-500 shadow-rose-500/20" 
                       : "bg-emerald-600 hover:bg-emerald-500 shadow-emerald-500/20"
                   )}
                 >
-                  {confirmLabel}
+                  {isSubmitting ? 'Memproses...' : confirmLabel}
                 </button>
               </div>
             </div>

@@ -40,7 +40,7 @@ export async function cacheCriticalMemberData(members: any[]): Promise<boolean> 
 
     // Direct CacheStorage API access if available
     if ('caches' in window) {
-      const cache = await caches.open('caruban-member-data-v2');
+      const cache = await caches.open('caruban-member-data-v3');
       const response = new Response(JSON.stringify(members), {
         headers: {
           'Content-Type': 'application/json',
@@ -65,7 +65,7 @@ export async function getCachedMemberData(): Promise<{ members: any[]; source: '
   // 1. Try Service Worker CacheStorage first
   if ('caches' in window) {
     try {
-      const cache = await caches.open('caruban-member-data-v2');
+      const cache = await caches.open('caruban-member-data-v3');
       const cachedResponse = await cache.match('/offline-cache/critical-members.json');
       if (cachedResponse) {
         const data = await cachedResponse.json();

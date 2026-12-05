@@ -1,29 +1,40 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { useParams, Link } from 'react-router-dom';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
+import { useParams, useSearchParams, Link } from 'react-router-dom';
 import { doc, getDoc, addDoc, collection } from 'firebase/firestore';
 import { db } from '../firebase';
-import { 
-  Users, CheckCircle2, QrCode, MapPin, Calendar, Clock, ChevronLeft, 
-  ShieldCheck, Navigation, Lock, AlertCircle, Camera, Upload, Sparkles, 
-  X, Share2, Copy, Check, ExternalLink, Image as ImageIcon 
+import { useFirebase } from '../components/FirebaseProvider';
+import {
+  Users, CheckCircle2, QrCode, MapPin, Calendar, Clock,
+  ShieldCheck, Navigation, Lock, AlertCircle, Camera, Upload, ScanLine,
+  X, Copy, Check, Image as ImageIcon, RefreshCw
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { cn } from '../lib/utils';
 import { getDeviceCoordinates, validateAttendanceEligibility, formatDistance, AttendanceValidationResult } from '../utils/geoUtils';
 import QRCode from 'react-qr-code';
 import { Html5Qrcode, Html5QrcodeSupportedFormats } from 'html5-qrcode';
+import {
+  verifyDynamicAgendaToken,
+  parseAgendaQRPayload,
+  stripUndefined
+} from '../utils/dynamicQrUtils';
 
 interface DetectedKTA {
   nia: string;
   name: string;
   origin?: string;
+  banom?: 'IPNU' | 'IPPNU';
 }
 
 export default function PublicAttendance() {
   const { agendaId } = useParams<{ agendaId: string }>();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const { user, userData } = useFirebase();
+
   const [agenda, setAgenda] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const [successId, setSuccessId] = useState<string | null>(null);
   const [userCoords, setUserCoords] = useState<{ lat: number; lng: number } | null>(null);
   const [isLocating, setIsLocating] = useState(false);
@@ -34,17 +45,55 @@ export default function PublicAttendance() {
     phone: ''
   });
 
+  // Dynamic QR verification tick
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const dynToken = searchParams.get('dyn') || searchParams.get('token');
+  const dynSlot = searchParams.get('slot');
+  const dynInterval = searchParams.get('iv');
+
   // QR Code States
   const [detectedKTA, setDetectedKTA] = useState<DetectedKTA | null>(null);
   const [showScannerModal, setShowScannerModal] = useState(false);
+  const [scannerPurpose, setScannerPurpose] = useState<'kta' | 'dynamic_qr'>('kta');
   const [showPageQRModal, setShowPageQRModal] = useState(false);
-  const [scannerMode, setScannerMode] = useState<'camera' | 'file'>('file');
-  const [isCameraActive, setIsCameraActive] = useState(false);
+  const [scannerMode, setScannerMode] = useState<'camera' | 'file'>('camera');
   const [scanError, setScanError] = useState<string | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const html5QrCodeRef = useRef<Html5Qrcode | null>(null);
+
+  useEffect(() => {
+    if (!dynToken && !dynSlot) return;
+    const timer = setInterval(() => setNowMs(Date.now()), 5000);
+    return () => clearInterval(timer);
+  }, [dynToken, dynSlot]);
+
+  // Auto-prefill when user is already signed in
+  useEffect(() => {
+    if (!user) return;
+    const displayName = userData?.displayName || user.displayName || '';
+    const nia = userData?.nomorIndukAnggota || userData?.nia || '';
+    const origin = userData?.namaSekolah || userData?.komisariat || userData?.statusPimpinan || '';
+
+    setFormData((prev) => ({
+      name: prev.name || displayName,
+      origin: prev.origin || origin,
+      phone: prev.phone || userData?.noHp || ''
+    }));
+
+    if (nia && !detectedKTA) {
+      setDetectedKTA({
+        nia,
+        name: displayName || 'Kader IPNU IPPNU',
+        origin
+      });
+    }
+  }, [user, userData]);
+
+  const dynamicVerification = useMemo(() => {
+    return verifyDynamicAgendaToken(agendaId || '', dynToken, dynSlot, dynInterval, nowMs);
+  }, [agendaId, dynToken, dynSlot, dynInterval, nowMs]);
 
   const refreshLocation = async () => {
     setIsLocating(true);
@@ -81,7 +130,6 @@ export default function PublicAttendance() {
     fetchAgenda();
   }, [agendaId]);
 
-  // Clean up camera scanner on unmount or modal close
   useEffect(() => {
     return () => {
       if (html5QrCodeRef.current) {
@@ -95,20 +143,22 @@ export default function PublicAttendance() {
   }, []);
 
   const parseKTAData = (decodedText: string): DetectedKTA | null => {
-    // Format 1: IPNU:NIA:NAMA
-    if (decodedText.startsWith('IPNU:')) {
-      const parts = decodedText.split(':');
-      if (parts.length >= 3) {
+    const trimmed = decodedText.trim();
+    const ktaMatch = trimmed.match(/^(IPNU|IPPNU):(.+)$/i);
+    if (ktaMatch) {
+      const banom = ktaMatch[1].toUpperCase() as 'IPNU' | 'IPPNU';
+      const restParts = ktaMatch[2].split(':');
+      if (restParts.length >= 2) {
         return {
-          nia: parts[1].trim(),
-          name: parts.slice(2).join(':').trim()
+          nia: restParts[0].trim(),
+          name: restParts.slice(1).join(':').trim(),
+          banom
         };
       }
     }
 
-    // Format 2: JSON { nia, name, sekolah }
     try {
-      const parsed = JSON.parse(decodedText);
+      const parsed = JSON.parse(trimmed);
       if (parsed.nia && (parsed.name || parsed.namaLengkap)) {
         return {
           nia: parsed.nia,
@@ -118,11 +168,10 @@ export default function PublicAttendance() {
       }
     } catch {}
 
-    // Format 3: Raw standard NIA: 10.20.xx.xxxx.xxxx
-    if (/^10\.20\.\w+\.\d+\.\d+$/i.test(decodedText.trim())) {
+    if (/^(10\.20|32\.09)\.\w+\.\d+\.\d+$/i.test(trimmed)) {
       return {
-        nia: decodedText.trim(),
-        name: formData.name || 'Kader IPNU'
+        nia: trimmed,
+        name: formData.name || 'Kader Pelajar NU'
       };
     }
 
@@ -130,6 +179,35 @@ export default function PublicAttendance() {
   };
 
   const handleApplyDecodedText = (decodedText: string) => {
+    // Check if scanned QR is an Agenda Dynamic QR (for refreshing expired QR or camera scan)
+    const agendaPayload = parseAgendaQRPayload(decodedText);
+    if (agendaPayload) {
+      const verify = verifyDynamicAgendaToken(
+        agendaPayload.agendaId,
+        agendaPayload.token,
+        agendaPayload.slot,
+        agendaPayload.intervalSeconds
+      );
+      if (!verify.isAcceptable) {
+        setScanError(verify.message);
+        return;
+      }
+      if (agendaPayload.isDynamic && agendaPayload.token && agendaPayload.slot) {
+        setSearchParams({
+          dyn: agendaPayload.token,
+          slot: String(agendaPayload.slot),
+          iv: String(agendaPayload.intervalSeconds)
+        });
+        setNowMs(Date.now());
+      }
+      setScanError(null);
+      setSubmitError(null);
+      stopCameraScanner();
+      setShowScannerModal(false);
+      return;
+    }
+
+    // Otherwise check KTA QR format
     const parsed = parseKTAData(decodedText);
     if (parsed) {
       setDetectedKTA(parsed);
@@ -142,7 +220,11 @@ export default function PublicAttendance() {
       stopCameraScanner();
       setShowScannerModal(false);
     } else {
-      setScanError(`Format QR tidak dikenali sebagai KTA: "${decodedText.slice(0, 30)}..."`);
+      setScanError(
+        scannerPurpose === 'dynamic_qr'
+          ? 'QR Code ini bukan QR Dinamis agenda yang valid.'
+          : `Format QR tidak dikenali sebagai KTA: "${decodedText.slice(0, 30)}..."`
+      );
     }
   };
 
@@ -160,7 +242,6 @@ export default function PublicAttendance() {
       const config = { fps: 15, qrbox: { width: 240, height: 240 } };
       let started = false;
 
-      // 1. Try back camera (environment)
       try {
         await html5QrCodeRef.current.start(
           { facingMode: 'environment' },
@@ -173,7 +254,6 @@ export default function PublicAttendance() {
         console.warn('Fallback environment camera in public attendance:', e1);
       }
 
-      // 2. Try front camera (user)
       if (!started) {
         try {
           await html5QrCodeRef.current.start(
@@ -188,12 +268,11 @@ export default function PublicAttendance() {
         }
       }
 
-      // 3. Try enumerating device cameras
       if (!started) {
         const cameras = await Html5Qrcode.getCameras();
         if (cameras && cameras.length > 0) {
-          const selectedCam = cameras.find(c => 
-            c.label.toLowerCase().includes('back') || 
+          const selectedCam = cameras.find(c =>
+            c.label.toLowerCase().includes('back') ||
             c.label.toLowerCase().includes('rear') ||
             c.label.toLowerCase().includes('belakang')
           ) || cameras[0];
@@ -210,12 +289,9 @@ export default function PublicAttendance() {
       if (!started) {
         throw new Error('Tidak dapat menemukan sensor kamera aktif.');
       }
-
-      setIsCameraActive(true);
     } catch (err: any) {
       console.error('Camera start error:', err);
       setScanError('Tidak dapat membuka kamera. Periksa izin kamera browser atau gunakan opsi Unggah Foto.');
-      setIsCameraActive(false);
     }
   };
 
@@ -227,7 +303,6 @@ export default function PublicAttendance() {
         }
       } catch {}
     }
-    setIsCameraActive(false);
   };
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -242,62 +317,98 @@ export default function PublicAttendance() {
       });
       const decodedText = await scanner.scanFile(file, true);
       handleApplyDecodedText(decodedText);
-    } catch (err) {
+    } catch {
       setScanError('Gagal mendeteksi kode QR pada foto yang diunggah. Pastikan QR code terlihat jelas.');
     } finally {
       if (e.target) e.target.value = '';
     }
   };
 
-  const validation: AttendanceValidationResult = agenda 
-    ? validateAttendanceEligibility(agenda, userCoords) 
-    : { 
-        isAllowed: false, 
-        timeStatus: 'during', 
-        locationStatus: 'no_coords', 
-        allowedRadiusMeters: 100, 
+  const openScanner = (purpose: 'kta' | 'dynamic_qr', preferredMode: 'camera' | 'file' = 'camera') => {
+    setScannerPurpose(purpose);
+    setScanError(null);
+    setScannerMode(preferredMode);
+    setShowScannerModal(true);
+    if (preferredMode === 'camera') {
+      setTimeout(() => startCameraScanner(), 200);
+    }
+  };
+
+  const validation: AttendanceValidationResult = agenda
+    ? validateAttendanceEligibility(agenda, userCoords)
+    : {
+        isAllowed: false,
+        timeStatus: 'during',
+        locationStatus: 'no_coords',
+        allowedRadiusMeters: 100,
         targetVenueName: '',
         timeReason: 'Memuat data agenda...',
         locationReason: 'Mencari lokasi GPS...',
         distanceMeters: 0
       };
 
+  const canSubmit = validation.isAllowed && dynamicVerification.isAcceptable;
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setSubmitError(null);
     if (!formData.name.trim() || !agendaId) return;
 
+    // Re-check dynamic QR freshness right on submission
+    const latestDynamicCheck = verifyDynamicAgendaToken(agendaId, dynToken, dynSlot, dynInterval);
+    if (!latestDynamicCheck.isAcceptable) {
+      setNowMs(Date.now());
+      setSubmitError(latestDynamicCheck.message);
+      return;
+    }
+
     if (!validation.isAllowed) {
-      if (validation.timeStatus !== 'during') {
-        alert(`Presensi Ditolak: ${validation.timeReason}`);
-      } else {
-        alert(`Presensi Ditolak: ${validation.locationReason}`);
-      }
+      setSubmitError(
+        validation.timeStatus !== 'during'
+          ? (validation.timeReason || 'Di luar waktu kegiatan.')
+          : (validation.locationReason || 'Lokasi belum berada dalam radius kegiatan.')
+      );
       return;
     }
 
     setSubmitting(true);
     try {
-      const record = {
+      const nowIso = new Date().toISOString();
+      const record = stripUndefined({
         meetingId: agendaId,
         meetingTitle: agenda?.title || 'Agenda Publik',
-        memberName: formData.name,
+        memberId: userData?.memberId || user?.uid,
+        memberName: formData.name.trim(),
         memberNia: detectedKTA?.nia || 'GUEST',
-        memberSekolah: formData.origin || (detectedKTA?.origin || 'Umum / Tamu'),
-        memberPimpinan: detectedKTA ? 'Kader IPNU' : 'Tamu',
+        memberSekolah: formData.origin.trim() || detectedKTA?.origin || 'Umum / Tamu',
+        memberPimpinan: detectedKTA
+          ? (userData?.statusPimpinan || `Kader ${detectedKTA.banom || 'IPNU IPPNU'}`)
+          : 'Tamu',
         isGuest: !detectedKTA,
-        guestOrigin: formData.origin,
+        guestOrigin: formData.origin.trim(),
         status: 'Hadir',
-        scannedAt: new Date().toISOString(),
-        scannedBy: detectedKTA ? 'KTA Self-Scan (Web)' : 'Public Web Form',
+        scannedAt: nowIso,
+        createdAt: nowIso,
+        scannedBy: latestDynamicCheck.isDynamic
+          ? 'QR Dinamis (Kamera)'
+          : detectedKTA
+            ? 'KTA Self-Scan (Web)'
+            : 'Public Web Form',
+        checkInMethod: latestDynamicCheck.isDynamic
+          ? 'dynamic_qr_camera'
+          : detectedKTA
+            ? 'kta_self_scan'
+            : 'public_web_form',
+        qrTokenSlot: latestDynamicCheck.slot,
         attendeeCoords: userCoords || undefined,
         distanceMeters: validation.distanceMeters
-      };
+      });
 
       const docRef = await addDoc(collection(db, 'attendances'), record);
       setSuccessId(docRef.id);
     } catch (err) {
       console.error('Error submitting attendance:', err);
-      alert('Gagal mengirim presensi. Silakan coba lagi.');
+      setSubmitError('Gagal mengirim presensi ke database. Silakan coba lagi.');
     } finally {
       setSubmitting(false);
     }
@@ -316,7 +427,7 @@ export default function PublicAttendance() {
       <div className="min-h-screen bg-zinc-950 flex flex-col items-center justify-center p-8 text-center">
         <Users size={48} className="text-zinc-700 mb-4" />
         <h1 className="text-xl font-black text-white">Agenda Tidak Ditemukan</h1>
-        <p className="text-sm text-zinc-500 mt-2">Link presensi ini tidak valid atau sudah kedaluwarsa.</p>
+        <p className="text-sm text-zinc-500 mt-2">Link presensi ini tidak valid atau sudah dihapus.</p>
         <Link to="/" className="mt-6 px-6 py-2 bg-emerald-600 text-white rounded-xl font-bold text-xs">Kembali</Link>
       </div>
     );
@@ -324,11 +435,10 @@ export default function PublicAttendance() {
 
   return (
     <div className="min-h-screen bg-zinc-950 text-white p-4 md:p-12 selection:bg-emerald-500/30">
-      {/* Hidden container for image decoding */}
       <div id="public-kta-file-dummy" className="hidden" />
 
       <div className="max-w-xl mx-auto space-y-6">
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-2">
           <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-[10px] font-black uppercase tracking-widest">
             <ShieldCheck size={12} /> Sistem Presensi Terintegrasi
           </div>
@@ -345,8 +455,44 @@ export default function PublicAttendance() {
 
         <div className="text-center space-y-2">
           <h1 className="text-2xl md:text-3xl font-black tracking-tight leading-tight">Konfirmasi Kehadiran</h1>
-          <p className="text-zinc-400 text-xs md:text-sm">Silakan isi formulir atau pindai KTA Digital untuk mencatat kehadiran Anda pada kegiatan ini.</p>
+          <p className="text-zinc-400 text-xs md:text-sm">
+            Silakan isi formulir atau pindai KTA Digital untuk mencatat kehadiran Anda pada kegiatan ini.
+          </p>
         </div>
+
+        {/* Dynamic QR Status Banner */}
+        {dynamicVerification.isDynamic && (
+          <div className={cn(
+            "p-4 rounded-3xl border text-xs flex items-center justify-between gap-3",
+            dynamicVerification.isAcceptable
+              ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-200"
+              : "bg-rose-500/15 border-rose-500/35 text-rose-200"
+          )}>
+            <div className="flex items-start gap-2.5">
+              {dynamicVerification.isAcceptable ? (
+                <ShieldCheck size={18} className="text-emerald-400 shrink-0 mt-0.5" />
+              ) : (
+                <AlertCircle size={18} className="text-rose-400 shrink-0 mt-0.5" />
+              )}
+              <div>
+                <p className="font-black text-xs">
+                  {dynamicVerification.isAcceptable ? 'QR Dinamis Terverifikasi' : 'Kode QR Dinamis Kedaluwarsa'}
+                </p>
+                <p className="text-[11px] opacity-90 mt-0.5">{dynamicVerification.message}</p>
+              </div>
+            </div>
+
+            {!dynamicVerification.isAcceptable && (
+              <button
+                type="button"
+                onClick={() => openScanner('dynamic_qr', 'camera')}
+                className="px-3 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-black text-[11px] shrink-0 flex items-center gap-1.5 transition-all active:scale-95"
+              >
+                <RefreshCw size={12} /> Pindai Ulang
+              </button>
+            )}
+          </div>
+        )}
 
         <div className="bg-zinc-900 border border-zinc-800 rounded-[36px] p-6 md:p-8 shadow-2xl relative overflow-hidden">
           <div className="relative space-y-6">
@@ -387,7 +533,7 @@ export default function PublicAttendance() {
                 ? "bg-emerald-950/20 border-emerald-500/30"
                 : "bg-rose-950/20 border-rose-500/30"
             )}>
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
                 <div className="flex items-center gap-2">
                   {validation.isAllowed ? (
                     <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 flex items-center gap-1">
@@ -412,20 +558,20 @@ export default function PublicAttendance() {
               </div>
 
               <div className="space-y-1.5 text-zinc-300 text-[11px]">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <span>Waktu Kegiatan:</span>
-                  <span className={validation.timeStatus === 'during' ? "text-emerald-400 font-bold" : "text-rose-400 font-bold"}>
+                  <span className={validation.timeStatus === 'during' ? "text-emerald-400 font-bold text-right" : "text-rose-400 font-bold text-right"}>
                     {validation.timeStatus === 'during' ? 'Sesi Dibuka' : (validation.timeReason || 'Di Luar Jam')}
                   </span>
                 </div>
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <span>Posisi Anda ke Acara:</span>
-                  <span className={validation.locationStatus === 'inside' ? "text-emerald-400 font-bold" : "text-rose-400 font-bold"}>
+                  <span className={validation.locationStatus === 'inside' ? "text-emerald-400 font-bold text-right" : "text-rose-400 font-bold text-right"}>
                     {userCoords
                       ? validation.locationStatus === 'inside'
                         ? `Dalam Radius (${formatDistance(validation.distanceMeters || 0)})`
                         : `Di Luar Radius (${formatDistance(validation.distanceMeters || 0)}, Max ${validation.allowedRadiusMeters}m)`
-                      : 'GPS Belum Terdeteksi'}
+                      : (locationError || 'GPS Belum Terdeteksi')}
                   </span>
                 </div>
               </div>
@@ -440,38 +586,42 @@ export default function PublicAttendance() {
               )}
             </div>
 
+            {submitError && (
+              <div className="p-3 rounded-2xl bg-rose-500/15 border border-rose-500/30 text-rose-200 text-xs flex items-start gap-2">
+                <AlertCircle size={16} className="text-rose-400 shrink-0 mt-0.5" />
+                <span>{submitError}</span>
+              </div>
+            )}
+
             <AnimatePresence mode="wait">
               {!successId ? (
-                <motion.form 
+                <motion.form
                   key="form"
                   initial={{ opacity: 0 }}
                   animate={{ opacity: 1 }}
                   exit={{ opacity: 0 }}
-                  onSubmit={handleSubmit} 
+                  onSubmit={handleSubmit}
                   className="space-y-4"
                 >
                   {/* Quick KTA QR Scanner Trigger */}
                   <div className="p-4 rounded-3xl bg-zinc-950 border border-zinc-800/80 space-y-3">
-                    <div className="flex items-center justify-between">
+                    <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
                         <div className="p-1.5 rounded-xl bg-emerald-500/10 text-emerald-400">
                           <QrCode size={16} />
                         </div>
                         <div>
                           <p className="text-xs font-bold text-white">Punya KTA Digital Pelajar NU?</p>
-                          <p className="text-[10px] text-zinc-500">Pindai QR code KTA untuk isi otomatis data diri</p>
+                          <p className="text-[10px] text-zinc-500">Pindai QR code KTA via kamera untuk isi otomatis</p>
                         </div>
                       </div>
 
                       <button
                         type="button"
-                        onClick={() => {
-                          setShowScannerModal(true);
-                          setScannerMode('file');
-                        }}
-                        className="px-3 py-1.5 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/30 text-emerald-400 text-xs font-bold transition-all active:scale-95 flex items-center gap-1.5"
+                        onClick={() => openScanner('kta', 'camera')}
+                        className="px-3 py-1.5 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/30 text-emerald-400 text-xs font-bold transition-all active:scale-95 flex items-center gap-1.5 shrink-0"
                       >
-                        <Sparkles size={13} /> Pindai KTA
+                        <ScanLine size={13} /> Pindai KTA
                       </button>
                     </div>
 
@@ -535,14 +685,16 @@ export default function PublicAttendance() {
 
                   <button
                     type="submit"
-                    disabled={submitting || !validation.isAllowed}
+                    disabled={submitting || !canSubmit}
                     className="w-full bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 disabled:cursor-not-allowed text-white font-black py-4 rounded-2xl shadow-lg shadow-emerald-900/20 active:scale-[0.98] transition-all flex items-center justify-center gap-2 mt-4 uppercase tracking-widest text-xs"
                   >
-                    {submitting 
-                      ? 'Memproses...' 
-                      : !validation.isAllowed 
-                        ? 'Presensi Terkunci (Lokasi / Waktu)' 
-                        : 'Kirim Presensi Kehadiran'}
+                    {submitting
+                      ? 'Memproses...'
+                      : !dynamicVerification.isAcceptable
+                        ? 'QR Dinamis Kedaluwarsa (Pindai Ulang)'
+                        : !validation.isAllowed
+                          ? 'Presensi Terkunci (Lokasi / Waktu)'
+                          : 'Kirim Presensi Kehadiran'}
                   </button>
                 </motion.form>
               ) : (
@@ -566,7 +718,7 @@ export default function PublicAttendance() {
                     >
                       Lihat Ringkasan Kegiatan
                     </Link>
-                    <button 
+                    <button
                       onClick={() => {
                         setSuccessId(null);
                         setDetectedKTA(null);
@@ -590,7 +742,7 @@ export default function PublicAttendance() {
         </div>
       </div>
 
-      {/* MODAL 1: SCANNER KTA (Camera / Foto File) */}
+      {/* MODAL 1: SCANNER KTA ATAU QR DINAMIS (Camera / Foto File) */}
       <AnimatePresence>
         {showScannerModal && (
           <div className="fixed inset-0 bg-black/80 backdrop-blur-md flex items-center justify-center z-50 p-4">
@@ -603,7 +755,9 @@ export default function PublicAttendance() {
               <div className="flex items-center justify-between pb-3 border-b border-zinc-800">
                 <div className="flex items-center gap-2">
                   <QrCode size={18} className="text-emerald-400" />
-                  <h3 className="font-bold text-sm">Pindai KTA Digital</h3>
+                  <h3 className="font-bold text-sm">
+                    {scannerPurpose === 'dynamic_qr' ? 'Pindai QR Dinamis Terbaru' : 'Pindai KTA Digital'}
+                  </h3>
                 </div>
                 <button
                   onClick={() => {
@@ -628,19 +782,6 @@ export default function PublicAttendance() {
                 <button
                   type="button"
                   onClick={() => {
-                    stopCameraScanner();
-                    setScannerMode('file');
-                  }}
-                  className={cn(
-                    "flex-1 py-2 text-xs font-bold rounded-xl transition-all flex items-center justify-center gap-1.5",
-                    scannerMode === 'file' ? "bg-emerald-600 text-white shadow-sm" : "text-zinc-400 hover:text-white"
-                  )}
-                >
-                  <Upload size={14} /> Unggah Foto QR
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
                     setScannerMode('camera');
                     startCameraScanner();
                   }}
@@ -650,6 +791,19 @@ export default function PublicAttendance() {
                   )}
                 >
                   <Camera size={14} /> Scan via Kamera
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    stopCameraScanner();
+                    setScannerMode('file');
+                  }}
+                  className={cn(
+                    "flex-1 py-2 text-xs font-bold rounded-xl transition-all flex items-center justify-center gap-1.5",
+                    scannerMode === 'file' ? "bg-emerald-600 text-white shadow-sm" : "text-zinc-400 hover:text-white"
+                  )}
+                >
+                  <Upload size={14} /> Unggah Foto QR
                 </button>
               </div>
 
@@ -669,18 +823,20 @@ export default function PublicAttendance() {
                     <div className="w-14 h-14 rounded-2xl bg-emerald-500/10 text-emerald-400 flex items-center justify-center mx-auto mb-3 group-hover:scale-110 transition-transform">
                       <ImageIcon size={28} />
                     </div>
-                    <p className="text-xs font-bold text-white">Klik untuk Pilih Gambar QR KTA</p>
-                    <p className="text-[10px] text-zinc-500 mt-1">Pilih screenshot atau foto KTA dari galeri HP</p>
+                    <p className="text-xs font-bold text-white">Klik untuk Pilih Gambar QR</p>
+                    <p className="text-[10px] text-zinc-500 mt-1">Pilih screenshot atau foto QR dari galeri HP</p>
                   </div>
                 </div>
               ) : (
                 <div className="space-y-3">
-                  <div 
-                    id="public-kta-qr-reader" 
+                  <div
+                    id="public-kta-qr-reader"
                     className="w-full rounded-2xl overflow-hidden bg-black border border-zinc-800 min-h-[250px]"
                   />
                   <p className="text-[11px] text-zinc-400 text-center">
-                    Arahkan kamera ke QR Code KTA Anda
+                    {scannerPurpose === 'dynamic_qr'
+                      ? 'Arahkan kamera ke layar QR Dinamis milik panitia acara'
+                      : 'Arahkan kamera ke QR Code KTA Anda'}
                   </p>
                 </div>
               )}
@@ -715,7 +871,7 @@ export default function PublicAttendance() {
               <div className="text-center space-y-3">
                 <div className="bg-white p-4 rounded-3xl inline-block shadow-2xl border-4 border-emerald-500/20">
                   <QRCode
-                    value={window.location.href}
+                    value={`${window.location.origin}/presensi/public/${agendaId}`}
                     size={200}
                     level="M"
                   />
@@ -730,7 +886,7 @@ export default function PublicAttendance() {
               <div className="grid grid-cols-2 gap-2 pt-2">
                 <button
                   onClick={() => {
-                    navigator.clipboard.writeText(window.location.href);
+                    navigator.clipboard.writeText(`${window.location.origin}/presensi/public/${agendaId}`);
                     setCopiedLink(true);
                     setTimeout(() => setCopiedLink(false), 2000);
                   }}

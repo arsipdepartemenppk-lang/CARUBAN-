@@ -1,8 +1,10 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { 
-  Search, Book, ArrowLeft, Play, Pause, Settings2, Info, Download, 
+  Search, ArrowLeft, Play, Pause, Settings2, Info, 
   CloudDownload, HelpCircle, Loader2, Volume2, Repeat, Repeat1, 
-  QrCode, Copy, Check, Share2, Sparkles, BookOpen, ExternalLink, X 
+  QrCode, Copy, Check, Share2, BookOpen, X,
+  Maximize2, Minimize2, Minus, Plus
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useSearchParams } from 'react-router-dom';
@@ -96,6 +98,13 @@ const toArabicNumber = (num: number): string => {
   return num.toString().split('').map(d => arabicDigits[parseInt(d, 10)] || d).join('');
 };
 
+const stripEndOfAyahMarker = (text: string): string => {
+  return text
+    .replace(/<span\s+class=["']?end["']?[^>]*>[\s\S]*?<\/span>/gi, '')
+    .replace(/[\u06DD\u0660-\u0669]+\s*$/g, '')
+    .trim();
+};
+
 const AlQuran: React.FC = () => {
   const { showToast } = useToast();
   const [searchParams] = useSearchParams();
@@ -107,23 +116,39 @@ const AlQuran: React.FC = () => {
   const [playingAudio, setPlayingAudio] = useState<number | null>(null);
   const [selectedReciterId, setSelectedReciterId] = useState(7);
   const [viewMode, setViewMode] = useState<'list' | 'mushaf'>('list');
+  const [isMushafFullscreen, setIsMushafFullscreen] = useState(false);
+  const [mushafFontSize, setMushafFontSize] = useState<number>(36);
   const [playbackSpeed, setPlaybackSpeed] = useState(1);
   const [repeatMode, setRepeatMode] = useState<'none' | 'ayah' | 'surah'>('none');
   const [showTajwid, setShowTajwid] = useState(true);
   const [showSettings, setShowSettings] = useState(false);
   const [qariSearch, setQariSearch] = useState('');
-  const [fontSize, setFontSize] = useState(40);
   const [verseFilter, setVerseFilter] = useState('');
   const [downloadProgress, setDownloadProgress] = useState<{ total: number; current: number; label?: string } | null>(null);
   const [loadingAsbab, setLoadingAsbab] = useState<number | null>(null);
   const [copiedAsbabId, setCopiedAsbabId] = useState<number | null>(null);
   const [activeMushafAyah, setActiveMushafAyah] = useState<Verse | null>(null);
+  const [chapterTimestamps, setChapterTimestamps] = useState<any[]>([]);
+  const [autoFollowAudio, setAutoFollowAudio] = useState(true);
 
   // QR Code States
   const [showQRModal, setShowQRModal] = useState(false);
   const [qrModalData, setQRModalData] = useState<QuranQRData | null>(null);
   const [showScanner, setShowScanner] = useState(false);
   const [highlightedAyah, setHighlightedAyah] = useState<number | null>(null);
+
+  const fetchChapterTimestamps = async (chapterId: number) => {
+    try {
+      const data = await fetchWithCache(`https://api.quran.com/api/v4/chapter_recitations/${selectedReciterId}/${chapterId}?segments=true`);
+      if (data?.audio_file?.timestamps) {
+        setChapterTimestamps(data.audio_file.timestamps);
+      } else {
+        setChapterTimestamps([]);
+      }
+    } catch {
+      setChapterTimestamps([]);
+    }
+  };
 
   const fetchAsbabunNuzul = async (verse: Verse) => {
     if (!selectedSurah) return;
@@ -187,6 +212,52 @@ const AlQuran: React.FC = () => {
   };
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const blobUrlRef = useRef<string | null>(null);
+
+  const revokeActiveBlobUrl = () => {
+    if (blobUrlRef.current && blobUrlRef.current.startsWith('blob:')) {
+      URL.revokeObjectURL(blobUrlRef.current);
+      blobUrlRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    const activeFullscreen = isMushafFullscreen && viewMode === 'mushaf' && Boolean(selectedSurah);
+    if (!activeFullscreen) {
+      document.body.style.overflow = '';
+      return;
+    }
+
+    document.body.style.overflow = 'hidden';
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !showQRModal && !showScanner) {
+        setIsMushafFullscreen(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.body.style.overflow = '';
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isMushafFullscreen, viewMode, selectedSurah, showQRModal, showScanner]);
+
+  useEffect(() => {
+    return () => {
+      if (audioRef.current) {
+        audioRef.current.pause();
+      }
+      revokeActiveBlobUrl();
+    };
+  }, []);
+
+  const scrollToVerse = (verseNumber: number) => {
+    setTimeout(() => {
+      const el = document.getElementById(`ayah-${verseNumber}`);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    }, 60);
+  };
 
   const downloadAllSurahs = async () => {
     setDownloadProgress({ total: 114, current: 0, label: 'Mengunduh Daftar Surah...' });
@@ -232,58 +303,6 @@ const AlQuran: React.FC = () => {
     } catch (error) {
       console.error('Download all error:', error);
       showToast('Gagal mengunduh Al-Qur\'an', 'error');
-    } finally {
-      setDownloadProgress(null);
-    }
-  };
-
-  const downloadSurahAudio = async () => {
-    if (!selectedSurah || verses.length === 0) return;
-    
-    setDownloadProgress({ total: verses.length, current: 0 });
-    let current = 0;
-    
-    try {
-      const cache = await caches.open('quran-audio-cache-v1');
-      const chunkSize = 5;
-      for (let i = 0; i < verses.length; i += chunkSize) {
-        const chunk = (verses || []).slice(i, i + chunkSize);
-        
-        await Promise.all(chunk.map(async (verse) => {
-          let url = typeof verse.audio === 'string' ? verse.audio : (verse.audio?.url || verse.audio?.audio_url || verse.audio?.audio_file_url);
-          if (!url) return;
-          
-          const fullUrl = url.startsWith('http') 
-            ? url 
-            : url.startsWith('//') 
-              ? `https:${url}` 
-              : `https://audio.qurancdn.com/${url}`;
-              
-          const cachedResponse = await cache.match(fullUrl);
-          if (!cachedResponse) {
-            try {
-              const response = await fetch(fullUrl);
-              if (response.ok && response.status === 200) {
-                try {
-                  await cache.put(fullUrl, response.clone());
-                } catch (e) {
-                  console.warn('Cache put failed:', e);
-                }
-              }
-            } catch (e) {
-              console.error('Failed to cache audio:', e);
-            }
-          }
-        }));
-        
-        current += chunk.length;
-        setDownloadProgress({ total: verses.length, current: Math.min(current, verses.length) });
-      }
-      
-      showToast('Surah berhasil diunduh untuk offline', 'success');
-    } catch (error) {
-      console.error('Download error:', error);
-      showToast('Gagal mengunduh surah', 'error');
     } finally {
       setDownloadProgress(null);
     }
@@ -352,11 +371,27 @@ const AlQuran: React.FC = () => {
 
       setVerses(combinedVerses);
       setSelectedSurah(surah || null);
+      
+      // Fetch chapter timestamps for real-time audio synchronization
+      void fetchChapterTimestamps(chapterId);
     } catch (error) {
       console.error('Error fetching verses:', error);
       showToast('Gagal memuat ayat. Pastikan Anda terhubung ke internet atau sudah mengunduh surah ini.', 'error');
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleTimeUpdate = () => {
+    // Audio playback uses individual per-verse files whose currentTime starts at 0.
+    // Verse transitions and scrolling are managed in playAudio() and handleAudioEnded()
+    // so verse 2+ never snap back to verse 1 against chapter-level timestamps.
+    if (!audioRef.current || !autoFollowAudio || playingAudio === null) return;
+    if (activeMushafAyah && activeMushafAyah.id !== playingAudio) {
+      const currentVerse = verses.find((v) => v.id === playingAudio);
+      if (currentVerse) {
+        setActiveMushafAyah(currentVerse);
+      }
     }
   };
 
@@ -402,7 +437,9 @@ const AlQuran: React.FC = () => {
     if (repeatMode === 'ayah') {
       if (audioRef.current) {
         audioRef.current.currentTime = 0;
-        audioRef.current.play();
+        audioRef.current.play().catch((err) => {
+          if (err?.name !== 'AbortError') console.error(err);
+        });
       }
     } else {
       let nextIndex = currentIndex + 1;
@@ -429,7 +466,7 @@ const AlQuran: React.FC = () => {
     }
   };
 
-  const playAudio = async (audio: any, id: number) => {
+  const playAudio = async (audio: any, id: number, verseOverride?: Verse) => {
     let url = typeof audio === 'string' ? audio : (audio?.url || audio?.audio_url || audio?.audio_file_url);
     if (!url) {
       showToast('Audio tidak tersedia untuk ayat ini', 'error');
@@ -452,7 +489,14 @@ const AlQuran: React.FC = () => {
       return;
     }
 
+    const targetVerse = verseOverride || verses.find((v) => v.id === id) || null;
     setPlayingAudio(id);
+    if (targetVerse) {
+      setActiveMushafAyah(targetVerse);
+      if (autoFollowAudio) {
+        scrollToVerse(targetVerse.verse_number);
+      }
+    }
     
     try {
       const cache = await caches.open('quran-audio-cache-v1');
@@ -484,15 +528,26 @@ const AlQuran: React.FC = () => {
         throw new Error('OFFLINE_NO_CACHE');
       }
 
+      revokeActiveBlobUrl();
+      blobUrlRef.current = blobUrl;
+
       if (audioRef.current) {
         audioRef.current.src = blobUrl;
         audioRef.current.playbackRate = playbackSpeed;
-        await audioRef.current.play();
+        try {
+          await audioRef.current.play();
+        } catch (playErr: any) {
+          if (playErr?.name !== 'AbortError') {
+            throw playErr;
+          }
+        }
       }
     } catch (error: any) {
-      console.error('Audio playback failed:', error);
-      showToast(error.message === 'OFFLINE_NO_CACHE' ? 'Audio belum diunduh. Silakan hubungkan internet.' : 'Gagal memutar audio', 'error');
-      setPlayingAudio(null);
+      if (error?.name !== 'AbortError') {
+        console.error('Audio playback failed:', error);
+        showToast(error.message === 'OFFLINE_NO_CACHE' ? 'Audio belum diunduh. Silakan hubungkan internet.' : 'Gagal memutar audio', 'error');
+        setPlayingAudio(null);
+      }
     }
   };
 
@@ -511,12 +566,12 @@ const AlQuran: React.FC = () => {
   });
 
   return (
-    <div className="p-3 sm:p-4 pb-12 min-h-screen bg-[var(--bg-app)] text-[var(--text-main)] font-sans selection:bg-[var(--accent-primary)]/30">
-      <audio ref={audioRef} onEnded={handleAudioEnded} onError={(e) => console.error('Audio element error:', e)} />
+    <div className="text-[var(--text-main)] font-sans selection:bg-[var(--accent-primary)]/30">
+      <audio ref={audioRef} onTimeUpdate={handleTimeUpdate} onEnded={handleAudioEnded} onError={(e) => console.error('Audio element error:', e)} />
       
       {!selectedSurah ? (
         <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }}>
-          <div className="mb-6 sm:mb-8 flex justify-between items-end">
+          <div className="mb-5 flex justify-between items-end">
             <div>
               <h1 className="text-3xl sm:text-4xl font-black tracking-tighter mb-1 sm:mb-2 bg-gradient-to-r from-[var(--accent-primary)] to-[var(--bg-primary)] bg-clip-text text-transparent">Al-Qur'an Digital</h1>
               <p className="text-zinc-500 text-[10px] sm:text-sm uppercase tracking-widest font-bold">7 Qira'ah & Tajwid Akurat</p>
@@ -542,14 +597,6 @@ const AlQuran: React.FC = () => {
                   <CloudDownload size={14} className="sm:w-4 sm:h-4" />
                 )}
                 <span className="hidden xs:inline">Unduh Semua Teks</span>
-              </button>
-              <button
-                onClick={() => window.open('https://dn790003.ca.archive.org/0/items/asbabunnuzul/Asbabun%20Nuzul.pdf', '_blank')}
-                className="p-2 sm:p-3 bg-[var(--bg-card)] border border-[var(--border-main)] rounded-xl sm:rounded-2xl text-[var(--text-muted)] hover:text-[var(--accent-primary)] hover:border-[var(--accent-primary)]/50 transition-all flex items-center gap-2 text-[8px] sm:text-[10px] font-black uppercase tracking-widest backdrop-blur-sm"
-                title="Asbabun Nuzul PDF"
-              >
-                <Download size={14} className="sm:w-4 sm:h-4" />
-                <span className="hidden xs:inline">Asbabun Nuzul</span>
               </button>
             </div>
           </div>
@@ -613,11 +660,22 @@ const AlQuran: React.FC = () => {
         </motion.div>
       ) : (
         <motion.div
-          initial={{ opacity: 0, y: 20 }}
-          animate={{ opacity: 1, y: 0 }}
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
         >
           <div className="flex items-center gap-2 sm:gap-4 mb-6 sm:mb-8 sticky top-0 bg-black/80 backdrop-blur-md py-3 sm:py-4 z-10">
-            <button onClick={() => setSelectedSurah(null)} className="p-2 bg-zinc-900 rounded-full hover:bg-zinc-800">
+            <button
+              type="button"
+              onClick={() => {
+                if (audioRef.current) audioRef.current.pause();
+                revokeActiveBlobUrl();
+                setPlayingAudio(null);
+                setActiveMushafAyah(null);
+                setIsMushafFullscreen(false);
+                setSelectedSurah(null);
+              }}
+              className="p-2 bg-zinc-900 rounded-full hover:bg-zinc-800 cursor-pointer"
+            >
               <ArrowLeft size={18} />
             </button>
             <div className="flex-1 min-w-0">
@@ -649,35 +707,12 @@ const AlQuran: React.FC = () => {
               {playingAudio !== null ? <Pause size={18} fill="white" /> : <Play size={18} fill="white" />}
             </button>
             <div className="flex bg-zinc-900 p-1 rounded-xl border border-zinc-800 items-center gap-0.5 sm:gap-1">
-              {downloadProgress !== null ? (
-                <div className="px-2 py-1.5 flex items-center gap-2">
-                  <div className="w-3 h-3 border-2 border-[var(--accent-primary)]/20 border-t-[var(--accent-primary)] rounded-full animate-spin" />
-                  <span className="text-[8px] font-bold text-[var(--accent-primary)]">{Math.round((downloadProgress.current / downloadProgress.total) * 100)}%</span>
-                </div>
-              ) : (
-                <button 
-                  onClick={downloadSurahAudio}
-                  className="p-1.5 rounded-lg text-zinc-500 hover:text-white transition-all"
-                  title="Unduh Audio untuk Offline"
-                >
-                  <CloudDownload size={14} />
-                </button>
-              )}
-              <div className="w-px h-4 bg-zinc-800 mx-0.5 sm:mx-1" />
               <button 
                 onClick={() => selectedSurah && handleOpenSurahQR(selectedSurah)}
                 className="p-1.5 rounded-lg text-zinc-500 hover:text-emerald-400 transition-all"
                 title="Kode QR Surah Ini"
               >
                 <QrCode size={14} />
-              </button>
-              <div className="w-px h-4 bg-zinc-800 mx-0.5 sm:mx-1" />
-              <button 
-                onClick={() => window.open('https://dn790003.ca.archive.org/0/items/asbabunnuzul/Asbabun%20Nuzul.pdf', '_blank')}
-                className="p-1.5 rounded-lg text-zinc-500 hover:text-[var(--accent-primary)] transition-all"
-                title="Asbabun Nuzul PDF"
-              >
-                <Book size={14} />
               </button>
               <div className="w-px h-4 bg-zinc-800 mx-0.5 sm:mx-1" />
               <button 
@@ -690,20 +725,61 @@ const AlQuran: React.FC = () => {
               </button>
               <div className="w-px h-4 bg-zinc-800 mx-0.5 sm:mx-1" />
               <button 
-                onClick={() => setViewMode('list')}
-                className={`px-2 sm:px-3 py-1.5 rounded-lg text-[7px] sm:text-[8px] font-black uppercase tracking-widest transition-all ${
+                type="button"
+                onClick={() => {
+                  setViewMode('list');
+                  setIsMushafFullscreen(false);
+                }}
+                className={`px-2 sm:px-3 py-1.5 rounded-lg text-[7px] sm:text-[8px] font-black uppercase tracking-widest transition-all whitespace-nowrap shrink-0 cursor-pointer ${
                   viewMode === 'list' ? 'bg-[var(--accent-primary)] text-white' : 'text-zinc-500'
                 }`}
               >
                 List
               </button>
               <button 
+                type="button"
                 onClick={() => setViewMode('mushaf')}
-                className={`px-2 sm:px-3 py-1.5 rounded-lg text-[7px] sm:text-[8px] font-black uppercase tracking-widest transition-all ${
+                className={`px-2 sm:px-3 py-1.5 rounded-lg text-[7px] sm:text-[8px] font-black uppercase tracking-widest transition-all whitespace-nowrap shrink-0 cursor-pointer ${
                   viewMode === 'mushaf' ? 'bg-[var(--accent-primary)] text-white' : 'text-zinc-500'
                 }`}
               >
                 Mushaf
+              </button>
+              <div className="w-px h-4 bg-zinc-800 mx-0.5 sm:mx-1" />
+              <button
+                type="button"
+                onClick={() => {
+                  if (viewMode !== 'mushaf') {
+                    setViewMode('mushaf');
+                    setIsMushafFullscreen(true);
+                  } else {
+                    setIsMushafFullscreen((prev) => !prev);
+                  }
+                }}
+                title={
+                  isMushafFullscreen && viewMode === 'mushaf'
+                    ? 'Perkecil Mushaf ke ukuran normal (ESC)'
+                    : 'Perbesar Mushaf layar penuh'
+                }
+                aria-label={
+                  isMushafFullscreen && viewMode === 'mushaf'
+                    ? 'Perkecil Mushaf ke ukuran normal'
+                    : 'Perbesar Mushaf layar penuh'
+                }
+                className={`px-2 sm:px-2.5 py-1.5 rounded-lg text-[8px] sm:text-[9px] font-black uppercase tracking-wider transition-all flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer ${
+                  isMushafFullscreen && viewMode === 'mushaf'
+                    ? 'bg-emerald-600 text-white'
+                    : 'text-zinc-400 hover:text-white hover:bg-zinc-800'
+                }`}
+              >
+                {isMushafFullscreen && viewMode === 'mushaf' ? (
+                  <Minimize2 size={12} />
+                ) : (
+                  <Maximize2 size={12} />
+                )}
+                <span className="hidden md:inline">
+                  {isMushafFullscreen && viewMode === 'mushaf' ? 'Normal' : 'Full'}
+                </span>
               </button>
             </div>
           </div>
@@ -796,6 +872,24 @@ const AlQuran: React.FC = () => {
                     <div className="flex items-center justify-between p-3 bg-zinc-950 rounded-2xl border border-zinc-800">
                       <div className="flex items-center gap-2">
                         <div className="w-8 h-8 rounded-lg bg-[var(--accent-primary)]/10 flex items-center justify-center text-[var(--accent-primary)]">
+                          <Volume2 size={16} />
+                        </div>
+                        <div>
+                          <span className="text-[10px] font-bold text-zinc-300 uppercase tracking-wider block">Ikuti Alur Audio (Auto-Sync)</span>
+                          <span className="text-[8px] text-zinc-500 uppercase tracking-tighter">Sorot & Geser Ayat Otomatis</span>
+                        </div>
+                      </div>
+                      <button 
+                        onClick={() => setAutoFollowAudio(!autoFollowAudio)}
+                        className={`w-12 h-6 rounded-full transition-all relative ${autoFollowAudio ? 'bg-[var(--accent-primary)]' : 'bg-zinc-800'}`}
+                      >
+                        <div className={`absolute top-1 w-4 h-4 bg-white rounded-full transition-all ${autoFollowAudio ? 'left-7' : 'left-1'}`} />
+                      </button>
+                    </div>
+
+                    <div className="flex items-center justify-between p-3 bg-zinc-950 rounded-2xl border border-zinc-800">
+                      <div className="flex items-center gap-2">
+                        <div className="w-8 h-8 rounded-lg bg-[var(--accent-primary)]/10 flex items-center justify-center text-[var(--accent-primary)]">
                           <Info size={16} />
                         </div>
                         <div>
@@ -844,19 +938,8 @@ const AlQuran: React.FC = () => {
                 placeholder="#"
                 value={verseFilter}
                 onChange={(e) => setVerseFilter(e.target.value)}
-                className="w-14 sm:w-20 bg-zinc-950 border border-zinc-800 rounded-xl py-2 px-3 sm:px-4 text-[10px] sm:text-xs text-white"
+                className="w-16 sm:w-24 bg-zinc-950 border border-zinc-800 rounded-xl py-2 px-3 sm:px-4 text-[10px] sm:text-xs text-white"
               />
-              <div className="flex items-center gap-2 flex-1 min-w-[100px]">
-                <span className="text-[8px] text-zinc-500 font-bold uppercase">Size</span>
-                <input
-                  type="range"
-                  min="20"
-                  max="80"
-                  value={fontSize}
-                  onChange={(e) => setFontSize(Number(e.target.value))}
-                  className="flex-1 accent-[var(--accent-primary)] h-1"
-                />
-              </div>
             </div>
           </div>
 
@@ -867,9 +950,9 @@ const AlQuran: React.FC = () => {
             </div>
           ) : (
             viewMode === 'list' ? (
-              <div className="space-y-8 sm:space-y-12">
+              <div className="space-y-5 sm:space-y-6">
                 {selectedSurah?.bismillah_pre && (
-                  <div className="text-center mb-6 sm:mb-8 text-3xl sm:text-4xl font-arabic text-[var(--accent-primary)]">
+                  <div className="text-center mb-4 sm:mb-5 text-3xl sm:text-4xl font-arabic text-[var(--accent-primary)]">
                     بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ
                   </div>
                 )}
@@ -880,13 +963,27 @@ const AlQuran: React.FC = () => {
                     initial={{ opacity: 0 }} 
                     animate={{ opacity: 1 }} 
                     className={cn(
-                      "space-y-4 sm:space-y-6 border-b border-zinc-900 pb-8 sm:pb-12 last:border-0 p-3 sm:p-5 rounded-3xl transition-all duration-500",
-                      highlightedAyah === verse.verse_number && "bg-emerald-500/10 border-2 border-emerald-500/50 shadow-xl shadow-emerald-500/10"
+                      "space-y-3 sm:space-y-4 border-b border-zinc-900 pb-5 sm:pb-6 last:border-0 p-3 sm:p-4 rounded-3xl transition-all duration-500",
+                      playingAudio === verse.id
+                        ? "bg-[var(--accent-primary)]/10 border-2 border-[var(--accent-primary)]/60 shadow-xl shadow-[var(--accent-primary)]/10"
+                        : highlightedAyah === verse.verse_number && "bg-emerald-500/10 border-2 border-emerald-500/50 shadow-xl shadow-emerald-500/10"
                     )}
                   >
                     <div className="flex justify-between items-center">
-                      <div className="w-8 h-8 sm:w-10 sm:h-10 rounded-xl sm:rounded-2xl bg-zinc-900 flex items-center justify-center text-[10px] sm:text-xs font-black text-[var(--accent-primary)] border border-[var(--accent-primary)]/20 shadow-sm">
-                        {verse.verse_number}
+                      <div className="flex items-center gap-2">
+                        <div className={cn(
+                          "w-8 h-8 sm:w-10 sm:h-10 rounded-xl sm:rounded-2xl flex items-center justify-center text-[10px] sm:text-xs font-black border shadow-sm transition-colors",
+                          playingAudio === verse.id
+                            ? "bg-[var(--accent-primary)] text-white border-[var(--accent-primary)]"
+                            : "bg-zinc-900 text-[var(--accent-primary)] border-[var(--accent-primary)]/20"
+                        )}>
+                          {verse.verse_number}
+                        </div>
+                        {playingAudio === verse.id && (
+                          <span className="px-2.5 py-1 rounded-full bg-[var(--accent-primary)]/15 border border-[var(--accent-primary)]/30 text-[10px] font-black uppercase tracking-wider text-[var(--accent-primary)]">
+                            Sedang Diputar
+                          </span>
+                        )}
                       </div>
                       <div className="flex items-center gap-1.5">
                         <button
@@ -908,7 +1005,7 @@ const AlQuran: React.FC = () => {
                       </div>
                     </div>
 
-                    <div className="text-2xl sm:text-4xl text-right font-arabic leading-[2.5] mb-4 sm:mb-6 text-[var(--text-main)]" dir="rtl" style={{ fontSize: `${fontSize}px` }}>
+                    <div className="text-[32px] sm:text-[40px] text-right font-arabic leading-[2.5] mb-4 sm:mb-6 text-[var(--text-main)]" dir="rtl">
                       {showTajwid ? (
                         <span dangerouslySetInnerHTML={{ __html: verse.text_uthmani_tajweed }} />
                       ) : (
@@ -984,13 +1081,6 @@ const AlQuran: React.FC = () => {
 
                           <div className="pt-2 border-t border-zinc-800/60 flex items-center justify-between text-[9px] text-zinc-500">
                             <span>Rujukan: Lubabun Nuqul (As-Suyuti) & Kemenag RI</span>
-                            <button
-                              onClick={() => window.open('https://dn790003.ca.archive.org/0/items/asbabunnuzul/Asbabun%20Nuzul.pdf', '_blank')}
-                              className="text-emerald-400 hover:underline flex items-center gap-1 font-bold"
-                            >
-                              <span>Buka Kitab PDF</span>
-                              <ExternalLink size={10} />
-                            </button>
                           </div>
                         </motion.div>
                       )}
@@ -998,15 +1088,159 @@ const AlQuran: React.FC = () => {
                   </motion.div>
                 ))}
               </div>
-            ) : (
-              <div className="space-y-4">
+            ) : (() => {
+              const mushafBody = (
+              <div
+                className={cn(
+                  isMushafFullscreen
+                    ? 'fixed inset-0 z-[950] h-[100dvh] w-full bg-[#0B110E]/95 backdrop-blur-md overflow-y-auto overflow-x-hidden overscroll-contain px-2.5 sm:px-6 lg:px-10 pt-3 sm:pt-5 pb-12 sm:pb-16 space-y-4'
+                    : 'space-y-4 min-w-0'
+                )}
+              >
+                {/* Mushaf Fullscreen Control Bar / Normal Quick Expand Bar */}
+                {isMushafFullscreen ? (
+                  <div className="sticky top-0 z-30 max-w-5xl mx-auto flex flex-wrap items-center justify-between gap-2.5 bg-zinc-950/95 backdrop-blur-md border border-zinc-800 rounded-2xl px-3 sm:px-4 py-2.5 shadow-2xl">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (playingAudio !== null) {
+                            if (audioRef.current) audioRef.current.pause();
+                            setPlayingAudio(null);
+                          } else if (verses.length > 0) {
+                            const firstPlayable = verses.find(
+                              (v) =>
+                                v.audio &&
+                                (v.audio.url || v.audio.audio_url || v.audio.audio_file_url)
+                            );
+                            if (firstPlayable?.audio) {
+                              playAudio(firstPlayable.audio, firstPlayable.id);
+                            } else {
+                              showToast('Audio tidak tersedia untuk surah ini', 'error');
+                            }
+                          }
+                        }}
+                        aria-label={playingAudio !== null ? 'Jeda Audio Surah' : 'Putar Audio Surah'}
+                        className="p-2 rounded-xl bg-[var(--accent-primary)] text-white hover:opacity-90 transition-opacity shrink-0 cursor-pointer"
+                      >
+                        {playingAudio !== null ? (
+                          <Pause size={15} fill="white" />
+                        ) : (
+                          <Play size={15} fill="white" />
+                        )}
+                      </button>
+                      <div className="min-w-0">
+                        <p className="text-xs sm:text-sm font-black text-white truncate">
+                          {selectedSurah?.name_complex} · {selectedSurah?.name_arabic}
+                        </p>
+                        <p className="text-[10px] text-zinc-400 tabular-nums">
+                          Mode Mushaf Layar Penuh · {selectedSurah?.verses_count} Ayat
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 shrink-0">
+                      <div className="inline-flex items-center rounded-xl bg-zinc-900 border border-zinc-800 p-0.5">
+                        <button
+                          type="button"
+                          onClick={() => setMushafFontSize((s) => Math.max(24, s - 2))}
+                          aria-label="Perkecil huruf Arab Mushaf"
+                          className="p-1.5 text-zinc-300 hover:text-white cursor-pointer"
+                        >
+                          <Minus size={13} />
+                        </button>
+                        <span className="px-1.5 text-[10px] font-bold text-zinc-300 tabular-nums">
+                          {mushafFontSize}px
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setMushafFontSize((s) => Math.min(52, s + 2))}
+                          aria-label="Perbesar huruf Arab Mushaf"
+                          className="p-1.5 text-zinc-300 hover:text-white cursor-pointer"
+                        >
+                          <Plus size={13} />
+                        </button>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => setShowTajwid((v) => !v)}
+                        className={cn(
+                          'px-2.5 py-1.5 rounded-xl border text-[10px] font-bold uppercase tracking-wider transition-colors whitespace-nowrap shrink-0 cursor-pointer',
+                          showTajwid
+                            ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                            : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-white'
+                        )}
+                      >
+                        Tajwid
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setIsMushafFullscreen(false)}
+                        title="Perkecil Mushaf ke ukuran normal (ESC)"
+                        aria-label="Perkecil Mushaf ke ukuran normal"
+                        className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        <Minimize2 size={13} />
+                        <span>Perkecil Normal</span>
+                        <span className="hidden sm:inline-block px-1.5 py-0.5 rounded bg-black/25 text-[9px] font-bold">
+                          ESC
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+                    <div className="inline-flex items-center gap-1.5 rounded-xl bg-zinc-900/70 border border-zinc-800 p-1">
+                      <span className="px-2 text-[10px] font-bold text-zinc-400 uppercase tracking-wider">
+                        Ukuran Arab
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setMushafFontSize((s) => Math.max(24, s - 2))}
+                        aria-label="Perkecil huruf Arab Mushaf"
+                        className="p-1.5 rounded-lg text-zinc-300 hover:text-white hover:bg-zinc-800 cursor-pointer"
+                      >
+                        <Minus size={13} />
+                      </button>
+                      <span className="px-1.5 text-[10px] font-bold text-zinc-200 tabular-nums">
+                        {mushafFontSize}px
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setMushafFontSize((s) => Math.min(52, s + 2))}
+                        aria-label="Perbesar huruf Arab Mushaf"
+                        className="p-1.5 rounded-lg text-zinc-300 hover:text-white hover:bg-zinc-800 cursor-pointer"
+                      >
+                        <Plus size={13} />
+                      </button>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => setIsMushafFullscreen(true)}
+                      aria-label="Perbesar Mushaf ke layar penuh"
+                      className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-black uppercase tracking-widest flex items-center gap-1.5 shadow-lg shadow-emerald-600/20 transition-all whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <Maximize2 size={13} />
+                      <span>Perbesar Full Layar</span>
+                    </button>
+                  </div>
+                )}
+
                 {/* Authentic Mushaf Rasm Utsmani Frame */}
-                <div className="bg-[#FFFDF7] text-[#1A1A1A] border-4 border-[#C29D59]/70 rounded-[28px] sm:rounded-[36px] p-2.5 sm:p-5 shadow-2xl relative overflow-hidden select-text">
+                <div
+                  className={cn(
+                    'bg-[#FFFDF7] text-[#1A1A1A] border-4 border-[#C29D59]/70 rounded-[24px] sm:rounded-[36px] p-2 sm:p-5 shadow-2xl relative select-text max-w-full',
+                    isMushafFullscreen && 'max-w-5xl mx-auto w-full'
+                  )}
+                >
                   {/* Subtle Ornamental Background Filigree */}
-                  <div className="absolute inset-0 opacity-[0.03] pointer-events-none bg-[radial-gradient(#1E6247_1px,transparent_1px)] [background-size:16px_16px]" />
+                  <div className="absolute inset-0 rounded-[20px] sm:rounded-[32px] overflow-hidden opacity-[0.03] pointer-events-none bg-[radial-gradient(#1E6247_1px,transparent_1px)] [background-size:16px_16px]" />
 
                   {/* Inner Decorative Islamic Border */}
-                  <div className="border-2 border-[#1E6247]/60 rounded-[22px] sm:rounded-[28px] p-4 sm:p-8 bg-[#FFFEFC] relative">
+                  <div className="border-2 border-[#1E6247]/60 rounded-[18px] sm:rounded-[28px] px-3 py-5 sm:p-8 bg-[#FFFEFC] relative min-w-0">
                     {/* Ornamental Corner Motifs */}
                     <div className="absolute top-2 left-2 text-[#C29D59] text-base select-none pointer-events-none">۞</div>
                     <div className="absolute top-2 right-2 text-[#C29D59] text-base select-none pointer-events-none">۞</div>
@@ -1014,13 +1248,13 @@ const AlQuran: React.FC = () => {
                     <div className="absolute bottom-2 right-2 text-[#C29D59] text-base select-none pointer-events-none">۞</div>
 
                     {/* Top Mushaf Page Header Bar (Kop Halaman Mushaf) */}
-                    <div className="flex items-center justify-between pb-3.5 mb-5 border-b-2 border-[#D4AF37]/40 text-[#1E6247] text-xs sm:text-sm font-semibold select-none px-2">
+                    <div className="flex flex-wrap items-center justify-center sm:justify-between gap-2 pb-3.5 mb-5 border-b-2 border-[#D4AF37]/40 text-[#1E6247] text-xs sm:text-sm font-semibold select-none px-4 sm:px-2">
                       <div className="flex items-center gap-1.5 text-zinc-600">
                         <span className="font-bold text-[#1E6247]">
                           سُوْرَةُ {selectedSurah?.name_arabic}
                         </span>
                       </div>
-                      <div className="px-3 py-0.5 rounded-full bg-[#1E6247]/10 border border-[#1E6247]/30 text-[#1E6247] font-bold text-xs">
+                      <div className="px-3 py-0.5 rounded-full bg-[#1E6247]/10 border border-[#1E6247]/30 text-[#1E6247] font-bold text-xs text-center">
                         مُصْحَفُ الرَّسْمِ العُثْمَانِيِّ
                       </div>
                       <div className="text-zinc-600 text-xs sm:text-sm">
@@ -1031,17 +1265,17 @@ const AlQuran: React.FC = () => {
                     {/* Ornate Surah Header Band (Kepala Surah Rasm Utsmani) */}
                     {selectedSurah && (
                       <div className="mb-6 relative">
-                        <div className="mx-auto max-w-xl bg-gradient-to-r from-[#174634] via-[#21674E] to-[#174634] border-2 border-[#D4AF37] rounded-2xl py-3 px-6 text-center shadow-md relative overflow-hidden">
+                        <div className="mx-auto max-w-xl bg-gradient-to-r from-[#174634] via-[#21674E] to-[#174634] border-2 border-[#D4AF37] rounded-2xl py-3 px-4 sm:px-6 text-center shadow-md relative">
                           {/* Inner gold frame line */}
                           <div className="absolute inset-1 border border-[#D4AF37]/50 rounded-xl pointer-events-none" />
                           <div className="relative z-10">
                             <span className="text-[#F3E5AB] text-[10px] sm:text-xs font-bold tracking-widest uppercase block mb-0.5">
                               {selectedSurah.name_complex} • Surah Ke-{selectedSurah.id}
                             </span>
-                            <h3 className="text-2xl sm:text-3xl font-bold text-[#FFF8DC] font-utsmani tracking-wide">
+                            <h3 className="text-xl sm:text-3xl font-bold text-[#FFF8DC] font-utsmani tracking-wide leading-relaxed">
                               سُوْرَةُ {selectedSurah.name_arabic}
                             </h3>
-                            <div className="flex items-center justify-center gap-2 mt-1 text-[11px] text-[#E2D29D]">
+                            <div className="flex flex-wrap items-center justify-center gap-2 mt-1 text-[11px] text-[#E2D29D]">
                               <span>{selectedSurah.revelation_place === 'makkah' ? 'Makkiyyah' : 'Madaniyyah'}</span>
                               <span>•</span>
                               <span>{selectedSurah.verses_count} Ayat</span>
@@ -1054,8 +1288,8 @@ const AlQuran: React.FC = () => {
                     {/* Ornate Bismillah Cartouche */}
                     {selectedSurah?.bismillah_pre && (
                       <div className="text-center my-6 sm:my-8">
-                        <div className="inline-block px-8 py-2.5 rounded-full bg-[#FBF7ED] border border-[#D4AF37]/60 shadow-sm">
-                          <span className="text-2xl sm:text-4xl text-[#174634] font-utsmani tracking-wider font-semibold">
+                        <div className="inline-block max-w-full px-4 sm:px-8 py-2.5 rounded-full bg-[#FBF7ED] border border-[#D4AF37]/60 shadow-sm">
+                          <span className="text-xl sm:text-4xl text-[#174634] font-utsmani tracking-wider font-semibold leading-loose block">
                             بِسْمِ ٱللَّهِ ٱلرَّحْمَـٰنِ ٱلرَّحِيمِ
                           </span>
                         </div>
@@ -1064,9 +1298,9 @@ const AlQuran: React.FC = () => {
 
                     {/* Continuous Rasm Utsmani Text Flow */}
                     <div 
-                      className="text-justify font-utsmani leading-[3.6] sm:leading-[4.2] text-[#222222] select-text" 
+                      className="mushaf-flow text-right sm:text-justify font-utsmani leading-[2.85] sm:leading-[3.25] text-[#222222] select-text py-3 px-1 sm:px-2 break-words" 
+                      style={{ fontSize: `${mushafFontSize}px`, overflowWrap: 'anywhere' }}
                       dir="rtl" 
-                      style={{ fontSize: `${fontSize}px` }}
                     >
                       {filteredVerses.map((verse) => {
                         const isPlaying = playingAudio === verse.id;
@@ -1074,10 +1308,11 @@ const AlQuran: React.FC = () => {
 
                         return (
                           <span 
-                            key={verse.id} 
+                            key={verse.id}
+                            id={`ayah-${verse.verse_number}`}
                             onClick={() => {
                               setActiveMushafAyah(verse);
-                              playAudio(verse.audio, verse.id);
+                              playAudio(verse.audio, verse.id, verse);
                             }}
                             className={`group inline cursor-pointer transition-all rounded-lg px-1 py-0.5 ${
                               isPlaying 
@@ -1089,9 +1324,9 @@ const AlQuran: React.FC = () => {
                             title={`Ayat ${verse.verse_number} (Klik untuk dengar & lihat arti)`}
                           >
                             {showTajwid ? (
-                              <span dangerouslySetInnerHTML={{ __html: verse.text_uthmani_tajweed }} />
+                              <span dangerouslySetInnerHTML={{ __html: stripEndOfAyahMarker(verse.text_uthmani_tajweed) }} />
                             ) : (
-                              <span>{verse.text_uthmani}</span>
+                              <span>{stripEndOfAyahMarker(verse.text_uthmani)}</span>
                             )}
                             
                             {/* Authentic Utsmani End of Ayah Medallion */}
@@ -1112,9 +1347,9 @@ const AlQuran: React.FC = () => {
                     </div>
 
                     {/* Mushaf Page Footer */}
-                    <div className="mt-8 pt-4 border-t-2 border-[#D4AF37]/30 flex flex-col sm:flex-row items-center justify-between text-xs text-[#1E6247] font-medium gap-2 select-none">
+                    <div className="mt-8 pt-4 border-t-2 border-[#D4AF37]/30 flex flex-col sm:flex-row items-center justify-between text-xs text-[#1E6247] font-medium gap-2 select-none text-center sm:text-left">
                       <div className="flex items-center gap-1.5">
-                        <span className="w-2 h-2 rounded-full bg-[#1E6247]" />
+                        <span className="w-2 h-2 rounded-full bg-[#1E6247] shrink-0" />
                         <span>Rasm Utsmani Standar Madinah / Kemenag RI</span>
                       </div>
                       <span className="text-zinc-500 text-[11px]">
@@ -1131,11 +1366,14 @@ const AlQuran: React.FC = () => {
                       initial={{ opacity: 0, y: 15 }}
                       animate={{ opacity: 1, y: 0 }}
                       exit={{ opacity: 0, y: 15 }}
-                      className="p-4 sm:p-5 rounded-3xl bg-[var(--bg-card)] border border-[var(--border-main)] shadow-xl relative"
+                      className={cn(
+                        'p-4 sm:p-5 rounded-3xl bg-[var(--bg-card)] border border-[var(--border-main)] shadow-xl relative',
+                        isMushafFullscreen && 'max-w-5xl mx-auto w-full mb-4'
+                      )}
                     >
-                      <div className="flex items-center justify-between pb-3 border-b border-[var(--border-main)]">
+                      <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[var(--border-main)]">
                         <div className="flex items-center gap-2">
-                          <span className="w-7 h-7 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 font-bold text-xs flex items-center justify-center">
+                          <span className="w-7 h-7 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-500 font-bold text-xs flex items-center justify-center shrink-0">
                             {activeMushafAyah.verse_number}
                           </span>
                           <div>
@@ -1150,26 +1388,30 @@ const AlQuran: React.FC = () => {
 
                         <div className="flex items-center gap-1.5">
                           <button
+                            type="button"
                             onClick={() => playAudio(activeMushafAyah.audio, activeMushafAyah.id)}
-                            className="p-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1 transition-all"
+                            className="p-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1 transition-all cursor-pointer"
                           >
-                            <Play size={14} className={playingAudio === activeMushafAyah.id ? 'animate-pulse' : ''} />
+                            <Play size={14} />
                             <span className="hidden sm:inline">
                               {playingAudio === activeMushafAyah.id ? 'Memutar' : 'Putar'}
                             </span>
                           </button>
                           <button
+                            type="button"
                             onClick={() => fetchAsbabunNuzul(activeMushafAyah)}
                             disabled={loadingAsbab === activeMushafAyah.id}
-                            className="p-2 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-[var(--text-muted)] hover:text-emerald-400 text-xs font-bold flex items-center gap-1 transition-all"
+                            className="p-2 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-[var(--text-muted)] hover:text-emerald-500 text-xs font-bold flex items-center gap-1 transition-all cursor-pointer"
                             title="Buka Asbabun Nuzul"
                           >
                             <BookOpen size={14} />
                             <span className="hidden sm:inline">Asbabun Nuzul</span>
                           </button>
                           <button
+                            type="button"
                             onClick={() => setActiveMushafAyah(null)}
-                            className="p-2 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-[var(--text-muted)] hover:text-white transition-all"
+                            className="p-2 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-[var(--text-muted)] hover:text-[var(--text-main)] transition-all cursor-pointer"
+                            aria-label="Tutup terjemahan ayat"
                           >
                             ✕
                           </button>
@@ -1177,7 +1419,7 @@ const AlQuran: React.FC = () => {
                       </div>
 
                       <div className="pt-3 space-y-2">
-                        <p className="text-right text-lg sm:text-xl font-utsmani text-emerald-400 leading-loose" dir="rtl">
+                        <p className="text-right text-lg sm:text-xl font-utsmani text-emerald-500 leading-loose" dir="rtl">
                           {activeMushafAyah.text_uthmani}
                         </p>
                         <p className="text-xs sm:text-sm text-[var(--text-main)] leading-relaxed italic">
@@ -1188,7 +1430,12 @@ const AlQuran: React.FC = () => {
                   )}
                 </AnimatePresence>
               </div>
-            )
+              );
+
+              return isMushafFullscreen && typeof document !== 'undefined'
+                ? createPortal(mushafBody, document.body)
+                : mushafBody;
+            })()
           )}
         </motion.div>
       )}
@@ -1212,6 +1459,7 @@ const AlQuran: React.FC = () => {
         .font-arabic, .font-utsmani {
           font-family: 'Amiri Quran', 'Scheherazade New', 'Amiri', serif;
         }
+        .mushaf-flow .end { display: none; }
         tajweed { display: inline; }
         .ghunnah { color: #d97706; font-weight: bold; }
         .ikhafa, .ikhfa { color: #dc2626; font-weight: bold; }

@@ -1,14 +1,17 @@
 import React, { useState, useEffect } from 'react';
-import { collection, query, where, getDocs, orderBy } from 'firebase/firestore';
+import { collection, query, where, getDocs } from 'firebase/firestore';
 import { db } from '../firebase';
-import { format, subDays, startOfMonth, endOfMonth, eachDayOfInterval, isSameDay } from 'date-fns';
-import { motion, AnimatePresence } from 'framer-motion';
+import { format, subDays, eachDayOfInterval } from 'date-fns';
+import { motion } from 'framer-motion';
+import { useFirebase } from './FirebaseProvider';
+import { isPKOrAbove } from '../utils/rbac';
 
 interface ContributionCalendarProps {
   userId: string;
 }
 
 export const ContributionCalendar: React.FC<ContributionCalendarProps> = ({ userId }) => {
+  const { role } = useFirebase();
   const [activities, setActivities] = useState<{ date: string; count: number }[]>([]);
   const [loading, setLoading] = useState(true);
   const [hoveredDay, setHoveredDay] = useState<{ date: string; count: number } | null>(null);
@@ -22,12 +25,11 @@ export const ContributionCalendar: React.FC<ContributionCalendarProps> = ({ user
 
       setLoading(true);
       const sources = [
-        { name: 'attendances', dateField: 'createdAt' },
-        { name: 'activity_logs', dateField: 'timestamp' },
-        { name: 'visitasis', dateField: 'tanggalVisitasi' },
-        { name: 'activities', dateField: 'createdAt' },
-        { name: 'visitations', dateField: 'createdAt' }
-      ];
+        { name: 'attendances', dateField: 'scannedAt', allowed: true },
+        { name: 'activity_logs', dateField: 'timestamp', allowed: true },
+        { name: 'visitasis', dateField: 'tanggalVisitasi', allowed: isPKOrAbove(role) },
+        { name: 'activities', dateField: 'createdAt', allowed: true }
+      ].filter(s => s.allowed);
       const activityMap: { [key: string]: number } = {};
       
       const now = new Date();
@@ -41,9 +43,9 @@ export const ContributionCalendar: React.FC<ContributionCalendarProps> = ({ user
             where('userId', '==', userId)
           );
           const snapshot = await getDocs(q);
-          snapshot.forEach(doc => {
-            const data = doc.data();
-            const rawDate = data[src.dateField] || data.createdAt || data.timestamp || data.tanggalVisitasi;
+          snapshot.forEach(docSnap => {
+            const data = docSnap.data();
+            const rawDate = data[src.dateField] || data.scannedAt || data.createdAt || data.timestamp || data.tanggalVisitasi;
             if (!rawDate) return;
             
             const date = rawDate?.toDate ? rawDate.toDate() : new Date(rawDate);
@@ -68,7 +70,7 @@ export const ContributionCalendar: React.FC<ContributionCalendarProps> = ({ user
     } else {
       setLoading(false);
     }
-  }, [userId]);
+  }, [userId, role]);
 
   const days = eachDayOfInterval({
     start: subDays(new Date(), 55),

@@ -1,311 +1,856 @@
-import React, { useState } from 'react';
-import { 
-  Info, ShieldCheck, LogIn, LayoutDashboard, 
-  Mail, Users, BarChart3, Download, Home, FileText, CheckCircle, 
-  Calendar, MessageSquare, Building, Map, GraduationCap, 
-  Book, Brain, Trophy, Settings, Smartphone, AlertTriangle, Phone,
-  UserCheck, Edit3, ListChecks 
+import React, { useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
+import {
+  Info,
+  LogIn,
+  UserCheck,
+  LayoutDashboard,
+  Edit3,
+  Bell,
+  AlertTriangle,
+  Download,
+  Search,
+  CheckCircle2,
+  ArrowUpRight,
+  RefreshCw,
+  Send,
 } from 'lucide-react';
-import { motion } from 'framer-motion';
 import { jsPDF } from 'jspdf';
+import { addDoc, collection, limit, onSnapshot, orderBy, query, serverTimestamp } from 'firebase/firestore';
+import { db } from '../firebase';
+import { useFirebase } from '../components/FirebaseProvider';
 import { useToast } from '../components/Toast';
+import { isNotificationRelevantToUser, sendAdminNotification } from '../utils/adminNotificationService';
+import { isAdminOrDeveloper } from '../utils/rbac';
+import { formatDisplayDate, toJSDate } from '../utils/dateUtils';
+import { Role } from '../types';
+import { cn } from '../lib/utils';
+import {
+  FAQ_ITEMS,
+  FORM_GUIDES,
+  HANDBOOK_LAST_UPDATED,
+  LOGIN_REGISTER_STEPS,
+  MENU_GUIDES,
+  ROLE_GUIDES,
+  mapNotificationToGuideUpdate,
+} from '../data/panduanData';
 
-const Panduan: React.FC = () => {
+type PanduanTab = 'login' | 'roles' | 'menu' | 'forms' | 'updates' | 'faq';
+
+interface LiveGuideNotification {
+  id: string;
+  title: string;
+  message: string;
+  category?: string;
+  statusTag?: string;
+  link?: string;
+  createdAt?: any;
+  targetRole?: string;
+  targetUserId?: string | null;
+  userId?: string;
+  dismissedBy?: string[];
+  source: 'notifications' | 'global_notifications';
+}
+
+const ROLE_ACCENT_STYLES: Record<string, string> = {
+  red: 'text-rose-600 dark:text-rose-400',
+  sky: 'text-sky-600 dark:text-sky-400',
+  blue: 'text-blue-600 dark:text-blue-400',
+  emerald: 'text-emerald-600 dark:text-emerald-400',
+  cyan: 'text-cyan-600 dark:text-cyan-400',
+  amber: 'text-amber-600 dark:text-amber-400',
+  zinc: 'text-zinc-600 dark:text-zinc-400',
+};
+
+const MENU_ROLE_FILTERS: { id: 'all' | Role; label: string }[] = [
+  { id: 'all', label: 'Semua Role' },
+  { id: 'admin', label: 'Admin' },
+  { id: 'PC', label: 'PC' },
+  { id: 'PAC', label: 'PAC' },
+  { id: 'PK', label: 'PK' },
+  { id: 'PR', label: 'PR' },
+  { id: 'Pengurus', label: 'Pengurus' },
+  { id: 'Anggota', label: 'Anggota / User' },
+];
+
+export default function Panduan() {
+  const { user, userData, role } = useFirebase();
   const { showToast } = useToast();
-  const [activeTab, setActiveTab] = useState('pendahuluan');
+  const isAdmin = isAdminOrDeveloper(role);
 
-  const roles = [
-    {
-      title: 'Administrator (Admin)',
-      icon: ShieldCheck,
-      color: 'text-red-500',
-      bgColor: 'bg-red-500/10',
-      description: 'Memiliki kontrol penuh atas seluruh sistem dan data.',
-      access: [
-        'Mengelola semua pengguna dan menetapkan role (Admin, PC, PK, Anggota).',
-        'Mengakses dan mengedit semua data master (PK, Anggota, Surat).',
-        'Melihat seluruh statistik dan laporan organisasi.',
-        'Mengelola pengaturan sistem dan keamanan.'
-      ]
-    },
-    {
-      title: 'Pimpinan Cabang (PC)',
-      icon: Building,
-      color: 'text-blue-500',
-      bgColor: 'bg-blue-500/10',
-      description: 'Pengurus tingkat cabang yang memantau seluruh komisariat.',
-      access: [
-        'Melihat data anggota dari seluruh Pimpinan Komisariat (PK).',
-        'Memverifikasi surat dan memantau administrasi tingkat cabang.',
-        'Mengelola Modul Core dan Evaluasi untuk kaderisasi.',
-        'Melihat laporan dan statistik gabungan seluruh PK.'
-      ]
-    },
-    {
-      title: 'Pimpinan Komisariat (PK)',
-      icon: Map,
-      color: 'text-emerald-500',
-      bgColor: 'bg-emerald-500/10',
-      description: 'Pengurus tingkat komisariat yang mengelola anggotanya sendiri.',
-      access: [
-        'Menambah, mengedit, dan memverifikasi anggota di komisariatnya.',
-        'Mengelola surat masuk dan keluar khusus tingkat komisariat.',
-        'Melaporkan data visitasi dan perkembangan kader di lingkupnya.',
-        'Melihat statistik khusus untuk komisariatnya sendiri.'
-      ]
-    },
-    {
-      title: 'Anggota Biasa',
-      icon: Users,
-      color: 'text-amber-500',
-      bgColor: 'bg-amber-500/10',
-      description: 'Pengguna umum yang tergabung dalam organisasi.',
-      access: [
-        'Mengakses dan memperbarui profil pribadi.',
-        'Menggunakan fitur ibadah (Amaliah & Al-Quran).',
-        'Membaca Modul Core dan mengikuti Evaluasi.',
-        'Berkomunikasi melalui Chat E2EE dan melihat Leaderboard.'
-      ]
+  const [activeTab, setActiveTab] = useState<PanduanTab>('login');
+  const [menuCategoryFilter, setMenuCategoryFilter] = useState<'all' | 'utama' | 'ibadah' | 'administrasi' | 'manajemen'>('all');
+  const [menuRoleFilter, setMenuRoleFilter] = useState<'all' | Role>('all');
+  const [isCompactMenuView, setIsCompactMenuView] = useState(false);
+  const [searchTerm, setSearchTerm] = useState('');
+  const [regularNotifs, setRegularNotifs] = useState<LiveGuideNotification[]>([]);
+  const [globalNotifs, setGlobalNotifs] = useState<LiveGuideNotification[]>([]);
+  const [lastSyncedAt, setLastSyncedAt] = useState<Date>(() => new Date());
+
+  // Admin broadcast guide update state
+  const [broadcastTitle, setBroadcastTitle] = useState('');
+  const [broadcastMessage, setBroadcastMessage] = useState('');
+  const [broadcastLink, setBroadcastLink] = useState('/panduan');
+  const [broadcasting, setBroadcasting] = useState(false);
+
+  useEffect(() => {
+    if (!user) return;
+
+    const qNotif = query(
+      collection(db, 'notifications'),
+      orderBy('createdAt', 'desc'),
+      limit(25)
+    );
+    const unsubNotif = onSnapshot(
+      qNotif,
+      (snap) => {
+        const items = snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as any), source: 'notifications' as const }))
+          .filter((item) => isNotificationRelevantToUser(item, user.uid, role));
+        setRegularNotifs(items);
+        setLastSyncedAt(new Date());
+      },
+      (err) => {
+        console.warn('Panduan notifications sync notice:', err?.message || err);
+      }
+    );
+
+    const qGlobal = query(
+      collection(db, 'global_notifications'),
+      orderBy('createdAt', 'desc'),
+      limit(15)
+    );
+    const unsubGlobal = onSnapshot(
+      qGlobal,
+      (snap) => {
+        const items = snap.docs.map((d) => ({
+          id: `global_${d.id}`,
+          ...(d.data() as any),
+          source: 'global_notifications' as const,
+        }));
+        setGlobalNotifs(items);
+        setLastSyncedAt(new Date());
+      },
+      (err) => {
+        console.warn('Panduan global_notifications sync notice:', err?.message || err);
+      }
+    );
+
+    return () => {
+      unsubNotif();
+      unsubGlobal();
+    };
+  }, [user, role]);
+
+  const liveUpdates = useMemo(() => {
+    const merged = [...globalNotifs, ...regularNotifs];
+    return merged.sort((a, b) => toJSDate(b.createdAt).getTime() - toJSDate(a.createdAt).getTime());
+  }, [globalNotifs, regularNotifs]);
+
+  const { latestNotifByCategory, latestNotifByMenuId } = useMemo(() => {
+    const catMap = new Map<string, LiveGuideNotification>();
+    const menuMap = new Map<string, LiveGuideNotification>();
+    for (const n of liveUpdates) {
+      const cat = String(n.category || 'INFORMASI').toUpperCase();
+      if (!catMap.has(cat)) {
+        catMap.set(cat, n);
+      }
+      const mapped = mapNotificationToGuideUpdate(n);
+      if (mapped.menuId && !menuMap.has(mapped.menuId)) {
+        menuMap.set(mapped.menuId, n);
+      }
     }
-  ];
+    return { latestNotifByCategory: catMap, latestNotifByMenuId: menuMap };
+  }, [liveUpdates]);
 
-  const formGuides = [
-    {
-      title: 'Formulir Pendaftaran / Tambah Anggota',
-      description: 'Digunakan untuk memasukkan data anggota baru ke dalam sistem.',
-      fields: [
-        { name: 'Nomor Induk Anggota (NIA)', instruction: 'Format: 32.09.YY.XXXX. Terdiri dari angka dan tanda titik.' },
-        { name: 'Nama Lengkap', instruction: 'Isi dengan nama lengkap sesuai identitas resmi tanpa gelar.' },
-        { name: 'Tempat & Tanggal Lahir', instruction: 'Pilih tanggal dari kalender yang disediakan. Tempat lahir diisi dengan nama kota/kabupaten.' },
-        { name: 'Foto Profil', instruction: 'Unggah pas foto formal. Format yang didukung: JPG, PNG. Ukuran maksimal 2MB. Sistem akan otomatis mengkompresi foto.' },
-        { name: 'Titik Koordinat (Lokasi)', instruction: 'Gunakan tombol "Pilih di Peta" atau masukkan koordinat untuk menandai domisili anggota secara akurat.' },
-        { name: 'Minat & Bakat', instruction: 'Pilih satu atau lebih minat dari pilihan untuk pemetaan potensi kader.' }
-      ]
-    },
-    {
-      title: 'Formulir Surat Masuk & Keluar',
-      description: 'Digunakan untuk pengarsipan administrasi persuratan.',
-      fields: [
-        { name: 'Nomor Surat', instruction: 'Ketik nomor surat secara lengkap sesuai dengan fisik surat (contoh: 01/PC/A.I/IX/2026).' },
-        { name: 'Tanggal Surat & Diterima', instruction: 'Tanggal Surat adalah tanggal yang tertera di fisik surat. Tanggal Diterima adalah tanggal surat tersebut sampai ke sekretariat.' },
-        { name: 'Klasifikasi', instruction: 'Pilih tingkat urgensi: Biasa (info umum), Segera (butuh respon cepat), atau Penting (dokumen krusial/rahasia).' },
-        { name: 'File Lampiran', instruction: 'Unggah hasil scan surat. Format PDF atau DOCX. Maksimal 5MB.' }
-      ]
-    },
-    {
-      title: 'Formulir Data Visitasi',
-      description: 'Digunakan oleh pengurus (PC/PK) untuk melaporkan hasil kunjungan.',
-      fields: [
-        { name: 'Tujuan Visitasi', instruction: 'Pilih PK yang dikunjungi dari daftar dropdown.' },
-        { name: 'Tanggal & Waktu', instruction: 'Tentukan kapan visitasi dilaksanakan.' },
-        { name: 'Catatan Evaluasi', instruction: 'Isi dengan hasil temuan, diskusi, atau rekomendasi dari visitasi tersebut. Jelaskan secara detail.' },
-        { name: 'Dokumentasi (Media)', instruction: 'Unggah foto-foto kegiatan visitasi. Anda dapat mengunggah beberapa foto sekaligus.' }
-      ]
+  const q = searchTerm.trim().toLowerCase();
+
+  const filteredRoles = useMemo(
+    () =>
+      ROLE_GUIDES.filter(
+        (r) =>
+          !q ||
+          r.title.toLowerCase().includes(q) ||
+          r.rolesIncluded.toLowerCase().includes(q) ||
+          r.description.toLowerCase().includes(q) ||
+          r.menus.some((m) => m.toLowerCase().includes(q)) ||
+          r.access.some((a) => a.toLowerCase().includes(q))
+      ),
+    [q]
+  );
+
+  const filteredMenus = useMemo(
+    () =>
+      MENU_GUIDES.filter((m) => {
+        const catOk = menuCategoryFilter === 'all' || m.category === menuCategoryFilter;
+        const roleOk = menuRoleFilter === 'all' || m.allowedRoles.includes(menuRoleFilter);
+        if (!catOk || !roleOk) return false;
+        if (!q) return true;
+        return (
+          m.title.toLowerCase().includes(q) ||
+          m.route.toLowerCase().includes(q) ||
+          m.rolesLabel.toLowerCase().includes(q) ||
+          m.summary.toLowerCase().includes(q) ||
+          m.overview.toLowerCase().includes(q) ||
+          (m.tips || '').toLowerCase().includes(q) ||
+          m.steps.some((s) => s.toLowerCase().includes(q)) ||
+          m.features.some(
+            (f) => f.name.toLowerCase().includes(q) || f.detail.toLowerCase().includes(q)
+          )
+        );
+      }),
+    [menuCategoryFilter, menuRoleFilter, q]
+  );
+
+  const filteredForms = useMemo(
+    () =>
+      FORM_GUIDES.filter(
+        (f) =>
+          !q ||
+          f.title.toLowerCase().includes(q) ||
+          f.description.toLowerCase().includes(q) ||
+          f.fields.some(
+            (field) =>
+              field.name.toLowerCase().includes(q) || field.instruction.toLowerCase().includes(q)
+          )
+      ),
+    [q]
+  );
+
+  const filteredFaq = useMemo(
+    () =>
+      FAQ_ITEMS.filter(
+        (item) => !q || item.q.toLowerCase().includes(q) || item.a.toLowerCase().includes(q)
+      ),
+    [q]
+  );
+
+  const handleBroadcastGuideUpdate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isAdmin || !user) return;
+    const cleanTitle = broadcastTitle.trim();
+    const cleanMsg = broadcastMessage.trim();
+    if (!cleanTitle || !cleanMsg) {
+      showToast('Judul dan isi pembaruan wajib diisi', 'error');
+      return;
     }
-  ];
 
-  const menuGuides = [
-    {
-      title: 'Beranda (Executive Dashboard)',
-      icon: Home,
-      content: 'Dashboard interaktif yang berfungsi sebagai pusat komando dan ruang sosial internal.',
-      features: [
-        'Ringkasan Eksekutif: Menampilkan metrik kunci seperti total anggota, jumlah surat, dan agenda terdekat.',
-        'Manajemen Publikasi: Berbagi teks, gambar, maupun video internal.',
-        'Interaksi Sosial Terukur: Fitur Like, Komentar, dan simpan postingan.',
-        'Fitur Stories: Publikasi cerita 24 jam dengan opsi musik pengiring.'
-      ]
-    },
-    {
-      title: 'Manajemen Data Anggota',
-      icon: Users,
-      content: 'Sistem Pengelolaan Basis Data komprehensif untuk mendata dan menganalisis demografi seluruh anggota organisasi.',
-      features: [
-        'Registrasi Komprehensif: Formulir penambahan anggota dengan validasi data ketat dan pas foto.',
-        'Pencarian & Filter Lanjutan: Filter berdasarkan status, wilayah domisili, jenjang kaderisasi, atau minat bakat.',
-        'KTA Digital: Download Kartu Tanda Anggota (KTA) resmi berformat PDF berstandar cetak.',
-        'Ekspor Data Fleksibel: Ekstraksi basis data ke dalam format Excel/CSV atau PDF.'
-      ]
-    },
-    {
-      title: 'Administrasi Surat Masuk & Keluar',
-      icon: Mail,
-      content: 'Modul Tata Usaha Digital yang mentransformasi proses pengarsipan menjadi sistem manajemen dokumen elektronik.',
-      features: [
-        'Pencatatan Terstruktur: Input detail surat meliputi nomor registrasi, tanggal, pengirim/tujuan, dan perihal.',
-        'Manajemen Lampiran Digital: Fasilitas unggah dokumen fisik hasil pindai dengan fitur pratinjau langsung.',
-        'Sistem Klasifikasi & Prioritas: Kategorisasi surat dan pengingat deadline tindak lanjut.',
-        'Impor Massal: Dukungan impor data sekaligus menggunakan template Excel.'
-      ]
-    },
-    {
-      title: 'Manajemen Agenda & Kalender',
-      icon: Calendar,
-      content: 'Sistem penjadwalan terpadu untuk merencanakan dan mempublikasikan seluruh kegiatan organisasi.',
-      features: [
-        'Penjadwalan Detail: Parameter judul kegiatan, deskripsi, lokasi, koordinat peta, dan waktu pengingat.',
-        'Tampilan Kalender Interaktif: Antarmuka kalender terpadu.',
-        'Sinkronisasi Google Calendar: Kemampuan menghubungkan akun Google untuk ekspor acara kalender otomatis.'
-      ]
-    },
-    {
-      title: 'Chat E2EE (Komunikasi Aman)',
-      icon: MessageSquare,
-      content: 'Platform perpesanan instan internal dengan keamanan End-to-End Encryption.',
-      features: [
-        'Perpesanan Privat & Grup: Fasilitas komunikasi terenkripsi end-to-end.',
-        'Dukungan Multimedia: Berbagi gambar, video, berkas suara, dan lokasi peta.',
-        'Pesan Sementara & Arsip Otomatis: Opsi menghapus atau mengarsipkan pesan otomatis.'
-      ]
+    setBroadcasting(true);
+    try {
+      const nowIso = new Date().toISOString();
+      await Promise.all([
+        addDoc(collection(db, 'global_notifications'), {
+          title: cleanTitle,
+          message: cleanMsg,
+          category: 'KOORDINASI_ORGANISASI',
+          statusTag: 'INFORMASI',
+          link: broadcastLink || '/panduan',
+          createdBy: user.uid,
+          senderName: userData?.displayName || user.displayName || 'Administrator',
+          createdAt: nowIso,
+          timestamp: serverTimestamp(),
+        }),
+        sendAdminNotification({
+          title: cleanTitle,
+          message: cleanMsg,
+          category: 'KOORDINASI_ORGANISASI',
+          statusTag: 'INFORMASI',
+          targetRole: 'all',
+          senderName: userData?.displayName || user.displayName || 'Administrator',
+          senderRole: role || 'admin',
+          createdBy: user.uid,
+          link: broadcastLink || '/panduan',
+        }),
+      ]);
+      setBroadcastTitle('');
+      setBroadcastMessage('');
+      showToast('Pembaruan berhasil disiarkan & panduan otomatis tersinkron!', 'success');
+    } catch (err: any) {
+      console.error('Broadcast guide update failed:', err);
+      showToast(err?.message || 'Gagal menyiarkan pembaruan', 'error');
+    } finally {
+      setBroadcasting(false);
     }
-  ];
-
-  const troubleshooting = [
-    { q: 'Lupa Kata Sandi?', a: 'Gunakan fitur "Lupa Kata Sandi?" di halaman login untuk menerima tautan reset kata sandi ke email Anda, atau hubungi administrator.' },
-    { q: 'Gagal Mengunggah File/Foto?', a: 'Pastikan ukuran file tidak melebihi batas (maksimal 2MB untuk foto, 5MB untuk dokumen) dan format file didukung (JPG, PNG, PDF).' },
-    { q: 'Aplikasi Terasa Lambat?', a: 'Muat ulang (refresh) halaman. Caruban Core mendukung offline caching melalui Service Worker.' },
-    { q: 'Pesan Chat Tidak Masuk?', a: 'Pastikan Anda terhubung ke internet. Kunci enkripsi E2EE disinkronkan otomatis saat membuka halaman chat.' }
-  ];
+  };
 
   const downloadManualBook = () => {
     try {
-      showToast('Menyiapkan dokumen PDF...', 'info');
+      showToast('Menyiapkan PDF Manual Book terbaru...', 'info');
       const doc = new jsPDF();
       const pageWidth = doc.internal.pageSize.getWidth();
-      
-      doc.setFontSize(22);
-      doc.setFont('helvetica', 'bold');
-      doc.text('MANUAL BOOK - CARUBAN CORE', pageWidth / 2, 20, { align: 'center' });
-      
-      doc.setFontSize(12);
-      doc.setFont('helvetica', 'normal');
-      doc.text('Sistem Informasi Manajemen Organisasi PC IPNU IPPNU Kab. Cirebon', pageWidth / 2, 30, { align: 'center' });
-      
-      let y = 50;
-      doc.setFontSize(16);
-      doc.setFont('helvetica', 'bold');
-      doc.text('I. Hak Akses & Role Pengguna', 14, y);
-      y += 10;
-      
-      doc.setFontSize(10);
-      doc.setFont('helvetica', 'normal');
-      roles.forEach(r => {
-        doc.setFont('helvetica', 'bold');
-        doc.text(`• ${r.title}:`, 14, y);
-        y += 6;
-        doc.setFont('helvetica', 'normal');
-        r.access.forEach(a => {
-          doc.text(`  - ${a}`, 18, y);
-          y += 5;
+      const maxWidth = pageWidth - 28;
+      let y = 20;
+
+      const ensureSpace = (needed = 12) => {
+        if (y + needed > 278) {
+          doc.addPage();
+          y = 20;
+        }
+      };
+
+      const writeWrapped = (text: string, x: number, fontSize = 9.5, isBold = false) => {
+        doc.setFont('helvetica', isBold ? 'bold' : 'normal');
+        doc.setFontSize(fontSize);
+        const lines = doc.splitTextToSize(text, maxWidth - (x - 14));
+        lines.forEach((line: string) => {
+          ensureSpace(6);
+          doc.text(line, x, y);
+          y += fontSize * 0.48 + 1;
         });
+      };
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(18);
+      doc.text('MANUAL BOOK - CARUBAN CORE', pageWidth / 2, y, { align: 'center' });
+      y += 7;
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(10);
+      doc.text(
+        `PC IPNU & IPPNU Kabupaten Cirebon · Edisi ${HANDBOOK_LAST_UPDATED}`,
+        pageWidth / 2,
+        y,
+        { align: 'center' }
+      );
+      y += 12;
+
+      writeWrapped('I. Alur Login & Pendaftaran Akun', 14, 12, true);
+      y += 2;
+      LOGIN_REGISTER_STEPS.forEach((s) => {
+        writeWrapped(`${s.step}. ${s.title}`, 14, 10, true);
+        writeWrapped(s.description, 18, 9, false);
+        y += 2;
+      });
+
+      y += 4;
+      writeWrapped('II. Hak Akses Lengkap Berdasarkan Role', 14, 12, true);
+      y += 2;
+      ROLE_GUIDES.forEach((r) => {
+        writeWrapped(`${r.title} (${r.rolesIncluded})`, 14, 10, true);
+        writeWrapped(r.description, 18, 9, false);
+        r.access.forEach((a) => writeWrapped(`- ${a}`, 18, 8.8, false));
+        y += 2;
+      });
+
+      y += 4;
+      writeWrapped(`III. Panduan Lengkap Seluruh Menu Aplikasi (${MENU_GUIDES.length} Modul)`, 14, 12, true);
+      y += 2;
+      MENU_GUIDES.forEach((m, idx) => {
+        writeWrapped(`${idx + 1}. ${m.title} (${m.route}) — ${m.rolesLabel}`, 14, 10.2, true);
+        writeWrapped(m.summary, 18, 9, false);
+        if (m.overview) {
+          writeWrapped(m.overview, 18, 8.8, false);
+        }
+        writeWrapped('Alur Penggunaan:', 18, 9, true);
+        m.steps.forEach((st, stIdx) => writeWrapped(`${stIdx + 1}. ${st}`, 20, 8.6, false));
+        if (m.features && m.features.length > 0) {
+          writeWrapped('Fungsi Tiap Fitur:', 18, 9, true);
+          m.features.forEach((feat) => writeWrapped(`- ${feat.name}: ${feat.detail}`, 20, 8.6, false));
+        }
+        if (m.tips) {
+          writeWrapped(`Catatan: ${m.tips}`, 18, 8.5, false);
+        }
+        const related =
+          latestNotifByMenuId.get(m.id) ||
+          (m.relatedCategories || []).map((cat) => latestNotifByCategory.get(cat)).find(Boolean);
+        if (related) {
+          writeWrapped(`[Info Terbaru]: ${related.title}`, 18, 8.5, false);
+        }
         y += 3;
       });
 
-      doc.save('Manual_Book_Caruban_Core.pdf');
-      showToast('Manual book berhasil diunduh', 'success');
+      if (liveUpdates.length > 0) {
+        y += 4;
+        writeWrapped('IV. Ringkasan Pemberitahuan Sistem Terbaru', 14, 12, true);
+        y += 2;
+        liveUpdates.slice(0, 10).forEach((u) => {
+          writeWrapped(`- ${u.title}: ${u.message}`, 16, 8.8, false);
+        });
+      }
+
+      doc.save('Manual_Book_Caruban_Core_Terbaru.pdf');
+      showToast('Manual book terbaru berhasil diunduh', 'success');
     } catch (e) {
       console.error(e);
       showToast('Gagal mengunduh manual book', 'error');
     }
   };
 
+  const tabs: { id: PanduanTab; label: string; icon: React.ElementType; count?: number }[] = [
+    { id: 'login', label: 'Login & Daftar', icon: LogIn },
+    { id: 'roles', label: 'Role & Hak Akses', icon: UserCheck, count: ROLE_GUIDES.length },
+    { id: 'menu', label: 'Semua Menu', icon: LayoutDashboard, count: MENU_GUIDES.length },
+    { id: 'forms', label: 'Panduan Form', icon: Edit3 },
+    { id: 'updates', label: 'Pembaruan Otomatis', icon: Bell, count: liveUpdates.length },
+    { id: 'faq', label: 'Bantuan (FAQ)', icon: AlertTriangle },
+  ];
+
+  const myEffectiveRole = role && role !== 'developer' ? role : role === 'developer' ? 'admin' : null;
+
   return (
-    <div className="p-6 pb-24 md:pb-12 min-h-screen font-sans bg-[var(--bg-app)] text-[var(--text-main)]">
-      <div className="mb-8 pt-12 flex flex-col md:flex-row md:justify-between md:items-end gap-4">
+    <div className="text-[var(--text-main)] max-w-6xl mx-auto">
+      <div className="mb-5 flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-[var(--border-main)] pb-4">
         <div>
-          <h1 className="text-3xl font-black tracking-tighter uppercase">Panduan Penggunaan</h1>
-          <p className="text-zinc-500 text-sm font-bold uppercase tracking-widest mt-2">Buku Petunjuk (Manual Book) Aplikasi Caruban Core</p>
+          <h1 className="text-2xl md:text-3xl font-black tracking-tight uppercase">Panduan Penggunaan</h1>
+          <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--text-muted)] mt-1.5">
+            <span>Manual Book Lengkap Caruban Core</span>
+            <span aria-hidden="true">·</span>
+            <span>Edisi {HANDBOOK_LAST_UPDATED}</span>
+            <span aria-hidden="true">·</span>
+            <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400 font-semibold">
+              <RefreshCw size={12} /> Tersinkron otomatis ({formatDisplayDate(lastSyncedAt)})
+            </span>
+          </div>
         </div>
+
         <button
+          type="button"
           onClick={downloadManualBook}
-          className="flex items-center justify-center gap-2 px-6 py-4 bg-[var(--accent-primary)] text-white rounded-2xl font-black text-sm uppercase tracking-widest hover:opacity-90 transition-all shadow-lg shadow-[var(--accent-primary)]/20 w-full md:w-auto"
+          className="inline-flex items-center justify-center gap-2 px-5 py-3 bg-emerald-600 hover:bg-emerald-500 text-white rounded-2xl font-bold text-xs uppercase tracking-wider transition-all shadow-md shadow-emerald-600/20 whitespace-nowrap shrink-0 cursor-pointer"
         >
-          <Download size={20} />
-          Unduh PDF Manual
+          <Download size={16} />
+          <span>Unduh PDF Manual</span>
         </button>
       </div>
 
-      <div className="flex overflow-x-auto hide-scrollbar gap-2 mb-8 pb-2">
-        {[
-          { id: 'pendahuluan', label: 'Pendahuluan', icon: Info },
-          { id: 'roles', label: 'Role & Akses', icon: UserCheck },
-          { id: 'forms', label: 'Panduan Form', icon: Edit3 },
-          { id: 'menu', label: 'Panduan Menu', icon: LayoutDashboard },
-          { id: 'troubleshooting', label: 'Bantuan', icon: AlertTriangle }
-        ].map((tab) => (
+      {/* Live Notification Auto-Sync Strip */}
+      {liveUpdates.length > 0 && (
+        <div className="mb-6 p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-main)] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 text-xs text-[var(--text-muted)]">
+              <Bell size={14} className="text-emerald-500 shrink-0" />
+              <span className="font-bold text-emerald-600 dark:text-emerald-400">
+                Pembaruan Otomatis dari Pemberitahuan
+              </span>
+              <span aria-hidden="true">·</span>
+              <span className="tabular-nums">{liveUpdates.length} pemberitahuan tersinkron</span>
+            </div>
+            <p className="text-sm font-semibold text-[var(--text-main)] truncate mt-1">
+              {liveUpdates[0].title}
+              {liveUpdates[0].message ? ` — ${liveUpdates[0].message}` : ''}
+            </p>
+          </div>
           <button
-            key={tab.id}
-            onClick={() => setActiveTab(tab.id)}
-            className={`flex items-center gap-2 px-5 py-3 rounded-xl font-bold text-sm whitespace-nowrap transition-all ${
-              activeTab === tab.id 
-                ? 'bg-[var(--accent-primary)] text-white shadow-md' 
-                : 'bg-[var(--bg-card)] text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800 border border-[var(--border-main)]'
-            }`}
+            type="button"
+            onClick={() => setActiveTab('updates')}
+            className="text-xs font-bold text-emerald-600 dark:text-emerald-400 hover:underline whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-center"
           >
-            <tab.icon size={18} />
-            {tab.label}
+            Lihat Semua Pembaruan
           </button>
-        ))}
+        </div>
+      )}
+
+      {/* Search & Tab Controls */}
+      <div className="space-y-4 mb-6">
+        <div className="relative max-w-md">
+          <Search size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)] pointer-events-none" />
+          <input
+            type="text"
+            value={searchTerm}
+            onChange={(e) => setSearchTerm(e.target.value)}
+            placeholder="Cari panduan menu, role (PC/PAC/PK/PR), atau formulir..."
+            className="w-full bg-[var(--bg-card)] border border-[var(--border-main)] rounded-2xl pl-10 pr-4 py-2.5 text-sm text-[var(--text-main)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-emerald-500"
+          />
+        </div>
+
+        <div className="flex overflow-x-auto hide-scrollbar gap-2 pb-1">
+          {tabs.map((tab) => {
+            const Icon = tab.icon;
+            const active = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setActiveTab(tab.id)}
+                className={cn(
+                  'inline-flex items-center gap-2 px-4 py-2.5 rounded-xl font-bold text-xs whitespace-nowrap transition-all cursor-pointer shrink-0 border',
+                  active
+                    ? 'bg-emerald-600 text-white border-emerald-500 shadow-sm'
+                    : 'bg-[var(--bg-card)] text-[var(--text-muted)] hover:text-[var(--text-main)] border-[var(--border-main)]'
+                )}
+              >
+                <Icon size={15} />
+                <span>{tab.label}</span>
+                {typeof tab.count === 'number' && (
+                  <span className={cn('text-[11px] tabular-nums', active ? 'text-white/90' : 'text-[var(--text-muted)]')}>
+                    ({tab.count})
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
       </div>
 
-      <div className="bg-[var(--bg-card)] rounded-[32px] border border-[var(--border-main)] shadow-sm p-6 md:p-10">
-        {activeTab === 'pendahuluan' && (
-          <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="space-y-6">
-            <h2 className="text-2xl font-black mb-4 flex items-center gap-3">
-              <Info className="text-[var(--accent-primary)]" /> Tentang Aplikasi
-            </h2>
-            <p className="text-zinc-600 dark:text-zinc-400 leading-relaxed text-lg">
-              <strong>Caruban Core</strong> adalah sistem informasi manajemen organisasi terpadu yang dirancang untuk mendigitalkan dan mempermudah seluruh aspek operasional PC IPNU IPPNU Kabupaten Cirebon.
-            </p>
-          </motion.div>
-        )}
+      {/* Main Content Panel */}
+      <div className="bg-[var(--bg-card)] rounded-3xl border border-[var(--border-main)] p-6 md:p-8">
+        {activeTab === 'login' && (
+          <div className="space-y-6">
+            <div>
+              <h2 className="text-xl font-black flex items-center gap-2.5">
+                <LogIn size={20} className="text-emerald-500" />
+                <span>Panduan Login & Pendaftaran Akun Baru</span>
+              </h2>
+              <p className="text-sm text-[var(--text-muted)] mt-1">
+                Alur lengkap mulai dari halaman masuk, pemilihan Banom IPNU/IPPNU & tingkatan PC/PAC/PK/PR, hingga penautan NIA.
+              </p>
+            </div>
 
-        {activeTab === 'roles' && (
-          <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }}>
-            <h2 className="text-2xl font-black mb-6 flex items-center gap-3">
-              <UserCheck className="text-[var(--accent-primary)]" /> Hak Akses & Role Pengguna
-            </h2>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-              {roles.map((role, index) => (
-                <div key={index} className="bg-zinc-50 dark:bg-zinc-900/50 p-6 rounded-2xl border border-zinc-100 dark:border-zinc-800">
-                  <div className="flex items-center gap-4 mb-4">
-                    <div className={`w-12 h-12 rounded-xl flex items-center justify-center ${role.bgColor} ${role.color}`}>
-                      <role.icon size={24} />
-                    </div>
-                    <h3 className="font-bold text-xl">{role.title}</h3>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {LOGIN_REGISTER_STEPS.map((item) => (
+                <div
+                  key={item.step}
+                  className="p-5 rounded-2xl bg-[var(--bg-app)] border border-[var(--border-main)] space-y-2"
+                >
+                  <div className="text-xs font-bold text-emerald-600 dark:text-emerald-400">
+                    {item.step}. {item.title}
                   </div>
-                  <p className="text-zinc-600 dark:text-zinc-400 italic mb-4">{role.description}</p>
-                  <ul className="space-y-2">
-                    {role.access.map((acc, i) => (
-                      <li key={i} className="flex items-start gap-2 text-sm text-zinc-700 dark:text-zinc-300">
-                        <CheckCircle size={16} className="text-emerald-500 shrink-0 mt-0.5" />
-                        <span>{acc}</span>
-                      </li>
-                    ))}
-                  </ul>
+                  <p className="text-sm text-[var(--text-muted)] leading-relaxed">{item.description}</p>
                 </div>
               ))}
             </div>
-          </motion.div>
+
+            <div className="pt-4 border-t border-[var(--border-main)] flex flex-wrap items-center justify-between gap-3 text-xs text-[var(--text-muted)]">
+              <span>Setelah masuk, cek atau perbarui Banom & Tingkatan PC/PAC/PK/PR kapan saja di menu Profil Pengguna.</span>
+              <Link to="/profile" className="font-bold text-emerald-600 dark:text-emerald-400 hover:underline inline-flex items-center gap-1">
+                Buka Profil Pengguna <ArrowUpRight size={14} />
+              </Link>
+            </div>
+          </div>
+        )}
+
+        {activeTab === 'roles' && (
+          <div className="space-y-6">
+            <div>
+              <h2 className="text-xl font-black flex items-center gap-2.5">
+                <UserCheck size={20} className="text-emerald-500" />
+                <span>Hak Akses Lengkap Berdasarkan Role Masuk</span>
+              </h2>
+              <p className="text-sm text-[var(--text-muted)] mt-1">
+                Setiap akun memiliki cakupan menu dan wewenang aksi sesuai tingkatan yang ditetapkan pada sistem RBAC.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+              {filteredRoles.map((item) => (
+                <div
+                  key={item.id}
+                  className="p-5 rounded-2xl bg-[var(--bg-app)] border border-[var(--border-main)] space-y-4"
+                >
+                  <div>
+                    <div className={cn('text-xs font-mono font-bold', ROLE_ACCENT_STYLES[item.accent] || '')}>
+                      {item.rolesIncluded}
+                    </div>
+                    <h3 className="text-lg font-bold text-[var(--text-main)] mt-0.5">{item.title}</h3>
+                    <p className="text-xs text-[var(--text-muted)] mt-1 leading-relaxed">{item.description}</p>
+                  </div>
+
+                  <div className="space-y-1.5 pt-3 border-t border-[var(--border-main)]">
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+                      Menu yang Dapat Diakses
+                    </div>
+                    {item.menus.map((m, idx) => (
+                      <div key={idx} className="text-xs text-[var(--text-main)] flex items-start gap-2">
+                        <span className="text-emerald-500 font-bold">·</span>
+                        <span>{m}</span>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="space-y-1.5 pt-3 border-t border-[var(--border-main)]">
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+                      Wewenang Utama
+                    </div>
+                    {item.access.map((acc, idx) => (
+                      <div key={idx} className="text-xs text-[var(--text-muted)] flex items-start gap-2">
+                        <CheckCircle2 size={14} className="text-emerald-500 shrink-0 mt-0.5" />
+                        <span>{acc}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {activeTab === 'menu' && (
+          <div className="space-y-6">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+              <div>
+                <h2 className="text-xl font-black flex items-center gap-2.5">
+                  <LayoutDashboard size={20} className="text-emerald-500" />
+                  <span>Panduan Terperinci Seluruh Menu Aplikasi</span>
+                </h2>
+                <p className="text-sm text-[var(--text-muted)] mt-1">
+                  Alur penggunaan langkah demi langkah, rincian fungsi tiap fitur &amp; tombol, serta hak akses untuk seluruh {MENU_GUIDES.length} modul Caruban Core ({filteredMenus.length} ditampilkan).
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="flex items-center gap-1 p-1 bg-[var(--bg-app)] rounded-xl border border-[var(--border-main)] overflow-x-auto">
+                  {[
+                    { id: 'all', label: 'Semua' },
+                    { id: 'utama', label: 'Utama & Peta' },
+                    { id: 'ibadah', label: 'Layanan & Ibadah' },
+                    { id: 'administrasi', label: 'Administrasi' },
+                    { id: 'manajemen', label: 'Manajemen & Akun' },
+                  ].map((cat) => (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      onClick={() => setMenuCategoryFilter(cat.id as any)}
+                      className={cn(
+                        'px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition-colors cursor-pointer',
+                        menuCategoryFilter === cat.id
+                          ? 'bg-emerald-600 text-white'
+                          : 'text-[var(--text-muted)] hover:text-[var(--text-main)]'
+                      )}
+                    >
+                      {cat.label}
+                    </button>
+                  ))}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setIsCompactMenuView((v) => !v)}
+                  className="px-3 py-2 rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] text-xs font-bold text-[var(--text-main)] hover:border-emerald-500/50 transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  {isCompactMenuView ? 'Tampilkan Detail Penuh' : 'Mode Ringkas'}
+                </button>
+              </div>
+            </div>
+
+            {/* Role Filter Strip */}
+            <div className="flex flex-wrap items-center gap-1.5 pb-1">
+              <span className="text-[11px] font-bold text-[var(--text-muted)] mr-1">Filter Role Masuk:</span>
+              {MENU_ROLE_FILTERS.map((rf) => {
+                const isMine = myEffectiveRole && rf.id === myEffectiveRole;
+                return (
+                  <button
+                    key={rf.id}
+                    type="button"
+                    onClick={() => setMenuRoleFilter(rf.id)}
+                    className={cn(
+                      'px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer',
+                      menuRoleFilter === rf.id
+                        ? 'bg-emerald-600 text-white border-emerald-500'
+                        : 'bg-[var(--bg-app)] text-[var(--text-muted)] border-[var(--border-main)] hover:text-[var(--text-main)]'
+                    )}
+                  >
+                    {rf.label}
+                    {isMine ? ' (Role Saya)' : ''}
+                  </button>
+                );
+              })}
+            </div>
+
+            {filteredMenus.length === 0 ? (
+              <div className="p-8 rounded-2xl bg-[var(--bg-app)] border border-[var(--border-main)] text-center space-y-2">
+                <Info size={24} className="mx-auto text-[var(--text-muted)]" />
+                <p className="text-sm font-bold text-[var(--text-main)]">Tidak ada menu yang cocok dengan pencarian/filter</p>
+                <p className="text-xs text-[var(--text-muted)]">
+                  Coba reset kata kunci pencarian atau pilih kategori "Semua" dan role "Semua Role".
+                </p>
+              </div>
+            ) : isCompactMenuView ? (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {filteredMenus.map((guide, index) => (
+                  <div
+                    key={guide.id}
+                    className="p-5 rounded-2xl bg-[var(--bg-app)] border border-[var(--border-main)] flex flex-col justify-between gap-3"
+                  >
+                    <div className="space-y-2">
+                      <div className="flex items-start justify-between gap-3">
+                        <div>
+                          <div className="flex items-center gap-2 text-[11px] text-[var(--text-muted)] flex-wrap">
+                            <span className="font-mono font-semibold">{String(index + 1).padStart(2, '0')}</span>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-mono">{guide.route}</span>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-semibold text-emerald-600 dark:text-emerald-400">
+                              {guide.rolesLabel}
+                            </span>
+                          </div>
+                          <h3 className="text-base font-bold text-[var(--text-main)] mt-1">{guide.title}</h3>
+                        </div>
+                        <Link
+                          to={guide.route}
+                          className="text-xs font-bold text-emerald-600 dark:text-emerald-400 hover:underline inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                        >
+                          Buka <ArrowUpRight size={13} />
+                        </Link>
+                      </div>
+                      <p className="text-xs text-[var(--text-muted)] leading-relaxed">{guide.summary}</p>
+                    </div>
+                    <div className="pt-2.5 border-t border-[var(--border-main)] text-[11px] text-[var(--text-muted)] flex items-center justify-between gap-2">
+                      <span>{guide.steps.length} langkah alur · {guide.features.length} fungsi fitur</span>
+                      <button
+                        type="button"
+                        onClick={() => setIsCompactMenuView(false)}
+                        className="font-bold text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer"
+                      >
+                        Lihat Detail
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="space-y-5">
+                {filteredMenus.map((guide, index) => {
+                  const relatedUpdate =
+                    latestNotifByMenuId.get(guide.id) ||
+                    (guide.relatedCategories || [])
+                      .map((cat) => latestNotifByCategory.get(cat))
+                      .find(Boolean);
+
+                  return (
+                    <article
+                      key={guide.id}
+                      className="p-5 sm:p-6 rounded-2xl bg-[var(--bg-app)] border border-[var(--border-main)] space-y-5"
+                    >
+                      {/* Module Header & Overview */}
+                      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                        <div className="space-y-1.5 min-w-0">
+                          <div className="flex items-center gap-2 text-[11px] text-[var(--text-muted)] flex-wrap">
+                            <span className="font-mono font-bold text-[var(--text-main)]">
+                              #{String(index + 1).padStart(2, '0')}
+                            </span>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-mono">{guide.route}</span>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-semibold text-emerald-600 dark:text-emerald-400">
+                              Akses: {guide.rolesLabel}
+                            </span>
+                          </div>
+                          <h3 className="text-lg font-black text-[var(--text-main)] tracking-tight">
+                            {guide.title}
+                          </h3>
+                          <p className="text-xs sm:text-[13px] font-medium text-[var(--text-main)] leading-relaxed">
+                            {guide.summary}
+                          </p>
+                          {guide.overview && (
+                            <p className="text-xs text-[var(--text-muted)] leading-relaxed">
+                              {guide.overview}
+                            </p>
+                          )}
+                        </div>
+
+                        <Link
+                          to={guide.route}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] hover:border-emerald-500 text-xs font-bold text-emerald-600 dark:text-emerald-400 whitespace-nowrap shrink-0 self-start transition-colors"
+                        >
+                          <span>Buka Menu</span>
+                          <ArrowUpRight size={14} />
+                        </Link>
+                      </div>
+
+                      {/* Two-Column Detailed Workflow & Feature Functions */}
+                      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 pt-4 border-t border-[var(--border-main)]">
+                        {/* Alur Penggunaan Langkah demi Langkah */}
+                        <div className="lg:col-span-6 space-y-3">
+                          <div className="text-[11px] font-black uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+                            Alur Penggunaan Langkah Demi Langkah
+                          </div>
+                          <ol className="space-y-2.5">
+                            {guide.steps.map((step, i) => (
+                              <li key={i} className="text-xs text-[var(--text-main)] flex items-start gap-2.5 leading-relaxed">
+                                <span className="font-mono text-[11px] font-bold text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5 tabular-nums">
+                                  {String(i + 1).padStart(2, '0')}.
+                                </span>
+                                <span>{step}</span>
+                              </li>
+                            ))}
+                          </ol>
+                        </div>
+
+                        {/* Fungsi Tiap Fitur & Kontrol */}
+                        <div className="lg:col-span-6 space-y-3 lg:border-l lg:border-[var(--border-main)] lg:pl-5">
+                          <div className="text-[11px] font-black uppercase tracking-wider text-[var(--text-muted)]">
+                            Fungsi Tiap Fitur &amp; Kontrol Utama
+                          </div>
+                          <div className="divide-y divide-[var(--border-main)]">
+                            {guide.features.map((feat, fIdx) => (
+                              <div key={fIdx} className="py-2.5 first:pt-0 last:pb-0 space-y-0.5">
+                                <div className="text-xs font-bold text-[var(--text-main)]">
+                                  {feat.name}
+                                </div>
+                                <p className="text-xs text-[var(--text-muted)] leading-relaxed">
+                                  {feat.detail}
+                                </p>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Practical Tips & Auto-Sync Latest Notice */}
+                      {(guide.tips || relatedUpdate) && (
+                        <div className="pt-3 border-t border-[var(--border-main)] space-y-2">
+                          {guide.tips && (
+                            <p className="text-[11.5px] text-[var(--text-muted)] leading-relaxed">
+                              <span className="font-bold text-[var(--text-main)]">Catatan Praktis:</span>{' '}
+                              {guide.tips}
+                            </p>
+                          )}
+                          {relatedUpdate && (
+                            <div className="text-[11px] text-[var(--text-muted)] flex items-center justify-between gap-2">
+                              <span className="truncate">
+                                <span className="font-semibold text-emerald-600 dark:text-emerald-400">Pembaruan Terbaru:</span>{' '}
+                                {relatedUpdate.title}
+                              </span>
+                              <span className="shrink-0 tabular-nums opacity-80">
+                                {formatDisplayDate(relatedUpdate.createdAt)}
+                              </span>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         )}
 
         {activeTab === 'forms' && (
-          <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }}>
-            <h2 className="text-2xl font-black mb-6 flex items-center gap-3">
-              <Edit3 className="text-[var(--accent-primary)]" /> Panduan Pengisian Formulir
-            </h2>
-            <div className="space-y-8">
-              {formGuides.map((form, index) => (
-                <div key={index} className="bg-zinc-50 dark:bg-zinc-900/50 p-6 rounded-2xl border border-zinc-100 dark:border-zinc-800">
-                  <h3 className="font-bold text-xl mb-2 text-[var(--accent-primary)]">{form.title}</h3>
-                  <p className="text-zinc-500 mb-6">{form.description}</p>
-                  <div className="space-y-4">
-                    {form.fields.map((field, i) => (
-                      <div key={i} className="flex flex-col md:flex-row gap-2 md:gap-6 border-b border-zinc-200 dark:border-zinc-800 pb-4 last:border-0 last:pb-0">
-                        <div className="md:w-1/3 font-bold text-zinc-800 dark:text-zinc-200 flex items-center gap-2">
-                          <ListChecks size={16} className="text-emerald-500" /> {field.name}
-                        </div>
-                        <div className="md:w-2/3 text-zinc-600 dark:text-zinc-400 text-sm leading-relaxed">
+          <div className="space-y-6">
+            <div>
+              <h2 className="text-xl font-black flex items-center gap-2.5">
+                <Edit3 size={20} className="text-emerald-500" />
+                <span>Panduan Pengisian Formulir Utama</span>
+              </h2>
+              <p className="text-sm text-[var(--text-muted)] mt-1">
+                Standar pengisian data akun, identitas PC/PAC/PK/PR, persuratan, dan agenda kegiatan.
+              </p>
+            </div>
+
+            <div className="space-y-5">
+              {filteredForms.map((form, idx) => (
+                <div
+                  key={idx}
+                  className="p-5 rounded-2xl bg-[var(--bg-app)] border border-[var(--border-main)] space-y-4"
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <h3 className="font-bold text-base text-[var(--text-main)]">{form.title}</h3>
+                      <p className="text-xs text-[var(--text-muted)] mt-0.5">{form.description}</p>
+                    </div>
+                    <Link
+                      to={form.route}
+                      className="text-xs font-bold text-emerald-600 dark:text-emerald-400 hover:underline whitespace-nowrap shrink-0 inline-flex items-center gap-1"
+                    >
+                      Buka <ArrowUpRight size={13} />
+                    </Link>
+                  </div>
+
+                  <div className="divide-y divide-[var(--border-main)]">
+                    {form.fields.map((field, fIdx) => (
+                      <div key={fIdx} className="py-3 first:pt-0 last:pb-0 grid grid-cols-1 md:grid-cols-3 gap-2">
+                        <div className="text-xs font-bold text-[var(--text-main)]">{field.name}</div>
+                        <div className="md:col-span-2 text-xs text-[var(--text-muted)] leading-relaxed">
                           {field.instruction}
                         </div>
                       </div>
@@ -314,68 +859,160 @@ const Panduan: React.FC = () => {
                 </div>
               ))}
             </div>
-          </motion.div>
+          </div>
         )}
 
-        {activeTab === 'menu' && (
-          <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }}>
-            <h2 className="text-2xl font-black mb-6 flex items-center gap-3">
-              <LayoutDashboard className="text-[var(--accent-primary)]" /> Petunjuk Penggunaan Menu
-            </h2>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-              {menuGuides.map((guide, index) => (
-                <div key={index} className="bg-zinc-50 dark:bg-zinc-900/50 p-6 rounded-2xl border border-zinc-100 dark:border-zinc-800">
-                  <div className="flex items-center gap-3 mb-3">
-                    <div className="w-10 h-10 bg-white dark:bg-zinc-800 rounded-xl flex items-center justify-center text-[var(--accent-primary)] shadow-sm">
-                      <guide.icon size={20} />
+        {activeTab === 'updates' && (
+          <div className="space-y-6">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <h2 className="text-xl font-black flex items-center gap-2.5">
+                  <Bell size={20} className="text-emerald-500" />
+                  <span>Pembaruan Otomatis dari Pemberitahuan</span>
+                </h2>
+                <p className="text-sm text-[var(--text-muted)] mt-1">
+                  Setiap pemberitahuan sistem atau agenda baru langsung tercatat di sini agar panduan penggunaan selalu mengikuti kondisi aplikasi terkini.
+                </p>
+              </div>
+              <span className="text-xs text-[var(--text-muted)] tabular-nums shrink-0">
+                Sinkron: {formatDisplayDate(lastSyncedAt)}
+              </span>
+            </div>
+
+            {isAdmin && (
+              <form
+                onSubmit={handleBroadcastGuideUpdate}
+                className="p-4 sm:p-5 rounded-2xl bg-[var(--bg-app)] border border-[var(--border-main)] space-y-3"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-emerald-600 dark:text-emerald-400">
+                    Siarkan Pembaruan Sistem & Panduan (Khusus Admin)
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <input
+                    type="text"
+                    value={broadcastTitle}
+                    onChange={(e) => setBroadcastTitle(e.target.value)}
+                    placeholder="Judul pembaruan (cth: Update Template Surat)"
+                    className="sm:col-span-2 bg-[var(--bg-card)] border border-[var(--border-main)] rounded-xl px-3.5 py-2.5 text-xs text-[var(--text-main)] focus:outline-none focus:border-emerald-500"
+                  />
+                  <select
+                    value={broadcastLink}
+                    onChange={(e) => setBroadcastLink(e.target.value)}
+                    className="bg-[var(--bg-card)] border border-[var(--border-main)] rounded-xl px-3 py-2.5 text-xs text-[var(--text-main)] focus:outline-none focus:border-emerald-500"
+                  >
+                    <option value="/panduan">Menu: Panduan Penggunaan</option>
+                    <option value="/agenda">Menu: Agenda & Presensi</option>
+                    <option value="/templates">Menu: Template Surat</option>
+                    <option value="/surat-masuk">Menu: Surat Masuk</option>
+                    <option value="/maps">Menu: Peta Zona</option>
+                    <option value="/profile">Menu: Profil Pengguna</option>
+                    <option value="/anggota">Menu: Data Anggota</option>
+                    <option value="/core">Menu: Modul CORE</option>
+                  </select>
+                </div>
+                <div className="flex flex-col sm:flex-row gap-3">
+                  <input
+                    type="text"
+                    value={broadcastMessage}
+                    onChange={(e) => setBroadcastMessage(e.target.value)}
+                    placeholder="Ringkasan perubahan atau instruksi untuk pengguna..."
+                    className="flex-1 bg-[var(--bg-card)] border border-[var(--border-main)] rounded-xl px-3.5 py-2.5 text-xs text-[var(--text-main)] focus:outline-none focus:border-emerald-500"
+                  />
+                  <button
+                    type="submit"
+                    disabled={broadcasting}
+                    className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 shrink-0 disabled:opacity-50 cursor-pointer"
+                  >
+                    <Send size={13} />
+                    <span>{broadcasting ? 'Menyiarkan...' : 'Siarkan & Sinkron'}</span>
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {liveUpdates.length === 0 ? (
+              <div className="p-8 rounded-2xl bg-[var(--bg-app)] border border-[var(--border-main)] text-center space-y-2">
+                <Info size={24} className="mx-auto text-[var(--text-muted)]" />
+                <p className="text-sm font-bold text-[var(--text-main)]">Belum ada pemberitahuan terbaru</p>
+                <p className="text-xs text-[var(--text-muted)]">
+                  Saat ada notifikasi agenda baru, review surat, atau pengumuman admin, daftar pembaruan panduan ini akan terisi otomatis.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {liveUpdates.map((item) => {
+                  const mapped = mapNotificationToGuideUpdate(item);
+                  return (
+                    <div
+                      key={item.id}
+                      className="p-4 rounded-2xl bg-[var(--bg-app)] border border-[var(--border-main)] flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    >
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2 text-[11px] text-[var(--text-muted)]">
+                          <span className="font-bold text-emerald-600 dark:text-emerald-400">
+                            {item.category || 'INFORMASI'}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span>{item.statusTag || 'UPDATE'}</span>
+                          <span aria-hidden="true">·</span>
+                          <span className="tabular-nums">{formatDisplayDate(item.createdAt)}</span>
+                        </div>
+                        <p className="text-sm font-bold text-[var(--text-main)]">{item.title}</p>
+                        {item.message && (
+                          <p className="text-xs text-[var(--text-muted)] leading-relaxed">{item.message}</p>
+                        )}
+                        <p className="text-[11px] text-emerald-600 dark:text-emerald-400">
+                          Menu terkait: {mapped.menuTitle} — {mapped.note}
+                        </p>
+                      </div>
+
+                      <Link
+                        to={mapped.route}
+                        className="px-3.5 py-2 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] hover:border-emerald-500 text-xs font-bold text-[var(--text-main)] inline-flex items-center gap-1 whitespace-nowrap shrink-0 self-start sm:self-center"
+                      >
+                        <span>Buka Menu</span>
+                        <ArrowUpRight size={13} />
+                      </Link>
                     </div>
-                    <h3 className="font-bold text-lg">{guide.title}</h3>
-                  </div>
-                  <p className="text-zinc-600 dark:text-zinc-400 text-sm leading-relaxed mb-4 italic">
-                    {guide.content}
-                  </p>
-                  <div className="bg-white dark:bg-zinc-800 p-4 rounded-xl">
-                    <ul className="space-y-1.5">
-                      {guide.features.map((feat, i) => (
-                        <li key={i} className="text-sm text-zinc-700 dark:text-zinc-300 flex items-start gap-2">
-                          <span className="text-[var(--accent-primary)] mt-0.5">•</span>
-                          <span>{feat}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </motion.div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         )}
 
-        {activeTab === 'troubleshooting' && (
-          <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="space-y-8">
-            <h2 className="text-2xl font-black mb-6 flex items-center gap-3">
-              <AlertTriangle className="text-amber-500" /> Manajemen Masalah (FAQ)
-            </h2>
+        {activeTab === 'faq' && (
+          <div className="space-y-6">
+            <div>
+              <h2 className="text-xl font-black flex items-center gap-2.5">
+                <AlertTriangle size={20} className="text-amber-500" />
+                <span>Bantuan & Pertanyaan Umum (FAQ)</span>
+              </h2>
+              <p className="text-sm text-[var(--text-muted)] mt-1">
+                Solusi cepat untuk kendala login, aktivasi role PC/PAC/PK/PR, notifikasi, dan peta zona.
+              </p>
+            </div>
+
             <div className="space-y-4">
-              {troubleshooting.map((item, index) => (
-                <div key={index} className="bg-zinc-50 dark:bg-zinc-900/50 p-6 rounded-2xl border border-zinc-100 dark:border-zinc-800">
-                  <h3 className="font-bold text-lg mb-2 flex items-start gap-2">
-                    <span className="text-[var(--accent-primary)]">Q:</span> {item.q}
-                  </h3>
-                  <p className="text-zinc-600 dark:text-zinc-400 flex items-start gap-2">
-                    <span className="text-emerald-500 font-bold">A:</span> {item.a}
-                  </p>
+              {filteredFaq.map((item, idx) => (
+                <div
+                  key={idx}
+                  className="p-5 rounded-2xl bg-[var(--bg-app)] border border-[var(--border-main)] space-y-2"
+                >
+                  <h3 className="text-sm font-bold text-[var(--text-main)]">{item.q}</h3>
+                  <p className="text-xs text-[var(--text-muted)] leading-relaxed">{item.a}</p>
                 </div>
               ))}
             </div>
-            
-            <div className="mt-8 pt-8 border-t border-[var(--border-main)]">
-              <p className="text-zinc-500 text-sm">Hubungi support: <strong>arsipdepartemenppk@gmail.com</strong></p>
+
+            <div className="pt-4 border-t border-[var(--border-main)] text-xs text-[var(--text-muted)]">
+              Kontak dukungan sekretariat: <strong className="text-[var(--text-main)]">arsipdepartemenppk@gmail.com</strong>
             </div>
-          </motion.div>
+          </div>
         )}
       </div>
     </div>
   );
-};
-
-export default Panduan;
+}

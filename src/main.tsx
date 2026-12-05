@@ -3,9 +3,45 @@ import ReactDOM from 'react-dom/client';
 import App from './App';
 import './index.css';
 import ErrorBoundary from './components/ErrorBoundary';
+import { safeSessionStorage } from './utils/safeStorage';
 
-// PWA registration is handled by vite-plugin-pwa
+import { registerSW } from 'virtual:pwa-register';
 
+if (
+  typeof window !== 'undefined' &&
+  'serviceWorker' in navigator &&
+  (window.location.protocol === 'https:' ||
+    window.location.hostname === 'localhost' ||
+    window.location.hostname === '127.0.0.1')
+) {
+  try {
+    registerSW({
+      immediate: true,
+      onRegisterError(err) {
+        console.warn('Service worker registration notice:', err);
+      },
+    });
+  } catch (err) {
+    console.warn('Service worker setup skipped:', err);
+  }
+}
+
+const recoverFromChunkError = () => {
+  const lastReload = safeSessionStorage.getItem('chunk_load_reload');
+  const now = Date.now();
+  if (!lastReload || now - parseInt(lastReload, 10) > 30000) {
+    safeSessionStorage.setItem('chunk_load_reload', now.toString());
+    if (typeof caches !== 'undefined') {
+      caches
+        .keys()
+        .then((keys) => Promise.all(keys.map((k) => caches.delete(k))))
+        .catch(() => {})
+        .finally(() => window.location.reload());
+    } else {
+      window.location.reload();
+    }
+  }
+};
 
 // Handle global error suppression for non-fatal dev server websocket & iframe constraints
 window.addEventListener('error', (e) => {
@@ -24,12 +60,7 @@ window.addEventListener('error', (e) => {
   }
   if (msg.includes('Failed to fetch dynamically imported module') || msg.includes('Importing a module script failed')) {
     console.warn('Chunk load error detected. Attempting to reload...');
-    const lastReload = sessionStorage.getItem('chunk_load_reload');
-    const now = Date.now();
-    if (!lastReload || (now - parseInt(lastReload)) > 30000) {
-      sessionStorage.setItem('chunk_load_reload', now.toString());
-      window.location.reload();
-    }
+    recoverFromChunkError();
   }
 });
 
@@ -48,6 +79,14 @@ window.addEventListener('unhandledrejection', (e) => {
     reason.includes('AbortError')
   ) {
     e.preventDefault();
+    return;
+  }
+  if (
+    reason.includes('Failed to fetch dynamically imported module') ||
+    reason.includes('Importing a module script failed')
+  ) {
+    e.preventDefault();
+    recoverFromChunkError();
   }
 });
 

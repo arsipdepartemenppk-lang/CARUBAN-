@@ -1,13 +1,13 @@
 import React, { useState, useEffect } from 'react';
 import { useSearchParams, Link } from 'react-router-dom';
-import { collection, addDoc, onSnapshot, query, orderBy, deleteDoc, doc, getDocs } from 'firebase/firestore';
+import { collection, addDoc, updateDoc, onSnapshot, query, deleteDoc, doc } from 'firebase/firestore';
 import { db, auth, handleFirestoreError, OperationType } from '../firebase';
 import { useFirebase } from '../components/FirebaseProvider';
 import { useTheme } from '../components/ThemeProvider';
 import { useToast } from '../components/Toast';
 import { 
-  Plus, Search, Trash2, Building2, Phone, MapPin, Calendar, Activity, 
-  Layers, Users, Mail, RefreshCw, Sparkles, CheckCircle2, ArrowRight, X 
+  Plus, Search, Trash2, Edit2, Building2, Phone, MapPin, Calendar, Activity, 
+  Layers, Users, Mail, RefreshCw, CheckCircle2, ArrowRight, X, Navigation, Loader2 
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { IPNU_ZONES, IPPNU_ZONES } from '../constants/zones';
@@ -15,6 +15,19 @@ import { cn } from '../lib/utils';
 import { logActivity } from '../utils/activityLogger';
 import { encryptData, decryptData } from '../utils/securityEncryption';
 import { syncAllData, SyncReport } from '../services/dataSyncService';
+import { isAdminOrDeveloper } from '../utils/rbac';
+import { ReadOnlyBanner } from '../components/ReadOnlyBanner';
+import { ConfirmDialog } from '../components/ConfirmDialog';
+import MapPicker from '../components/MapPicker';
+import {
+  DEFAULT_CIREBON_LAT,
+  DEFAULT_CIREBON_LNG,
+  geocodeAddress,
+  getKecamatanBaseCoords,
+  isDefaultCirebonPlaceholder,
+  isValidLatLng,
+  resolveEntityCoordinates,
+} from '../utils/coordinateSync';
 
 interface Pimpinan {
   id: string;
@@ -34,20 +47,55 @@ interface Pimpinan {
   jumlahAnggota?: number;
   pkDocId?: string;
   pkId?: string;
+  lat?: number;
+  lng?: number;
 }
 
 const STATUS_OPTIONS = ['Aktif', 'Non Aktif', 'Vakum'];
 
+const INITIAL_PIMPINAN_FORM = {
+  namaLembaga: '',
+  jenis: 'PAC' as 'PAC' | 'PR' | 'PK',
+  namaKetua: '',
+  noHp: '',
+  email: '',
+  alamatDomisili: '',
+  masaKhidmat: '',
+  statusPimpinan: 'Aktif' as 'Aktif' | 'Non Aktif' | 'Vakum',
+  logoUrl: '',
+  organisasi: 'IPNU' as 'IPNU' | 'IPPNU',
+  kecamatan: '',
+  zona: '',
+  koorzon: '',
+  lat: DEFAULT_CIREBON_LAT,
+  lng: DEFAULT_CIREBON_LNG,
+};
+
 const DatabasePimpinan: React.FC = () => {
   const { user, role } = useFirebase();
+  const canEditDatabase = isAdminOrDeveloper(role);
   const { theme } = useTheme();
   const { showToast } = useToast();
   const [searchParams] = useSearchParams();
   const isDark = theme === 'dark';
   const [pimpinan, setPimpinan] = useState<Pimpinan[]>([]);
   const [isModalOpen, setIsModalOpen] = useState(false);
-  const [searchTerm, setSearchTerm] = useState(searchParams.get('pk') || '');
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
+  const [searchTerm, setSearchTerm] = useState(searchParams.get('pk') || searchParams.get('search') || '');
   const [formErrors, setFormErrors] = useState<Record<string, string>>({});
+  const [isGeocoding, setIsGeocoding] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+  const [initialAlamat, setInitialAlamat] = useState('');
+  const [hasManualPin, setHasManualPin] = useState(false);
+  const [geocodeHint, setGeocodeHint] = useState<string | null>(null);
+
+  useEffect(() => {
+    const q = searchParams.get('pk') || searchParams.get('search');
+    if (q !== null) {
+      setSearchTerm(q);
+    }
+  }, [searchParams]);
 
   // Sync state
   const [isSyncing, setIsSyncing] = useState(false);
@@ -55,6 +103,10 @@ const DatabasePimpinan: React.FC = () => {
   const [isSyncModalOpen, setIsSyncModalOpen] = useState(false);
 
   const handleSyncData = async () => {
+    if (!canEditDatabase) {
+      showToast('Akses ditolak: Hanya Admin dan Developer yang dapat menyinkronkan basis data.', 'error');
+      return;
+    }
     setIsSyncing(true);
     showToast('Menyelaraskan data Pimpinan dengan Master PK dan Anggota...', 'info');
     try {
@@ -69,21 +121,7 @@ const DatabasePimpinan: React.FC = () => {
       setIsSyncing(false);
     }
   };
-  const [formData, setFormData] = useState({
-    namaLembaga: '',
-    jenis: 'PAC' as 'PAC' | 'PR' | 'PK',
-    namaKetua: '',
-    noHp: '',
-    email: '',
-    alamatDomisili: '',
-    masaKhidmat: '',
-    statusPimpinan: 'Aktif' as const,
-    logoUrl: '',
-    organisasi: 'IPNU' as 'IPNU' | 'IPPNU',
-    kecamatan: '',
-    zona: '',
-    koorzon: ''
-  });
+  const [formData, setFormData] = useState(INITIAL_PIMPINAN_FORM);
 
   useEffect(() => {
     const q = query(collection(db, 'pimpinan'));
@@ -110,23 +148,98 @@ const DatabasePimpinan: React.FC = () => {
   const handleKecamatanChange = (kecamatan: string, organisasi: 'IPNU' | 'IPPNU') => {
     const zones = organisasi === 'IPNU' ? IPNU_ZONES : IPPNU_ZONES;
     const foundZone = zones.find(z => z.kecamatan.includes(kecamatan));
-    
-    if (foundZone) {
-      setFormData({ 
-        ...formData, 
-        kecamatan, 
+    const nextKecCoords = getKecamatanBaseCoords(kecamatan, formData.alamatDomisili);
+
+    setFormData((prev) => {
+      const prevKecCoords = getKecamatanBaseCoords(prev.kecamatan);
+      const shouldUpdateCoords =
+        !isValidLatLng(prev.lat, prev.lng) ||
+        isDefaultCirebonPlaceholder(prev.lat, prev.lng) ||
+        (prev.kecamatan &&
+          Math.abs(Number(prev.lat) - prevKecCoords.lat) < 0.0005 &&
+          Math.abs(Number(prev.lng) - prevKecCoords.lng) < 0.0005);
+
+      return {
+        ...prev,
+        kecamatan,
         organisasi,
-        zona: foundZone.zona, 
-        koorzon: foundZone.koorzon 
+        zona: foundZone ? foundZone.zona : '',
+        koorzon: foundZone ? foundZone.koorzon : '',
+        ...(shouldUpdateCoords && kecamatan ? { lat: nextKecCoords.lat, lng: nextKecCoords.lng } : {}),
+      };
+    });
+  };
+
+  const handleOpenAddModal = () => {
+    setEditingId(null);
+    setFormErrors({});
+    setInitialAlamat('');
+    setHasManualPin(false);
+    setGeocodeHint(null);
+    setFormData(INITIAL_PIMPINAN_FORM);
+    setIsModalOpen(true);
+  };
+
+  const handleOpenEditModal = (p: Pimpinan) => {
+    const resolved = resolveEntityCoordinates({
+      primaryLat: p.lat,
+      primaryLng: p.lng,
+      kecamatan: p.kecamatan,
+      alamat: p.alamatDomisili,
+      organisasi: p.organisasi || 'IPNU',
+    });
+    setEditingId(p.id);
+    setFormErrors({});
+    setInitialAlamat(p.alamatDomisili || '');
+    setHasManualPin(false);
+    setGeocodeHint(
+      resolved.isApproximate && p.kecamatan
+        ? `Titik awal diarahkan ke pusat Kec. ${p.kecamatan}. Klik "Cari Titik dari Alamat" atau klik peta untuk lokasi presisi.`
+        : null
+    );
+    setFormData({
+      namaLembaga: p.namaLembaga || '',
+      jenis: p.jenis || 'PAC',
+      namaKetua: p.namaKetua || '',
+      noHp: p.noHp || '',
+      email: p.email || '',
+      alamatDomisili: p.alamatDomisili || '',
+      masaKhidmat: p.masaKhidmat || '',
+      statusPimpinan: p.statusPimpinan || 'Aktif',
+      logoUrl: p.logoUrl || '',
+      organisasi: p.organisasi || 'IPNU',
+      kecamatan: p.kecamatan || '',
+      zona: p.zona || '',
+      koorzon: p.koorzon || '',
+      lat: resolved.lat,
+      lng: resolved.lng,
+    });
+    setIsModalOpen(true);
+  };
+
+  const handleGeocodePimpinan = async () => {
+    if (!formData.alamatDomisili?.trim() && !formData.kecamatan?.trim() && !formData.namaLembaga?.trim()) {
+      showToast('Isi alamat domisili atau pilih kecamatan terlebih dahulu', 'error');
+      return;
+    }
+    setIsGeocoding(true);
+    try {
+      const res = await geocodeAddress({
+        address: formData.alamatDomisili,
+        kecamatan: formData.kecamatan,
+        namaLembaga: formData.namaLembaga,
       });
-    } else {
-      setFormData({ 
-        ...formData, 
-        kecamatan, 
-        organisasi,
-        zona: '', 
-        koorzon: '' 
-      });
+      setHasManualPin(true);
+      setFormData((prev) => ({ ...prev, lat: res.lat, lng: res.lng }));
+      if (res.precision === 'address') {
+        setGeocodeHint(`Koordinat disinkronkan dari alamat: ${res.displayName}`);
+        showToast('Titik peta berhasil disinkronkan dengan alamat', 'success');
+      } else {
+        setGeocodeHint(`Alamat detail belum ditemukan di peta, titik diarahkan ke pusat Kec. ${res.matchedKecamatan || formData.kecamatan || 'Cirebon'}.`);
+        showToast('Titik diarahkan ke pusat kecamatan. Silakan sesuaikan pin di peta bila perlu.', 'info');
+      }
+    } finally {
+      setIsGeocoding(false);
     }
   };
 
@@ -138,6 +251,10 @@ const DatabasePimpinan: React.FC = () => {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canEditDatabase) {
+      showToast('Akses ditolak: Hanya Admin dan Developer yang dapat mengubah data pimpinan.', 'error');
+      return;
+    }
     
     const errors: Record<string, string> = {};
     if (formData.noHp) {
@@ -161,102 +278,175 @@ const DatabasePimpinan: React.FC = () => {
       return;
     }
 
+    setIsSaving(true);
     try {
-      const pData = { ...formData } as any;
+      const trimmedAlamat = (formData.alamatDomisili || '').trim();
+      let candidateLat = formData.lat;
+      let candidateLng = formData.lng;
 
-      // If adding PK, also ensure it exists in Master PK (pks)
-      if (formData.jenis === 'PK') {
-        try {
-          const cleanNama = formData.namaLembaga.replace(/\s+/g, '').toUpperCase().slice(0, 10);
-          const cleanZona = (formData.zona || 'ZONA1').replace(/\s+/g, '').toUpperCase();
-          const generatedPkId = `${cleanNama}_${cleanZona}_${Math.floor(100 + Math.random() * 900)}`;
-
-          const pkRef = await addDoc(collection(db, 'pks'), {
-            pkId: generatedPkId,
-            namaPK: formData.namaLembaga,
-            alamat: formData.alamatDomisili || '',
-            zona: formData.zona || 'Zona 1',
-            koorzon: formData.koorzon || '',
-            status: formData.statusPimpinan || 'Aktif',
-            organisasi: formData.organisasi || 'IPNU',
-            kecamatan: formData.kecamatan || '',
-            namaKetua: formData.namaKetua || '',
-            noHp: formData.noHp || '',
-            emailKomisariat: formData.email || '',
-            tanggalBerdiri: '2024-01-01',
-            jumlahAnggota: 0,
-            statusVisitasi: 'Unvisited',
-            priority: 'Medium',
-            taskType: 'Regular Visit',
-            lat: -6.7372,
-            lng: 108.5507,
-            createdAt: new Date().toISOString(),
-            createdBy: user?.uid
-          });
-
-          pData.pkDocId = pkRef.id;
-          pData.pkId = generatedPkId;
-        } catch (pkErr) {
-          console.warn('Sync PK creation notice:', pkErr);
-        }
+      if (
+        trimmedAlamat &&
+        !hasManualPin &&
+        (trimmedAlamat.toLowerCase() !== initialAlamat.trim().toLowerCase() ||
+          !isValidLatLng(candidateLat, candidateLng) ||
+          isDefaultCirebonPlaceholder(candidateLat, candidateLng))
+      ) {
+        const autoGeo = await geocodeAddress({
+          address: trimmedAlamat,
+          kecamatan: formData.kecamatan,
+          namaLembaga: formData.namaLembaga,
+        });
+        candidateLat = autoGeo.lat;
+        candidateLng = autoGeo.lng;
       }
 
-      ['namaKetua', 'noHp', 'email', 'alamatDomisili', 'namaLembaga'].forEach(f => {
-        if (pData[f]) {
-          const { encrypted } = encryptData(pData[f]);
-          pData[f] = encrypted;
-        }
+      const resolvedCoords = resolveEntityCoordinates({
+        primaryLat: candidateLat,
+        primaryLng: candidateLng,
+        kecamatan: formData.kecamatan,
+        alamat: trimmedAlamat,
+        organisasi: formData.organisasi,
       });
-      pData._isEncrypted = true;
 
-      const docRef = await addDoc(collection(db, 'pimpinan'), {
-        ...pData,
-        createdAt: new Date().toISOString(),
-        createdBy: user?.uid
-      });
-      await logActivity(user?.uid, user?.email, 'CREATE_PIMPINAN', 'Pimpinan', docRef.id, { namaLembaga: formData.namaLembaga, jenis: formData.jenis });
-      showToast(`Pimpinan ${formData.namaLembaga} (${formData.jenis}) berhasil ditambahkan dan disinkronkan`, 'success');
+      const pData = {
+        ...formData,
+        lat: resolvedCoords.lat,
+        lng: resolvedCoords.lng,
+      } as any;
+
+      const existingItem = editingId ? pimpinan.find((p) => p.id === editingId) : null;
+
+      if (editingId) {
+        if (formData.jenis === 'PK' && existingItem?.pkDocId) {
+          try {
+            await updateDoc(doc(db, 'pks', existingItem.pkDocId), {
+              namaPK: formData.namaLembaga,
+              alamat: formData.alamatDomisili || '',
+              zona: formData.zona || 'Zona 1',
+              koorzon: formData.koorzon || '',
+              status: formData.statusPimpinan || 'Aktif',
+              organisasi: formData.organisasi || 'IPNU',
+              kecamatan: formData.kecamatan || '',
+              namaKetua: formData.namaKetua || '',
+              noHp: formData.noHp || '',
+              emailKomisariat: formData.email || '',
+              lat: resolvedCoords.lat,
+              lng: resolvedCoords.lng,
+              updatedAt: new Date().toISOString(),
+              updatedBy: user?.uid || 'system',
+            });
+          } catch (pkErr) {
+            console.warn('Sync PK update notice:', pkErr);
+          }
+        }
+
+        ['namaKetua', 'noHp', 'email', 'alamatDomisili', 'namaLembaga'].forEach(f => {
+          if (pData[f]) {
+            const { encrypted } = encryptData(pData[f]);
+            pData[f] = encrypted;
+          }
+        });
+        pData._isEncrypted = true;
+
+        await updateDoc(doc(db, 'pimpinan', editingId), {
+          ...pData,
+          updatedAt: new Date().toISOString(),
+          updatedBy: user?.uid || 'system',
+        });
+        await logActivity(user?.uid, user?.email, 'UPDATE_PIMPINAN', 'Pimpinan', editingId, { namaLembaga: formData.namaLembaga, jenis: formData.jenis });
+        showToast(`Data ${formData.namaLembaga} (${formData.jenis}) & titik peta berhasil diperbarui`, 'success');
+      } else {
+        // If adding PK, also ensure it exists in Master PK (pks)
+        if (formData.jenis === 'PK') {
+          try {
+            const cleanNama = formData.namaLembaga.replace(/\s+/g, '').toUpperCase().slice(0, 10);
+            const cleanZona = (formData.zona || 'ZONA1').replace(/\s+/g, '').toUpperCase();
+            const generatedPkId = `${cleanNama}_${cleanZona}_${Math.floor(100 + Math.random() * 900)}`;
+
+            const pkRef = await addDoc(collection(db, 'pks'), {
+              pkId: generatedPkId,
+              namaPK: formData.namaLembaga,
+              alamat: formData.alamatDomisili || '',
+              zona: formData.zona || 'Zona 1',
+              koorzon: formData.koorzon || '',
+              status: formData.statusPimpinan || 'Aktif',
+              organisasi: formData.organisasi || 'IPNU',
+              kecamatan: formData.kecamatan || '',
+              namaKetua: formData.namaKetua || '',
+              noHp: formData.noHp || '',
+              emailKomisariat: formData.email || '',
+              tanggalBerdiri: '2024-01-01',
+              jumlahAnggota: 0,
+              statusVisitasi: 'Unvisited',
+              priority: 'Medium',
+              taskType: 'Regular Visit',
+              lat: resolvedCoords.lat,
+              lng: resolvedCoords.lng,
+              createdAt: new Date().toISOString(),
+              createdBy: user?.uid
+            });
+
+            pData.pkDocId = pkRef.id;
+            pData.pkId = generatedPkId;
+          } catch (pkErr) {
+            console.warn('Sync PK creation notice:', pkErr);
+          }
+        }
+
+        ['namaKetua', 'noHp', 'email', 'alamatDomisili', 'namaLembaga'].forEach(f => {
+          if (pData[f]) {
+            const { encrypted } = encryptData(pData[f]);
+            pData[f] = encrypted;
+          }
+        });
+        pData._isEncrypted = true;
+
+        const docRef = await addDoc(collection(db, 'pimpinan'), {
+          ...pData,
+          createdAt: new Date().toISOString(),
+          createdBy: user?.uid
+        });
+        await logActivity(user?.uid, user?.email, 'CREATE_PIMPINAN', 'Pimpinan', docRef.id, { namaLembaga: formData.namaLembaga, jenis: formData.jenis });
+        showToast(`Pimpinan ${formData.namaLembaga} (${formData.jenis}) berhasil ditambahkan dan disinkronkan`, 'success');
+      }
+
       setIsModalOpen(false);
-      setFormData({
-        namaLembaga: '',
-        jenis: 'PAC',
-        namaKetua: '',
-        noHp: '',
-        email: '',
-        alamatDomisili: '',
-        masaKhidmat: '',
-        statusPimpinan: 'Aktif',
-        logoUrl: '',
-        organisasi: 'IPNU',
-        kecamatan: '',
-        zona: '',
-        koorzon: ''
-      });
+      setEditingId(null);
+      setGeocodeHint(null);
+      setFormData(INITIAL_PIMPINAN_FORM);
       setFormErrors({});
     } catch (error) {
-      console.error('Error adding pimpinan:', error);
-      handleFirestoreError(error, OperationType.CREATE, 'pimpinan', auth);
+      console.error('Error saving pimpinan:', error);
+      handleFirestoreError(error, editingId ? OperationType.UPDATE : OperationType.CREATE, 'pimpinan', auth);
+    } finally {
+      setIsSaving(false);
     }
   };
 
-  const handleDelete = async (id: string) => {
-    if (window.confirm('Hapus data pimpinan ini?')) {
-      const pimpinanToDelete = pimpinan.find(p => p.id === id);
-      try {
-        await deleteDoc(doc(db, 'pimpinan', id));
-        if (pimpinanToDelete?.jenis === 'PK' && pimpinanToDelete.pkDocId) {
-          try {
-            await deleteDoc(doc(db, 'pks', pimpinanToDelete.pkDocId));
-          } catch (pkErr) {
-            console.warn('Sync delete PK notice:', pkErr);
-          }
+  const handleConfirmDelete = async () => {
+    if (!deleteConfirmId) return;
+    if (!canEditDatabase) {
+      showToast('Akses ditolak: Hanya Admin dan Developer yang dapat menghapus data pimpinan.', 'error');
+      setDeleteConfirmId(null);
+      return;
+    }
+    const id = deleteConfirmId;
+    const pimpinanToDelete = pimpinan.find(p => p.id === id);
+    try {
+      await deleteDoc(doc(db, 'pimpinan', id));
+      if (pimpinanToDelete?.jenis === 'PK' && pimpinanToDelete.pkDocId) {
+        try {
+          await deleteDoc(doc(db, 'pks', pimpinanToDelete.pkDocId));
+        } catch (pkErr) {
+          console.warn('Sync delete PK notice:', pkErr);
         }
-        await logActivity(user?.uid, user?.email, 'DELETE_PIMPINAN', 'Pimpinan', id, { namaLembaga: pimpinanToDelete?.namaLembaga });
-        showToast('Data pimpinan berhasil dihapus', 'success');
-      } catch (error) {
-        console.error('Error deleting pimpinan:', error);
-        handleFirestoreError(error, OperationType.DELETE, `pimpinan/${id}`, auth);
       }
+      await logActivity(user?.uid, user?.email, 'DELETE_PIMPINAN', 'Pimpinan', id, { namaLembaga: pimpinanToDelete?.namaLembaga });
+      showToast('Data pimpinan berhasil dihapus', 'success');
+      setDeleteConfirmId(null);
+    } catch (error) {
+      console.error('Error deleting pimpinan:', error);
+      handleFirestoreError(error, OperationType.DELETE, `pimpinan/${id}`, auth);
     }
   };
 
@@ -266,42 +456,43 @@ const DatabasePimpinan: React.FC = () => {
   );
 
   return (
-    <div className={cn(
-      "p-4 pb-24 min-h-screen font-sans transition-colors duration-500 bg-[var(--bg-app)] text-[var(--text-main)]",
-    )}>
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-8 pt-12">
+    <div className="font-sans transition-colors duration-500 text-[var(--text-main)] space-y-5">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <div className="flex items-center gap-2 mb-1">
-            <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 flex items-center gap-1">
-              <Sparkles size={11} /> Caruban CORE Pimpinan
-            </span>
-          </div>
           <h1 className="text-3xl font-black tracking-tighter uppercase text-[var(--text-main)]">Database Pimpinan</h1>
-          <p className="text-zinc-500 text-sm font-bold uppercase tracking-widest">PAC (Kecamatan), PR (Desa), PK (Komisariat)</p>
+          <p className="text-[var(--text-muted)] text-sm mt-1">PAC, PR, dan PK Kab. Cirebon.</p>
         </div>
         <div className="flex flex-wrap items-center gap-3">
-          <button
-            onClick={handleSyncData}
-            disabled={isSyncing}
-            className="flex items-center gap-2 px-4 py-3 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-bold text-xs shadow-lg shadow-teal-600/20 active:scale-95 transition-all disabled:opacity-50"
-            title="Sinkronkan basis data Anggota, Master PK, dan Database Pimpinan"
-          >
-            <RefreshCw size={16} className={cn("text-white", isSyncing && "animate-spin")} />
-            <span>{isSyncing ? 'Menyingkronkan...' : 'Sinkronkan Basis Data'}</span>
-          </button>
+          {canEditDatabase && (
+            <>
+              <button
+                onClick={handleSyncData}
+                disabled={isSyncing}
+                className="flex items-center gap-2 px-4 py-3 rounded-2xl bg-teal-600 hover:bg-teal-500 text-white font-bold text-xs shadow-md active:scale-95 transition-all disabled:opacity-50"
+                title="Sinkronkan basis data Anggota, Master PK, dan Database Pimpinan"
+              >
+                <RefreshCw size={16} className={cn("text-white", isSyncing && "animate-spin")} />
+                <span>{isSyncing ? 'Menyingkronkan...' : 'Sinkronkan Basis Data'}</span>
+              </button>
 
-          {(role === 'admin' || role === 'PC' || role === 'developer') && (
-            <button
-              onClick={() => setIsModalOpen(true)}
-              className="px-5 py-3 bg-[var(--accent-primary)] rounded-2xl shadow-lg shadow-[var(--accent-primary)]/20 active:scale-95 transition-all flex items-center gap-2 text-white font-bold text-xs"
-            >
-              <Plus size={18} /> Tambah Pimpinan
-            </button>
+              <button
+                onClick={handleOpenAddModal}
+                className="px-5 py-3 bg-[var(--accent-primary)] rounded-2xl shadow-lg shadow-[var(--accent-primary)]/20 active:scale-95 transition-all flex items-center gap-2 text-white font-bold text-xs"
+              >
+                <Plus size={18} /> Tambah Pimpinan
+              </button>
+            </>
           )}
         </div>
       </div>
 
-      <div className="relative mb-8">
+      {!canEditDatabase && (
+        <div className="mb-6">
+          <ReadOnlyBanner role={role} moduleName="Database Pimpinan" />
+        </div>
+      )}
+
+      <div className="relative">
         <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-zinc-600" size={20} />
         <input
           type="text"
@@ -343,15 +534,27 @@ const DatabasePimpinan: React.FC = () => {
                     <p className="text-zinc-500 text-sm font-medium mt-1 truncate">{p.namaKetua}</p>
                   </div>
                 </div>
-                {(role === 'admin') && (
-                  <button
-                    onClick={() => handleDelete(p.id)}
-                    className={cn(
-                      "w-10 h-10 border rounded-xl flex items-center justify-center transition-all shrink-0 bg-[var(--bg-app)] border-[var(--border-main)] text-[var(--text-muted)] hover:text-rose-500",
-                    )}
-                  >
-                    <Trash2 size={20} />
-                  </button>
+                {canEditDatabase && (
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      onClick={() => handleOpenEditModal(p)}
+                      title="Edit Pimpinan & Titik Peta"
+                      className={cn(
+                        "w-10 h-10 border rounded-xl flex items-center justify-center transition-all shrink-0 bg-[var(--bg-app)] border-[var(--border-main)] text-[var(--text-muted)] hover:text-blue-500",
+                      )}
+                    >
+                      <Edit2 size={18} />
+                    </button>
+                    <button
+                      onClick={() => setDeleteConfirmId(p.id)}
+                      title="Hapus Pimpinan"
+                      className={cn(
+                        "w-10 h-10 border rounded-xl flex items-center justify-center transition-all shrink-0 bg-[var(--bg-app)] border-[var(--border-main)] text-[var(--text-muted)] hover:text-rose-500",
+                      )}
+                    >
+                      <Trash2 size={18} />
+                    </button>
+                  </div>
                 )}
               </div>
 
@@ -411,7 +614,7 @@ const DatabasePimpinan: React.FC = () => {
 
               <div className="flex items-center gap-2">
                 <Link
-                  to={`/members?search=${encodeURIComponent(p.namaLembaga)}`}
+                  to={`/anggota?search=${encodeURIComponent(p.namaLembaga)}`}
                   className="text-[10px] text-zinc-400 hover:text-emerald-400 flex items-center gap-1 font-bold hover:underline"
                   title="Lihat anggota terdaftar"
                 >
@@ -434,7 +637,7 @@ const DatabasePimpinan: React.FC = () => {
 
       <AnimatePresence>
         {isModalOpen && (
-          <div className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center p-4">
+          <div className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center p-2 sm:p-4">
             <motion.div
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
@@ -447,37 +650,31 @@ const DatabasePimpinan: React.FC = () => {
               animate={{ y: 0 }}
               exit={{ y: '100%' }}
               className={cn(
-                "relative w-full max-w-lg rounded-t-[40px] sm:rounded-[40px] p-8 max-h-[90vh] overflow-y-auto no-scrollbar border shadow-2xl transition-colors",
+                "relative w-full max-w-2xl rounded-t-2xl sm:rounded-2xl p-4 sm:p-5 max-h-[92dvh] overflow-y-auto no-scrollbar border shadow-2xl transition-colors",
                 isDark ? "bg-zinc-950 border-zinc-900" : "bg-white border-zinc-200"
               )}
             >
-              <div className={cn(
-                "w-12 h-1.5 rounded-full mx-auto mb-8 sm:hidden transition-colors",
-                isDark ? "bg-zinc-800" : "bg-zinc-200"
-              )} />
-              <h2 className={cn(
-                "text-2xl font-black mb-8 transition-colors",
-                isDark ? "text-white" : "text-zinc-900"
-              )}>Tambah Pimpinan</h2>
+              <div className="flex items-center justify-between pb-3 mb-3 border-b border-[var(--border-main)]">
+                <h2 className={cn(
+                  "text-lg font-black transition-colors",
+                  isDark ? "text-white" : "text-zinc-900"
+                )}>{editingId ? 'Edit Data Pimpinan & Lokasi' : 'Tambah Pimpinan'}</h2>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsModalOpen(false);
+                    setEditingId(null);
+                  }}
+                  className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-main)]"
+                >
+                  <X size={18} />
+                </button>
+              </div>
               
-              <form onSubmit={handleSubmit} className="space-y-8">
-                <div className="space-y-6">
-                  <div className="space-y-2">
-                    <label className="text-[10px] font-black text-zinc-500 uppercase tracking-widest ml-4">Logo URL</label>
-                    <input
-                      type="url"
-                      placeholder="https://..."
-                      value={formData.logoUrl}
-                      onChange={(e) => setFormData({...formData, logoUrl: e.target.value})}
-                      className={cn(
-                        "w-full border rounded-2xl p-4 text-sm outline-none focus:border-[var(--accent-primary)] transition-all",
-                        isDark ? "bg-zinc-900 border-zinc-800 text-white" : "bg-zinc-50 border-zinc-200 text-zinc-900"
-                      )}
-                    />
-                  </div>
-
-                  <div className="space-y-2">
-                    <label className="text-[10px] font-black text-zinc-500 uppercase tracking-widest ml-4">Nama Lembaga</label>
+              <form onSubmit={handleSubmit} className="space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div className="space-y-1">
+                    <label className="text-[10px] font-black text-zinc-500 uppercase tracking-wider">Nama Lembaga</label>
                     <input
                       required
                       type="text"
@@ -485,87 +682,55 @@ const DatabasePimpinan: React.FC = () => {
                       value={formData.namaLembaga}
                       onChange={(e) => setFormData({...formData, namaLembaga: e.target.value})}
                       className={cn(
-                        "w-full border rounded-2xl p-4 text-sm outline-none focus:border-[var(--accent-primary)] transition-all",
+                        "w-full border rounded-xl px-3 py-2 text-xs outline-none focus:border-[var(--accent-primary)] transition-all",
                         isDark ? "bg-zinc-900 border-zinc-800 text-white" : "bg-zinc-50 border-zinc-200 text-zinc-900"
                       )}
                     />
                   </div>
 
-                  <div className="grid grid-cols-2 gap-4">
-                    <div className="space-y-2">
-                      <label className="text-[10px] font-black text-zinc-500 uppercase tracking-widest ml-4">Organisasi</label>
-                      <select
-                        required
-                        value={formData.organisasi}
-                        onChange={(e) => {
-                          const org = e.target.value as 'IPNU' | 'IPPNU';
-                          setFormData({ ...formData, organisasi: org, kecamatan: '', zona: '', koorzon: '' });
-                        }}
-                        className={cn(
-                          "w-full border rounded-2xl p-4 text-sm outline-none focus:border-[var(--accent-primary)] transition-all appearance-none",
-                          isDark ? "bg-zinc-900 border-zinc-800 text-zinc-400" : "bg-zinc-50 border-zinc-200 text-zinc-600"
-                        )}
-                      >
-                        <option value="IPNU">IPNU</option>
-                        <option value="IPPNU">IPPNU</option>
-                      </select>
-                    </div>
+                  <div className="space-y-1">
+                    <label className="text-[10px] font-black text-zinc-500 uppercase tracking-wider">Logo URL</label>
+                    <input
+                      type="url"
+                      placeholder="https://..."
+                      value={formData.logoUrl}
+                      onChange={(e) => setFormData({...formData, logoUrl: e.target.value})}
+                      className={cn(
+                        "w-full border rounded-xl px-3 py-2 text-xs outline-none focus:border-[var(--accent-primary)] transition-all",
+                        isDark ? "bg-zinc-900 border-zinc-800 text-white" : "bg-zinc-50 border-zinc-200 text-zinc-900"
+                      )}
+                    />
+                  </div>
+                </div>
 
-                    <div className="space-y-2">
-                      <label className="text-[10px] font-black text-zinc-500 uppercase tracking-widest ml-4">Kecamatan</label>
-                      <select
-                        required
-                        value={formData.kecamatan}
-                        onChange={(e) => handleKecamatanChange(e.target.value, formData.organisasi)}
-                        className={cn(
-                          "w-full border rounded-2xl p-4 text-sm outline-none focus:border-[var(--accent-primary)] transition-all appearance-none",
-                          isDark ? "bg-zinc-900 border-zinc-800 text-zinc-400" : "bg-zinc-50 border-zinc-200 text-zinc-600"
-                        )}
-                      >
-                        <option value="" disabled>Pilih Kecamatan</option>
-                        {getAllKecamatan(formData.organisasi).map(kec => (
-                          <option key={kec} value={kec}>{kec}</option>
-                        ))}
-                      </select>
-                    </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                  <div className="space-y-1">
+                    <label className="text-[10px] font-black text-zinc-500 uppercase tracking-wider">Organisasi</label>
+                    <select
+                      required
+                      value={formData.organisasi}
+                      onChange={(e) => {
+                        const org = e.target.value as 'IPNU' | 'IPPNU';
+                        setFormData({ ...formData, organisasi: org, kecamatan: '', zona: '', koorzon: '' });
+                      }}
+                      className={cn(
+                        "w-full border rounded-xl px-2.5 py-2 text-xs outline-none focus:border-[var(--accent-primary)] transition-all",
+                        isDark ? "bg-zinc-900 border-zinc-800 text-zinc-200" : "bg-zinc-50 border-zinc-200 text-zinc-700"
+                      )}
+                    >
+                      <option value="IPNU">IPNU</option>
+                      <option value="IPPNU">IPPNU</option>
+                    </select>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-4">
-                    <div className="space-y-2">
-                      <label className="text-[10px] font-black text-zinc-500 uppercase tracking-widest ml-4">Zona</label>
-                      <input
-                        readOnly
-                        type="text"
-                        value={formData.zona}
-                        className={cn(
-                          "w-full border rounded-2xl p-4 text-sm",
-                          isDark ? "bg-zinc-900/50 border-zinc-800 text-zinc-500" : "bg-zinc-100 border-zinc-200 text-zinc-500"
-                        )}
-                        placeholder="Otomatis..."
-                      />
-                    </div>
-                    <div className="space-y-2">
-                      <label className="text-[10px] font-black text-zinc-500 uppercase tracking-widest ml-4">Koorzon</label>
-                      <textarea
-                        readOnly
-                        value={formData.koorzon}
-                        className={cn(
-                          "w-full border rounded-2xl p-4 text-[10px] resize-none min-h-[60px]",
-                          isDark ? "bg-zinc-900/50 border-zinc-800 text-zinc-500" : "bg-zinc-100 border-zinc-200 text-zinc-500"
-                        )}
-                        placeholder="Otomatis..."
-                      />
-                    </div>
-                  </div>
-
-                  <div className="space-y-2">
-                    <label className="text-[10px] font-black text-zinc-500 uppercase tracking-widest ml-4">Jenis</label>
+                  <div className="space-y-1">
+                    <label className="text-[10px] font-black text-zinc-500 uppercase tracking-wider">Jenis</label>
                     <select
                       value={formData.jenis}
                       onChange={(e) => setFormData({...formData, jenis: e.target.value as any})}
                       className={cn(
-                        "w-full border rounded-2xl p-4 text-sm outline-none focus:border-[var(--accent-primary)] transition-all appearance-none",
-                        isDark ? "bg-zinc-900 border-zinc-800 text-zinc-400" : "bg-zinc-50 border-zinc-200 text-zinc-600"
+                        "w-full border rounded-xl px-2.5 py-2 text-xs outline-none focus:border-[var(--accent-primary)] transition-all",
+                        isDark ? "bg-zinc-900 border-zinc-800 text-zinc-200" : "bg-zinc-50 border-zinc-200 text-zinc-700"
                       )}
                     >
                       <option value="PAC">PAC</option>
@@ -574,100 +739,33 @@ const DatabasePimpinan: React.FC = () => {
                     </select>
                   </div>
 
-                  <div className="space-y-2">
-                    <label className="text-[10px] font-black text-zinc-500 uppercase tracking-widest ml-4">Nama Ketua</label>
-                    <input
+                  <div className="space-y-1">
+                    <label className="text-[10px] font-black text-zinc-500 uppercase tracking-wider">Kecamatan</label>
+                    <select
                       required
-                      type="text"
-                      placeholder="Nama lengkap ketua..."
-                      value={formData.namaKetua}
-                      onChange={(e) => setFormData({...formData, namaKetua: e.target.value})}
+                      value={formData.kecamatan}
+                      onChange={(e) => handleKecamatanChange(e.target.value, formData.organisasi)}
                       className={cn(
-                        "w-full border rounded-2xl p-4 text-sm outline-none focus:border-[var(--accent-primary)] transition-all",
-                        isDark ? "bg-zinc-900 border-zinc-800 text-white" : "bg-zinc-50 border-zinc-200 text-zinc-900"
+                        "w-full border rounded-xl px-2.5 py-2 text-xs outline-none focus:border-[var(--accent-primary)] transition-all",
+                        isDark ? "bg-zinc-900 border-zinc-800 text-zinc-200" : "bg-zinc-50 border-zinc-200 text-zinc-700"
                       )}
-                    />
+                    >
+                      <option value="" disabled>Pilih Kecamatan</option>
+                      {getAllKecamatan(formData.organisasi).map(kec => (
+                        <option key={kec} value={kec}>{kec}</option>
+                      ))}
+                    </select>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-4">
-                    <div className="space-y-2">
-                      <label className="text-[10px] font-black text-zinc-500 uppercase tracking-widest ml-4">No. HP</label>
-                      <input
-                        required
-                        type="tel"
-                        placeholder="08..."
-                        value={formData.noHp}
-                        onChange={(e) => {
-                          setFormData({...formData, noHp: e.target.value});
-                          if (formErrors.noHp) setFormErrors({...formErrors, noHp: ''});
-                        }}
-                        className={cn(
-                          "w-full border rounded-2xl p-4 text-sm outline-none focus:border-[var(--accent-primary)] transition-all",
-                          isDark ? "bg-zinc-900 border-zinc-800 text-white" : "bg-zinc-50 border-zinc-200 text-zinc-900",
-                          formErrors.noHp ? "border-rose-500" : ""
-                        )}
-                      />
-                      {formErrors.noHp && <p className="text-rose-500 text-xs ml-4">{formErrors.noHp}</p>}
-                    </div>
-
-                    <div className="space-y-2">
-                      <label className="text-[10px] font-black text-zinc-500 uppercase tracking-widest ml-4">Email</label>
-                      <input
-                        type="email"
-                        placeholder="email@example.com"
-                        value={formData.email}
-                        onChange={(e) => {
-                          setFormData({...formData, email: e.target.value});
-                          if (formErrors.email) setFormErrors({...formErrors, email: ''});
-                        }}
-                        className={cn(
-                          "w-full border rounded-2xl p-4 text-sm outline-none focus:border-[var(--accent-primary)] transition-all",
-                          isDark ? "bg-zinc-900 border-zinc-800 text-white" : "bg-zinc-50 border-zinc-200 text-zinc-900",
-                          formErrors.email ? "border-rose-500" : ""
-                        )}
-                      />
-                      {formErrors.email && <p className="text-rose-500 text-xs ml-4">{formErrors.email}</p>}
-                    </div>
-                  </div>
-
-                  <div className="space-y-2">
-                    <label className="text-[10px] font-black text-zinc-500 uppercase tracking-widest ml-4">Masa Khidmat</label>
-                    <input
-                      required
-                      type="text"
-                      placeholder="2024-2026"
-                      value={formData.masaKhidmat}
-                      onChange={(e) => setFormData({...formData, masaKhidmat: e.target.value})}
-                      className={cn(
-                        "w-full border rounded-2xl p-4 text-sm outline-none focus:border-[var(--accent-primary)] transition-all",
-                        isDark ? "bg-zinc-900 border-zinc-800 text-white" : "bg-zinc-50 border-zinc-200 text-zinc-900"
-                      )}
-                    />
-                  </div>
-
-                  <div className="space-y-2">
-                    <label className="text-[10px] font-black text-zinc-500 uppercase tracking-widest ml-4">Alamat Domisili</label>
-                    <textarea
-                      required
-                      placeholder="Alamat lengkap sekretariat..."
-                      value={formData.alamatDomisili}
-                      onChange={(e) => setFormData({...formData, alamatDomisili: e.target.value})}
-                      className={cn(
-                        "w-full border rounded-2xl p-4 text-sm outline-none focus:border-[var(--accent-primary)] transition-all min-h-[100px] resize-none",
-                        isDark ? "bg-zinc-900 border-zinc-800 text-white" : "bg-zinc-50 border-zinc-200 text-zinc-900"
-                      )}
-                    />
-                  </div>
-
-                  <div className="space-y-2">
-                    <label className="text-[10px] font-black text-zinc-500 uppercase tracking-widest ml-4">Status</label>
+                  <div className="space-y-1">
+                    <label className="text-[10px] font-black text-zinc-500 uppercase tracking-wider">Status</label>
                     <select
                       required
                       value={formData.statusPimpinan}
                       onChange={(e) => setFormData({...formData, statusPimpinan: e.target.value as any})}
                       className={cn(
-                        "w-full border rounded-2xl p-4 text-sm outline-none focus:border-[var(--accent-primary)] transition-all appearance-none",
-                        isDark ? "bg-zinc-900 border-zinc-800 text-zinc-400" : "bg-zinc-50 border-zinc-200 text-zinc-600"
+                        "w-full border rounded-xl px-2.5 py-2 text-xs outline-none focus:border-[var(--accent-primary)] transition-all",
+                        isDark ? "bg-zinc-900 border-zinc-800 text-zinc-200" : "bg-zinc-50 border-zinc-200 text-zinc-700"
                       )}
                     >
                       {STATUS_OPTIONS.map(opt => (
@@ -677,22 +775,209 @@ const DatabasePimpinan: React.FC = () => {
                   </div>
                 </div>
 
-                <div className="flex gap-4 pt-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div className="space-y-1">
+                    <label className="text-[10px] font-black text-zinc-500 uppercase tracking-wider">Zona</label>
+                    <input
+                      readOnly
+                      type="text"
+                      value={formData.zona}
+                      className={cn(
+                        "w-full border rounded-xl px-3 py-2 text-xs",
+                        isDark ? "bg-zinc-900/50 border-zinc-800 text-zinc-400" : "bg-zinc-100 border-zinc-200 text-zinc-600"
+                      )}
+                      placeholder="Otomatis..."
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[10px] font-black text-zinc-500 uppercase tracking-wider">Koorzon</label>
+                    <input
+                      readOnly
+                      type="text"
+                      value={formData.koorzon}
+                      className={cn(
+                        "w-full border rounded-xl px-3 py-2 text-xs",
+                        isDark ? "bg-zinc-900/50 border-zinc-800 text-zinc-400" : "bg-zinc-100 border-zinc-200 text-zinc-600"
+                      )}
+                      placeholder="Otomatis..."
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div className="space-y-1">
+                    <label className="text-[10px] font-black text-zinc-500 uppercase tracking-wider">Nama Ketua</label>
+                    <input
+                      required
+                      type="text"
+                      placeholder="Nama lengkap ketua..."
+                      value={formData.namaKetua}
+                      onChange={(e) => setFormData({...formData, namaKetua: e.target.value})}
+                      className={cn(
+                        "w-full border rounded-xl px-3 py-2 text-xs outline-none focus:border-[var(--accent-primary)] transition-all",
+                        isDark ? "bg-zinc-900 border-zinc-800 text-white" : "bg-zinc-50 border-zinc-200 text-zinc-900"
+                      )}
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="text-[10px] font-black text-zinc-500 uppercase tracking-wider">Masa Khidmat</label>
+                    <input
+                      required
+                      type="text"
+                      placeholder="2024-2026"
+                      value={formData.masaKhidmat}
+                      onChange={(e) => setFormData({...formData, masaKhidmat: e.target.value})}
+                      className={cn(
+                        "w-full border rounded-xl px-3 py-2 text-xs outline-none focus:border-[var(--accent-primary)] transition-all",
+                        isDark ? "bg-zinc-900 border-zinc-800 text-white" : "bg-zinc-50 border-zinc-200 text-zinc-900"
+                      )}
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div className="space-y-1">
+                    <label className="text-[10px] font-black text-zinc-500 uppercase tracking-wider">No. HP</label>
+                    <input
+                      required
+                      type="tel"
+                      placeholder="08..."
+                      value={formData.noHp}
+                      onChange={(e) => {
+                        setFormData({...formData, noHp: e.target.value});
+                        if (formErrors.noHp) setFormErrors({...formErrors, noHp: ''});
+                      }}
+                      className={cn(
+                        "w-full border rounded-xl px-3 py-2 text-xs outline-none focus:border-[var(--accent-primary)] transition-all",
+                        isDark ? "bg-zinc-900 border-zinc-800 text-white" : "bg-zinc-50 border-zinc-200 text-zinc-900",
+                        formErrors.noHp ? "border-rose-500" : ""
+                      )}
+                    />
+                    {formErrors.noHp && <p className="text-rose-500 text-[11px]">{formErrors.noHp}</p>}
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="text-[10px] font-black text-zinc-500 uppercase tracking-wider">Email</label>
+                    <input
+                      type="email"
+                      placeholder="email@example.com"
+                      value={formData.email}
+                      onChange={(e) => {
+                        setFormData({...formData, email: e.target.value});
+                        if (formErrors.email) setFormErrors({...formErrors, email: ''});
+                      }}
+                      className={cn(
+                        "w-full border rounded-xl px-3 py-2 text-xs outline-none focus:border-[var(--accent-primary)] transition-all",
+                        isDark ? "bg-zinc-900 border-zinc-800 text-white" : "bg-zinc-50 border-zinc-200 text-zinc-900",
+                        formErrors.email ? "border-rose-500" : ""
+                      )}
+                    />
+                    {formErrors.email && <p className="text-rose-500 text-[11px]">{formErrors.email}</p>}
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="text-[10px] font-black text-zinc-500 uppercase tracking-wider">Alamat Domisili</label>
+                    <button
+                      type="button"
+                      onClick={handleGeocodePimpinan}
+                      disabled={isGeocoding}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 text-[10px] font-bold transition-all disabled:opacity-50"
+                    >
+                      {isGeocoding ? <Loader2 size={12} className="animate-spin" /> : <Navigation size={12} />}
+                      <span>{isGeocoding ? 'Mencari titik...' : 'Cari Titik dari Alamat'}</span>
+                    </button>
+                  </div>
+                  <textarea
+                    rows={2}
+                    required
+                    placeholder="Contoh: Jl. Raya Palimanan No. 10, Kec. Palimanan, Kab. Cirebon"
+                    value={formData.alamatDomisili}
+                    onChange={(e) => setFormData({...formData, alamatDomisili: e.target.value})}
+                    className={cn(
+                      "w-full border rounded-xl px-3 py-2 text-xs outline-none focus:border-[var(--accent-primary)] transition-all resize-none",
+                      isDark ? "bg-zinc-900 border-zinc-800 text-white" : "bg-zinc-50 border-zinc-200 text-zinc-900"
+                    )}
+                  />
+                </div>
+
+                <div className="space-y-2 pt-2 border-t border-[var(--border-main)]">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[10px] font-black text-zinc-500 uppercase tracking-wider flex items-center gap-1.5">
+                      <MapPin size={12} className="text-[var(--accent-primary)]" />
+                      Koordinat Peta (Sinkron ke Maps)
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="number"
+                        step="0.000001"
+                        value={formData.lat ?? DEFAULT_CIREBON_LAT}
+                        onChange={(e) => {
+                          setHasManualPin(true);
+                          setFormData({ ...formData, lat: parseFloat(e.target.value) || 0 });
+                        }}
+                        aria-label="Latitude"
+                        className={cn(
+                          "w-28 border rounded-lg px-2 py-1 font-mono text-[11px] outline-none focus:border-[var(--accent-primary)]",
+                          isDark ? "bg-zinc-900 border-zinc-800 text-white" : "bg-zinc-50 border-zinc-200 text-zinc-900"
+                        )}
+                      />
+                      <input
+                        type="number"
+                        step="0.000001"
+                        value={formData.lng ?? DEFAULT_CIREBON_LNG}
+                        onChange={(e) => {
+                          setHasManualPin(true);
+                          setFormData({ ...formData, lng: parseFloat(e.target.value) || 0 });
+                        }}
+                        aria-label="Longitude"
+                        className={cn(
+                          "w-28 border rounded-lg px-2 py-1 font-mono text-[11px] outline-none focus:border-[var(--accent-primary)]",
+                          isDark ? "bg-zinc-900 border-zinc-800 text-white" : "bg-zinc-50 border-zinc-200 text-zinc-900"
+                        )}
+                      />
+                    </div>
+                  </div>
+                  {geocodeHint && (
+                    <p className="text-[10px] text-[var(--text-muted)] leading-snug">{geocodeHint}</p>
+                  )}
+                  <MapPicker
+                    lat={formData.lat}
+                    lng={formData.lng}
+                    heightClassName="h-48"
+                    onChange={(newLat, newLng, resolvedAddr) => {
+                      setHasManualPin(true);
+                      setFormData((prev) => ({
+                        ...prev,
+                        lat: newLat,
+                        lng: newLng,
+                        ...(resolvedAddr ? { alamatKantor: resolvedAddr } : {}),
+                      }));
+                      setGeocodeHint(null);
+                    }}
+                  />
+                </div>
+
+                <div className="flex justify-end gap-2.5 pt-2.5 border-t border-[var(--border-main)]">
                   <button
                     type="button"
+                    disabled={isSaving}
                     onClick={() => setIsModalOpen(false)}
                     className={cn(
-                      "flex-1 py-4 rounded-2xl text-xs font-black transition-all",
-                      isDark ? "text-zinc-500 hover:bg-zinc-900" : "text-zinc-400 hover:bg-zinc-100"
+                      "px-4 py-2 rounded-xl text-xs font-black transition-all whitespace-nowrap shrink-0",
+                      isDark ? "text-zinc-400 hover:bg-zinc-900" : "text-zinc-500 hover:bg-zinc-100"
                     )}
                   >
                     BATAL
                   </button>
                   <button
                     type="submit"
-                    className="flex-1 bg-[var(--accent-primary)] text-white font-black py-4 rounded-2xl shadow-xl shadow-[var(--accent-primary)]/20 active:scale-95 transition-all"
+                    disabled={isSaving}
+                    className="px-5 py-2 rounded-xl bg-[var(--accent-primary)] text-white text-xs font-black shadow-lg shadow-[var(--accent-primary)]/20 active:scale-95 transition-all whitespace-nowrap shrink-0 disabled:opacity-50"
                   >
-                    SIMPAN DATA
+                    {isSaving ? 'MENYIMPAN...' : 'SIMPAN DATA'}
                   </button>
                 </div>
               </form>
@@ -700,6 +985,15 @@ const DatabasePimpinan: React.FC = () => {
           </div>
         )}
       </AnimatePresence>
+
+      <ConfirmDialog
+        isOpen={!!deleteConfirmId}
+        title="Hapus Data Pimpinan"
+        message="Apakah Anda yakin ingin menghapus data pimpinan ini secara permanen?"
+        confirmLabel="Hapus"
+        onConfirm={handleConfirmDelete}
+        onCancel={() => setDeleteConfirmId(null)}
+      />
     </div>
   );
 };

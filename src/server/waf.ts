@@ -90,9 +90,8 @@ class WebApplicationFirewall {
     const userAgent = (req.headers['user-agent'] || '').toLowerCase();
     const url = req.originalUrl || req.url;
 
-    // 1. Inject Standard OWASP Hardened Security Headers
+    // 1. Inject Standard OWASP Hardened Security Headers (iframe-compatible for AI Studio preview)
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
     res.setHeader('X-XSS-Protection', '1; mode=block');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('X-WAF-Protection', 'Caruban-Shield/2.5-DDoS-Mitigation');
@@ -137,7 +136,25 @@ class WebApplicationFirewall {
       return;
     }
 
-    // 5. Sliding-Window Rate Limiting (Anti-Flood & Anti-DDoS)
+    // 5. Exempt Vite dev module chunks, PWA manifest/SW, static assets, and normal SPA GET page loads
+    const cleanPath = url.split('?')[0];
+    const isStaticOrModule =
+      !cleanPath.startsWith('/api/') &&
+      (req.method === 'GET' ||
+        req.method === 'HEAD' ||
+        cleanPath.startsWith('/@') ||
+        cleanPath.startsWith('/src/') ||
+        cleanPath.startsWith('/node_modules/') ||
+        cleanPath.startsWith('/assets/') ||
+        cleanPath.startsWith('/books/') ||
+        /\.(js|mjs|ts|tsx|css|map|png|jpg|jpeg|webp|svg|ico|pdf|woff2?|json|webmanifest)$/i.test(cleanPath));
+
+    if (isStaticOrModule) {
+      next();
+      return;
+    }
+
+    // 6. Sliding-Window Rate Limiting (Anti-Flood & Anti-DDoS for API/document routes)
     const currentLimits = this.LIMITS[this.defenseMode];
     let routeLimit = currentLimits.global;
 

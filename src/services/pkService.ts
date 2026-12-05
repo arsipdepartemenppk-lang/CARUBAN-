@@ -2,6 +2,8 @@ import { collection, addDoc, updateDoc, deleteDoc, doc, query, orderBy, getDocs 
 import { db } from '../firebase';
 import { handleFirestoreError, OperationType } from '../utils/firebaseUtils';
 import { auth } from '../firebase';
+import { decryptData, encryptData } from '../utils/securityEncryption';
+import { isValidLatLng, resolveEntityCoordinates } from '../utils/coordinateSync';
 
 export interface MasterPK {
   id: string;
@@ -30,13 +32,29 @@ export interface MasterPK {
 
 const COLLECTION_NAME = 'pks';
 
+const normalizePkTitle = (raw?: string) =>
+  (raw || '')
+    .toLowerCase()
+    .replace(/^(pk|pimpinan komisariat)\s+/i, '')
+    .replace(/[^a-z0-9]/g, '');
+
 export const pkService = {
   getPKsQuery: () => query(collection(db, COLLECTION_NAME), orderBy('pkId', 'asc')),
   
   addPK: async (data: Omit<MasterPK, 'id'>, userId: string) => {
     try {
+      const resolvedCoords = resolveEntityCoordinates({
+        primaryLat: data.lat,
+        primaryLng: data.lng,
+        kecamatan: data.kecamatan,
+        alamat: data.alamat,
+        organisasi: data.organisasi,
+      });
+
       const docRef = await addDoc(collection(db, COLLECTION_NAME), {
         ...data,
+        lat: resolvedCoords.lat,
+        lng: resolvedCoords.lng,
         createdAt: new Date().toISOString(),
         createdBy: userId
       });
@@ -45,13 +63,20 @@ export const pkService = {
       try {
         const pimpinanQuery = query(collection(db, 'pimpinan'));
         const pimpinanSnap = await getDocs(pimpinanQuery);
+        const targetKey = normalizePkTitle(data.namaPK);
         const existingPimpinan = pimpinanSnap.docs.find(d => {
           const item = d.data();
-          return item.jenis === 'PK' && (item.namaLembaga === data.namaPK || item.pkDocId === docRef.id || item.pkId === data.pkId);
+          const rawName = item._isEncrypted && item.namaLembaga ? decryptData(item.namaLembaga) : item.namaLembaga;
+          return (
+            item.jenis === 'PK' &&
+            (item.pkDocId === docRef.id ||
+              (data.pkId && item.pkId === data.pkId) ||
+              (targetKey && normalizePkTitle(rawName) === targetKey))
+          );
         });
 
         if (!existingPimpinan) {
-          await addDoc(collection(db, 'pimpinan'), {
+          const pimPayload: any = {
             namaLembaga: data.namaPK,
             jenis: 'PK',
             namaKetua: data.namaKetua || '',
@@ -64,13 +89,23 @@ export const pkService = {
             kecamatan: data.kecamatan || '',
             zona: data.zona || '',
             koorzon: data.koorzon || '',
+            lat: resolvedCoords.lat,
+            lng: resolvedCoords.lng,
             pkDocId: docRef.id,
             pkId: data.pkId || '',
             jumlahAnggota: data.jumlahAnggota || 0,
             syncedFrom: 'pks',
             createdAt: new Date().toISOString(),
             createdBy: userId
+          };
+          ['namaKetua', 'noHp', 'email', 'alamatDomisili', 'namaLembaga'].forEach((f) => {
+            if (pimPayload[f]) {
+              const { encrypted } = encryptData(pimPayload[f]);
+              pimPayload[f] = encrypted;
+            }
           });
+          pimPayload._isEncrypted = true;
+          await addDoc(collection(db, 'pimpinan'), pimPayload);
         }
       } catch (syncErr) {
         console.warn('Sync to pimpinan warning:', syncErr);
@@ -85,8 +120,26 @@ export const pkService = {
 
   updatePK: async (id: string, data: Partial<MasterPK>, userId: string) => {
     try {
+      const nextData: Partial<MasterPK> = { ...data };
+      if (
+        nextData.lat !== undefined ||
+        nextData.lng !== undefined ||
+        nextData.kecamatan !== undefined ||
+        nextData.alamat !== undefined
+      ) {
+        const resolved = resolveEntityCoordinates({
+          primaryLat: nextData.lat,
+          primaryLng: nextData.lng,
+          kecamatan: nextData.kecamatan,
+          alamat: nextData.alamat,
+          organisasi: nextData.organisasi,
+        });
+        nextData.lat = resolved.lat;
+        nextData.lng = resolved.lng;
+      }
+
       await updateDoc(doc(db, COLLECTION_NAME, id), {
-        ...data,
+        ...nextData,
         updatedAt: new Date().toISOString(),
         updatedBy: userId
       });
@@ -95,25 +148,43 @@ export const pkService = {
       try {
         const pimpinanQuery = query(collection(db, 'pimpinan'));
         const pimpinanSnap = await getDocs(pimpinanQuery);
+        const targetKey = normalizePkTitle(data.namaPK);
         const matchingDoc = pimpinanSnap.docs.find(d => {
           const item = d.data();
-          return item.jenis === 'PK' && (item.pkDocId === id || (data.namaPK && item.namaLembaga === data.namaPK));
+          const rawName = item._isEncrypted && item.namaLembaga ? decryptData(item.namaLembaga) : item.namaLembaga;
+          return (
+            item.jenis === 'PK' &&
+            (item.pkDocId === id ||
+              (data.pkId && item.pkId === data.pkId) ||
+              (targetKey && normalizePkTitle(rawName) === targetKey))
+          );
         });
 
         if (matchingDoc) {
+          const existing = matchingDoc.data();
+          const shouldEncrypt = existing._isEncrypted === true;
+          const wrapField = (val: string) => (shouldEncrypt && val ? encryptData(val).encrypted : val);
+
           const updatePayload: any = {
+            pkDocId: id,
             updatedAt: new Date().toISOString()
           };
-          if (data.namaPK) updatePayload.namaLembaga = data.namaPK;
-          if (data.namaKetua !== undefined) updatePayload.namaKetua = data.namaKetua;
-          if (data.noHp !== undefined) updatePayload.noHp = data.noHp;
-          if (data.emailKomisariat !== undefined) updatePayload.email = data.emailKomisariat;
-          if (data.alamat !== undefined) updatePayload.alamatDomisili = data.alamat;
+          if (data.pkId) updatePayload.pkId = data.pkId;
+          if (data.namaPK) updatePayload.namaLembaga = wrapField(data.namaPK);
+          if (data.namaKetua !== undefined) updatePayload.namaKetua = wrapField(data.namaKetua);
+          if (data.noHp !== undefined) updatePayload.noHp = wrapField(data.noHp);
+          if (data.emailKomisariat !== undefined) updatePayload.email = wrapField(data.emailKomisariat);
+          if (data.alamat !== undefined) updatePayload.alamatDomisili = wrapField(data.alamat);
           if (data.status !== undefined) updatePayload.statusPimpinan = data.status;
+          if (data.organisasi !== undefined) updatePayload.organisasi = data.organisasi;
           if (data.kecamatan !== undefined) updatePayload.kecamatan = data.kecamatan;
           if (data.zona !== undefined) updatePayload.zona = data.zona;
           if (data.koorzon !== undefined) updatePayload.koorzon = data.koorzon;
           if (data.jumlahAnggota !== undefined) updatePayload.jumlahAnggota = data.jumlahAnggota;
+          if (isValidLatLng(nextData.lat, nextData.lng)) {
+            updatePayload.lat = Number(nextData.lat);
+            updatePayload.lng = Number(nextData.lng);
+          }
 
           await updateDoc(doc(db, 'pimpinan', matchingDoc.id), updatePayload);
         }
@@ -136,7 +207,7 @@ export const pkService = {
         const pimpinanSnap = await getDocs(pimpinanQuery);
         const matchingDoc = pimpinanSnap.docs.find(d => {
           const item = d.data();
-          return item.jenis === 'PK' && (item.pkDocId === id || item.syncedFrom === 'pks');
+          return item.jenis === 'PK' && item.pkDocId === id;
         });
         if (matchingDoc) {
           await deleteDoc(doc(db, 'pimpinan', matchingDoc.id));

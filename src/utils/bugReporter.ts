@@ -16,19 +16,33 @@ export interface BugReport {
 
 export async function reportBug(error: any, severity: BugReport['severity'] = 'medium', context?: any) {
   try {
-    const report: BugReport = {
-      message: error instanceof Error ? error.message : String(error),
-      stack: error instanceof Error ? error.stack : undefined,
-      url: window.location.href,
-      userAgent: navigator.userAgent,
+    const rawMessage = error instanceof Error ? error.message : String(error);
+    const report: Record<string, any> = {
+      message: rawMessage.slice(0, 1000),
+      url: (typeof window !== 'undefined' ? window.location.href : '').slice(0, 500),
+      userAgent: (typeof navigator !== 'undefined' ? navigator.userAgent : '').slice(0, 300),
       timestamp: serverTimestamp(),
-      userId: auth.currentUser?.uid,
-      userEmail: auth.currentUser?.email || undefined,
       severity,
-      context
     };
+    if (error instanceof Error && error.stack) {
+      report.stack = error.stack.slice(0, 4000);
+    }
+    if (auth.currentUser?.uid) {
+      report.userId = auth.currentUser.uid;
+    }
+    if (auth.currentUser?.email) {
+      report.userEmail = auth.currentUser.email;
+    }
+    if (context !== undefined) {
+      report.context = context;
+    }
+
     console.warn('Reporting bug to system...', report);
-    
+
+    if (!auth.currentUser) {
+      return false;
+    }
+
     await addDoc(collection(db, 'system_bugs'), report);
     return true;
   } catch (reportError) {

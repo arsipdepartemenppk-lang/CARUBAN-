@@ -1,21 +1,31 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
+import { safeLocalStorage } from '../utils/safeStorage';
 
 type Theme = 'dark' | 'light' | 'system';
+export type BackdropMode = 'founders' | 'logo' | 'plain';
 
 interface ThemeContextType {
   theme: Theme;
   setTheme: (theme: Theme) => void;
   resolvedTheme: 'dark' | 'light';
   toggleTheme: () => void;
+  backdropMode: BackdropMode;
+  setBackdropMode: (mode: BackdropMode) => void;
 }
 
 const ThemeContext = createContext<ThemeContextType | undefined>(undefined);
 
 export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [theme, setThemeState] = useState<Theme>(() => {
-    const saved = localStorage.getItem('theme');
+    const saved = safeLocalStorage.getItem('theme');
     if (saved === 'dark' || saved === 'light' || saved === 'system') return saved as Theme;
     return 'system';
+  });
+
+  const [backdropMode, setBackdropModeState] = useState<BackdropMode>(() => {
+    const saved = safeLocalStorage.getItem('caruban_backdrop_mode_v2');
+    if (saved === 'founders' || saved === 'logo' || saved === 'plain') return saved as BackdropMode;
+    return 'founders';
   });
 
   const [resolvedTheme, setResolvedTheme] = useState<'dark' | 'light'>('light');
@@ -38,7 +48,7 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     };
 
     updateTheme();
-    localStorage.setItem('theme', theme);
+    safeLocalStorage.setItem('theme', theme);
 
     if (theme === 'system') {
       mediaQuery.addEventListener('change', updateTheme);
@@ -46,12 +56,26 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
   }, [theme]);
 
+  const setBackdropMode = (mode: BackdropMode) => {
+    setBackdropModeState(mode);
+    safeLocalStorage.setItem('caruban_backdrop_mode_v2', mode);
+  };
+
   const toggleTheme = () => {
-    setThemeState(prev => prev === 'light' ? 'dark' : 'light');
+    setThemeState(resolvedTheme === 'dark' ? 'light' : 'dark');
   };
 
   return (
-    <ThemeContext.Provider value={{ theme, setTheme: setThemeState, resolvedTheme, toggleTheme }}>
+    <ThemeContext.Provider
+      value={{
+        theme,
+        setTheme: setThemeState,
+        resolvedTheme,
+        toggleTheme,
+        backdropMode,
+        setBackdropMode,
+      }}
+    >
       {children}
     </ThemeContext.Provider>
   );

@@ -1,5 +1,6 @@
 import { collection, getDocs, query, orderBy, limit } from "firebase/firestore";
 import { db } from "../firebase";
+import { authFetch } from "../utils/authFetch";
 
 export async function analyzeSystemData() {
   try {
@@ -7,7 +8,7 @@ export async function analyzeSystemData() {
     const suratSnap = await getDocs(query(suratRef, orderBy("tglSurat", "desc"), limit(10)));
     const suratData = suratSnap.docs.map(d => d.data());
 
-    const response = await fetch('/api/gemini/analyze-system', {
+    const response = await authFetch('/api/gemini/analyze-system', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ suratData })

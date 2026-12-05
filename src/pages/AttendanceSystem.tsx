@@ -2,12 +2,12 @@ import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { 
   Camera, QrCode, CheckCircle2, AlertCircle, X, Users, Calendar, 
   Download, RefreshCw, Volume2, VolumeX, Flashlight, FlipHorizontal, 
-  Search, ShieldCheck, Clock, UserCheck, Plus, Sparkles, Maximize2, Minimize2, Award, TrendingUp, Activity, FileText,
+  Search, ShieldCheck, Clock, UserCheck, Plus, Flame, GraduationCap, Maximize2, Minimize2, Award, TrendingUp, Activity, FileText,
   Filter, RotateCcw, ExternalLink, Upload, Image as ImageIcon, MapPin, Navigation, Lock, Unlock
 } from 'lucide-react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { Html5Qrcode, Html5QrcodeSupportedFormats } from 'html5-qrcode';
-import { collection, onSnapshot, query, where, addDoc, orderBy, getDocs, limit, doc } from 'firebase/firestore';
+import { collection, onSnapshot, query, where, addDoc, orderBy, getDocs, deleteDoc, doc } from 'firebase/firestore';
 import { db } from '../firebase';
 import { useFirebase } from '../components/FirebaseProvider';
 import { useToast } from '../components/Toast';
@@ -18,7 +18,7 @@ import { EventQRModal } from '../components/EventQRModal';
 import * as XLSX from 'xlsx';
 import { getCachedMemberData } from '../utils/offlineMemberCache';
 import { jsPDF } from 'jspdf';
-import 'jspdf-autotable';
+import autoTable from 'jspdf-autotable';
 import { addBrandedHeader } from '../utils/pdfUtils';
 import { 
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Cell,
@@ -35,6 +35,20 @@ import {
   AttendanceValidationResult,
   EventVenue 
 } from '../utils/geoUtils';
+import {
+  isAdminOrDeveloper,
+  canCreateAgenda,
+  getAllowedOrgTiers,
+  getDefaultOrgTier,
+  type OrgTier,
+} from '../utils/rbac';
+import { broadcastAgendaNotification } from '../utils/adminNotificationService';
+import {
+  buildDynamicAgendaQrUrl,
+  parseAgendaQRPayload,
+  verifyDynamicAgendaToken,
+  stripUndefined
+} from '../utils/dynamicQrUtils';
 
 export interface AttendanceRecord {
   id?: string;
@@ -49,6 +63,7 @@ export interface AttendanceRecord {
   guestOrigin?: string;
   status: 'Hadir' | 'Terlambat' | 'Izin';
   scannedAt: string;
+  createdAt?: string;
   scannedBy?: string;
   attendeeCoords?: { lat: number; lng: number };
   distanceMeters?: number;
@@ -58,14 +73,21 @@ export interface AttendanceRecord {
 }
 
 export const AttendanceSystem: React.FC = () => {
+  const navigate = useNavigate();
   const { user, userData, role } = useFirebase();
   const { showToast } = useToast();
+  const [qrTickMs, setQrTickMs] = useState(() => Date.now());
 
-  // Meeting / Event selection
+  // Meeting / Event selection (strictly mirrored from Menu Agenda)
   const [meetings, setMeetings] = useState<any[]>([]);
+  const [meetingsLoaded, setMeetingsLoaded] = useState(false);
+  const [agendasSyncedFromServer, setAgendasSyncedFromServer] = useState(false);
   const [currentAgenda, setCurrentAgenda] = useState<any>(null);
-  const [selectedMeetingId, setSelectedMeetingId] = useState<string>('default-meeting');
-  const [selectedMeetingTitle, setSelectedMeetingTitle] = useState<string>('Rapat Pleno & Koordinasi Cabang');
+  const [selectedMeetingId, setSelectedMeetingId] = useState<string>('');
+  const [selectedMeetingTitle, setSelectedMeetingTitle] = useState<string>('');
+  const [orphanAttendanceCount, setOrphanAttendanceCount] = useState(0);
+  const [isCleaningOrphans, setIsCleaningOrphans] = useState(false);
+  const hasAutoCleanedRef = useRef(false);
   const [isNewMeetingModal, setIsNewMeetingModal] = useState(false);
   const [newMeetingTitle, setNewMeetingTitle] = useState('');
   const [newMeetingType, setNewMeetingType] = useState('Rapat');
@@ -84,14 +106,29 @@ export const AttendanceSystem: React.FC = () => {
   const [locationError, setLocationError] = useState<string | null>(null);
   const [adminBypass, setAdminBypass] = useState(false);
 
-  const isAdminOrPC = role === 'admin' || role === 'developer' || role === 'PC';
+  const isAdminOrPC = isAdminOrDeveloper(role);
+  const canCreateSession = canCreateAgenda(role);
+  const allowedTiers = getAllowedOrgTiers(role);
+  const defaultTier = getDefaultOrgTier(role);
+  const selectableTiers: OrgTier[] = isAdminOrPC
+    ? ['PC', 'PAC', 'PK', 'PR']
+    : allowedTiers.length > 0
+      ? allowedTiers
+      : ['PR'];
+  const [newMeetingTingkat, setNewMeetingTingkat] = useState<OrgTier>(defaultTier);
+
+  useEffect(() => {
+    if (!isAdminOrPC && allowedTiers.length > 0 && !allowedTiers.includes(newMeetingTingkat)) {
+      setNewMeetingTingkat(defaultTier);
+    }
+  }, [role, defaultTier, isAdminOrPC]);
 
   const ACTIVITY_TYPES = [
     { label: 'Rapat / Pleno', value: 'Rapat', icon: Users, color: 'text-blue-400' },
     { label: 'Pelantikan', value: 'Pelantikan', icon: Award, color: 'text-emerald-400' },
-    { label: 'LAKMUD', value: 'LAKMUD', icon: Sparkles, color: 'text-amber-400' },
-    { label: 'MAKESTA', value: 'MAKESTA', icon: Sparkles, color: 'text-teal-400' },
-    { label: 'Konferensi', value: 'Konferensi', icon: ShieldCheck, color: 'text-purple-400' },
+    { label: 'LAKMUD', value: 'LAKMUD', icon: Flame, color: 'text-amber-400' },
+    { label: 'MAKESTA', value: 'MAKESTA', icon: GraduationCap, color: 'text-teal-400' },
+    { label: 'Konferensi', value: 'Konferensi', icon: ShieldCheck, color: 'text-sky-400' },
     { label: 'Lainnya', value: 'Lainnya', icon: Plus, color: 'text-zinc-400' }
   ];
 
@@ -172,38 +209,109 @@ export const AttendanceSystem: React.FC = () => {
     refreshLocation();
   }, []);
 
+  const validAgendaIds = useMemo(() => new Set(meetings.map((m) => m.id)), [meetings]);
+  const validAgendaTitleMap = useMemo(
+    () => new Map<string, string>(meetings.map((m) => [m.id, m.title || 'Agenda Tanpa Judul'])),
+    [meetings]
+  );
+
   useEffect(() => {
-    // Fetch real agendas with full location and schedule metadata
-    const q = query(collection(db, 'agendas'), orderBy('date', 'desc'), limit(30));
+    if (!user) return;
+    // Fetch all real agendas (1:1 parity with Menu Agenda)
+    const q = query(collection(db, 'agendas'), orderBy('date', 'desc'));
     const unsub = onSnapshot(q, (snapshot) => {
-      const data = snapshot.docs.map(doc => ({ 
-        id: doc.id, 
-        ...(doc.data() as any)
+      const data = snapshot.docs.map(d => ({
+        id: d.id,
+        ...(d.data() as any)
       }));
       setMeetings(data);
-      if (data.length > 0) {
-        if (selectedMeetingId === 'default-meeting') {
-          setSelectedMeetingId(data[0].id);
-          setSelectedMeetingTitle(data[0].title || 'Agenda Tanpa Judul');
-          setCurrentAgenda(data[0]);
-        } else {
-          const found = data.find(m => m.id === selectedMeetingId);
-          if (found) {
-            setCurrentAgenda(found);
-            setSelectedMeetingTitle(found.title || 'Agenda Tanpa Judul');
-          }
-        }
+      setMeetingsLoaded(true);
+      if (!snapshot.metadata.fromCache) {
+        setAgendasSyncedFromServer(true);
       }
+    }, (err) => {
+      console.error('Error fetching agendas:', err);
+      setMeetingsLoaded(true);
     });
     return () => unsub();
-  }, [selectedMeetingId]);
+  }, [user]);
+
+  useEffect(() => {
+    if (!meetingsLoaded) return;
+    if (meetings.length === 0) {
+      if (selectedMeetingId !== '') setSelectedMeetingId('');
+      if (selectedMeetingTitle !== '') setSelectedMeetingTitle('');
+      if (currentAgenda !== null) setCurrentAgenda(null);
+      setLastScannedResult(null);
+      setGuestSuccessId(null);
+      setShowEventQRModal(false);
+      return;
+    }
+
+    const found = meetings.find(m => m.id === selectedMeetingId);
+    if (found) {
+      setCurrentAgenda(found);
+      setSelectedMeetingTitle(found.title || 'Agenda Tanpa Judul');
+    } else {
+      setSelectedMeetingId(meetings[0].id);
+      setSelectedMeetingTitle(meetings[0].title || 'Agenda Tanpa Judul');
+      setCurrentAgenda(meetings[0]);
+      setLastScannedResult(null);
+      setGuestSuccessId(null);
+    }
+  }, [meetings, meetingsLoaded, selectedMeetingId]);
+
+  const cleanOrphanAttendances = async (silent = false) => {
+    if (!user || !isAdminOrPC || !agendasSyncedFromServer || isCleaningOrphans) return;
+    setIsCleaningOrphans(true);
+    try {
+      const attSnap = await getDocs(collection(db, 'attendances'));
+      const orphanDocs = attSnap.docs.filter((d) => {
+        const data = d.data() as any;
+        const mId = data?.meetingId;
+        return !mId || mId === 'default-meeting' || !validAgendaIds.has(mId);
+      });
+
+      if (orphanDocs.length > 0) {
+        await Promise.all(orphanDocs.map((d) => deleteDoc(doc(db, 'attendances', d.id))));
+        setOrphanAttendanceCount(0);
+        showToast(
+          `${orphanDocs.length} data presensi dari agenda yang sudah dihapus/tidak ada telah dibersihkan`,
+          'success'
+        );
+      } else {
+        setOrphanAttendanceCount(0);
+        if (!silent) {
+          showToast('Semua data presensi sudah sesuai dengan Menu Agenda', 'info');
+        }
+      }
+    } catch (err) {
+      console.warn('Orphan attendance cleanup notice:', err);
+      if (!silent) {
+        showToast('Gagal membersihkan data presensi yatim', 'error');
+      }
+    } finally {
+      setIsCleaningOrphans(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!user || !isAdminOrPC || !agendasSyncedFromServer || !navigator.onLine || hasAutoCleanedRef.current) return;
+    hasAutoCleanedRef.current = true;
+    cleanOrphanAttendances(true);
+  }, [user, isAdminOrPC, agendasSyncedFromServer, validAgendaIds]);
 
   const attendanceValidation: AttendanceValidationResult = useMemo(() => {
     return validateAttendanceEligibility(currentAgenda || {}, userCoords);
   }, [currentAgenda, userCoords]);
 
   useEffect(() => {
-    if (!user) return;
+    if (!user || !selectedMeetingId || !validAgendaIds.has(selectedMeetingId)) {
+      setAttendees([]);
+      setLoadingAttendees(false);
+      return;
+    }
+    setLoadingAttendees(true);
     const q = query(
       collection(db, 'attendances'),
       where('meetingId', '==', selectedMeetingId),
@@ -211,7 +319,7 @@ export const AttendanceSystem: React.FC = () => {
     );
 
     const unsub = onSnapshot(q, (snapshot) => {
-      const data = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as AttendanceRecord));
+      const data = snapshot.docs.map(d => ({ id: d.id, ...d.data() } as AttendanceRecord));
       setAttendees(data);
       setLoadingAttendees(false);
     }, (err) => {
@@ -220,14 +328,32 @@ export const AttendanceSystem: React.FC = () => {
     });
 
     return () => unsub();
-  }, [selectedMeetingId, user]);
+  }, [selectedMeetingId, user, validAgendaIds]);
 
-  // Sync Queue Logic
+  // Sync Queue Logic (drop stale offline items targeting deleted/default agendas)
   useEffect(() => {
     const checkSyncQueue = async () => {
       try {
         const queue = await syncQueue.getQueue();
-        setPendingSync(queue.filter(item => item.type === 'attendance'));
+        const attendanceQueue = queue.filter(item => item.type === 'attendance');
+        if (meetingsLoaded) {
+          const validPending: any[] = [];
+          for (const item of attendanceQueue) {
+            const mId = item.data?.meetingId;
+            if (!mId || mId === 'default-meeting' || !validAgendaIds.has(mId)) {
+              if (item.id !== undefined) {
+                await syncQueue.removeFromQueue(item.id);
+              }
+            } else {
+              validPending.push(item);
+            }
+          }
+          setPendingSync(validPending);
+        } else {
+          setPendingSync(
+            attendanceQueue.filter(item => item.data?.meetingId && item.data.meetingId !== 'default-meeting')
+          );
+        }
       } catch (err) {
         console.error('Error checking sync queue:', err);
       }
@@ -235,11 +361,19 @@ export const AttendanceSystem: React.FC = () => {
     checkSyncQueue();
     const interval = setInterval(checkSyncQueue, 5000);
     return () => clearInterval(interval);
-  }, []);
+  }, [meetingsLoaded, validAgendaIds]);
 
   const handleManualSync = async (item: any) => {
+    const mId = item.data?.meetingId;
+    if (!mId || mId === 'default-meeting' || (meetingsLoaded && !validAgendaIds.has(mId))) {
+      if (item.id !== undefined) {
+        await syncQueue.removeFromQueue(item.id);
+      }
+      showToast('Antrean presensi untuk agenda yang sudah dihapus dibersihkan', 'info');
+      return;
+    }
     try {
-      await addDoc(collection(db, 'attendances'), item.data);
+      await addDoc(collection(db, 'attendances'), stripUndefined(item.data));
       await syncQueue.removeFromQueue(item.id);
       showToast('Data berhasil disinkronisasi', 'success');
     } catch (err) {
@@ -252,8 +386,15 @@ export const AttendanceSystem: React.FC = () => {
     showToast('Memulai sinkronisasi massal...', 'info');
     let successCount = 0;
     for (const item of pendingSync) {
+      const mId = item.data?.meetingId;
+      if (!mId || mId === 'default-meeting' || (meetingsLoaded && !validAgendaIds.has(mId))) {
+        if (item.id !== undefined) {
+          await syncQueue.removeFromQueue(item.id);
+        }
+        continue;
+      }
       try {
-        await addDoc(collection(db, 'attendances'), item.data);
+        await addDoc(collection(db, 'attendances'), stripUndefined(item.data));
         await syncQueue.removeFromQueue(item.id);
         successCount++;
       } catch (e) {
@@ -263,19 +404,28 @@ export const AttendanceSystem: React.FC = () => {
     showToast(`${successCount} data berhasil disinkronisasi`, 'success');
   };
 
-  // Participation Trends Data
+  // Participation Trends Data (strictly filtered to agendas currently present in Menu Agenda)
   useEffect(() => {
     if (activeTab === 'analytics') {
+      if (!user || !meetingsLoaded) return;
+      if (meetings.length === 0) {
+        setAllMeetingsData([]);
+      }
       const q = query(collection(db, 'attendances'), orderBy('scannedAt', 'asc'));
       const unsub = onSnapshot(q, (snapshot) => {
-        const records = snapshot.docs.map(doc => doc.data());
-        // Group by meeting
+        const records = snapshot.docs.map(d => d.data());
         const meetingParticipation: Record<string, number> = {};
+        let orphans = 0;
         records.forEach((r: any) => {
-          const title = r.meetingTitle || 'Unnamed';
+          if (!r.meetingId || r.meetingId === 'default-meeting' || !validAgendaIds.has(r.meetingId)) {
+            orphans += 1;
+            return;
+          }
+          const title = validAgendaTitleMap.get(r.meetingId) || r.meetingTitle || 'Agenda Tanpa Judul';
           meetingParticipation[title] = (meetingParticipation[title] || 0) + 1;
         });
-        
+
+        setOrphanAttendanceCount(orphans);
         const trendData = Object.entries(meetingParticipation).map(([name, count]) => ({
           name,
           participants: count
@@ -284,15 +434,25 @@ export const AttendanceSystem: React.FC = () => {
       });
       return () => unsub();
     }
-  }, [activeTab]);
+  }, [activeTab, user, meetingsLoaded, meetings.length, validAgendaIds, validAgendaTitleMap]);
 
   const handleCreateMeeting = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canCreateSession) {
+      showToast('Akses ditolak: Akun Anda hanya memiliki mode baca untuk pembuatan sesi agenda.', 'error');
+      return;
+    }
+    if (!isAdminOrPC && !allowedTiers.includes(newMeetingTingkat)) {
+      showToast(`Akses ditolak: Role ${role} hanya berwenang membuat sesi agenda tingkat ${allowedTiers.join(', ')}.`, 'error');
+      return;
+    }
     if (!newMeetingTitle.trim()) return;
 
     const newMeeting = {
       title: newMeetingTitle,
       category: newMeetingType,
+      tingkat: newMeetingTingkat,
+      organizer: `${newMeetingTingkat} IPNU-IPPNU`,
       date: newMeetingDate,
       time: newMeetingStartTime,
       startTime: newMeetingStartTime,
@@ -317,6 +477,19 @@ export const AttendanceSystem: React.FC = () => {
       setCurrentAgenda(meetingItem);
       setIsNewMeetingModal(false);
       setNewMeetingTitle('');
+      await broadcastAgendaNotification({
+        agendaId: docRef.id,
+        title: newMeeting.title,
+        date: formatDisplayDate(newMeeting.date),
+        timeRange: `${newMeeting.startTime} - ${newMeeting.endTime}`,
+        location: newMeeting.location,
+        category: newMeeting.category,
+        tingkat: newMeeting.tingkat,
+        organizer: newMeeting.organizer,
+        senderName: user?.displayName || user?.email || 'Pengurus',
+        senderRole: role || newMeetingTingkat,
+        createdBy: user?.uid || 'system',
+      });
       showToast('Sesi agenda baru berbasis lokasi & jadwal berhasil dibuat', 'success');
     } catch (err: any) {
       showToast('Gagal membuat agenda: ' + err.message, 'error');
@@ -641,6 +814,12 @@ export const AttendanceSystem: React.FC = () => {
   };
 
   const handleFaceVerifiedSuccess = async (photoUrl: string | null, confidenceScore: number) => {
+    if (!selectedMeetingId || !currentAgenda || !validAgendaIds.has(selectedMeetingId)) {
+      showToast('Belum ada agenda aktif di Menu Agenda.', 'error');
+      isVerifyingFaceRef.current = false;
+      faceHoldCounterRef.current = 0;
+      return;
+    }
     playBeep();
     showToast(`Wajah Terverifikasi (${confidenceScore}%)! Mencatat kehadiran...`, 'success');
 
@@ -673,7 +852,7 @@ export const AttendanceSystem: React.FC = () => {
       return;
     }
 
-    const record: AttendanceRecord = {
+    const record: AttendanceRecord = stripUndefined({
       meetingId: selectedMeetingId,
       meetingTitle: selectedMeetingTitle,
       memberName: currentUserName,
@@ -689,7 +868,7 @@ export const AttendanceSystem: React.FC = () => {
       verifiedByFace: true,
       faceConfidence: confidenceScore,
       facePhotoUrl: photoUrl || undefined
-    };
+    });
 
     try {
       if (!navigator.onLine) {
@@ -744,6 +923,28 @@ export const AttendanceSystem: React.FC = () => {
       stopCamera();
     }
   }, [activeTab]);
+
+  // Dynamic QR tick for Guest tab QR preview
+  useEffect(() => {
+    if (activeTab !== 'guest' || !selectedMeetingId) return;
+    setQrTickMs(Date.now());
+    const timer = setInterval(() => setQrTickMs(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [activeTab, selectedMeetingId]);
+
+  const guestDynamicQr = useMemo(() => {
+    if (!selectedMeetingId) {
+      return {
+        url: '',
+        token: '',
+        slot: 0,
+        intervalSeconds: 30 as const,
+        remainingSeconds: 0,
+        isDynamic: true
+      };
+    }
+    return buildDynamicAgendaQrUrl(selectedMeetingId, { nowMs: qrTickMs });
+  }, [selectedMeetingId, qrTickMs]);
 
   const handleScanQRFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -823,13 +1024,111 @@ export const AttendanceSystem: React.FC = () => {
   const onScanFailure = () => {};
 
   const processDecodedQR = async (decoded: string) => {
+    // 0. Check if scanned QR is a Dynamic or Static Agenda Presensi QR
+    const agendaPayload = parseAgendaQRPayload(decoded);
+    if (agendaPayload) {
+      if (meetingsLoaded && !validAgendaIds.has(agendaPayload.agendaId)) {
+        playBeep();
+        showToast('Agenda pada QR Code ini tidak ada atau sudah dihapus dari Menu Agenda.', 'error');
+        return;
+      }
+
+      const verification = verifyDynamicAgendaToken(
+        agendaPayload.agendaId,
+        agendaPayload.token,
+        agendaPayload.slot,
+        agendaPayload.intervalSeconds
+      );
+      if (!verification.isAcceptable) {
+        playBeep();
+        showToast(verification.message, 'error');
+        return;
+      }
+
+      const queryStr = agendaPayload.isDynamic && agendaPayload.token && agendaPayload.slot
+        ? `?dyn=${encodeURIComponent(agendaPayload.token)}&slot=${agendaPayload.slot}&iv=${agendaPayload.intervalSeconds}`
+        : '';
+
+      if (agendaPayload.agendaId !== selectedMeetingId) {
+        await stopCamera();
+        showToast('Mengarahkan ke halaman presensi agenda yang dipindai...', 'info');
+        navigate(`/presensi/public/${agendaPayload.agendaId}${queryStr}`);
+        return;
+      }
+
+      // Same active agenda: check in signed-in user directly
+      if (!attendanceValidation.isAllowed && !adminBypass) {
+        playBeep();
+        showToast(
+          attendanceValidation.timeStatus !== 'during'
+            ? (attendanceValidation.timeReason || 'Di luar jam kegiatan')
+            : (attendanceValidation.locationReason || 'Lokasi belum sesuai radius acara'),
+          'error'
+        );
+        return;
+      }
+
+      const currentUserName = userData?.displayName || user?.displayName || user?.email || 'Kader IPNU IPPNU';
+      const currentUserNia = userData?.nomorIndukAnggota || userData?.nia || 'KADER';
+      const alreadySelfChecked = attendees.some(
+        (a) =>
+          (currentUserNia !== 'KADER' && a.memberNia === currentUserNia) ||
+          a.memberName.toLowerCase() === currentUserName.toLowerCase()
+      );
+      if (alreadySelfChecked) {
+        playBeep();
+        showToast(`${currentUserName} sudah tercatat hadir pada agenda ini!`, 'info');
+        return;
+      }
+
+      const nowIso = new Date().toISOString();
+      const selfRecord: AttendanceRecord = stripUndefined({
+        meetingId: selectedMeetingId,
+        meetingTitle: selectedMeetingTitle,
+        memberId: userData?.memberId || user?.uid,
+        memberName: currentUserName,
+        memberNia: currentUserNia,
+        memberSekolah: userData?.namaSekolah || userData?.komisariat || 'Pelajar NU Kab. Cirebon',
+        memberPimpinan: userData?.statusPimpinan || role || 'Anggota',
+        isGuest: false,
+        status: 'Hadir',
+        scannedAt: nowIso,
+        createdAt: nowIso,
+        scannedBy: verification.isDynamic ? 'QR Dinamis Acara' : 'QR Acara',
+        attendeeCoords: userCoords || undefined,
+        distanceMeters: attendanceValidation.distanceMeters
+      });
+
+      try {
+        await addDoc(collection(db, 'attendances'), stripUndefined({
+          ...selfRecord,
+          checkInMethod: verification.isDynamic ? 'dynamic_qr_camera' : 'static_qr_camera',
+          qrTokenSlot: verification.slot
+        }));
+        setLastScannedResult(selfRecord);
+        playBeep();
+        showToast(`Presensi QR Dinamis Berhasil: ${currentUserName}`, 'success');
+      } catch {
+        await syncQueue.addToQueue(selfRecord, 'attendance');
+        setLastScannedResult(selfRecord);
+        playBeep();
+        showToast('Offline: Presensi disimpan ke antrean sinkronisasi', 'info');
+      }
+      return;
+    }
+
+    if (!selectedMeetingId || !currentAgenda || !validAgendaIds.has(selectedMeetingId)) {
+      showToast('Belum ada agenda aktif di Menu Agenda. Silakan tambahkan agenda terlebih dahulu.', 'error');
+      return;
+    }
+
     let parsedNia = '';
     let parsedName = '';
 
-    if (decoded.startsWith('IPNU:')) {
+    if (/^(IPNU|IPPNU):/i.test(decoded)) {
       const parts = decoded.split(':');
-      parsedNia = parts[1] || '';
-      parsedName = parts[2] || '';
+      parsedNia = (parts[1] || '').trim();
+      parsedName = parts.slice(2).join(':').trim();
     } else if (decoded.startsWith('{')) {
       try {
         const obj = JSON.parse(decoded);
@@ -843,7 +1142,7 @@ export const AttendanceSystem: React.FC = () => {
     }
 
     if (!parsedNia && !parsedName) {
-      showToast('QR Code tidak dikenali sebagai KTA IPNU', 'error');
+      showToast('QR Code tidak dikenali sebagai KTA IPNU / IPPNU', 'error');
       return;
     }
 
@@ -853,10 +1152,10 @@ export const AttendanceSystem: React.FC = () => {
       const snap = await getDocs(q);
       if (!snap.empty) {
         const rawData = snap.docs[0].data();
-        memberData = rawData;
+        memberData = { id: snap.docs[0].id, ...rawData };
         if (rawData._isEncrypted) {
           memberData = {
-            ...rawData,
+            ...memberData,
             namaLengkap: decryptData(rawData.namaLengkap),
             noHp: decryptData(rawData.noHp),
             alamatLengkap: decryptData(rawData.alamatLengkap),
@@ -897,20 +1196,23 @@ export const AttendanceSystem: React.FC = () => {
       return;
     }
 
-    const record: AttendanceRecord = {
+    const nowIso = new Date().toISOString();
+    const record: AttendanceRecord = stripUndefined({
       meetingId: selectedMeetingId,
       meetingTitle: selectedMeetingTitle,
+      memberId: memberData?.id || undefined,
       memberName: finalName,
       memberNia: finalNia,
       memberSekolah: finalSekolah,
       memberPimpinan: finalPimpinan,
       isGuest: false,
       status: 'Hadir',
-      scannedAt: new Date().toISOString(),
+      scannedAt: nowIso,
+      createdAt: nowIso,
       scannedBy: userData?.displayName || user?.displayName || user?.email || 'Panitia Presensi',
       attendeeCoords: userCoords || undefined,
       distanceMeters: attendanceValidation.distanceMeters
-    };
+    });
 
     try {
       if (!navigator.onLine) {
@@ -932,6 +1234,10 @@ export const AttendanceSystem: React.FC = () => {
 
   const handleManualCheckIn = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!selectedMeetingId || !currentAgenda) {
+      showToast('Belum ada agenda aktif di Menu Agenda.', 'error');
+      return;
+    }
     if (!manualNiaInput.trim()) return;
     await processDecodedQR(manualNiaInput.trim());
     setManualNiaInput('');
@@ -939,6 +1245,10 @@ export const AttendanceSystem: React.FC = () => {
 
   const handleGuestCheckIn = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!selectedMeetingId || !currentAgenda) {
+      showToast('Belum ada agenda aktif di Menu Agenda.', 'error');
+      return;
+    }
     if (!guestData.name.trim()) return;
 
     // Strict Location & Schedule Time Validation for Guests
@@ -952,7 +1262,7 @@ export const AttendanceSystem: React.FC = () => {
       return;
     }
 
-    const record: AttendanceRecord = {
+    const record: AttendanceRecord = stripUndefined({
       meetingId: selectedMeetingId,
       meetingTitle: selectedMeetingTitle,
       memberName: guestData.name,
@@ -966,7 +1276,7 @@ export const AttendanceSystem: React.FC = () => {
       scannedBy: userData?.displayName || user?.displayName || user?.email || 'Panitia Presensi',
       attendeeCoords: userCoords || undefined,
       distanceMeters: attendanceValidation.distanceMeters
-    };
+    });
 
     try {
       if (!navigator.onLine) {
@@ -1055,7 +1365,7 @@ export const AttendanceSystem: React.FC = () => {
       formatDisplayDate(a.scannedAt, { hour: '2-digit', minute: '2-digit' })
     ]);
 
-    (doc as any).autoTable({
+    autoTable(doc, {
       startY: startY + 10,
       head: [['No', 'Nama Peserta', 'NIA', 'Komisariat/Sekolah', 'Tingkatan', 'Waktu']],
       body: tableData,
@@ -1092,25 +1402,17 @@ export const AttendanceSystem: React.FC = () => {
 
   return (
     <div className={cn(
-      "min-h-screen p-4 md:p-8 bg-[var(--bg-app)] text-[var(--text-main)] space-y-6 transition-all",
+      "text-[var(--text-main)] space-y-5 transition-all",
       isFullscreen && "fixed inset-0 z-50 overflow-y-auto p-4 md:p-6 bg-[var(--bg-app)]"
     )}>
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-[var(--border-main)] pb-6">
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-[var(--border-main)] pb-4">
         <div>
-          <div className="flex items-center gap-2 mb-1">
-            <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 flex items-center gap-1.5">
-              <Camera size={13} /> Sistem Presensi Digital
-            </span>
-            <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-purple-500/10 text-purple-400">
-              Kamera & KTA QR Code
-            </span>
-          </div>
           <h1 className="text-2xl md:text-3xl font-black tracking-tight text-[var(--text-main)] flex items-center gap-3">
             <QrCode className="text-emerald-400" />
             Scanner Presensi Pertemuan
           </h1>
-          <p className="text-sm text-[var(--text-muted)]">
-            Rekap absensi rapat, kaderisasi, dan konferensi secara instan melalui KTA Digital.
+          <p className="text-sm text-[var(--text-muted)] mt-1">
+            Scan QR KTA &amp; rekap presensi kegiatan.
           </p>
         </div>
 
@@ -1184,62 +1486,124 @@ export const AttendanceSystem: React.FC = () => {
       {activeTab === 'scanner' && (
         <div className="space-y-6">
           <div className="bg-[var(--bg-card)] p-4 md:p-6 rounded-3xl border border-[var(--border-main)] shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
-            <div className="flex items-center gap-3">
+            <div className="flex items-center gap-3 min-w-0">
               <div className="w-12 h-12 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 flex items-center justify-center shrink-0">
                 <Calendar size={22} />
               </div>
-              <div>
+              <div className="min-w-0">
                 <label className="text-[10px] font-black uppercase tracking-wider text-[var(--text-muted)] block">
-                  Agenda Pertemuan Aktif:
+                  Agenda Pertemuan Aktif (Sesuai Menu Agenda):
                 </label>
-                <select
-                  value={selectedMeetingId}
-                  onChange={(e) => {
-                    const found = meetings.find(m => m.id === e.target.value);
-                    if (found) {
-                      setSelectedMeetingId(found.id);
-                      setSelectedMeetingTitle(found.title);
-                    }
-                  }}
-                  className="bg-transparent font-black text-base md:text-lg text-[var(--text-main)] focus:outline-none cursor-pointer pr-4"
-                >
-                  {meetings.map(m => (
-                    <option key={m.id} value={m.id} className="bg-zinc-900 text-white font-sans text-sm">
-                      {m.title} {m.date ? `(${m.date})` : ''}
-                    </option>
-                  ))}
-                </select>
+                {!meetingsLoaded ? (
+                  <p className="text-sm font-bold text-[var(--text-muted)] flex items-center gap-2 py-1">
+                    <RefreshCw size={14} className="animate-spin text-emerald-400" />
+                    Memuat daftar agenda...
+                  </p>
+                ) : meetings.length === 0 ? (
+                  <p className="text-sm md:text-base font-black text-amber-400 py-0.5">
+                    Belum ada agenda di Menu Agenda
+                  </p>
+                ) : (
+                  <select
+                    value={selectedMeetingId}
+                    onChange={(e) => {
+                      const found = meetings.find(m => m.id === e.target.value);
+                      if (found) {
+                        setSelectedMeetingId(found.id);
+                        setSelectedMeetingTitle(found.title || 'Agenda Tanpa Judul');
+                        setCurrentAgenda(found);
+                      }
+                    }}
+                    className="bg-transparent font-black text-base md:text-lg text-[var(--text-main)] focus:outline-none cursor-pointer pr-4 max-w-full truncate"
+                  >
+                    {meetings.map(m => (
+                      <option key={m.id} value={m.id} className="bg-zinc-900 text-white font-sans text-sm">
+                        {m.title} {m.date ? `(${m.date})` : ''}
+                      </option>
+                    ))}
+                  </select>
+                )}
               </div>
             </div>
 
             <div className="flex items-center gap-2 flex-wrap">
-              <button
-                onClick={() => setShowEventQRModal(true)}
-                className="px-4 py-2 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/30 text-xs font-bold text-emerald-400 flex items-center gap-1.5 transition-all shadow-sm active:scale-95"
-                title="Tampilkan QR Code acara untuk dicetak atau scan langsung oleh peserta"
-              >
-                <QrCode size={14} /> Tampilkan QR Acara
-              </button>
+              {currentAgenda && selectedMeetingId && (
+                <button
+                  onClick={() => setShowEventQRModal(true)}
+                  className="px-4 py-2 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/30 text-xs font-bold text-emerald-600 dark:text-emerald-400 flex items-center gap-1.5 transition-all shadow-sm active:scale-95 whitespace-nowrap shrink-0"
+                  title="Tampilkan QR Code dinamis acara untuk scan langsung oleh peserta"
+                >
+                  <QrCode size={14} /> QR Dinamis Acara
+                </button>
+              )}
 
-              <button
-                onClick={() => {
-                  setNewMeetingTitle('');
-                  setIsNewMeetingModal(true);
-                }}
-                className="px-4 py-2 rounded-xl bg-[var(--bg-app)] hover:bg-emerald-500/10 border border-[var(--border-main)] text-xs font-bold text-emerald-400 flex items-center gap-1.5 transition-all"
-              >
-                <Plus size={14} /> Buat Sesi Baru
-              </button>
+              {meetingsLoaded && meetings.length === 0 && (
+                <Link
+                  to="/agenda"
+                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5 transition-all shadow-sm whitespace-nowrap shrink-0"
+                >
+                  <Calendar size={14} /> Buka Menu Agenda
+                </Link>
+              )}
+
+              {canCreateSession && (
+                <button
+                  onClick={() => {
+                    setNewMeetingTitle('');
+                    setNewMeetingTingkat(defaultTier);
+                    setIsNewMeetingModal(true);
+                  }}
+                  className="px-4 py-2 rounded-xl bg-[var(--bg-app)] hover:bg-emerald-500/10 border border-[var(--border-main)] text-xs font-bold text-emerald-400 flex items-center gap-1.5 transition-all whitespace-nowrap shrink-0"
+                >
+                  <Plus size={14} /> Buat Sesi Baru
+                </button>
+              )}
             </div>
           </div>
 
-          {/* GEOFENCING & SCHEDULE VALIDATION CARD */}
-          <div className={cn(
-            "p-5 rounded-3xl border transition-all shadow-md relative overflow-hidden space-y-4",
-            attendanceValidation.isAllowed || adminBypass
-              ? "bg-gradient-to-r from-emerald-950/30 via-emerald-900/10 to-[var(--bg-card)] border-emerald-500/30"
-              : "bg-gradient-to-r from-rose-950/30 via-rose-900/10 to-[var(--bg-card)] border-rose-500/30"
-          )}>
+          {meetingsLoaded && meetings.length === 0 ? (
+            <div className="bg-[var(--bg-card)] p-10 md:p-14 rounded-3xl border border-[var(--border-main)] text-center space-y-4 shadow-sm">
+              <div className="w-16 h-16 rounded-3xl bg-amber-500/10 border border-amber-500/20 text-amber-400 flex items-center justify-center mx-auto">
+                <Calendar size={30} />
+              </div>
+              <div className="max-w-md mx-auto space-y-1.5">
+                <h3 className="text-lg font-black text-[var(--text-main)]">
+                  Tidak Ada Agenda di Menu Agenda
+                </h3>
+                <p className="text-xs text-[var(--text-muted)] leading-relaxed">
+                  Daftar sesi di Presensi QR kini disinkronkan 1:1 dengan Menu Agenda. Tambahkan agenda kegiatan di Menu Agenda terlebih dahulu sebelum mengaktifkan scanner atau QR presensi.
+                </p>
+              </div>
+              <div className="flex items-center justify-center gap-3 flex-wrap pt-2">
+                <Link
+                  to="/agenda"
+                  className="px-5 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black inline-flex items-center gap-2 transition-all whitespace-nowrap shrink-0"
+                >
+                  <Calendar size={15} /> Kelola Menu Agenda
+                </Link>
+                {canCreateSession && (
+                  <button
+                    onClick={() => {
+                      setNewMeetingTitle('');
+                      setNewMeetingTingkat(defaultTier);
+                      setIsNewMeetingModal(true);
+                    }}
+                    className="px-5 py-2.5 rounded-2xl bg-[var(--bg-app)] hover:bg-emerald-500/10 border border-[var(--border-main)] text-emerald-400 text-xs font-black inline-flex items-center gap-2 transition-all whitespace-nowrap shrink-0"
+                  >
+                    <Plus size={15} /> Buat Sesi &amp; Agenda Baru
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : currentAgenda && (
+            <>
+              {/* GEOFENCING & SCHEDULE VALIDATION CARD */}
+              <div className={cn(
+                "p-5 rounded-3xl border transition-all shadow-md relative overflow-hidden space-y-4",
+                attendanceValidation.isAllowed || adminBypass
+                  ? "bg-gradient-to-r from-emerald-950/30 via-emerald-900/10 to-[var(--bg-card)] border-emerald-500/30"
+                  : "bg-gradient-to-r from-rose-950/30 via-rose-900/10 to-[var(--bg-card)] border-rose-500/30"
+              )}>
             <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
               <div className="space-y-1">
                 <div className="flex items-center gap-2">
@@ -1371,13 +1735,13 @@ export const AttendanceSystem: React.FC = () => {
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-            <div className="lg:col-span-5 space-y-4">
+            <div className="lg:col-span-5 space-y-4 lg:sticky lg:top-4 self-start">
               <div className="bg-[var(--bg-card)] rounded-3xl border border-[var(--border-main)] overflow-hidden shadow-lg">
                 <div className="p-4 bg-[var(--bg-app)]/50 border-b border-[var(--border-main)] flex items-center justify-between">
                   <div className="flex items-center gap-2">
                     <span className={cn(
                       "w-2.5 h-2.5 rounded-full",
-                      isScanning ? "bg-emerald-500 animate-pulse" : "bg-zinc-500"
+                      isScanning ? "bg-emerald-500" : "bg-zinc-500"
                     )} />
                     <h3 className="font-bold text-sm text-[var(--text-main)]">
                       {isScanning ? 'Kamera Pemindai Aktif' : 'Pemindai QR Standby'}
@@ -1494,7 +1858,7 @@ export const AttendanceSystem: React.FC = () => {
                           )}>
                             <span className={cn(
                               "w-2 h-2 rounded-full",
-                              isFaceDetected ? "bg-emerald-400 animate-ping" : "bg-amber-400"
+                              isFaceDetected ? "bg-emerald-400" : "bg-amber-400"
                             )} />
                             {faceStatusText}
                           </span>
@@ -1751,63 +2115,119 @@ export const AttendanceSystem: React.FC = () => {
               </div>
             </div>
           </div>
+            </>
+          )}
         </div>
       )}
 
       {activeTab === 'guest' && (
-        <div className="max-w-2xl mx-auto space-y-6">
-          <div className="bg-[var(--bg-card)] p-8 rounded-[40px] border border-[var(--border-main)] shadow-xl relative overflow-hidden">
-            <div className="absolute top-0 right-0 p-8 opacity-5">
-              <Plus size={120} />
+        <div className="max-w-3xl mx-auto space-y-4">
+          {meetingsLoaded && (meetings.length === 0 || !currentAgenda) ? (
+            <div className="bg-[var(--bg-card)] p-6 sm:p-7 rounded-2xl border border-[var(--border-main)] text-center space-y-3 shadow-xl">
+              <div className="w-12 h-12 rounded-2xl bg-amber-500/10 border border-amber-500/20 text-amber-400 flex items-center justify-center mx-auto">
+                <Calendar size={24} />
+              </div>
+              <div className="space-y-1">
+                <h3 className="text-base font-black text-[var(--text-main)]">
+                  Belum Ada Agenda di Menu Agenda
+                </h3>
+                <p className="text-xs text-[var(--text-muted)] max-w-md mx-auto leading-relaxed">
+                  Form &amp; QR Presensi Tamu hanya dapat digunakan apabila sudah tersedia agenda kegiatan pada Menu Agenda.
+                </p>
+              </div>
+              <Link
+                to="/agenda"
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black transition-all"
+              >
+                <Calendar size={14} /> Buka Menu Agenda
+              </Link>
             </div>
-            
-            <div className="relative space-y-6">
-              <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-                <div>
-                  <h3 className="text-xl font-black text-[var(--text-main)] flex items-center gap-2">
-                    <Users className="text-emerald-400" /> Form Presensi Tamu & Umum
-                  </h3>
-                  <p className="text-xs text-[var(--text-muted)] mt-1">
-                    Gunakan form ini untuk peserta yang tidak memiliki KTA IPNU IPPNU atau tamu undangan.
-                  </p>
+          ) : (
+            <>
+              <div className="bg-[var(--bg-card)] p-4 sm:p-5 rounded-2xl border border-[var(--border-main)] shadow-xl relative overflow-hidden">
+                <div className="absolute top-0 right-0 p-6 opacity-5 pointer-events-none">
+                  <Plus size={100} />
                 </div>
                 
-                <div className="flex flex-col items-center p-4 bg-[var(--bg-app)] rounded-3xl border border-[var(--border-main)] shadow-inner text-center shrink-0">
-                  <div 
-                    onClick={() => setShowEventQRModal(true)}
-                    className="bg-white p-2.5 rounded-2xl mb-2 cursor-pointer shadow-md hover:scale-105 transition-transform group relative"
-                    title="Klik untuk memperbesar QR Code"
-                  >
-                    <QRCode
-                      value={`${window.location.origin}/presensi/public/${selectedMeetingId}`}
-                      size={90}
-                      level="M"
-                    />
-                    <div className="absolute inset-0 bg-black/40 rounded-2xl opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-white text-[10px] font-bold">
-                      Perbesar
+                <div className="relative space-y-4">
+                  <div className="p-3.5 rounded-2xl bg-[var(--bg-app)] border border-[var(--border-main)] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <span className="text-[10px] font-black uppercase tracking-wider text-[var(--text-muted)] block">
+                        Agenda Aktif (Menu Agenda):
+                      </span>
+                      <select
+                        value={selectedMeetingId}
+                        onChange={(e) => {
+                          const found = meetings.find(m => m.id === e.target.value);
+                          if (found) {
+                            setSelectedMeetingId(found.id);
+                            setSelectedMeetingTitle(found.title || 'Agenda Tanpa Judul');
+                            setCurrentAgenda(found);
+                          }
+                        }}
+                        className="bg-transparent font-black text-sm text-[var(--text-main)] focus:outline-none cursor-pointer max-w-full truncate"
+                      >
+                        {meetings.map(m => (
+                          <option key={m.id} value={m.id} className="bg-zinc-900 text-white font-sans text-sm">
+                            {m.title} {m.date ? `(${m.date})` : ''}
+                          </option>
+                        ))}
+                      </select>
                     </div>
                   </div>
-                  <p className="text-[9px] font-black text-emerald-400 uppercase tracking-widest text-center">SCAN AKSES PRESENSI</p>
-                  <p className="text-[8px] text-zinc-500 mt-0.5 truncate max-w-[130px] font-mono">{window.location.origin}/presensi/public/{selectedMeetingId}</p>
-                  <div className="flex items-center gap-1.5 mt-2">
-                    <button
-                      type="button"
-                      onClick={() => setShowEventQRModal(true)}
-                      className="px-2.5 py-1 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 text-[10px] font-bold transition-all border border-emerald-500/20 flex items-center gap-1"
-                    >
-                      <Maximize2 size={10} /> Perbesar
-                    </button>
-                    <a
-                      href={`/presensi/public/${selectedMeetingId}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="px-2.5 py-1 rounded-lg bg-[var(--bg-card)] hover:bg-[var(--bg-main)] text-[var(--text-muted)] hover:text-[var(--text-main)] text-[10px] font-bold transition-all border border-[var(--border-main)] flex items-center gap-1"
-                    >
-                      <ExternalLink size={10} /> Form
-                    </a>
+
+                  <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+                    <div>
+                      <h3 className="text-xl font-black text-[var(--text-main)] flex items-center gap-2">
+                        <Users className="text-emerald-400" /> Form Presensi Tamu & Umum
+                      </h3>
+                      <p className="text-xs text-[var(--text-muted)] mt-1">
+                        Gunakan form ini untuk peserta yang tidak memiliki KTA IPNU IPPNU atau tamu undangan.
+                      </p>
+                    </div>
+                    
+                    {guestDynamicQr.url && (
+                      <div className="flex flex-col items-center p-4 bg-[var(--bg-app)] rounded-3xl border border-[var(--border-main)] shadow-inner text-center shrink-0">
+                        <div 
+                          onClick={() => setShowEventQRModal(true)}
+                          className="bg-white p-2.5 rounded-2xl mb-2 cursor-pointer shadow-md hover:scale-105 transition-transform group relative"
+                          title="Klik untuk memperbesar QR Code Dinamis"
+                        >
+                          <QRCode
+                            value={guestDynamicQr.url}
+                            size={90}
+                            level="M"
+                          />
+                          <div className="absolute inset-0 bg-black/40 rounded-2xl opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-white text-[10px] font-bold">
+                            Perbesar
+                          </div>
+                        </div>
+                        <p className="text-[9px] font-black text-emerald-600 dark:text-emerald-400 uppercase tracking-widest text-center">
+                          QR DINAMIS ({guestDynamicQr.remainingSeconds}s)
+                        </p>
+                        <p className="text-[8px] text-[var(--text-muted)] mt-0.5 truncate max-w-[130px] font-mono">
+                          Token: {guestDynamicQr.token}
+                        </p>
+                        <div className="flex items-center gap-1.5 mt-2">
+                          <button
+                            type="button"
+                            onClick={() => setShowEventQRModal(true)}
+                            className="px-2.5 py-1 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 text-[10px] font-bold transition-all border border-emerald-500/20 flex items-center gap-1"
+                          >
+                            <Maximize2 size={10} /> Perbesar
+                          </button>
+                          <a
+                            href={guestDynamicQr.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="px-2.5 py-1 rounded-lg bg-[var(--bg-card)] hover:bg-[var(--bg-main)] text-[var(--text-muted)] hover:text-[var(--text-main)] text-[10px] font-bold transition-all border border-[var(--border-main)] flex items-center gap-1"
+                          >
+                            <ExternalLink size={10} /> Form
+                          </a>
+                        </div>
+                      </div>
+                    )}
                   </div>
-                </div>
-              </div>
 
               <form onSubmit={handleGuestCheckIn} className="space-y-4 pt-4 border-t border-[var(--border-main)]">
                 <div className="space-y-2">
@@ -1883,19 +2303,39 @@ export const AttendanceSystem: React.FC = () => {
                   </motion.div>
                 )}
               </AnimatePresence>
-            </div>
-          </div>
+                </div>
+              </div>
 
-          <div className="bg-emerald-500/5 border border-emerald-500/10 p-6 rounded-3xl text-center">
-            <p className="text-[10px] text-emerald-400 font-bold uppercase tracking-widest">
-              Data tamu akan muncul di riwayat dengan label "TAMU"
-            </p>
-          </div>
+              <div className="bg-emerald-500/5 border border-emerald-500/10 p-6 rounded-3xl text-center">
+                <p className="text-[10px] text-emerald-400 font-bold uppercase tracking-widest">
+                  Data tamu akan muncul di riwayat dengan label "TAMU"
+                </p>
+              </div>
+            </>
+          )}
         </div>
       )}
 
       {activeTab === 'analytics' && (
         <div className="space-y-6">
+          {isAdminOrPC && orphanAttendanceCount > 0 && (
+            <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 text-xs text-amber-300">
+                <AlertCircle size={18} className="shrink-0 text-amber-400" />
+                <span>
+                  Ditemukan <strong>{orphanAttendanceCount}</strong> data presensi lama yang tidak terdaftar di Menu Agenda.
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => cleanOrphanAttendances(false)}
+                disabled={isCleaningOrphans}
+                className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-white text-xs font-black transition-all whitespace-nowrap shrink-0"
+              >
+                {isCleaningOrphans ? 'Membersihkan...' : 'Bersihkan Data Yatim'}
+              </button>
+            </div>
+          )}
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
             <div className="bg-[var(--bg-card)] p-6 rounded-[32px] border border-[var(--border-main)] shadow-sm">
               <h3 className="text-xs font-black uppercase tracking-widest text-zinc-500 mb-4 flex items-center gap-2">
@@ -1948,8 +2388,8 @@ export const AttendanceSystem: React.FC = () => {
             </div>
           </div>
 
-          <div className="bg-[var(--bg-card)] p-8 rounded-[40px] border border-[var(--border-main)] shadow-sm">
-            <h3 className="text-sm font-black uppercase tracking-widest text-zinc-500 mb-6">Analisis Fluktuasi Partisipasi</h3>
+          <div className="bg-[var(--bg-card)] p-4 sm:p-5 rounded-2xl border border-[var(--border-main)] shadow-sm">
+            <h3 className="text-sm font-black uppercase tracking-widest text-zinc-500 mb-4">Analisis Fluktuasi Partisipasi</h3>
             <div className="h-[300px]">
               <ResponsiveContainer width="100%" height="100%">
                 <AreaChart data={allMeetingsData}>
@@ -1978,7 +2418,9 @@ export const AttendanceSystem: React.FC = () => {
               <div>
                 <h3 className="font-black text-lg">Semua Log Presensi</h3>
                 <p className="text-[10px] text-[var(--text-muted)] uppercase tracking-widest">
-                  Sinkronisasi Real-time dengan PC IPNU Database
+                  {selectedMeetingTitle
+                    ? `Agenda Aktif: ${selectedMeetingTitle}`
+                    : 'Belum ada agenda aktif di Menu Agenda'}
                 </p>
               </div>
               <div className="flex items-center gap-3">
@@ -2019,7 +2461,7 @@ export const AttendanceSystem: React.FC = () => {
                     <tr key={`pending-${item.id}`} className="bg-amber-500/5 hover:bg-amber-500/10 transition-colors group">
                       <td className="px-6 py-4">
                         <div className="flex items-center gap-2">
-                          <span className="w-2 h-2 rounded-full bg-amber-500 animate-pulse" />
+                          <span className="w-2 h-2 rounded-full bg-amber-500" />
                           <span className="text-[9px] font-black text-amber-500 uppercase">Pending</span>
                           <button 
                             onClick={() => handleManualSync(item)}
@@ -2084,102 +2526,124 @@ export const AttendanceSystem: React.FC = () => {
       {/* New Meeting Modal with Location & Time Window */}
       <AnimatePresence>
         {isNewMeetingModal && (
-          <div className="fixed inset-0 bg-black/85 backdrop-blur-md flex items-center justify-center z-[60] p-4">
+          <div className="fixed inset-0 bg-black/85 backdrop-blur-md flex items-center justify-center z-[60] p-3 sm:p-4">
             <motion.div
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.95 }}
-              className="bg-[var(--bg-card)] border border-[var(--border-main)] rounded-3xl w-full max-w-lg p-6 md:p-8 space-y-5 shadow-2xl max-h-[90vh] overflow-y-auto"
+              className="bg-[var(--bg-card)] border border-[var(--border-main)] rounded-2xl w-full max-w-2xl p-4 sm:p-5 space-y-3 shadow-2xl max-h-[92dvh] overflow-y-auto"
             >
-              <div className="flex justify-between items-center pb-2 border-b border-[var(--border-main)]">
+              <div className="flex justify-between items-center pb-2.5 border-b border-[var(--border-main)]">
                 <div className="flex items-center gap-2">
-                  <div className="w-8 h-8 rounded-xl bg-emerald-500/20 text-emerald-400 flex items-center justify-center">
-                    <Calendar size={18} />
+                  <div className="w-8 h-8 rounded-xl bg-emerald-500/20 text-emerald-400 flex items-center justify-center shrink-0">
+                    <Calendar size={17} />
                   </div>
                   <div>
                     <h3 className="text-base font-black text-[var(--text-main)]">Buat Sesi Presensi Acara</h3>
                     <p className="text-[10px] text-zinc-400">Dilengkapi validasi Geofencing lokasi dan batas waktu</p>
                   </div>
                 </div>
-                <button onClick={() => setIsNewMeetingModal(false)} className="text-[var(--text-muted)] hover:text-[var(--text-main)] font-bold">
-                  <X size={20} />
+                <button onClick={() => setIsNewMeetingModal(false)} className="p-1 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-main)] font-bold">
+                  <X size={18} />
                 </button>
               </div>
 
-              <form onSubmit={handleCreateMeeting} className="space-y-4">
-                <div className="space-y-1.5">
-                  <label className="text-[11px] font-black uppercase tracking-wider text-zinc-400 ml-1">
-                    Nama Kegiatan / Agenda
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    autoFocus
-                    value={newMeetingTitle}
-                    onChange={(e) => setNewMeetingTitle(e.target.value)}
-                    placeholder="Contoh: Rapat Pleno I, MAKESTA PK, Konferensi Cabang..."
-                    className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl p-3 text-xs text-[var(--text-main)] focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                  />
+              <form onSubmit={handleCreateMeeting} className="space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+                  <div className="sm:col-span-7 space-y-1">
+                    <label className="text-[10px] font-black uppercase tracking-wider text-zinc-400 ml-1">
+                      Nama Kegiatan / Agenda
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      autoFocus
+                      value={newMeetingTitle}
+                      onChange={(e) => setNewMeetingTitle(e.target.value)}
+                      placeholder="Contoh: Rapat Pleno I, MAKESTA PK, Konfercab..."
+                      className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-xs text-[var(--text-main)] focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    />
+                  </div>
+
+                  <div className="sm:col-span-5 space-y-1">
+                    <label className="text-[10px] font-black uppercase tracking-wider text-zinc-400 ml-1">
+                      Tingkatan Penyelenggara
+                    </label>
+                    <select
+                      value={newMeetingTingkat}
+                      onChange={(e) => setNewMeetingTingkat(e.target.value as OrgTier)}
+                      className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-2.5 py-2 text-xs font-bold text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                    >
+                      {selectableTiers.map((tier) => (
+                        <option key={tier} value={tier}>
+                          {tier === 'PC' ? 'PC (Pimpinan Cabang)' :
+                           tier === 'PAC' ? 'PAC (Kecamatan)' :
+                           tier === 'PK' ? 'PK (Komisariat/Sekolah)' :
+                           'PR (Ranting/Desa)'}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
 
-                <div className="space-y-1.5">
-                  <label className="text-[11px] font-black uppercase tracking-wider text-zinc-400 ml-1">Kategori Kegiatan</label>
-                  <div className="grid grid-cols-3 gap-2">
+                <div className="space-y-1">
+                  <label className="text-[10px] font-black uppercase tracking-wider text-zinc-400 ml-1">Kategori Kegiatan</label>
+                  <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5">
                     {ACTIVITY_TYPES.map((type) => (
                       <button
                         key={type.value}
                         type="button"
                         onClick={() => setNewMeetingType(type.value)}
                         className={cn(
-                          "px-2.5 py-2 rounded-xl border text-[10px] font-bold flex items-center justify-center gap-1.5 transition-all",
+                          "px-2 py-1.5 rounded-xl border text-[10px] font-bold flex items-center justify-center gap-1 transition-all whitespace-nowrap",
                           newMeetingType === type.value
                             ? "bg-emerald-500/15 border-emerald-500 text-emerald-400 shadow-sm"
                             : "bg-[var(--bg-app)] border-[var(--border-main)] text-zinc-400 hover:text-zinc-200"
                         )}
                       >
-                        <type.icon size={13} className={newMeetingType === type.value ? 'text-emerald-400' : 'text-zinc-500'} />
+                        <type.icon size={12} className={newMeetingType === type.value ? 'text-emerald-400' : 'text-zinc-500'} />
                         {type.label}
                       </button>
                     ))}
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <div className="space-y-1.5">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div className="space-y-1">
                     <label className="text-[10px] font-black uppercase tracking-wider text-zinc-400 ml-1">Tanggal</label>
                     <input
                       type="date"
                       required
                       value={newMeetingDate}
                       onChange={(e) => setNewMeetingDate(e.target.value)}
-                      className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl p-2.5 text-xs text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                      className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-2.5 py-2 text-xs text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-emerald-500"
                     />
                   </div>
-                  <div className="space-y-1.5">
+                  <div className="space-y-1">
                     <label className="text-[10px] font-black uppercase tracking-wider text-zinc-400 ml-1">Jam Mulai</label>
                     <input
                       type="time"
                       required
                       value={newMeetingStartTime}
                       onChange={(e) => setNewMeetingStartTime(e.target.value)}
-                      className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl p-2.5 text-xs text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                      className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-2.5 py-2 text-xs text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-emerald-500"
                     />
                   </div>
-                  <div className="space-y-1.5">
+                  <div className="space-y-1">
                     <label className="text-[10px] font-black uppercase tracking-wider text-zinc-400 ml-1">Jam Selesai</label>
                     <input
                       type="time"
                       required
                       value={newMeetingEndTime}
                       onChange={(e) => setNewMeetingEndTime(e.target.value)}
-                      className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl p-2.5 text-xs text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                      className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-2.5 py-2 text-xs text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-emerald-500"
                     />
                   </div>
                 </div>
 
                 {/* Venue Preset Selection */}
-                <div className="space-y-1.5">
-                  <label className="text-[11px] font-black uppercase tracking-wider text-zinc-400 ml-1 flex items-center justify-between">
+                <div className="space-y-1">
+                  <label className="text-[10px] font-black uppercase tracking-wider text-zinc-400 ml-1 flex items-center justify-between">
                     <span>Pilih Lokasi Kegiatan (Geofence)</span>
                     <button
                       type="button"
@@ -2212,7 +2676,7 @@ export const AttendanceSystem: React.FC = () => {
                         setNewMeetingLng(found.lng);
                       }
                     }}
-                    className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl p-2.5 text-xs text-[var(--text-main)] font-semibold focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                    className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-xs text-[var(--text-main)] font-semibold focus:outline-none focus:ring-1 focus:ring-emerald-500"
                   >
                     {PRESET_VENUES.map(v => (
                       <option key={v.id} value={v.id} className="bg-zinc-900 text-white">
@@ -2225,8 +2689,8 @@ export const AttendanceSystem: React.FC = () => {
                   </select>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div className="space-y-1.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div className="space-y-1">
                     <label className="text-[10px] font-black uppercase tracking-wider text-zinc-400 ml-1">Nama Tempat/Gedung</label>
                     <input
                       type="text"
@@ -2234,15 +2698,15 @@ export const AttendanceSystem: React.FC = () => {
                       value={newMeetingLocation}
                       onChange={(e) => setNewMeetingLocation(e.target.value)}
                       placeholder="Gedung / Tempat acara..."
-                      className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl p-2.5 text-xs text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                      className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-xs text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-emerald-500"
                     />
                   </div>
-                  <div className="space-y-1.5">
+                  <div className="space-y-1">
                     <label className="text-[10px] font-black uppercase tracking-wider text-zinc-400 ml-1">Radius Presensi</label>
                     <select
                       value={newMeetingRadius}
                       onChange={(e) => setNewMeetingRadius(Number(e.target.value))}
-                      className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl p-2.5 text-xs text-[var(--text-main)] font-bold focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                      className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-xs text-[var(--text-main)] font-bold focus:outline-none focus:ring-1 focus:ring-emerald-500"
                     >
                       <option value="50">50 meter (Sangat Ketat / Ruangan)</option>
                       <option value="100">100 meter (Standar Komplek Gedung)</option>
@@ -2252,26 +2716,22 @@ export const AttendanceSystem: React.FC = () => {
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-3 text-zinc-400 text-[10px]">
-                  <div>
-                    <label className="font-mono">Lat: {Number(newMeetingLat).toFixed(5)}</label>
-                  </div>
-                  <div className="text-right">
-                    <label className="font-mono">Lng: {Number(newMeetingLng).toFixed(5)}</label>
-                  </div>
+                <div className="flex items-center justify-between text-zinc-400 text-[10px] px-1">
+                  <span className="font-mono">Lat: {Number(newMeetingLat).toFixed(5)}</span>
+                  <span className="font-mono">Lng: {Number(newMeetingLng).toFixed(5)}</span>
                 </div>
 
-                <div className="pt-3 flex justify-end gap-3 border-t border-[var(--border-main)]">
+                <div className="pt-2.5 flex justify-end gap-2.5 border-t border-[var(--border-main)]">
                   <button
                     type="button"
                     onClick={() => setIsNewMeetingModal(false)}
-                    className="px-4 py-2.5 rounded-xl bg-[var(--bg-app)] text-[var(--text-muted)] hover:text-[var(--text-main)] text-xs font-bold"
+                    className="px-4 py-2 rounded-xl bg-[var(--bg-app)] text-[var(--text-muted)] hover:text-[var(--text-main)] text-xs font-bold whitespace-nowrap shrink-0"
                   >
                     Batal
                   </button>
                   <button
                     type="submit"
-                    className="px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black uppercase tracking-wider shadow-lg shadow-emerald-900/20 active:scale-95"
+                    className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black uppercase tracking-wider shadow-lg shadow-emerald-900/20 active:scale-95 whitespace-nowrap shrink-0"
                   >
                     Simpan & Aktifkan Sesi
                   </button>
@@ -2290,6 +2750,13 @@ export const AttendanceSystem: React.FC = () => {
         agendaTitle={selectedMeetingTitle}
         agendaDate={currentAgenda?.date}
         agendaLocation={currentAgenda?.location}
+        agendaTime={
+          currentAgenda
+            ? `${currentAgenda.startTime || currentAgenda.time?.split(' - ')[0] || ''} - ${currentAgenda.endTime || currentAgenda.time?.split(' - ')[1] || ''}`.replace(/^\s*-\s*|\s*-\s*$/g, '')
+            : undefined
+        }
+        agendaOrganizer={currentAgenda?.organizer}
+        agendaCategory={currentAgenda?.category}
       />
     </div>
   );

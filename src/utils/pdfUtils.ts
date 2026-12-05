@@ -60,7 +60,7 @@ export function addBrandedHeader(doc: jsPDF, options: BrandedPDFOptions) {
   doc.text('PC IPNU KABUPATEN CIREBON', 45, 18);
   doc.setFontSize(8);
   doc.setFont('helvetica', 'normal');
-  doc.text('Sekretariat: Gedung PCNU Kab. Cirebon - Jl. Raden Dewi Sartika No.45 Sumber', 45, 28);
+  doc.text('Sekretariat Bersama: Jl. Pengayoman No. 09, Weru Kidul / PCNU Jl. R. Dewi Sartika No. 9, Sumber', 45, 28);
   
   // Report Title Section
   doc.setTextColor(30, 41, 59); // slate-800
@@ -92,11 +92,38 @@ export function addBrandedHeader(doc: jsPDF, options: BrandedPDFOptions) {
 export const LOGO_IPNU = "https://res.cloudinary.com/dxsbefd16/image/upload/q_auto/f_auto/v1775653459/Logo_IPNU_IPPNU_Terbaru_Format_PNG_5_ipvipj.png";
 export const LOGO_IPPNU = "https://res.cloudinary.com/dxsbefd16/image/upload/q_auto/f_auto/v1775653459/LOGO_RESMI_IPPNU_hnyblz.png";
 
+export function escapeHtml(value: unknown): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+export function sanitizeMediaUrl(url: unknown): string {
+  if (typeof url !== 'string') return '';
+  const trimmed = url.trim();
+  if (!trimmed) return '';
+  if (/^(https?:\/\/|\/|data:image\/(?:png|jpeg|jpg|webp|gif);base64,)/i.test(trimmed)) {
+    return trimmed;
+  }
+  return '';
+}
+
 export async function generateMemberCard(member: any) {
   const isIPPNU = member.jenisKelamin === 'Perempuan' || member.organisasi === 'IPPNU';
   const orgName = isIPPNU ? 'IPPNU' : 'IPNU';
-  const orgFullName = isIPPNU ? 'IKATAN PELAJAR PUTRI NAHDLATUL ULAMA' : 'IKATAN PELAJAR NAHDLATUL ULAMA';
-  const orgLogo = isIPPNU ? LOGO_IPPNU : LOGO_IPNU;
+  const safeOrgLogo = sanitizeMediaUrl(isIPPNU ? LOGO_IPPNU : LOGO_IPNU);
+  const safePhotoUrl = sanitizeMediaUrl(member.fotoUrl || member.foto);
+  const safeNia = escapeHtml(member.nomorIndukAnggota || '-');
+  const safeName = escapeHtml(member.namaLengkap || 'Anggota');
+  const safeTempatLahir = escapeHtml(member.tempatLahir || '-');
+  const safeTanggalLahir = escapeHtml(member.tanggalLahir || '-');
+  const safeDomisili = escapeHtml(member.domisili || '-');
+  const safeStatusPimpinan = escapeHtml(member.statusPimpinan || 'Anggota');
+  const qrPayload = encodeURIComponent(`NIA:${member.nomorIndukAnggota || ''}|NAMA:${member.namaLengkap || ''}`);
+
   const primaryColor = isIPPNU ? '#1d4ed8' : '#059669';
   const secondaryColor = isIPPNU ? '#1e3a8a' : '#064e3b';
   const accentColor = '#fbbf24';
@@ -128,8 +155,8 @@ export async function generateMemberCard(member: any) {
       
       <div style="display: flex; justify-content: space-between; align-items: center; z-index: 1;">
         <div style="display: flex; align-items: center; gap: 12px;">
-          <div style="width: 45px; height: 45px; background: white; border-radius: 10px; display: flex; align-items: center; justify-content: center; padding: 5px; box-shadow: 0 4px 6px rgba(0,0,0,0.1);">
-             <img src="${orgLogo}" style="width: 100%; height: auto;" crossorigin="anonymous" />
+          <div style="width: 46px; height: 46px; display: flex; align-items: center; justify-content: center; flex-shrink: 0;">
+             ${safeOrgLogo ? `<img src="${escapeHtml(safeOrgLogo)}" style="width: 100%; height: 100%; object-fit: contain; filter: drop-shadow(0 2px 4px rgba(0,0,0,0.35));" crossorigin="anonymous" />` : ''}
           </div>
           <div>
             <h2 style="margin: 0; font-size: 18px; font-weight: 900; letter-spacing: 1px; color: ${accentColor}; text-shadow: 1px 1px 2px rgba(0,0,0,0.3);">KARTU TANDA ANGGOTA</h2>
@@ -137,31 +164,31 @@ export async function generateMemberCard(member: any) {
           </div>
         </div>
         <div style="background: white; padding: 4px; border-radius: 8px; box-shadow: 0 4px 6px rgba(0,0,0,0.1);">
-          <img src="https://api.qrserver.com/v1/create-qr-code/?size=100x100&data=NIA:${member.nomorIndukAnggota}|NAMA:${member.namaLengkap}" style="width: 45px; height: 45px;" />
+          <img src="https://api.qrserver.com/v1/create-qr-code/?size=100x100&data=${qrPayload}" style="width: 45px; height: 45px;" />
         </div>
       </div>
 
       <div style="display: flex; gap: 25px; align-items: center; z-index: 1; margin: 15px 0;">
         <div style="width: 105px; height: 135px; border-radius: 12px; overflow: hidden; border: 4px solid ${accentColor}; background: #f3f4f6; box-shadow: 0 8px 15px rgba(0,0,0,0.2);">
-          ${member.fotoUrl ? `<img src="${member.fotoUrl}" style="width: 100%; height: 100%; object-fit: cover;" crossorigin="anonymous" />` : `<div style="width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; color: #ccc; font-size: 45px;"> </div>`}
+          ${safePhotoUrl ? `<img src="${escapeHtml(safePhotoUrl)}" style="width: 100%; height: 100%; object-fit: cover;" crossorigin="anonymous" />` : `<div style="width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; color: #ccc; font-size: 45px;"> </div>`}
         </div>
         <div style="flex: 1;">
           <div style="margin-bottom: 10px;">
             <p style="margin: 0; font-size: 8px; color: ${accentColor}; font-weight: 800; text-transform: uppercase; letter-spacing: 0.5px;">Nama Lengkap</p>
-            <p style="margin: 0; font-size: 18px; font-weight: 900; color: white; text-transform: uppercase; line-height: 1.1;">${member.namaLengkap}</p>
+            <p style="margin: 0; font-size: 18px; font-weight: 900; color: white; text-transform: uppercase; line-height: 1.1;">${safeName}</p>
           </div>
           <div style="margin-bottom: 10px;">
             <p style="margin: 0; font-size: 8px; color: ${accentColor}; font-weight: 800; text-transform: uppercase; letter-spacing: 0.5px;">Nomor Induk Anggota (NIA)</p>
-            <p style="margin: 0; font-size: 15px; font-weight: 800; color: white; font-family: monospace; background: rgba(0,0,0,0.2); padding: 2px 6px; border-radius: 4px; display: inline-block;">${member.nomorIndukAnggota || '-'}</p>
+            <p style="margin: 0; font-size: 15px; font-weight: 800; color: white; font-family: monospace; background: rgba(0,0,0,0.2); padding: 2px 6px; border-radius: 4px; display: inline-block;">${safeNia}</p>
           </div>
           <div style="display: grid; grid-template-columns: 1.2fr 0.8fr; gap: 10px;">
             <div>
               <p style="margin: 0; font-size: 8px; color: ${accentColor}; font-weight: 800; text-transform: uppercase; letter-spacing: 0.5px;">Tempat, Tgl Lahir</p>
-              <p style="margin: 0; font-size: 10px; font-weight: 700; color: white;">${member.tempatLahir}, ${member.tanggalLahir}</p>
+              <p style="margin: 0; font-size: 10px; font-weight: 700; color: white;">${safeTempatLahir}, ${safeTanggalLahir}</p>
             </div>
             <div>
               <p style="margin: 0; font-size: 8px; color: ${accentColor}; font-weight: 800; text-transform: uppercase; letter-spacing: 0.5px;">Domisili</p>
-              <p style="margin: 0; font-size: 10px; font-weight: 700; color: white;">${member.domisili}</p>
+              <p style="margin: 0; font-size: 10px; font-weight: 700; color: white;">${safeDomisili}</p>
             </div>
           </div>
         </div>
@@ -170,7 +197,7 @@ export async function generateMemberCard(member: any) {
       <div style="display: flex; justify-content: space-between; align-items: center; z-index: 1; border-top: 2px solid ${accentColor}; padding-top: 10px; margin-top: 5px;">
         <div>
           <p style="margin: 0; font-size: 8px; color: ${accentColor}; font-weight: 800; text-transform: uppercase; letter-spacing: 0.5px;">Status Pimpinan</p>
-          <p style="margin: 0; font-size: 11px; font-weight: 900; color: white;">${member.statusPimpinan}</p>
+          <p style="margin: 0; font-size: 11px; font-weight: 900; color: white;">${safeStatusPimpinan}</p>
         </div>
         <div style="text-align: right;">
           <p style="margin: 0; font-size: 9px; font-style: italic; color: ${accentColor}; font-weight: 700;">BELAJAR, BERJUANG, BERTAQWA</p>

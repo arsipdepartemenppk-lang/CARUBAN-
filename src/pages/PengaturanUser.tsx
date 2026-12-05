@@ -1,25 +1,55 @@
 import React, { useState, useEffect } from 'react';
 import imageCompression from 'browser-image-compression';
 import { useFirebase } from '../components/FirebaseProvider';
-import { ref, uploadBytes, getDownloadURL } from 'firebase/storage';
-import { auth, db, storage } from '../firebase';
+import { auth, db } from '../firebase';
 import { updateProfile } from 'firebase/auth';
 import { doc, setDoc } from 'firebase/firestore';
 import { handleFirestoreError, OperationType } from '../utils/firebaseUtils';
 import { useToast } from '../components/Toast';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { Link } from 'react-router-dom';
-import { LogOut, User, Mail, Shield, Settings, MapPin, Camera, Mic, HardDrive, Bell, ChevronRight, Lock, Clock, Calendar, Sun, Moon, MessageSquare, Loader2, Info, LifeBuoy, HelpCircle, Share2, Globe, X } from 'lucide-react';
+import {
+  LogOut,
+  Camera,
+  Bell,
+  ChevronRight,
+  Clock,
+  Calendar,
+  Sun,
+  Moon,
+  Loader2,
+  HelpCircle,
+  X,
+  MapPin,
+  MessageCircle,
+  BellOff,
+  CheckCircle2,
+  Phone,
+  Send,
+} from 'lucide-react';
 import { useTheme } from '../components/ThemeProvider';
 import { motion } from 'framer-motion';
 import { cn } from '../lib/utils';
 import { logActivity } from '../utils/activityLogger';
 import { uploadMedia } from '../utils/uploadUtils';
-import { Logo } from '../components/Logo';
+import { syncUserToLinkedMember } from '../utils/memberUserSync';
+import {
+  DEFAULT_NOTIFICATION_PREFERENCES,
+  NotificationPreferences,
+  isWithinQuietHours,
+  mergeNotificationPreferences,
+  sendWhatsAppNotification,
+} from '../utils/adminNotificationService';
+import {
+  formatWhatsAppDisplay,
+  isValidWhatsAppNumber,
+  normalizeWhatsAppNumber,
+} from '../utils/whatsappUtils';
+import { isAdminOrDeveloper } from '../utils/rbac';
 
 export default function PengaturanUser() {
   const { user, role, userData } = useFirebase();
-  const { theme, setTheme, resolvedTheme } = useTheme();
+  const { theme, setTheme, resolvedTheme, backdropMode, setBackdropMode } = useTheme();
   const { showToast } = useToast();
   const [logoutConfirm, setLogoutConfirm] = useState(false);
   const [savingPrefs, setSavingPrefs] = useState(false);
@@ -27,79 +57,30 @@ export default function PengaturanUser() {
   const [isUploadingPhoto, setIsUploadingPhoto] = useState(false);
   const [profileForm, setProfileForm] = useState({
     displayName: user?.displayName || '',
-    photoURL: user?.photoURL || ''
+    photoURL: user?.photoURL || '',
   });
   const [photoPreview, setPhotoPreview] = useState<string | null>(user?.photoURL || null);
-  const [openSection, setOpenSection] = useState<'profile' | 'general' | 'role' | 'quiet' | 'help' | null>('profile');
-  const [showAbout, setShowAbout] = useState(false);
 
-  const handlePhotoSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file || !user) return;
-    
-    const validTypes = ['image/jpeg', 'image/png', 'image/jpg'];
-    if (!validTypes.includes(file.type)) {
-      showToast('Hanya file JPG atau PNG yang diperbolehkan', 'error');
-      return;
-    }
-    if (file.size > 2 * 1024 * 1024) {
-      showToast('Ukuran file maksimal 2MB', 'error');
-      return;
-    }
-    
-    const reader = new FileReader();
-    reader.onloadend = () => {
-      setPhotoPreview(reader.result as string);
-    };
-    reader.readAsDataURL(file);
-    setIsUploadingPhoto(true);
-    try {
-      const options = {
-        maxSizeMB: 0.1,
-        maxWidthOrHeight: 512,
-        useWebWorker: true
-      };
-      const compressedFile = await imageCompression(file, options);
-      const downloadURL = await uploadMedia(compressedFile, 'profile_pictures', user.uid);
-      
-      await updateProfile(user, { photoURL: downloadURL });
-      await setDoc(doc(db, 'users', user.uid), { photoURL: downloadURL }, { merge: true });
-      await logActivity(user.uid, user.email, 'UPDATE_PROFILE_PHOTO', 'Settings', user.uid, { photoURL: downloadURL });
-      
-      setProfileForm({ ...profileForm, photoURL: downloadURL });
-      setPhotoPreview(downloadURL);
-      showToast('Foto profil berhasil diperbarui', 'success');
-    } catch (error: any) {
-      console.error('Photo upload failed:', error);
-      setPhotoPreview(user?.photoURL || null);
-      showToast(error.message || 'Gagal mengunggah foto profil', 'error');
-    } finally {
-      setIsUploadingPhoto(false);
-    }
-  };
-
-  const [permissions, setPermissions] = useState({
-    geolocation: 'prompt',
-    camera: 'prompt',
-    microphone: 'prompt'
-  });
-
-  const [notificationPrefs, setNotificationPrefs] = useState({
-    enableAll: true,
-    enablePC: true,
-    enablePK: true,
-    enableUser: true,
-    quietHours: false,
-    quietStart: '22:00',
-    quietEnd: '07:00',
-    scheduledReminders: [] as { id: string; title: string; date: string; type: 'deadline' | 'visit' }[]
-  });
-
+  const [notificationPrefs, setNotificationPrefs] = useState<NotificationPreferences>(
+    DEFAULT_NOTIFICATION_PREFERENCES
+  );
   const [reminderForm, setReminderForm] = useState({
     title: '',
     date: '',
-    type: 'deadline' as 'deadline' | 'visit'
+    type: 'deadline' as 'deadline' | 'visit',
   });
+
+  const [waNumberInput, setWaNumberInput] = useState('');
+  const [savingWaNumber, setSavingWaNumber] = useState(false);
+  const [testingWa, setTestingWa] = useState(false);
+  const [testWaFallbackUrl, setTestWaFallbackUrl] = useState('');
+  const [notifPermission, setNotifPermission] = useState<string>(() =>
+    typeof Notification !== 'undefined' ? Notification.permission : 'unsupported'
+  );
+
+  const isManagement =
+    isAdminOrDeveloper(role) || ['PC', 'PAC', 'PK', 'PR', 'Pengurus'].includes(String(role || ''));
+  const quietNow = isWithinQuietHours(notificationPrefs);
 
   useEffect(() => {
     const handleMessage = (event: MessageEvent) => {
@@ -112,20 +93,95 @@ export default function PengaturanUser() {
   }, [showToast]);
 
   useEffect(() => {
-    checkPermissions();
     if (userData?.notificationPreferences) {
-      setNotificationPrefs(userData.notificationPreferences);
+      setNotificationPrefs(mergeNotificationPreferences(userData.notificationPreferences));
     }
-  }, [userData]);
+    if (userData?.phoneNumber) {
+      setWaNumberInput(userData.phoneNumber);
+    }
+    if (userData?.displayName || user?.displayName) {
+      setProfileForm({
+        displayName: userData?.displayName || user?.displayName || '',
+        photoURL: userData?.photoURL || user?.photoURL || '',
+      });
+    }
+    if (userData?.photoURL || user?.photoURL) {
+      setPhotoPreview(userData?.photoURL || user?.photoURL || null);
+    }
+  }, [userData, user?.displayName, user?.photoURL]);
 
-  const saveNotificationPrefs = async (newPrefs: typeof notificationPrefs) => {
+  const handlePhotoSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || !user) return;
+
+    const validTypes = ['image/jpeg', 'image/png', 'image/jpg'];
+    if (!validTypes.includes(file.type)) {
+      showToast('Hanya file JPG atau PNG yang diperbolehkan', 'error');
+      return;
+    }
+    if (file.size > 2 * 1024 * 1024) {
+      showToast('Ukuran file maksimal 2MB', 'error');
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      setPhotoPreview(reader.result as string);
+    };
+    reader.readAsDataURL(file);
+    setIsUploadingPhoto(true);
+    try {
+      const compressedFile = await imageCompression(file, {
+        maxSizeMB: 0.1,
+        maxWidthOrHeight: 512,
+        useWebWorker: true,
+      });
+      const downloadURL = await uploadMedia(compressedFile, 'profile_pictures', user.uid);
+
+      await updateProfile(user, { photoURL: downloadURL });
+      await setDoc(
+        doc(db, 'users', user.uid),
+        { photoURL: downloadURL, updatedAt: new Date().toISOString() },
+        { merge: true }
+      );
+      if (userData?.memberId) {
+        syncUserToLinkedMember({
+          uid: user.uid,
+          memberId: userData.memberId,
+          foto: downloadURL,
+        }).catch(() => {});
+      }
+      await logActivity(user.uid, user.email, 'UPDATE_PROFILE_PHOTO', 'Settings', user.uid, {
+        photoURL: downloadURL,
+      });
+
+      setProfileForm((prev) => ({ ...prev, photoURL: downloadURL }));
+      setPhotoPreview(downloadURL);
+      showToast('Foto profil berhasil diperbarui', 'success');
+    } catch (error: any) {
+      console.error('Photo upload failed:', error);
+      setPhotoPreview(user?.photoURL || null);
+      showToast(error.message || 'Gagal mengunggah foto profil', 'error');
+    } finally {
+      setIsUploadingPhoto(false);
+    }
+  };
+
+  const saveNotificationPrefs = async (newPrefs: NotificationPreferences) => {
     if (!user) return;
     setSavingPrefs(true);
     try {
-      await setDoc(doc(db, 'users', user.uid), {
-        notificationPreferences: newPrefs
-      }, { merge: true });
-      await logActivity(user.uid, user.email, 'UPDATE_NOTIFICATION_PREFS', 'Settings', user.uid, { newPrefs });
+      await setDoc(
+        doc(db, 'users', user.uid),
+        {
+          notificationPreferences: newPrefs,
+          updatedAt: new Date().toISOString(),
+        },
+        { merge: true }
+      );
+      await logActivity(user.uid, user.email, 'UPDATE_NOTIFICATION_PREFS', 'Settings', user.uid, {
+        newPrefs,
+      });
       showToast('Preferensi notifikasi disimpan', 'success');
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, `users/${user.uid}`, auth);
@@ -135,49 +191,117 @@ export default function PengaturanUser() {
     }
   };
 
-  const updatePref = (key: keyof typeof notificationPrefs, value: any) => {
-    const newPrefs = { ...notificationPrefs, [key]: value };
+  const updatePref = <K extends keyof NotificationPreferences>(
+    key: K,
+    value: NotificationPreferences[K]
+  ) => {
+    const newPrefs: NotificationPreferences = { ...notificationPrefs, [key]: value };
     setNotificationPrefs(newPrefs);
     saveNotificationPrefs(newPrefs);
   };
 
-  const checkPermissions = async () => {
+  const updateWhatsAppEventPref = (
+    eventKey: keyof NotificationPreferences['whatsappEvents'],
+    value: boolean
+  ) => {
+    const newPrefs: NotificationPreferences = {
+      ...notificationPrefs,
+      whatsappEvents: {
+        ...notificationPrefs.whatsappEvents,
+        [eventKey]: value,
+      },
+    };
+    setNotificationPrefs(newPrefs);
+    saveNotificationPrefs(newPrefs);
+  };
+
+  const handleSaveWhatsAppNumber = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user) return;
+    const normalized = normalizeWhatsAppNumber(waNumberInput);
+    if (!normalized) {
+      showToast('Nomor WhatsApp tidak valid (contoh: 081234567890)', 'error');
+      return;
+    }
+    setSavingWaNumber(true);
     try {
-      const geo = await navigator.permissions.query({ name: 'geolocation' as PermissionName });
-      const cam = await navigator.permissions.query({ name: 'camera' as any });
-      const mic = await navigator.permissions.query({ name: 'microphone' as any });
-      setPermissions({
-        geolocation: geo.state,
-        camera: cam.state,
-        microphone: mic.state
-      });
-      geo.onchange = () => setPermissions(prev => ({ ...prev, geolocation: geo.state }));
-      cam.onchange = () => setPermissions(prev => ({ ...prev, camera: cam.state }));
-      mic.onchange = () => setPermissions(prev => ({ ...prev, microphone: mic.state }));
-    } catch (e) {
-      console.error('Permission query not supported', e);
+      await setDoc(
+        doc(db, 'users', user.uid),
+        {
+          phoneNumber: normalized,
+          updatedAt: new Date().toISOString(),
+        },
+        { merge: true }
+      );
+      if (userData?.memberId) {
+        syncUserToLinkedMember({
+          uid: user.uid,
+          memberId: userData.memberId,
+          noHp: normalized,
+        }).catch(() => {});
+      }
+      setWaNumberInput(normalized);
+      setTestWaFallbackUrl('');
+      showToast('Nomor WhatsApp notifikasi berhasil disimpan', 'success');
+    } catch (err: any) {
+      showToast('Gagal menyimpan nomor WhatsApp: ' + (err?.message || 'Error'), 'error');
+    } finally {
+      setSavingWaNumber(false);
     }
   };
 
-  const requestPermission = async (type: 'geolocation' | 'camera' | 'microphone' | 'notifications') => {
+  const handleTestWhatsApp = async () => {
+    const targetPhone = waNumberInput || userData?.phoneNumber;
+    if (!isValidWhatsAppNumber(targetPhone)) {
+      showToast('Masukkan dan simpan nomor WhatsApp yang valid terlebih dahulu', 'error');
+      return;
+    }
+    setTestingWa(true);
+    setTestWaFallbackUrl('');
     try {
-      if (type === 'geolocation') {
-        navigator.geolocation.getCurrentPosition(() => checkPermissions(), () => checkPermissions());
-      } else if (type === 'camera') {
-        await navigator.mediaDevices.getUserMedia({ video: true });
-        checkPermissions();
-      } else if (type === 'microphone') {
-        await navigator.mediaDevices.getUserMedia({ audio: true });
-        checkPermissions();
-      } else if (type === 'notifications') {
-        const permission = await Notification.requestPermission();
-        if (permission === 'granted') {
-          showToast('Izin notifikasi diberikan', 'success');
-        }
+      const res = await sendWhatsAppNotification({
+        to: targetPhone,
+        message: [
+          '*UJI NOTIFIKASI WHATSAPP — CARUBAN CORE*',
+          `Halo Rekan/Rekanita *${user?.displayName || userData?.displayName || 'Pengguna'}*,`,
+          'Nomor WhatsApp ini telah terhubung dengan sistem pemberitahuan Caruban Core PC IPNU & IPPNU Kab. Cirebon.',
+        ].join('\n'),
+        contextType: 'test_notification',
+      });
+
+      if (res.whatsappSent) {
+        showToast(`Pesan uji WhatsApp berhasil dikirim ke ${formatWhatsAppDisplay(targetPhone)}`, 'success');
+      } else if (res.waUrl) {
+        setTestWaFallbackUrl(res.waUrl);
+        showToast(
+          'Tautan WhatsApp siap! Klik "Buka Tautan WhatsApp" di bawah untuk mengirim pesan.',
+          'success'
+        );
       }
-      await logActivity(user?.uid, user?.email, 'REQUEST_PERMISSION', 'Settings', user?.uid, { type });
-    } catch (e) {
-      showToast(`Gagal meminta izin ${type}`, 'error');
+    } finally {
+      setTestingWa(false);
+    }
+  };
+
+  const requestNotificationPermission = async () => {
+    try {
+      if (typeof Notification === 'undefined') {
+        showToast('Peramban tidak mendukung notifikasi desktop/web', 'error');
+        return;
+      }
+      const permission = await Notification.requestPermission();
+      setNotifPermission(permission);
+      if (permission === 'granted') {
+        showToast('Izin notifikasi browser aktif', 'success');
+      } else {
+        showToast('Izin notifikasi browser belum diberikan', 'info');
+      }
+      await logActivity(user?.uid, user?.email, 'REQUEST_PERMISSION', 'Settings', user?.uid, {
+        type: 'notifications',
+        permission,
+      });
+    } catch {
+      showToast('Gagal meminta izin notifikasi browser', 'error');
     }
   };
 
@@ -188,11 +312,11 @@ export default function PengaturanUser() {
     }
     const newReminder = {
       id: Math.random().toString(36).substring(7),
-      ...reminderForm
+      ...reminderForm,
     };
-    const newPrefs = {
+    const newPrefs: NotificationPreferences = {
       ...notificationPrefs,
-      scheduledReminders: [...(notificationPrefs.scheduledReminders || []), newReminder]
+      scheduledReminders: [...(notificationPrefs.scheduledReminders || []), newReminder],
     };
     setNotificationPrefs(newPrefs);
     saveNotificationPrefs(newPrefs);
@@ -201,9 +325,9 @@ export default function PengaturanUser() {
   };
 
   const removeReminder = (id: string) => {
-    const newPrefs = {
+    const newPrefs: NotificationPreferences = {
       ...notificationPrefs,
-      scheduledReminders: notificationPrefs.scheduledReminders.filter(r => r.id !== id)
+      scheduledReminders: notificationPrefs.scheduledReminders.filter((r) => r.id !== id),
     };
     setNotificationPrefs(newPrefs);
     saveNotificationPrefs(newPrefs);
@@ -217,13 +341,26 @@ export default function PengaturanUser() {
     try {
       await updateProfile(user, {
         displayName: profileForm.displayName,
-        photoURL: profileForm.photoURL
+        photoURL: profileForm.photoURL,
       });
-      
-      await setDoc(doc(db, 'users', user.uid), {
-        displayName: profileForm.displayName,
-        photoURL: profileForm.photoURL
-      }, { merge: true });
+
+      await setDoc(
+        doc(db, 'users', user.uid),
+        {
+          displayName: profileForm.displayName,
+          photoURL: profileForm.photoURL,
+          updatedAt: new Date().toISOString(),
+        },
+        { merge: true }
+      );
+      if (userData?.memberId) {
+        syncUserToLinkedMember({
+          uid: user.uid,
+          memberId: userData.memberId,
+          namaLengkap: profileForm.displayName,
+          foto: profileForm.photoURL || undefined,
+        }).catch(() => {});
+      }
       await logActivity(user.uid, user.email, 'UPDATE_PROFILE', 'Settings', user.uid, { profileForm });
       showToast('Profil berhasil diperbarui', 'success');
       setIsEditingProfile(false);
@@ -235,10 +372,6 @@ export default function PengaturanUser() {
     }
   };
 
-  const handleLogout = () => {
-    setLogoutConfirm(true);
-  };
-
   const confirmLogout = async () => {
     if (user) {
       await logActivity(user.uid, user.email, 'LOGOUT', 'Auth', user.uid, {});
@@ -247,141 +380,153 @@ export default function PengaturanUser() {
     setLogoutConfirm(false);
   };
 
-  const PermissionItem = ({ 
-    icon: Icon, 
-    label, 
-    status, 
-    onClick 
-  }: { 
-    icon: any, 
-    label: string, 
-    status: string, 
-    onClick: () => void 
+  const ToggleRow = ({
+    label,
+    description,
+    checked,
+    onChange,
+  }: {
+    label: string;
+    description?: string;
+    checked: boolean;
+    onChange: (val: boolean) => void;
   }) => (
-    <div className="p-4 border-b border-zinc-800 flex items-center justify-between group">
-      <div className="flex items-center gap-3">
-        <div className={cn(
-          "p-2 rounded-lg transition-colors",
-          status === 'granted' ? "bg-[var(--accent-primary)]/10 text-[var(--accent-primary)]" : 
-          status === 'denied' ? "bg-rose-500/10 text-rose-500" : "bg-zinc-800 text-zinc-400"
-        )}>
-          <Icon size={20} />
-        </div>
-        <div>
-          <p className="text-sm font-bold text-zinc-200">{label}</p>
-          <p className={cn(
-            "text-[10px] font-black uppercase tracking-widest",
-            status === 'granted' ? "text-[var(--accent-primary)]" : 
-            status === 'denied' ? "text-rose-500" : "text-zinc-500"
-          )}>
-            {status === 'granted' ? 'Diizinkan' : status === 'denied' ? 'Ditolak' : 'Belum Diatur'}
-          </p>
-        </div>
+    <label className="flex items-center justify-between gap-4 py-2.5 cursor-pointer select-none">
+      <div className="min-w-0">
+        <p className="text-xs font-bold text-[var(--text-main)]">{label}</p>
+        {description && <p className="text-[11px] text-[var(--text-muted)]">{description}</p>}
       </div>
-      {status !== 'granted' && (
-        <button 
-          onClick={onClick}
-          className="text-[10px] font-black text-[var(--accent-primary)] hover:bg-[var(--accent-primary)]/10 px-3 py-1.5 rounded-lg transition-all border border-[var(--accent-primary)]/20"
-        >
-          AKTIFKAN
-        </button>
-      )}
-    </div>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={checked}
+        onClick={() => onChange(!checked)}
+        className={cn(
+          'w-11 h-6 rounded-full transition-colors p-0.5 shrink-0 cursor-pointer',
+          checked ? 'bg-emerald-600' : 'bg-zinc-600/50'
+        )}
+      >
+        <span
+          className={cn(
+            'block w-5 h-5 rounded-full bg-white shadow transition-transform',
+            checked ? 'translate-x-5' : 'translate-x-0'
+          )}
+        />
+      </button>
+    </label>
   );
 
   return (
-    <div className="p-4 pb-24 space-y-6 max-w-2xl mx-auto bg-[var(--bg-app)] text-[var(--text-main)]">
-      <div className="pt-12">
+    <div className="space-y-5 max-w-2xl mx-auto text-[var(--text-main)]">
+      <div>
         <h1 className="text-3xl font-black tracking-tighter uppercase">Pengaturan</h1>
-        <p className="text-zinc-500 text-sm font-bold uppercase tracking-widest">Kelola Akun</p>
+        <p className="text-[var(--text-muted)] text-xs font-bold uppercase tracking-widest mt-1">
+          Akun, Preferensi Notifikasi & WhatsApp
+        </p>
       </div>
 
-      <motion.div 
-        initial={{ opacity: 0, y: 20 }}
+      {/* Profile Header Card */}
+      <motion.div
+        initial={{ opacity: 0, y: 12 }}
         animate={{ opacity: 1, y: 0 }}
-        className="bg-[var(--bg-card)] p-8 rounded-[32px] border border-[var(--border-main)] shadow-sm flex flex-col items-center gap-6"
+        className="bg-[var(--bg-card)] p-6 sm:p-8 rounded-[32px] border border-[var(--border-main)] shadow-sm flex flex-col items-center gap-5"
       >
         <div className="relative">
-          <div className="relative w-28 h-28">
+          <div className="relative w-24 h-24 sm:w-28 sm:h-28">
             {photoPreview ? (
-              <img 
-                src={photoPreview} 
-                alt="Profil" 
+              <img
+                src={photoPreview}
+                alt="Profil"
                 className={cn(
-                  "w-28 h-28 rounded-[32px] border-4 border-[var(--accent-primary)]/20 shadow-2xl object-cover transition-opacity",
-                  isUploadingPhoto && "opacity-50"
-                )} 
-                referrerPolicy="no-referrer" 
+                  'w-full h-full rounded-[28px] border-4 border-[var(--accent-primary)]/20 shadow-xl object-cover transition-opacity',
+                  isUploadingPhoto && 'opacity-50'
+                )}
+                referrerPolicy="no-referrer"
               />
             ) : (
-              <div className="w-28 h-28 rounded-[32px] bg-[var(--bg-primary)] flex items-center justify-center font-black text-white text-4xl shadow-2xl border-4 border-[var(--accent-primary)]/20">
+              <div className="w-full h-full rounded-[28px] bg-[var(--bg-primary)] flex items-center justify-center font-black text-white text-3xl shadow-xl border-4 border-[var(--accent-primary)]/20">
                 {user?.email?.charAt(0).toUpperCase()}
               </div>
             )}
             {isUploadingPhoto && (
               <div className="absolute inset-0 flex items-center justify-center">
-                <Loader2 size={32} className="animate-spin text-[var(--accent-primary)]" />
+                <Loader2 size={28} className="animate-spin text-[var(--accent-primary)]" />
               </div>
             )}
           </div>
-          <label 
+          <label
             htmlFor="profile-photo-input"
             className={cn(
-              "absolute -bottom-2 -right-2 w-10 h-10 bg-[var(--bg-app)] border border-[var(--border-main)] rounded-2xl flex items-center justify-center text-[var(--accent-primary)] shadow-xl cursor-pointer hover:opacity-80 transition-all active:scale-90",
-              isUploadingPhoto && "opacity-50 cursor-not-allowed"
+              'absolute -bottom-2 -right-2 w-9 h-9 bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl flex items-center justify-center text-[var(--accent-primary)] shadow-lg cursor-pointer hover:opacity-80 transition-all',
+              isUploadingPhoto && 'opacity-50 cursor-not-allowed'
             )}
           >
-            <Camera size={20} />
+            <Camera size={18} />
           </label>
-          <input 
+          <input
             id="profile-photo-input"
-            type="file" 
-            className="hidden" 
-            accept="image/*" 
-            onChange={handlePhotoSelect} 
+            type="file"
+            className="hidden"
+            accept="image/*"
+            onChange={handlePhotoSelect}
             disabled={isUploadingPhoto}
           />
         </div>
 
         <div className="text-center">
-          <h2 className="text-2xl font-black text-zinc-100 tracking-tight">{user?.displayName || 'Pengguna'}</h2>
-          <p className="text-zinc-500 font-bold text-sm uppercase tracking-widest mt-1">
-            {role === 'admin' ? 'Admin/Developer' : 
-             role === 'PC' ? 'PC (Pimpinan Cabang)' : 
-             role === 'PAC' ? 'PAC (Pimpinan Anak Cabang)' :
-             role === 'PK' ? 'PK (Pimpinan Komisariat)' : 
-             role === 'PR' ? 'PR (Pimpinan Ranting)' :
-             'User (Rekan/Rekanita)'}
+          <h2 className="text-xl font-black tracking-tight">{user?.displayName || 'Pengguna'}</h2>
+          <p className="text-[var(--text-muted)] font-bold text-xs uppercase tracking-widest mt-1">
+            {role === 'admin'
+              ? 'Admin/Developer'
+              : role === 'PC'
+                ? 'PC (Pimpinan Cabang)'
+                : role === 'PAC'
+                  ? 'PAC (Pimpinan Anak Cabang)'
+                  : role === 'PK'
+                    ? 'PK (Pimpinan Komisariat)'
+                    : role === 'PR'
+                      ? 'PR (Pimpinan Ranting)'
+                      : 'Anggota / User'}
           </p>
-          <button 
+          {(userData?.banom || userData?.tingkatanPimpinan || userData?.asalPimpinan) && (
+            <p className="text-xs text-emerald-500 font-semibold mt-1">
+              {[userData?.banom, userData?.tingkatanPimpinan, userData?.asalPimpinan]
+                .filter(Boolean)
+                .join(' · ')}
+            </p>
+          )}
+          <button
+            type="button"
             onClick={() => setIsEditingProfile(!isEditingProfile)}
-            className="mt-4 px-6 py-2 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all border border-zinc-700"
+            className="mt-4 px-5 py-2 bg-[var(--bg-app)] hover:opacity-80 text-[var(--text-main)] rounded-xl text-[10px] font-black uppercase tracking-widest transition-all border border-[var(--border-main)] cursor-pointer"
           >
-            {isEditingProfile ? 'Batal Edit' : 'Edit Profil'}
+            {isEditingProfile ? 'Batal Edit' : 'Edit Nama Tampilan'}
           </button>
         </div>
 
         {isEditingProfile && (
-          <motion.form 
+          <motion.form
             initial={{ opacity: 0, height: 0 }}
             animate={{ opacity: 1, height: 'auto' }}
             onSubmit={handleUpdateProfile}
-            className="w-full space-y-4 pt-4 border-t border-zinc-800"
+            className="w-full space-y-4 pt-4 border-t border-[var(--border-main)]"
           >
-            <div className="space-y-2">
-              <label className="text-[10px] font-black text-zinc-500 uppercase tracking-widest ml-2">Nama Tampilan</label>
-              <input 
-                type="text" 
+            <div className="space-y-1.5">
+              <label className="text-[10px] font-black text-[var(--text-muted)] uppercase tracking-widest ml-1">
+                Nama Tampilan
+              </label>
+              <input
+                type="text"
                 value={profileForm.displayName}
                 onChange={(e) => setProfileForm({ ...profileForm, displayName: e.target.value })}
-                className="w-full bg-zinc-900 border border-zinc-800 rounded-2xl px-4 py-3 text-sm text-zinc-200 focus:outline-none focus:border-[var(--accent-primary)] transition-all"
+                className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-2xl px-4 py-3 text-sm focus:outline-none focus:border-[var(--accent-primary)] transition-all"
                 placeholder="Masukkan nama..."
               />
             </div>
-            <button 
+            <button
               type="submit"
               disabled={savingPrefs}
-              className="w-full bg-[var(--accent-primary)] hover:bg-[var(--accent-primary)]/90 text-white font-black py-3 rounded-2xl transition-all flex items-center justify-center gap-2 uppercase tracking-widest text-[10px]"
+              className="w-full bg-[var(--accent-primary)] hover:opacity-90 text-white font-black py-3 rounded-2xl transition-all flex items-center justify-center gap-2 uppercase tracking-widest text-[10px] cursor-pointer"
             >
               {savingPrefs ? <Loader2 size={16} className="animate-spin" /> : 'Simpan Perubahan'}
             </button>
@@ -389,109 +534,392 @@ export default function PengaturanUser() {
         )}
       </motion.div>
 
-      <div className="space-y-4">
-        <h3 className="text-[10px] font-black text-zinc-600 uppercase tracking-[0.2em] ml-4">Penjadwalan Notifikasi Lokal</h3>
-        <div className="bg-zinc-900/30 rounded-[32px] border border-zinc-800 shadow-sm overflow-hidden p-6 space-y-6">
+      {/* Section 1: WhatsApp Notifications */}
+      <div className="space-y-3">
+        <h3 className="text-[10px] font-black text-[var(--text-muted)] uppercase tracking-[0.2em] ml-3">
+          Notifikasi WhatsApp
+        </h3>
+        <div className="bg-[var(--bg-card)] rounded-[32px] border border-[var(--border-main)] shadow-sm p-6 space-y-5">
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div className="p-2.5 bg-emerald-500/10 text-emerald-500 rounded-xl shrink-0">
+                <MessageCircle size={20} />
+              </div>
+              <div>
+                <p className="text-sm font-bold">Nomor WhatsApp Terdaftar</p>
+                <p className="text-xs text-[var(--text-muted)]">
+                  Nomor dari pendaftaran dipakai untuk pemberitahuan surat, agenda, visitasi, CORE, dan verifikasi akun.
+                </p>
+              </div>
+            </div>
+            {isValidWhatsAppNumber(userData?.phoneNumber) && (
+              <span className="px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-500 text-[10px] font-black shrink-0 flex items-center gap-1">
+                <CheckCircle2 size={12} /> Aktif
+              </span>
+            )}
+          </div>
+
+          <form onSubmit={handleSaveWhatsAppNumber} className="flex flex-col sm:flex-row gap-2.5">
+            <div className="relative flex-1">
+              <Phone
+                size={15}
+                className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)]"
+              />
+              <input
+                type="tel"
+                inputMode="tel"
+                value={waNumberInput}
+                onChange={(e) => setWaNumberInput(e.target.value)}
+                placeholder="081234567890 atau 6281234567890"
+                className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl pl-10 pr-3 py-2.5 text-xs font-mono focus:border-emerald-500 outline-none"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={savingWaNumber}
+              className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-black uppercase tracking-wider cursor-pointer disabled:opacity-50 whitespace-nowrap"
+            >
+              {savingWaNumber ? 'Menyimpan...' : 'Simpan No. WA'}
+            </button>
+          </form>
+
+          <div className="divide-y divide-[var(--border-main)] border-t border-[var(--border-main)] pt-2">
+            <ToggleRow
+              label="Aktifkan Pemberitahuan WhatsApp"
+              description="Izinkan pengiriman pemberitahuan penting ke nomor WhatsApp Anda"
+              checked={notificationPrefs.enableWhatsApp}
+              onChange={(val) => updatePref('enableWhatsApp', val)}
+            />
+            {notificationPrefs.enableWhatsApp && (
+              <>
+                <ToggleRow
+                  label="Status Peninjauan Surat Masuk"
+                  description="Diterima, revisi, atau ditolak oleh sekretariat"
+                  checked={notificationPrefs.whatsappEvents.suratReview}
+                  onChange={(val) => updateWhatsAppEventPref('suratReview', val)}
+                />
+                <ToggleRow
+                  label="Jadwal Visitasi & Akreditasi CORE"
+                  description="Pemberitahuan kunjungan cabang dan hasil verifikasi CORE PK"
+                  checked={notificationPrefs.whatsappEvents.visitasi}
+                  onChange={(val) => {
+                    const nextPrefs: NotificationPreferences = {
+                      ...notificationPrefs,
+                      whatsappEvents: {
+                        ...notificationPrefs.whatsappEvents,
+                        visitasi: val,
+                        core: val,
+                      },
+                    };
+                    setNotificationPrefs(nextPrefs);
+                    saveNotificationPrefs(nextPrefs);
+                  }}
+                />
+                <ToggleRow
+                  label="Verifikasi Akun & Perubahan Hak Akses"
+                  description="Informasi saat admin menyetujui atau memperbarui peran Anda"
+                  checked={notificationPrefs.whatsappEvents.akun}
+                  onChange={(val) => updateWhatsAppEventPref('akun', val)}
+                />
+              </>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5 pt-2">
+            <button
+              type="button"
+              onClick={handleTestWhatsApp}
+              disabled={testingWa}
+              className="px-4 py-2.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-emerald-500 hover:bg-emerald-500/20 text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+            >
+              {testingWa ? <Loader2 size={13} className="animate-spin" /> : <Send size={13} />}
+              <span>Uji Kirim WhatsApp</span>
+            </button>
+
+            {testWaFallbackUrl && (
+              <a
+                href={testWaFallbackUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5"
+              >
+                <MessageCircle size={13} />
+                <span>Buka Tautan WhatsApp</span>
+              </a>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Section 2: Filter Kategori, Tingkatan & Waktu Tenang */}
+      <div className="space-y-3">
+        <h3 className="text-[10px] font-black text-[var(--text-muted)] uppercase tracking-[0.2em] ml-3">
+          Filter & Waktu Tenang Notifikasi
+        </h3>
+        <div className="bg-[var(--bg-card)] rounded-[32px] border border-[var(--border-main)] shadow-sm p-6 space-y-5">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div className="p-2.5 bg-amber-500/10 text-amber-500 rounded-xl">
+                <BellOff size={20} />
+              </div>
+              <div>
+                <p className="text-sm font-bold">Mode Waktu Tenang (Quiet Hours)</p>
+                <p className="text-xs text-[var(--text-muted)]">
+                  Membisukan toast & pop-up browser saat jam istirahat (notifikasi tetap masuk ke kotak masuk).
+                </p>
+              </div>
+            </div>
+            {quietNow && (
+              <span className="px-2.5 py-1 rounded-full bg-amber-500/15 text-amber-500 text-[10px] font-black shrink-0">
+                Aktif Sekarang
+              </span>
+            )}
+          </div>
+
+          <ToggleRow
+            label="Aktifkan Waktu Tenang Terjadwal"
+            checked={notificationPrefs.quietHours}
+            onChange={(val) => updatePref('quietHours', val)}
+          />
+
+          {notificationPrefs.quietHours && (
+            <div className="grid grid-cols-2 gap-3 p-3.5 rounded-2xl bg-[var(--bg-app)] border border-[var(--border-main)]">
+              <div>
+                <label className="text-[10px] font-bold text-[var(--text-muted)] block mb-1">
+                  Mulai Hening
+                </label>
+                <input
+                  type="time"
+                  value={notificationPrefs.quietStart}
+                  onChange={(e) => updatePref('quietStart', e.target.value)}
+                  className="w-full bg-[var(--bg-card)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-xs outline-none focus:border-amber-500"
+                />
+              </div>
+              <div>
+                <label className="text-[10px] font-bold text-[var(--text-muted)] block mb-1">
+                  Selesai Hening
+                </label>
+                <input
+                  type="time"
+                  value={notificationPrefs.quietEnd}
+                  onChange={(e) => updatePref('quietEnd', e.target.value)}
+                  className="w-full bg-[var(--bg-card)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-xs outline-none focus:border-amber-500"
+                />
+              </div>
+            </div>
+          )}
+
+          <div className="divide-y divide-[var(--border-main)] border-t border-[var(--border-main)] pt-2">
+            <ToggleRow
+              label="Pengumuman & Siaran Umum"
+              description="Informasi umum dari cabang dan panduan otomatis"
+              checked={notificationPrefs.enableAll}
+              onChange={(val) => updatePref('enableAll', val)}
+            />
+            <ToggleRow
+              label="Agenda & Kalender Kegiatan"
+              description="Notifikasi saat ada agenda atau kaderisasi baru"
+              checked={notificationPrefs.enableAgenda}
+              onChange={(val) => updatePref('enableAgenda', val)}
+            />
+            <ToggleRow
+              label="Persuratan (Masuk, Keluar & Status)"
+              description="Pemberitahuan penerimaan, revisi, atau penolakan surat"
+              checked={notificationPrefs.enablePersuratan}
+              onChange={(val) => updatePref('enablePersuratan', val)}
+            />
+            <ToggleRow
+              label="Visitasi & Evaluasi CORE PK"
+              description="Jadwal kunjungan dan pembaruan akreditasi PK"
+              checked={notificationPrefs.enableVisitasiCore}
+              onChange={(val) => updatePref('enableVisitasiCore', val)}
+            />
+            <ToggleRow
+              label="Keanggotaan & Akun"
+              description="Pembaruan profil, verifikasi peran, dan tautan NIA"
+              checked={notificationPrefs.enableKeanggotaan}
+              onChange={(val) => updatePref('enableKeanggotaan', val)}
+            />
+          </div>
+
+          {isManagement && (
+            <div className="border-t border-[var(--border-main)] pt-3 space-y-1">
+              <p className="text-[10px] font-black uppercase tracking-wider text-[var(--text-muted)] mb-1">
+                Filter Tingkatan Kepengurusan
+              </p>
+              <div className="divide-y divide-[var(--border-main)]">
+                <ToggleRow
+                  label="Notifikasi Tingkat PC"
+                  checked={notificationPrefs.enablePC}
+                  onChange={(val) => updatePref('enablePC', val)}
+                />
+                <ToggleRow
+                  label="Notifikasi Tingkat PAC"
+                  checked={notificationPrefs.enablePAC}
+                  onChange={(val) => updatePref('enablePAC', val)}
+                />
+                <ToggleRow
+                  label="Notifikasi Tingkat PK"
+                  checked={notificationPrefs.enablePK}
+                  onChange={(val) => updatePref('enablePK', val)}
+                />
+                <ToggleRow
+                  label="Notifikasi Tingkat PR"
+                  checked={notificationPrefs.enablePR}
+                  onChange={(val) => updatePref('enablePR', val)}
+                />
+              </div>
+            </div>
+          )}
+
+          <div className="pt-2 border-t border-[var(--border-main)] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center gap-2 text-xs">
+              <Bell size={15} className="text-emerald-500" />
+              <span>
+                Status Notifikasi Browser:{' '}
+                <strong className="uppercase">
+                  {notifPermission === 'granted'
+                    ? 'Diizinkan'
+                    : notifPermission === 'denied'
+                      ? 'Diblokir'
+                      : 'Belum Diaktifkan'}
+                </strong>
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={requestNotificationPermission}
+              className="text-[10px] font-black text-emerald-500 hover:bg-emerald-500/10 px-4 py-2.5 rounded-xl border border-emerald-500/25 uppercase tracking-widest transition-all cursor-pointer"
+            >
+              {notifPermission === 'granted' ? 'Periksa Izin Browser' : 'Aktifkan Notif Browser'}
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Section 3: Local Scheduled Reminders */}
+      <div className="space-y-3">
+        <h3 className="text-[10px] font-black text-[var(--text-muted)] uppercase tracking-[0.2em] ml-3">
+          Penjadwalan Pengingat Tugas
+        </h3>
+        <div className="bg-[var(--bg-card)] rounded-[32px] border border-[var(--border-main)] shadow-sm overflow-hidden p-6 space-y-5">
           <div className="flex items-center gap-3">
             <div className="p-2 bg-emerald-500/10 text-emerald-500 rounded-lg">
               <Calendar size={20} />
             </div>
             <div>
-              <p className="text-sm font-bold text-zinc-200">Atur Pengingat Tugas</p>
-              <p className="text-[10px] font-black text-zinc-500 uppercase tracking-widest">Deadline administrasi atau visitasi</p>
+              <p className="text-sm font-bold">Atur Pengingat Deadline & Visitasi</p>
+              <p className="text-[11px] text-[var(--text-muted)]">
+                Otomatis memunculkan pengingat saat waktu tiba (mengikuti Mode Waktu Tenang).
+              </p>
             </div>
           </div>
 
-          <div className="grid gap-4">
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <input 
-                type="text" 
+          <div className="grid gap-3">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <input
+                type="text"
                 placeholder="Judul Pengingat (cth: Laporan Bulanan)"
                 value={reminderForm.title}
-                onChange={(e) => setReminderForm({...reminderForm, title: e.target.value})}
-                className="bg-zinc-950 border border-zinc-800 rounded-xl px-4 py-3 text-sm focus:border-emerald-500 outline-none"
+                onChange={(e) => setReminderForm({ ...reminderForm, title: e.target.value })}
+                className="bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-4 py-2.5 text-xs focus:border-emerald-500 outline-none"
               />
-              <input 
-                type="datetime-local" 
+              <input
+                type="datetime-local"
                 value={reminderForm.date}
-                onChange={(e) => setReminderForm({...reminderForm, date: e.target.value})}
-                className="bg-zinc-950 border border-zinc-800 rounded-xl px-4 py-3 text-sm focus:border-emerald-500 outline-none"
+                onChange={(e) => setReminderForm({ ...reminderForm, date: e.target.value })}
+                className="bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-4 py-2.5 text-xs focus:border-emerald-500 outline-none"
               />
             </div>
-            <div className="flex gap-4">
-              <select 
+            <div className="flex gap-3">
+              <select
                 value={reminderForm.type}
-                onChange={(e) => setReminderForm({...reminderForm, type: e.target.value as any})}
-                className="flex-1 bg-zinc-950 border border-zinc-800 rounded-xl px-4 py-3 text-sm focus:border-emerald-500 outline-none"
+                onChange={(e) => setReminderForm({ ...reminderForm, type: e.target.value as any })}
+                className="flex-1 bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-4 py-2.5 text-xs focus:border-emerald-500 outline-none"
               >
                 <option value="deadline">Deadline Administrasi</option>
                 <option value="visit">Jadwal Visitasi</option>
               </select>
-              <button 
+              <button
+                type="button"
                 onClick={addReminder}
-                className="bg-emerald-600 hover:bg-emerald-500 text-white font-black px-6 rounded-xl text-[10px] uppercase tracking-widest transition-all"
+                className="bg-emerald-600 hover:bg-emerald-500 text-white font-black px-5 py-2.5 rounded-xl text-[10px] uppercase tracking-widest transition-all cursor-pointer"
               >
                 TAMBAH
               </button>
             </div>
           </div>
 
-          <div className="space-y-2 mt-4 pt-4 border-t border-zinc-800">
+          <div className="space-y-2 pt-3 border-t border-[var(--border-main)]">
             {notificationPrefs.scheduledReminders?.length > 0 ? (
-              notificationPrefs.scheduledReminders.map(reminder => (
-                <div key={reminder.id} className="flex items-center justify-between p-4 bg-zinc-950 rounded-2xl border border-zinc-800">
+              notificationPrefs.scheduledReminders.map((reminder) => (
+                <div
+                  key={reminder.id}
+                  className="flex items-center justify-between p-3.5 bg-[var(--bg-app)] rounded-2xl border border-[var(--border-main)]"
+                >
                   <div className="flex items-center gap-3">
-                    <div className={cn(
-                      "p-1.5 rounded-lg",
-                      reminder.type === 'deadline' ? "bg-rose-500/10 text-rose-500" : "bg-blue-500/10 text-blue-500"
-                    )}>
+                    <div
+                      className={cn(
+                        'p-1.5 rounded-lg',
+                        reminder.type === 'deadline'
+                          ? 'bg-rose-500/10 text-rose-500'
+                          : 'bg-blue-500/10 text-blue-500'
+                      )}
+                    >
                       {reminder.type === 'deadline' ? <Clock size={14} /> : <MapPin size={14} />}
                     </div>
                     <div>
-                      <p className="text-xs font-bold text-zinc-200">{reminder.title}</p>
-                      <p className="text-[9px] font-black text-zinc-500 uppercase tracking-widest">
-                        {new Date(reminder.date).toLocaleString('id-ID', { dateStyle: 'medium', timeStyle: 'short' })}
+                      <p className="text-xs font-bold">{reminder.title}</p>
+                      <p className="text-[10px] text-[var(--text-muted)]">
+                        {new Date(reminder.date).toLocaleString('id-ID', {
+                          dateStyle: 'medium',
+                          timeStyle: 'short',
+                        })}
                       </p>
                     </div>
                   </div>
-                  <button onClick={() => removeReminder(reminder.id)} className="text-zinc-600 hover:text-rose-500 transition-colors">
+                  <button
+                    type="button"
+                    onClick={() => removeReminder(reminder.id)}
+                    className="text-[var(--text-muted)] hover:text-rose-500 transition-colors cursor-pointer"
+                  >
                     <X size={16} />
                   </button>
                 </div>
               ))
             ) : (
-              <p className="text-[10px] font-black text-zinc-600 uppercase tracking-widest text-center py-4 italic">Belum ada pengingat terjadwal</p>
+              <p className="text-[11px] text-[var(--text-muted)] text-center py-3 italic">
+                Belum ada pengingat terjadwal
+              </p>
             )}
           </div>
-          
-          <button 
-            onClick={() => requestPermission('notifications')}
-            className="w-full text-[10px] font-black text-emerald-500 hover:bg-emerald-500/5 py-3 rounded-2xl border border-emerald-500/20 uppercase tracking-widest transition-all"
-          >
-            Minta Izin Notifikasi Browser
-          </button>
         </div>
       </div>
-      <div className="space-y-4">
-        <h3 className="text-[10px] font-black text-zinc-600 uppercase tracking-[0.2em] ml-4">Pengaturan Umum</h3>
-        <div className="bg-zinc-900/30 rounded-[32px] border border-zinc-800 shadow-sm overflow-hidden">
-          <div className="p-4">
-            <div className="flex items-center gap-3 mb-4">
-              <div className="p-2 bg-zinc-800 text-zinc-400 rounded-lg">
-                {resolvedTheme === 'dark' ? <Moon size={20} /> : <Sun size={20} />}
+
+      {/* Section 4: Pengaturan Tampilan Umum */}
+      <div className="space-y-3">
+        <h3 className="text-[10px] font-black text-[var(--text-muted)] uppercase tracking-[0.2em] ml-3">
+          Tampilan Aplikasi
+        </h3>
+        <div className="bg-[var(--bg-card)] rounded-[32px] border border-[var(--border-main)] shadow-sm overflow-hidden">
+          <div className="p-5">
+            <div className="flex items-center gap-3 mb-3">
+              <div className="p-2 bg-[var(--bg-app)] rounded-lg border border-[var(--border-main)]">
+                {resolvedTheme === 'dark' ? <Moon size={18} /> : <Sun size={18} />}
               </div>
-              <p className="text-sm font-bold text-zinc-200">Mode Tampilan</p>
+              <p className="text-sm font-bold">Mode Tampilan</p>
             </div>
             <div className="grid grid-cols-3 gap-2">
               {(['system', 'light', 'dark'] as const).map((t) => (
                 <button
                   key={t}
+                  type="button"
                   onClick={() => setTheme(t)}
                   className={cn(
-                    "py-3 rounded-2xl text-[10px] font-black uppercase tracking-widest transition-all border",
-                    theme === t 
-                      ? "bg-[var(--bg-primary)] border-[var(--accent-primary)]/50 text-white shadow-lg shadow-[var(--bg-primary)]/20" 
-                      : "bg-zinc-800 border-zinc-700 text-zinc-500 hover:text-zinc-300"
+                    'py-2.5 rounded-2xl text-[10px] font-black uppercase tracking-widest transition-all border cursor-pointer',
+                    theme === t
+                      ? 'bg-[var(--bg-primary)] border-[var(--accent-primary)]/50 text-white shadow-md'
+                      : 'bg-[var(--bg-app)] border-[var(--border-main)] text-[var(--text-muted)] hover:text-[var(--text-main)]'
                   )}
                 >
                   {t === 'system' ? 'Otomatis' : t === 'light' ? 'Terang' : 'Gelap'}
@@ -499,14 +927,63 @@ export default function PengaturanUser() {
               ))}
             </div>
           </div>
+          <div className="p-5 border-t border-[var(--border-main)]">
+            <p className="text-sm font-bold mb-1">Latar Belakang Aplikasi</p>
+            <p className="text-xs text-[var(--text-muted)] mb-3">
+              Pilih tampilan latar belakang seluruh menu: arsip foto pendiri, emblem logo IPNU–IPPNU, atau polos.
+            </p>
+            <div className="grid grid-cols-3 gap-2">
+              {([
+                { id: 'founders', label: 'Foto Pendiri' },
+                { id: 'logo', label: 'Logo IPNU–IPPNU' },
+                { id: 'plain', label: 'Polos' },
+              ] as const).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => {
+                    setBackdropMode(opt.id);
+                    showToast(`Latar belakang diubah ke mode ${opt.label}`, 'success');
+                  }}
+                  className={cn(
+                    'py-2.5 px-2 rounded-2xl text-[10px] font-black uppercase tracking-wider transition-all border cursor-pointer truncate',
+                    backdropMode === opt.id
+                      ? 'bg-[var(--bg-primary)] border-[var(--accent-primary)]/50 text-white shadow-md'
+                      : 'bg-[var(--bg-app)] border-[var(--border-main)] text-[var(--text-muted)] hover:text-[var(--text-main)]'
+                  )}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
         </div>
       </div>
 
-      <button 
-        onClick={handleLogout}
-        className="w-full bg-rose-500/5 hover:bg-rose-500/10 text-rose-500 border border-rose-500/20 font-black py-5 rounded-[32px] transition-all flex items-center justify-center gap-3 uppercase tracking-widest text-xs"
+      <Link
+        to="/panduan"
+        className="w-full bg-[var(--bg-card)] hover:border-emerald-500/50 border border-[var(--border-main)] rounded-[32px] p-5 transition-all flex items-center justify-between gap-3"
       >
-        <LogOut size={20} />
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="p-2.5 bg-emerald-500/10 text-emerald-500 rounded-xl shrink-0">
+            <HelpCircle size={20} />
+          </div>
+          <div className="min-w-0">
+            <p className="text-sm font-bold">Panduan Penggunaan & Hak Akses</p>
+            <p className="text-xs text-[var(--text-muted)] truncate">
+              Manual lengkap seluruh menu, tersinkron otomatis dengan notifikasi.
+            </p>
+          </div>
+        </div>
+        <ChevronRight size={18} className="text-[var(--text-muted)] shrink-0" />
+      </Link>
+
+      <button
+        type="button"
+        onClick={() => setLogoutConfirm(true)}
+        className="w-full bg-rose-500/5 hover:bg-rose-500/10 text-rose-500 border border-rose-500/20 font-black py-4 rounded-[32px] transition-all flex items-center justify-center gap-3 uppercase tracking-widest text-xs cursor-pointer"
+      >
+        <LogOut size={18} />
         Keluar dari Aplikasi
       </button>
 

@@ -1,180 +1,731 @@
-import React, { useState, useEffect } from 'react';
-import { collection, onSnapshot, query, addDoc, doc, updateDoc, deleteDoc, orderBy } from 'firebase/firestore';
-import { db, auth, handleFirestoreError, OperationType } from '../firebase';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
+import {
+  addDoc,
+  collection,
+  deleteDoc,
+  doc,
+  onSnapshot,
+  orderBy,
+  query,
+  updateDoc,
+} from 'firebase/firestore';
+import {
+  Award,
+  BarChart3,
+  BookOpenText,
+  Building2,
+  CheckCircle2,
+  ClipboardCheck,
+  Compass,
+  Edit2,
+  ExternalLink,
+  Eye,
+  FileText,
+  Loader2,
+  MessageSquareText,
+  Plus,
+  Search,
+  ShieldCheck,
+  Trash2,
+  Trophy,
+  Users,
+  X,
+  AlertCircle,
+} from 'lucide-react';
+import { AnimatePresence, motion } from 'framer-motion';
+import { auth, db, handleFirestoreError, OperationType } from '../firebase';
 import { useFirebase } from '../components/FirebaseProvider';
 import { useToast } from '../components/Toast';
 import { ConfirmDialog } from '../components/ConfirmDialog';
-import { Loader2, Plus, Edit2, Trash2, CheckCircle2, FileText, Award, BarChart3, X, Search } from 'lucide-react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { ReadOnlyBanner } from '../components/ReadOnlyBanner';
 import { cn } from '../lib/utils';
 import { logActivity } from '../utils/activityLogger';
+import { isAdminOrDeveloper, isPCOrAbove } from '../utils/rbac';
+import { MasterPK } from '../services/pkService';
+import { Visitasi } from './DataVisitasi';
+import { sendCoreNotification } from '../utils/adminNotificationService';
+import {
+  calculateCoreScoreAndGrade,
+  CoreEvaluationRecord,
+  CoreScores,
+  createEmptyCoreScores,
+  isVerifiedCoreStatus,
+  normalizeCoreScores,
+  normalizeEvaluationStatus,
+  PK_CORE_PILLARS,
+  PK_JENJANG_OPTIONS,
+  PK_KENDALA_OPTIONS,
+  PKCoachingStage,
+  PKJenjangType,
+  PKSkStatus,
+  RATING_DESCRIPTIONS,
+} from '../constants/coreRules';
 
-interface CoreEvaluation {
-  id: string;
-  entityType: 'PR' | 'PK' | 'PAC' | 'PC' | 'Pondok Pesantren' | 'SMP' | 'Mts' | 'MA' | 'SMK' | 'SMA';
+interface CoreFormState {
+  id?: string;
+  pkDocId: string;
+  pkId: string;
+  entityType: PKJenjangType;
   entityName: string;
+  organisasi: 'IPNU' | 'IPPNU' | 'BERSAMA';
+  zona: string;
+  koorzon: string;
+  kecamatan: string;
   period: string;
-  status: 'Draft' | 'Submitted' | 'Verified';
-  scores: {
-    administrasi: number[];
-    kaderisasi: number[];
-    keuangan: number[];
-    inovasi: number[];
-    eksternal: number[];
-  };
-  finalScore: number;
-  grade: 'A' | 'B' | 'C' | 'D';
-  verifiedBy?: string;
-  createdBy: string;
-  createdAt: string;
+  statusSK: PKSkStatus;
+  masaKhidmat: string;
+  tahapPembinaan: PKCoachingStage;
+  status: CoreEvaluationRecord['status'];
+  scores: CoreScores;
+  kendalaChecklist: string[];
+  kendalaUtama: string;
+  catatanBimbingan: string;
+  rencanaTindakLanjut: string;
+  tenggatTindakLanjut: string;
+  pembimbingName: string;
+  buktiDokumenUrl: string;
 }
 
-const EVALUATION_QUESTIONS = {
-  administrasi: [
-    "Kelengkapan SK Kepengurusan yang masih berlaku",
-    "Ketertiban Administrasi Surat Menyurat & Arsip",
-    "Ketersediaan Papan Nama, Stempel, & Atribut Organisasi",
-    "Rutinitas & Notulensi Rapat Pengurus",
-    "Kelengkapan Buku Inventaris, Buku Tamu, & Buku Agenda"
-  ],
-  kaderisasi: [
-    "Pelaksanaan Kaderisasi Formal (Makesta/Lakmud/Lakut)",
-    "Kerapian & Pembaruan Database Anggota",
-    "Keterlibatan Anggota dalam Kegiatan Rutin",
-    "Pelaksanaan Upgrading/Pelatihan Pengurus",
-    "Pelaksanaan Rencana Tindak Lanjut (RTL) Kaderisasi"
-  ],
-  keuangan: [
-    "Pengelolaan Iuran/Kas Rutin Anggota & Pengurus",
-    "Transparansi & Pelaporan Keuangan Berkala",
-    "Kemandirian Finansial melalui Kewirausahaan/Usaha Mandiri",
-    "Penggalian Dana Eksternal (Sponsorship/Donatur sah)",
-    "Kerapian Pembukuan (Buku Kas Umum, Jurnal)"
-  ],
-  inovasi: [
-    "Pelaksanaan Program Kerja Unggulan/Prioritas",
-    "Pemanfaatan Teknologi & Media Sosial Organisasi",
-    "Kreativitas & Daya Tarik Kegiatan bagi Pelajar",
-    "Dampak Positif Program terhadap Anggota & Lingkungan",
-    "Keberlanjutan Program (Sustainability)"
-  ],
-  eksternal: [
-    "Hubungan Baik dengan Pembina, Alumni, & Tokoh Masyarakat",
-    "Kerjasama dengan Pihak Sekolah/Instansi Terkait",
-    "Partisipasi Aktif dalam Kegiatan Kemasyarakatan",
-    "Publikasi Kegiatan di Media Massa/Eksternal",
-    "Jaringan & Sinergi dengan Organisasi Kepemudaan Lain"
-  ]
-};
+function inferJenjangFromName(name?: string): PKJenjangType {
+  const upper = (name || '').toUpperCase();
+  if (upper.includes('MTS')) return 'MTs';
+  if (upper.includes('SMP')) return 'SMP';
+  if (upper.includes('SMK')) return 'SMK';
+  if (upper.includes('SMA')) return 'SMA';
+  if (upper.includes('PONPES') || upper.includes('PESANTREN') || upper.includes('PP ')) {
+    return 'Pondok Pesantren';
+  }
+  return 'MA';
+}
 
-const RATING_DESCRIPTIONS = {
-  1: "Sangat Kurang: Belum ada upaya, kegiatan, atau program yang dilakukan sama sekali.",
-  2: "Kurang: Upaya minimal, kegiatan ada namun belum terencana dengan baik dan tidak konsisten.",
-  3: "Cukup: Kegiatan berjalan cukup rutin, namun belum memberikan dampak yang luas.",
-  4: "Baik: Kegiatan berjalan rutin, terencana dengan baik, dan memberikan dampak positif bagi anggota.",
-  5: "Sangat Baik: Kegiatan sangat inovatif, berdampak luas, berkelanjutan, dan menjadi teladan bagi pimpinan lainnya."
-};
+function normalizeNameKey(value?: string): string {
+  return (value || '').toLowerCase().replace(/^pk\s+/i, '').replace(/[^a-z0-9]/g, '');
+}
 
-const calculateScoreAndGrade = (scores: CoreEvaluation['scores']) => {
-  let totalScore = 0;
-  let maxScore = 0;
-  Object.values(scores).forEach(categoryScores => {
-    categoryScores.forEach(score => {
-      totalScore += score;
-      maxScore += 5;
-    });
-  });
-  const finalScore = maxScore > 0 ? (totalScore / maxScore) * 100 : 0;
-  let grade: 'A' | 'B' | 'C' | 'D' = 'D';
-  if (finalScore >= 90) grade = 'A';
-  else if (finalScore >= 75) grade = 'B';
-  else if (finalScore >= 60) grade = 'C';
-  return { finalScore: Math.round(finalScore * 10) / 10, grade };
-};
+const DEFAULT_PERIOD = `Periode ${new Date().getFullYear()}`;
 
 const CoreModule: React.FC = () => {
-  const { user, role } = useFirebase();
+  const { user, userData, role } = useFirebase();
   const { showToast } = useToast();
-  const [evaluations, setEvaluations] = useState<CoreEvaluation[]>([]);
+
+  const isAdmin = isAdminOrDeveloper(role);
+  const canCoachAndVerify = isPCOrAbove(role); // Admin, Developer, PC
+  const canSubmitSelfReport = canCoachAndVerify || role === 'PK'; // PC, Admin, Dev, and PK
+  const isPacReadOnly = role === 'PAC';
+
+  const [evaluations, setEvaluations] = useState<CoreEvaluationRecord[]>([]);
+  const [pks, setPks] = useState<MasterPK[]>([]);
+  const [visitasis, setVisitasis] = useState<Visitasi[]>([]);
+  const [members, setMembers] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'list'>('dashboard');
-  const [isModalOpen, setIsModalOpen] = useState(false);
-  const [filterType, setFilterType] = useState<string>('All');
+
+  const [activeTab, setActiveTab] = useState<'ekosistem' | 'evaluasi' | 'bimbingan'>('ekosistem');
   const [searchQuery, setSearchQuery] = useState('');
-  const [deleteConfirm, setDeleteConfirm] = useState<{ isOpen: boolean; id: string | null }>({ isOpen: false, id: null });
-  const [formData, setFormData] = useState<Partial<CoreEvaluation>>({
-    entityType: 'PK',
-    entityName: '',
-    period: '',
+  const [filterZona, setFilterZona] = useState<string>('Semua');
+  const [filterJenjang, setFilterJenjang] = useState<string>('Semua');
+  const [filterStage, setFilterStage] = useState<string>('Semua');
+
+  const [isModalOpen, setIsModalOpen] = useState(false);
+  const [isManualPkEntry, setIsManualPkEntry] = useState(false);
+  const [detailPkKey, setDetailPkKey] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [deleteConfirm, setDeleteConfirm] = useState<{ isOpen: boolean; id: string | null }>({
+    isOpen: false,
+    id: null,
+  });
+  const [pendingWaCore, setPendingWaCore] = useState<{
+    entityName: string;
+    waUrl: string;
+  } | null>(null);
+
+  const buildInitialForm = (): CoreFormState => ({
+    pkDocId: '',
+    pkId: '',
+    entityType: 'MA',
+    entityName: userData?.tingkatanPimpinan === 'PK' ? userData?.asalPimpinan || '' : '',
+    organisasi: userData?.banom === 'IPPNU' ? 'IPPNU' : 'IPNU',
+    zona: 'Zona 1',
+    koorzon: 'Koorzon 1',
+    kecamatan: '',
+    period: DEFAULT_PERIOD,
+    statusSK: 'SK Aktif',
+    masaKhidmat: '2025-2027',
+    tahapPembinaan: 'Berkembang',
     status: 'Draft',
-    scores: {
-      administrasi: [0, 0, 0, 0, 0],
-      kaderisasi: [0, 0, 0, 0, 0],
-      keuangan: [0, 0, 0, 0, 0],
-      inovasi: [0, 0, 0, 0, 0],
-      eksternal: [0, 0, 0, 0, 0]
-    }
+    scores: createEmptyCoreScores(),
+    kendalaChecklist: [],
+    kendalaUtama: '',
+    catatanBimbingan: '',
+    rencanaTindakLanjut: '',
+    tenggatTindakLanjut: '',
+    pembimbingName: '',
+    buktiDokumenUrl: '',
   });
 
-  useEffect(() => {
-    if (!db) return;
-    const q = query(collection(db, 'core_evaluations'), orderBy('createdAt', 'desc'));
-    const unsub = onSnapshot(q, (snapshot) => {
-      setEvaluations(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as CoreEvaluation)));
-      setLoading(false);
-    }, (error) => {
-      console.warn('Core evaluations snapshot sync notice:', error);
-      setLoading(false);
-    });
-    return () => unsub();
-  }, []);
+  const [formData, setFormData] = useState<CoreFormState>(buildInitialForm);
 
-  const handleScoreChange = (category: keyof CoreEvaluation['scores'], index: number, value: number) => {
-    setFormData(prev => {
-      const newScores = { ...prev.scores } as CoreEvaluation['scores'];
-      newScores[category][index] = value;
-      return { ...prev, scores: newScores };
+  useEffect(() => {
+    if (!user) return;
+    let loadedCount = 0;
+    const markDone = () => {
+      loadedCount += 1;
+      if (loadedCount >= 2) setLoading(false);
+    };
+
+    const qEval = query(collection(db, 'core_evaluations'), orderBy('createdAt', 'desc'));
+    const unsubEval = onSnapshot(
+      qEval,
+      (snapshot) => {
+        setEvaluations(
+          snapshot.docs.map((d) => ({ id: d.id, ...d.data() } as CoreEvaluationRecord))
+        );
+        markDone();
+      },
+      (error) => {
+        console.warn('Core evaluations sync notice:', error);
+        markDone();
+      }
+    );
+
+    const unsubPks = onSnapshot(
+      query(collection(db, 'pks'), orderBy('namaPK', 'asc')),
+      (snapshot) => {
+        setPks(snapshot.docs.map((d) => ({ id: d.id, ...d.data() } as MasterPK)));
+        markDone();
+      },
+      (error) => {
+        console.warn('Master PK sync notice:', error);
+        markDone();
+      }
+    );
+
+    const unsubVisitasi = onSnapshot(
+      query(collection(db, 'visitasis'), orderBy('tanggalVisitasi', 'desc')),
+      (snapshot) => {
+        setVisitasis(snapshot.docs.map((d) => ({ id: d.id, ...d.data() } as Visitasi)));
+      },
+      (error) => console.warn('Visitasi sync notice:', error)
+    );
+
+    const unsubMembers = onSnapshot(
+      collection(db, 'members'),
+      (snapshot) => {
+        setMembers(snapshot.docs.map((d) => ({ id: d.id, ...d.data() })));
+      },
+      (error) => console.warn('Members sync notice:', error)
+    );
+
+    return () => {
+      unsubEval();
+      unsubPks();
+      unsubVisitasi();
+      unsubMembers();
+    };
+  }, [user]);
+
+  const pkEvaluationsOnly = useMemo(() => {
+    return evaluations.filter(
+      (ev) => !['PR', 'PAC', 'PC'].includes((ev.entityType || '').toUpperCase())
+    );
+  }, [evaluations]);
+
+  const ecosystemRows = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        key: string;
+        pk?: MasterPK;
+        namaPK: string;
+        jenjang: PKJenjangType;
+        organisasi: string;
+        zona: string;
+        koorzon: string;
+        kecamatan: string;
+        memberCount: number;
+        visitCount: number;
+        lastVisit?: Visitasi;
+        latestEval?: CoreEvaluationRecord;
+        verifiedEval?: CoreEvaluationRecord;
+        tahapPembinaan: PKCoachingStage;
+      }
+    >();
+
+    pks.forEach((pk) => {
+      const key = pk.id;
+      const pkNorm = normalizeNameKey(pk.namaPK);
+      const matchedMembers = members.filter((m) => {
+        const schoolNorm = normalizeNameKey(m.namaSekolah);
+        return schoolNorm && pkNorm && (schoolNorm.includes(pkNorm) || pkNorm.includes(schoolNorm));
+      });
+      const matchedVisits = visitasis.filter((v) => {
+        const vNorm = normalizeNameKey(v.targetLembaga);
+        return vNorm && pkNorm && (vNorm.includes(pkNorm) || pkNorm.includes(vNorm));
+      });
+      const matchedEvals = pkEvaluationsOnly.filter(
+        (ev) =>
+          ev.pkDocId === pk.id ||
+          (normalizeNameKey(ev.entityName) &&
+            pkNorm &&
+            normalizeNameKey(ev.entityName) === pkNorm)
+      );
+
+      const latestEval = matchedEvals[0];
+      const verifiedEval = matchedEvals.find((ev) => isVerifiedCoreStatus(ev.status));
+      const activeEval = verifiedEval || latestEval;
+
+      const stage: PKCoachingStage =
+        activeEval?.tahapPembinaan ||
+        (pk.status === 'Vakum' || pk.status === 'Non Aktif'
+          ? 'Perintis / Vakum'
+          : activeEval
+          ? calculateCoreScoreAndGrade(activeEval.scores).recommendedStage
+          : 'Perlu Pendampingan');
+
+      map.set(key, {
+        key,
+        pk,
+        namaPK: pk.namaPK,
+        jenjang: inferJenjangFromName(pk.namaPK),
+        organisasi: pk.organisasi || 'IPNU',
+        zona: pk.zona || 'Tanpa Zona',
+        koorzon: pk.koorzon || '-',
+        kecamatan: pk.kecamatan || '-',
+        memberCount: Math.max(pk.jumlahAnggota || 0, matchedMembers.length),
+        visitCount: matchedVisits.length || pk.jumlahKunjungan || 0,
+        lastVisit: matchedVisits[0],
+        latestEval,
+        verifiedEval,
+        tahapPembinaan: stage,
+      });
+    });
+
+    // Include evaluations for PKs not yet registered in Master PK
+    pkEvaluationsOnly.forEach((ev) => {
+      const evNorm = normalizeNameKey(ev.entityName);
+      const alreadyLinked = Array.from(map.values()).some(
+        (r) =>
+          (ev.pkDocId && r.pk?.id === ev.pkDocId) ||
+          (evNorm && normalizeNameKey(r.namaPK) === evNorm)
+      );
+      if (alreadyLinked) return;
+
+      const key = `eval_${ev.id}`;
+      const matchedVisits = visitasis.filter((v) => {
+        const vNorm = normalizeNameKey(v.targetLembaga);
+        return vNorm && evNorm && (vNorm.includes(evNorm) || evNorm.includes(vNorm));
+      });
+
+      map.set(key, {
+        key,
+        namaPK: ev.entityName,
+        jenjang: (PK_JENJANG_OPTIONS.includes(ev.entityType as PKJenjangType)
+          ? ev.entityType
+          : inferJenjangFromName(ev.entityName)) as PKJenjangType,
+        organisasi: ev.organisasi || 'IPNU',
+        zona: ev.zona || 'Tanpa Zona',
+        koorzon: ev.koorzon || '-',
+        kecamatan: ev.kecamatan || '-',
+        memberCount: 0,
+        visitCount: matchedVisits.length,
+        lastVisit: matchedVisits[0],
+        latestEval: ev,
+        verifiedEval: isVerifiedCoreStatus(ev.status) ? ev : undefined,
+        tahapPembinaan:
+          ev.tahapPembinaan || calculateCoreScoreAndGrade(ev.scores).recommendedStage,
+      });
+    });
+
+    return Array.from(map.values());
+  }, [pks, members, visitasis, pkEvaluationsOnly]);
+
+  const uniqueZonas = useMemo(() => {
+    const zSet = new Set<string>();
+    ecosystemRows.forEach((r) => {
+      if (r.zona) zSet.add(r.zona);
+    });
+    return ['Semua', ...Array.from(zSet).sort()];
+  }, [ecosystemRows]);
+
+  const filteredEcosystem = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return ecosystemRows.filter((r) => {
+      const matchesSearch =
+        !q ||
+        r.namaPK.toLowerCase().includes(q) ||
+        r.kecamatan.toLowerCase().includes(q) ||
+        r.zona.toLowerCase().includes(q);
+      const matchesZona = filterZona === 'Semua' || r.zona === filterZona;
+      const matchesJenjang = filterJenjang === 'Semua' || r.jenjang === filterJenjang;
+      const matchesStage = filterStage === 'Semua' || r.tahapPembinaan === filterStage;
+      return matchesSearch && matchesZona && matchesJenjang && matchesStage;
+    });
+  }, [ecosystemRows, searchQuery, filterZona, filterJenjang, filterStage]);
+
+  const filteredEvaluations = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return pkEvaluationsOnly.filter((ev) => {
+      const matchesSearch =
+        !q ||
+        (ev.entityName || '').toLowerCase().includes(q) ||
+        (ev.period || '').toLowerCase().includes(q) ||
+        (ev.zona || '').toLowerCase().includes(q);
+      const matchesZona = filterZona === 'Semua' || ev.zona === filterZona;
+      const matchesJenjang = filterJenjang === 'Semua' || ev.entityType === filterJenjang;
+      return matchesSearch && matchesZona && matchesJenjang;
+    });
+  }, [pkEvaluationsOnly, searchQuery, filterZona, filterJenjang]);
+
+  const coachingItems = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return pkEvaluationsOnly.filter((ev) => {
+      const statusNorm = normalizeEvaluationStatus(ev.status);
+      const needsFollowUp =
+        statusNorm === 'Diajukan' ||
+        statusNorm === 'Dalam Bimbingan' ||
+        Boolean(ev.kendalaUtama) ||
+        Boolean(ev.catatanBimbingan) ||
+        Boolean(ev.rencanaTindakLanjut) ||
+        (ev.kendalaChecklist && ev.kendalaChecklist.length > 0);
+      if (!needsFollowUp) return false;
+      const matchesSearch =
+        !q ||
+        (ev.entityName || '').toLowerCase().includes(q) ||
+        (ev.kendalaUtama || '').toLowerCase().includes(q) ||
+        (ev.catatanBimbingan || '').toLowerCase().includes(q);
+      const matchesZona = filterZona === 'Semua' || ev.zona === filterZona;
+      return matchesSearch && matchesZona;
+    });
+  }, [pkEvaluationsOnly, searchQuery, filterZona]);
+
+  // Aggregate Ecosystem KPIs
+  const totalPKCount = ecosystemRows.length;
+  const verifiedEvals = pkEvaluationsOnly.filter((e) => isVerifiedCoreStatus(e.status));
+  const avgScore =
+    pkEvaluationsOnly.length > 0
+      ? (
+          pkEvaluationsOnly.reduce((acc, curr) => acc + (curr.finalScore || 0), 0) /
+          pkEvaluationsOnly.length
+        ).toFixed(1)
+      : '0.0';
+  const needCoachingCount = ecosystemRows.filter(
+    (r) => r.tahapPembinaan === 'Perlu Pendampingan' || r.tahapPembinaan === 'Perintis / Vakum'
+  ).length;
+
+  const detailRow = useMemo(
+    () => ecosystemRows.find((r) => r.key === detailPkKey) || null,
+    [ecosystemRows, detailPkKey]
+  );
+
+  const handleSelectMasterPK = (pkIdDoc: string) => {
+    if (pkIdDoc === '__manual__') {
+      setIsManualPkEntry(true);
+      setFormData((prev) => ({ ...prev, pkDocId: '', pkId: '' }));
+      return;
+    }
+    setIsManualPkEntry(false);
+    const chosen = pks.find((p) => p.id === pkIdDoc);
+    if (!chosen) return;
+    setFormData((prev) => ({
+      ...prev,
+      pkDocId: chosen.id,
+      pkId: chosen.pkId || '',
+      entityName: chosen.namaPK,
+      entityType: inferJenjangFromName(chosen.namaPK),
+      organisasi: chosen.organisasi || 'IPNU',
+      zona: chosen.zona || 'Zona 1',
+      koorzon: chosen.koorzon || 'Koorzon 1',
+      kecamatan: chosen.kecamatan || '',
+      tahapPembinaan:
+        chosen.status === 'Vakum' || chosen.status === 'Non Aktif'
+          ? 'Perintis / Vakum'
+          : prev.tahapPembinaan,
+    }));
+  };
+
+  const openNewEvaluationModal = (prefillPk?: MasterPK, prefillName?: string) => {
+    const base = buildInitialForm();
+    if (prefillPk) {
+      setIsManualPkEntry(false);
+      base.pkDocId = prefillPk.id;
+      base.pkId = prefillPk.pkId || '';
+      base.entityName = prefillPk.namaPK;
+      base.entityType = inferJenjangFromName(prefillPk.namaPK);
+      base.organisasi = prefillPk.organisasi || 'IPNU';
+      base.zona = prefillPk.zona || 'Zona 1';
+      base.koorzon = prefillPk.koorzon || 'Koorzon 1';
+      base.kecamatan = prefillPk.kecamatan || '';
+    } else if (prefillName) {
+      setIsManualPkEntry(true);
+      base.entityName = prefillName;
+      base.entityType = inferJenjangFromName(prefillName);
+    } else {
+      setIsManualPkEntry(pks.length === 0);
+    }
+    setFormData(base);
+    setIsModalOpen(true);
+  };
+
+  const openEditModal = (ev: CoreEvaluationRecord) => {
+    const matchedPk = ev.pkDocId ? pks.find((p) => p.id === ev.pkDocId) : undefined;
+    setIsManualPkEntry(!matchedPk);
+    setFormData({
+      id: ev.id,
+      pkDocId: ev.pkDocId || '',
+      pkId: ev.pkId || '',
+      entityType: (PK_JENJANG_OPTIONS.includes(ev.entityType as PKJenjangType)
+        ? ev.entityType
+        : inferJenjangFromName(ev.entityName)) as PKJenjangType,
+      entityName: ev.entityName || '',
+      organisasi: ev.organisasi || 'IPNU',
+      zona: ev.zona || 'Zona 1',
+      koorzon: ev.koorzon || 'Koorzon 1',
+      kecamatan: ev.kecamatan || '',
+      period: ev.period || DEFAULT_PERIOD,
+      statusSK: ev.statusSK || 'SK Aktif',
+      masaKhidmat: ev.masaKhidmat || '2025-2027',
+      tahapPembinaan: ev.tahapPembinaan || 'Berkembang',
+      status: normalizeEvaluationStatus(ev.status),
+      scores: normalizeCoreScores(ev.scores),
+      kendalaChecklist: ev.kendalaChecklist || [],
+      kendalaUtama: ev.kendalaUtama || '',
+      catatanBimbingan: ev.catatanBimbingan || '',
+      rencanaTindakLanjut: ev.rencanaTindakLanjut || '',
+      tenggatTindakLanjut: ev.tenggatTindakLanjut || '',
+      pembimbingName: ev.pembimbingName || '',
+      buktiDokumenUrl: ev.buktiDokumenUrl || '',
+    });
+    setIsModalOpen(true);
+  };
+
+  const handleScoreChange = (category: keyof CoreScores, index: number, value: number) => {
+    setFormData((prev) => {
+      const updated = [...prev.scores[category]];
+      updated[index] = value;
+      return {
+        ...prev,
+        scores: {
+          ...prev.scores,
+          [category]: updated,
+        },
+      };
     });
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!formData.entityName || !formData.period) {
-      showToast('Nama Pimpinan dan Periode wajib diisi', 'error');
+  const toggleKendalaItem = (item: string) => {
+    setFormData((prev) => {
+      const exists = prev.kendalaChecklist.includes(item);
+      return {
+        ...prev,
+        kendalaChecklist: exists
+          ? prev.kendalaChecklist.filter((k) => k !== item)
+          : [...prev.kendalaChecklist, item],
+      };
+    });
+  };
+
+  const saveEvaluationWithStatus = async (targetStatus: CoreEvaluationRecord['status']) => {
+    if (!canSubmitSelfReport) {
+      showToast('Anda hanya memiliki akses pantau untuk modul CORE PK.', 'error');
       return;
     }
-    const { finalScore, grade } = calculateScoreAndGrade(formData.scores as CoreEvaluation['scores']);
+    if (!formData.entityName.trim() || !formData.period.trim()) {
+      showToast('Nama Pimpinan Komisariat (PK) dan Periode wajib diisi.', 'error');
+      return;
+    }
+
+    const { finalScore, grade, recommendedStage } = calculateCoreScoreAndGrade(formData.scores);
+    const effectiveStatus: CoreEvaluationRecord['status'] = canCoachAndVerify
+      ? targetStatus
+      : targetStatus === 'Draft'
+      ? 'Draft'
+      : 'Diajukan';
+
+    const nowIso = new Date().toISOString();
+    setSaving(true);
     try {
-      const docData = {
-        ...formData,
+      const payload: Record<string, any> = {
+        pkDocId: formData.pkDocId || '',
+        pkId: formData.pkId || '',
+        entityType: formData.entityType,
+        entityName: formData.entityName.trim(),
+        organisasi: formData.organisasi,
+        zona: formData.zona || 'Zona 1',
+        koorzon: formData.koorzon || 'Koorzon 1',
+        kecamatan: formData.kecamatan.trim(),
+        period: formData.period.trim(),
+        status: effectiveStatus,
+        statusSK: formData.statusSK,
+        masaKhidmat: formData.masaKhidmat.trim(),
+        tahapPembinaan: formData.tahapPembinaan || recommendedStage,
+        scores: formData.scores,
         finalScore,
         grade,
-        createdBy: user?.uid,
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString()
+        kendalaChecklist: formData.kendalaChecklist,
+        kendalaUtama: formData.kendalaUtama.trim(),
+        catatanBimbingan: formData.catatanBimbingan.trim(),
+        rencanaTindakLanjut: formData.rencanaTindakLanjut.trim(),
+        tenggatTindakLanjut: formData.tenggatTindakLanjut,
+        pembimbingName: formData.pembimbingName.trim(),
+        buktiDokumenUrl: formData.buktiDokumenUrl.trim(),
+        updatedAt: nowIso,
       };
-      if (formData.id) {
-        await updateDoc(doc(db, 'core_evaluations', formData.id), docData);
-        logActivity(user?.uid, user?.email, 'UPDATE', 'CoreEvaluation', formData.id, { entityName: formData.entityName });
-        showToast('Evaluasi berhasil diperbarui', 'success');
-      } else {
-        const docRef = await addDoc(collection(db, 'core_evaluations'), docData);
-        logActivity(user?.uid, user?.email, 'CREATE', 'CoreEvaluation', docRef.id, { entityName: formData.entityName });
-        showToast('Evaluasi berhasil disimpan', 'success');
+
+      if (effectiveStatus === 'Terverifikasi' || effectiveStatus === 'Verified') {
+        payload.verifiedBy = user?.uid || '';
+        payload.verifiedByName = userData?.displayName || user?.email || 'Tim PC';
       }
+
+      if (formData.id) {
+        await updateDoc(doc(db, 'core_evaluations', formData.id), payload);
+        logActivity(user?.uid, user?.email, 'UPDATE', 'CoreEvaluationPK', formData.id, {
+          entityName: payload.entityName,
+          status: effectiveStatus,
+          finalScore,
+        });
+        showToast('Evaluasi & pembimbingan PK berhasil diperbarui.', 'success');
+      } else {
+        payload.createdBy = user?.uid || '';
+        payload.createdByName = userData?.displayName || user?.email || 'Pengurus';
+        payload.createdAt = nowIso;
+        const docRef = await addDoc(collection(db, 'core_evaluations'), payload);
+        logActivity(user?.uid, user?.email, 'CREATE', 'CoreEvaluationPK', docRef.id, {
+          entityName: payload.entityName,
+          status: effectiveStatus,
+          finalScore,
+        });
+        showToast(
+          effectiveStatus === 'Diajukan'
+            ? 'Laporan mandiri PK berhasil diajukan ke PC/Koorzon.'
+            : 'Data evaluasi PK berhasil disimpan.',
+          'success'
+        );
+      }
+
+      // Sync verified CORE rating back to Master PK when Admin/Dev updates a linked PK
+      if (isAdmin && formData.pkDocId && isVerifiedCoreStatus(effectiveStatus)) {
+        const ratingOutOfFive = Math.round((finalScore / 20) * 10) / 10;
+        await updateDoc(doc(db, 'pks', formData.pkDocId), {
+          excellentRating: ratingOutOfFive,
+          coreScore: finalScore,
+          coreGrade: grade,
+          updatedAt: nowIso,
+          updatedBy: user?.uid || '',
+        }).catch((syncErr) => console.warn('Sync CORE score to pks skipped:', syncErr));
+      }
+
+      if (
+        effectiveStatus === 'Diajukan' ||
+        effectiveStatus === 'Dalam Bimbingan' ||
+        effectiveStatus === 'Terverifikasi' ||
+        effectiveStatus === 'Verified'
+      ) {
+        const matchedPk = pks.find(
+          (p) =>
+            (formData.pkDocId && p.id === formData.pkDocId) ||
+            (normalizeNameKey(p.namaPK) &&
+              normalizeNameKey(p.namaPK) === normalizeNameKey(formData.entityName))
+        );
+        const existingEval = formData.id
+          ? evaluations.find((ev) => ev.id === formData.id)
+          : undefined;
+
+        const coreWaRes = await sendCoreNotification({
+          entityName: payload.entityName,
+          period: payload.period,
+          status: effectiveStatus,
+          finalScore,
+          grade,
+          organisasi: payload.organisasi,
+          catatanBimbingan: payload.catatanBimbingan,
+          targetUserId: existingEval?.createdBy || undefined,
+          contactPhone: matchedPk?.noHp || undefined,
+          createdBy: user?.uid || 'system',
+          senderName: userData?.displayName || user?.email || 'Tim Pembinaan CORE',
+          senderRole: role || 'PC',
+        });
+        if (!coreWaRes.whatsappSent && coreWaRes.waUrl) {
+          setPendingWaCore({ entityName: payload.entityName, waUrl: coreWaRes.waUrl });
+        }
+      }
+
       setIsModalOpen(false);
-      resetForm();
     } catch (error) {
-      handleFirestoreError(error, formData.id ? OperationType.UPDATE : OperationType.CREATE, 'core_evaluations', auth);
+      handleFirestoreError(
+        error,
+        formData.id ? OperationType.UPDATE : OperationType.CREATE,
+        'core_evaluations',
+        auth
+      );
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleVerifyQuick = async (ev: CoreEvaluationRecord) => {
+    if (!canCoachAndVerify) {
+      showToast('Hanya PC, Admin, atau Developer yang dapat memverifikasi evaluasi PK.', 'error');
+      return;
+    }
+    try {
+      const nowIso = new Date().toISOString();
+      await updateDoc(doc(db, 'core_evaluations', ev.id), {
+        status: 'Terverifikasi',
+        verifiedBy: user?.uid || '',
+        verifiedByName: userData?.displayName || user?.email || 'Tim PC',
+        updatedAt: nowIso,
+      });
+      if (isAdmin && ev.pkDocId) {
+        const ratingOutOfFive = Math.round(((ev.finalScore || 0) / 20) * 10) / 10;
+        await updateDoc(doc(db, 'pks', ev.pkDocId), {
+          excellentRating: ratingOutOfFive,
+          coreScore: ev.finalScore,
+          coreGrade: ev.grade,
+          updatedAt: nowIso,
+        }).catch(() => {});
+      }
+      logActivity(user?.uid, user?.email, 'VERIFY', 'CoreEvaluationPK', ev.id, {
+        entityName: ev.entityName,
+      });
+      const matchedPk = pks.find(
+        (p) =>
+          (ev.pkDocId && p.id === ev.pkDocId) ||
+          (normalizeNameKey(p.namaPK) &&
+            normalizeNameKey(p.namaPK) === normalizeNameKey(ev.entityName))
+      );
+      const coreWaRes = await sendCoreNotification({
+        entityName: ev.entityName,
+        period: ev.period,
+        status: 'Terverifikasi',
+        finalScore: ev.finalScore,
+        grade: ev.grade,
+        organisasi: ev.organisasi,
+        catatanBimbingan: ev.catatanBimbingan,
+        targetUserId: ev.createdBy || undefined,
+        contactPhone: matchedPk?.noHp || undefined,
+        createdBy: user?.uid || 'system',
+        senderName: userData?.displayName || user?.email || 'Tim PC',
+        senderRole: role || 'PC',
+      });
+      if (!coreWaRes.whatsappSent && coreWaRes.waUrl) {
+        setPendingWaCore({ entityName: ev.entityName, waUrl: coreWaRes.waUrl });
+      }
+      showToast(`Evaluasi ${ev.entityName} resmi terverifikasi.`, 'success');
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, 'core_evaluations', auth);
     }
   };
 
   const handleDelete = async () => {
-    if (!deleteConfirm.id) return;
+    if (!isAdmin || !deleteConfirm.id) {
+      showToast('Hanya Admin atau Developer yang dapat menghapus evaluasi CORE.', 'error');
+      setDeleteConfirm({ isOpen: false, id: null });
+      return;
+    }
     try {
       await deleteDoc(doc(db, 'core_evaluations', deleteConfirm.id));
-      logActivity(user?.uid, user?.email, 'DELETE', 'CoreEvaluation', deleteConfirm.id, {});
-      showToast('Evaluasi berhasil dihapus', 'success');
+      logActivity(user?.uid, user?.email, 'DELETE', 'CoreEvaluationPK', deleteConfirm.id, {});
+      showToast('Evaluasi PK berhasil dihapus.', 'success');
     } catch (error) {
       handleFirestoreError(error, OperationType.DELETE, 'core_evaluations', auth);
     } finally {
@@ -182,419 +733,1192 @@ const CoreModule: React.FC = () => {
     }
   };
 
-  const handleVerify = async (id: string) => {
-    try {
-      await updateDoc(doc(db, 'core_evaluations', id), {
-        status: 'Verified',
-        verifiedBy: user?.uid,
-        updatedAt: new Date().toISOString()
-      });
-      logActivity(user?.uid, user?.email, 'VERIFY', 'CoreEvaluation', id, {});
-      showToast('Evaluasi berhasil diverifikasi', 'success');
-    } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, 'core_evaluations', auth);
-    }
+  const canEditExistingEval = (ev: CoreEvaluationRecord) => {
+    if (canCoachAndVerify) return true;
+    const statusNorm = normalizeEvaluationStatus(ev.status);
+    return (
+      role === 'PK' &&
+      ev.createdBy === user?.uid &&
+      (statusNorm === 'Draft' || statusNorm === 'Diajukan')
+    );
   };
 
-  const resetForm = () => {
-    setFormData({
-      entityType: 'PK',
-      entityName: '',
-      period: '',
-      status: 'Draft',
-      scores: {
-        administrasi: [0, 0, 0, 0, 0],
-        kaderisasi: [0, 0, 0, 0, 0],
-        keuangan: [0, 0, 0, 0, 0],
-        inovasi: [0, 0, 0, 0, 0],
-        eksternal: [0, 0, 0, 0, 0]
-      }
-    });
-  };
-
-  const openEditModal = (evaluation: CoreEvaluation) => {
-    setFormData(evaluation);
-    setIsModalOpen(true);
-  };
-
-  const totalEvaluations = (evaluations || []).length;
-  const averageScore = totalEvaluations > 0 
-    ? ((evaluations || []).reduce((acc, curr) => acc + curr.finalScore, 0) / totalEvaluations).toFixed(1)
-    : 0;
-  const verifiedCount = (evaluations || []).filter(e => e.status === 'Verified').length;
-  const topPerformers = [...(evaluations || [])].sort((a, b) => b.finalScore - a.finalScore).slice(0, 5);
-
-  const filteredEvaluations = (evaluations || []).filter(e => {
-    const matchesType = filterType === 'All' || e.entityType === filterType;
-    const matchesSearch = (e.entityName || '').toLowerCase().includes((searchQuery || '').toLowerCase()) ||
-                          (e.period || '').toLowerCase().includes((searchQuery || '').toLowerCase());
-    return matchesType && matchesSearch;
-  });
+  const formComputed = useMemo(() => calculateCoreScoreAndGrade(formData.scores), [formData.scores]);
 
   return (
-    <div className="p-4 pb-32 min-h-screen font-sans transition-colors duration-500 bg-[var(--bg-app)] text-[var(--text-main)]">
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-8">
-        <div>
-          <h1 className="text-3xl font-black tracking-tighter uppercase">Modul CORE</h1>
-          <p className="text-zinc-500 text-sm font-bold uppercase tracking-widest">Charta of Organization & Regeneration Evaluation</p>
+    <div className="text-[var(--text-main)] space-y-5">
+      {/* Header & Primary Action */}
+      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 border-b border-[var(--border-main)] pb-4">
+        <div className="space-y-1.5 max-w-2xl">
+          <p className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 tracking-wide">
+            Departemen Pengembangan & Pembinaan Komisariat (PPK)
+          </p>
+          <h1 className="text-3xl font-bold tracking-tight text-[var(--text-main)]">
+            Ekosistem CORE Pimpinan Komisariat (PK)
+          </h1>
+          <p className="text-sm text-[var(--text-muted)] leading-relaxed">
+            Pusat tata kelola PK secara menyeluruh: pemetaan legalitas SK, kesekretariatan, kaderisasi, monitoring visitasi, pembimbingan PC/Koorzon, hingga akreditasi Grade A–D.
+          </p>
         </div>
-        <div className="flex gap-2">
-          <button
-            onClick={() => setActiveTab('dashboard')}
-            className={cn(
-              "px-4 py-2 rounded-xl text-xs font-black uppercase tracking-widest transition-all",
-              activeTab === 'dashboard' ? "bg-emerald-500 text-black shadow-lg shadow-emerald-500/20" : "bg-[var(--bg-card)] text-[var(--text-muted)] hover:text-[var(--text-main)] border border-[var(--border-main)]"
-            )}
+
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <Link
+            to="/core-rules"
+            className="px-3.5 py-2 rounded-lg border border-[var(--border-main)] bg-[var(--bg-card)] text-xs font-semibold text-[var(--text-main)] hover:bg-[var(--bg-app)] transition-colors inline-flex items-center gap-1.5 whitespace-nowrap"
           >
-            Dashboard
-          </button>
-          <button
-            onClick={() => setActiveTab('list')}
-            className={cn(
-              "px-4 py-2 rounded-xl text-xs font-black uppercase tracking-widest transition-all",
-              activeTab === 'list' ? "bg-emerald-500 text-black shadow-lg shadow-emerald-500/20" : "bg-[var(--bg-card)] text-[var(--text-muted)] hover:text-[var(--text-main)] border border-[var(--border-main)]"
-            )}
+            <BookOpenText size={15} className="text-sky-600 dark:text-sky-400" />
+            <span>Tata Aturan</span>
+          </Link>
+          <Link
+            to="/leaderboard"
+            className="px-3.5 py-2 rounded-lg border border-[var(--border-main)] bg-[var(--bg-card)] text-xs font-semibold text-[var(--text-main)] hover:bg-[var(--bg-app)] transition-colors inline-flex items-center gap-1.5 whitespace-nowrap"
           >
-            Data Evaluasi
-          </button>
+            <Trophy size={15} className="text-amber-600 dark:text-amber-400" />
+            <span>Leaderboard PK</span>
+          </Link>
+          {canSubmitSelfReport && (
+            <button
+              type="button"
+              onClick={() => openNewEvaluationModal()}
+              className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition-colors inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+            >
+              <Plus size={15} />
+              <span>{canCoachAndVerify ? 'Input Evaluasi & Bimbingan' : 'Ajukan Laporan PK'}</span>
+            </button>
+          )}
         </div>
       </div>
 
+      {isPacReadOnly && (
+        <ReadOnlyBanner role={role} moduleName="Ekosistem CORE Khusus PK (Pantau Wilayah)" />
+      )}
+
+      {pendingWaCore && (
+        <div className="bg-emerald-500/10 border border-emerald-500/30 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <p className="text-xs font-semibold text-emerald-600 dark:text-emerald-400">
+            Hasil pembimbingan/verifikasi CORE <strong>{pendingWaCore.entityName}</strong> siap dikirim ke ketua PK via WhatsApp.
+          </p>
+          <div className="flex items-center gap-2">
+            <a
+              href={pendingWaCore.waUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold"
+            >
+              Kirim via WhatsApp
+            </a>
+            <button
+              type="button"
+              onClick={() => setPendingWaCore(null)}
+              className="p-1 text-[var(--text-muted)] hover:text-[var(--text-main)]"
+            >
+              <X size={15} />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* KPI Strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="bg-[var(--bg-card)] border border-[var(--border-main)] rounded-2xl p-4 space-y-1">
+          <p className="text-xs font-medium text-[var(--text-muted)]">Total PK Terpetakan</p>
+          <p className="text-2xl font-bold tabular-nums text-[var(--text-main)]">{totalPKCount}</p>
+          <p className="text-xs text-[var(--text-muted)]">SLTP · SLTA · Ponpes</p>
+        </div>
+        <div className="bg-[var(--bg-card)] border border-[var(--border-main)] rounded-2xl p-4 space-y-1">
+          <p className="text-xs font-medium text-[var(--text-muted)]">Rata-Rata Skor CORE</p>
+          <p className="text-2xl font-bold tabular-nums text-emerald-600 dark:text-emerald-400">
+            {avgScore}%
+          </p>
+          <p className="text-xs text-[var(--text-muted)]">{pkEvaluationsOnly.length} laporan masuk</p>
+        </div>
+        <div className="bg-[var(--bg-card)] border border-[var(--border-main)] rounded-2xl p-4 space-y-1">
+          <p className="text-xs font-medium text-[var(--text-muted)]">PK Terverifikasi PC</p>
+          <p className="text-2xl font-bold tabular-nums text-[var(--text-main)]">
+            {verifiedEvals.length}
+          </p>
+          <p className="text-xs text-[var(--text-muted)]">Terhubung ke Leaderboard</p>
+        </div>
+        <div className="bg-[var(--bg-card)] border border-[var(--border-main)] rounded-2xl p-4 space-y-1">
+          <p className="text-xs font-medium text-[var(--text-muted)]">Prioritas Pendampingan</p>
+          <p className="text-2xl font-bold tabular-nums text-amber-600 dark:text-amber-400">
+            {needCoachingCount}
+          </p>
+          <p className="text-xs text-[var(--text-muted)]">Perlu bimbingan atau visitasi</p>
+        </div>
+      </div>
+
+      {/* Segmented Workspace Tabs & Filters */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div className="inline-flex p-1 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] w-fit max-w-full overflow-x-auto">
+          <button
+            type="button"
+            onClick={() => setActiveTab('ekosistem')}
+            className={cn(
+              'px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer',
+              activeTab === 'ekosistem'
+                ? 'bg-emerald-600 text-white'
+                : 'text-[var(--text-muted)] hover:text-[var(--text-main)]'
+            )}
+          >
+            Kondisi & Ekosistem PK
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('evaluasi')}
+            className={cn(
+              'px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer',
+              activeTab === 'evaluasi'
+                ? 'bg-emerald-600 text-white'
+                : 'text-[var(--text-muted)] hover:text-[var(--text-main)]'
+            )}
+          >
+            Evaluasi & Akreditasi ({pkEvaluationsOnly.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('bimbingan')}
+            className={cn(
+              'px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer',
+              activeTab === 'bimbingan'
+                ? 'bg-emerald-600 text-white'
+                : 'text-[var(--text-muted)] hover:text-[var(--text-main)]'
+            )}
+          >
+            Catatan Bimbingan & RTL ({coachingItems.length})
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative min-w-[210px] flex-1 sm:flex-initial">
+            <Search
+              size={15}
+              className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)] pointer-events-none"
+            />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Cari nama PK, kecamatan, kendala..."
+              className="w-full bg-[var(--bg-card)] border border-[var(--border-main)] rounded-lg py-2 pl-9 pr-3 text-xs outline-none focus:border-emerald-600 text-[var(--text-main)]"
+            />
+          </div>
+
+          <select
+            value={filterZona}
+            onChange={(e) => setFilterZona(e.target.value)}
+            className="bg-[var(--bg-card)] border border-[var(--border-main)] rounded-lg px-3 py-2 text-xs font-medium text-[var(--text-main)] outline-none focus:border-emerald-600"
+          >
+            {uniqueZonas.map((z) => (
+              <option key={z} value={z}>
+                {z === 'Semua' ? 'Semua Zona' : z}
+              </option>
+            ))}
+          </select>
+
+          <select
+            value={filterJenjang}
+            onChange={(e) => setFilterJenjang(e.target.value)}
+            className="bg-[var(--bg-card)] border border-[var(--border-main)] rounded-lg px-3 py-2 text-xs font-medium text-[var(--text-main)] outline-none focus:border-emerald-600"
+          >
+            <option value="Semua">Semua Jenjang</option>
+            {PK_JENJANG_OPTIONS.map((j) => (
+              <option key={j} value={j}>
+                {j}
+              </option>
+            ))}
+          </select>
+
+          {activeTab === 'ekosistem' && (
+            <select
+              value={filterStage}
+              onChange={(e) => setFilterStage(e.target.value)}
+              className="bg-[var(--bg-card)] border border-[var(--border-main)] rounded-lg px-3 py-2 text-xs font-medium text-[var(--text-main)] outline-none focus:border-emerald-600"
+            >
+              <option value="Semua">Semua Tahap Pembinaan</option>
+              <option value="Mandiri & Unggul">Mandiri & Unggul</option>
+              <option value="Berkembang">Berkembang</option>
+              <option value="Perlu Pendampingan">Perlu Pendampingan</option>
+              <option value="Perintis / Vakum">Perintis / Vakum</option>
+            </select>
+          )}
+        </div>
+      </div>
+
+      {/* Main Content */}
       {loading ? (
-        <div className="flex justify-center p-20"><Loader2 className="animate-spin text-emerald-500" size={40} /></div>
+        <div className="flex flex-col items-center justify-center py-20 gap-3 bg-[var(--bg-card)] border border-[var(--border-main)] rounded-2xl">
+          <Loader2 className="animate-spin text-emerald-600" size={28} />
+          <p className="text-xs text-[var(--text-muted)]">Menyelaraskan data Master PK, Visitasi & Evaluasi CORE...</p>
+        </div>
       ) : (
         <>
-          {activeTab === 'dashboard' && (
-            <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} className="space-y-6">
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                <div className="bg-[var(--bg-card)] border border-[var(--border-main)] p-6 rounded-[32px] flex items-center gap-4">
-                  <div className="w-14 h-14 bg-emerald-500/10 text-emerald-500 rounded-2xl flex items-center justify-center">
-                    <BarChart3 size={28} />
-                  </div>
-                  <div>
-                    <p className="text-[10px] font-black text-zinc-500 uppercase tracking-widest">Rata-rata Skor</p>
-                    <p className="text-3xl font-black text-[var(--text-main)]">{averageScore}</p>
-                  </div>
+          {/* TAB 1: Ekosistem & Matriks Kesehatan PK */}
+          {activeTab === 'ekosistem' && (
+            <div className="bg-[var(--bg-card)] border border-[var(--border-main)] rounded-2xl overflow-hidden">
+              <div className="px-5 py-4 border-b border-[var(--border-main)] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-bold text-[var(--text-main)]">
+                    Matriks Ekosistem Pimpinan Komisariat
+                  </h2>
+                  <p className="text-xs text-[var(--text-muted)]">
+                    Terintegrasi otomatis dengan Master PK, Data Anggota, Jadwal Visitasi, dan Skor Akreditasi CORE.
+                  </p>
                 </div>
-                <div className="bg-[var(--bg-card)] border border-[var(--border-main)] p-6 rounded-[32px] flex items-center gap-4">
-                  <div className="w-14 h-14 bg-blue-500/10 text-blue-500 rounded-2xl flex items-center justify-center">
-                    <FileText size={28} />
-                  </div>
-                  <div>
-                    <p className="text-[10px] font-black text-zinc-500 uppercase tracking-widest">Total Evaluasi</p>
-                    <p className="text-3xl font-black text-[var(--text-main)]">{totalEvaluations}</p>
-                  </div>
-                </div>
-                <div className="bg-[var(--bg-card)] border border-[var(--border-main)] p-6 rounded-[32px] flex items-center gap-4">
-                  <div className="w-14 h-14 bg-purple-500/10 text-purple-500 rounded-2xl flex items-center justify-center">
-                    <CheckCircle2 size={28} />
-                  </div>
-                  <div>
-                    <p className="text-[10px] font-black text-zinc-500 uppercase tracking-widest">Terverifikasi</p>
-                    <p className="text-3xl font-black text-[var(--text-main)]">{verifiedCount}</p>
-                  </div>
-                </div>
+                <span className="text-xs font-medium tabular-nums text-[var(--text-muted)]">
+                  Menampilkan {filteredEcosystem.length} komisariat
+                </span>
               </div>
 
-              <div className="bg-[var(--bg-card)] border border-[var(--border-main)] p-6 rounded-[32px]">
-                <div className="flex items-center gap-3 mb-6">
-                  <Award className="text-amber-500" size={24} />
-                  <h2 className="text-lg font-black uppercase tracking-widest text-[var(--text-main)]">Top Performers</h2>
-                </div>
-                <div className="space-y-4">
-                  {topPerformers.length > 0 ? topPerformers.map((evalItem, idx) => (
-                    <div key={evalItem.id} className="flex items-center justify-between p-4 bg-[var(--bg-app)] border border-[var(--border-main)] rounded-2xl">
-                      <div className="flex items-center gap-4">
-                        <div className="w-8 h-8 rounded-full bg-[var(--bg-card)] flex items-center justify-center font-black text-[var(--text-muted)] border border-[var(--border-main)]">
-                          {idx + 1}
-                        </div>
-                        <div>
-                          <p className="font-bold text-[var(--text-main)]">{evalItem.entityName}</p>
-                          <p className="text-[10px] text-[var(--text-muted)] uppercase tracking-widest">{evalItem.entityType} • {evalItem.period}</p>
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-4">
-                        <div className="text-right">
-                          <p className="text-xl font-black text-emerald-500">{evalItem.finalScore}</p>
-                          <p className="text-[10px] text-zinc-500 uppercase tracking-widest">Skor Akhir</p>
-                        </div>
-                        <div className={cn(
-                          "w-10 h-10 rounded-xl flex items-center justify-center font-black text-lg",
-                          evalItem.grade === 'A' ? "bg-emerald-500/20 text-emerald-500" :
-                          evalItem.grade === 'B' ? "bg-blue-500/20 text-blue-500" :
-                          evalItem.grade === 'C' ? "bg-amber-500/20 text-amber-500" :
-                          "bg-rose-500/20 text-rose-500"
-                        )}>
-                          {evalItem.grade}
-                        </div>
-                      </div>
-                    </div>
-                  )) : (
-                    <p className="text-center text-zinc-500 py-8">Belum ada data evaluasi.</p>
+              {filteredEcosystem.length === 0 ? (
+                <div className="p-12 text-center space-y-3">
+                  <Building2 className="mx-auto text-[var(--text-muted)]" size={32} />
+                  <p className="text-sm font-semibold text-[var(--text-main)]">
+                    Belum ada data PK yang sesuai filter
+                  </p>
+                  <p className="text-xs text-[var(--text-muted)] max-w-md mx-auto">
+                    Tambahkan data sekolah di Master PK atau buat laporan evaluasi PK baru untuk memulai pemetaan ekosistem.
+                  </p>
+                  {canSubmitSelfReport && (
+                    <button
+                      type="button"
+                      onClick={() => openNewEvaluationModal()}
+                      className="px-4 py-2 rounded-lg bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700 transition-colors cursor-pointer"
+                    >
+                      Buat Evaluasi PK Pertama
+                    </button>
                   )}
                 </div>
-              </div>
-            </motion.div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="border-b border-[var(--border-main)] text-xs font-semibold text-[var(--text-muted)] bg-[var(--bg-app)]/60">
+                        <th className="py-3 px-4">Komisariat & Wilayah</th>
+                        <th className="py-3 px-4 text-right">Kader</th>
+                        <th className="py-3 px-4 text-right">Visitasi</th>
+                        <th className="py-3 px-4 text-right">Skor CORE</th>
+                        <th className="py-3 px-4">Tahap Pembinaan</th>
+                        <th className="py-3 px-4 text-right">Tindakan</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[var(--border-main)] text-sm">
+                      {filteredEcosystem.map((row) => {
+                        const evalToShow = row.verifiedEval || row.latestEval;
+                        const statusNorm = evalToShow ? normalizeEvaluationStatus(evalToShow.status) : null;
+                        return (
+                          <tr key={row.key} className="hover:bg-[var(--bg-app)]/50 transition-colors">
+                            <td className="py-3.5 px-4">
+                              <div className="font-semibold text-[var(--text-main)]">{row.namaPK}</div>
+                              <div className="text-xs text-[var(--text-muted)] mt-0.5">
+                                {row.organisasi} · {row.jenjang} · {row.zona} · Kec. {row.kecamatan}
+                              </div>
+                            </td>
+                            <td className="py-3.5 px-4 text-right tabular-nums font-medium text-[var(--text-main)]">
+                              {row.memberCount}
+                            </td>
+                            <td className="py-3.5 px-4 text-right">
+                              <div className="tabular-nums font-medium text-[var(--text-main)]">
+                                {row.visitCount}x
+                              </div>
+                              {row.lastVisit?.tanggalVisitasi && (
+                                <div className="text-[11px] text-[var(--text-muted)] tabular-nums">
+                                  {row.lastVisit.tanggalVisitasi}
+                                </div>
+                              )}
+                            </td>
+                            <td className="py-3.5 px-4 text-right">
+                              {evalToShow ? (
+                                <div>
+                                  <span
+                                    className={cn(
+                                      'font-bold tabular-nums',
+                                      evalToShow.grade === 'A'
+                                        ? 'text-emerald-600 dark:text-emerald-400'
+                                        : evalToShow.grade === 'B'
+                                        ? 'text-sky-600 dark:text-sky-400'
+                                        : evalToShow.grade === 'C'
+                                        ? 'text-amber-600 dark:text-amber-400'
+                                        : 'text-rose-600 dark:text-rose-400'
+                                    )}
+                                  >
+                                    {evalToShow.finalScore}% ({evalToShow.grade})
+                                  </span>
+                                  <div className="text-[11px] text-[var(--text-muted)]">{statusNorm}</div>
+                                </div>
+                              ) : (
+                                <span className="text-xs text-[var(--text-muted)]">Belum dinilai</span>
+                              )}
+                            </td>
+                            <td className="py-3.5 px-4">
+                              <div
+                                className={cn(
+                                  'text-xs font-semibold',
+                                  row.tahapPembinaan === 'Mandiri & Unggul'
+                                    ? 'text-emerald-600 dark:text-emerald-400'
+                                    : row.tahapPembinaan === 'Berkembang'
+                                    ? 'text-sky-600 dark:text-sky-400'
+                                    : row.tahapPembinaan === 'Perlu Pendampingan'
+                                    ? 'text-amber-600 dark:text-amber-400'
+                                    : 'text-rose-600 dark:text-rose-400'
+                                )}
+                              >
+                                {row.tahapPembinaan}
+                              </div>
+                              {evalToShow?.statusSK && (
+                                <div className="text-[11px] text-[var(--text-muted)]">{evalToShow.statusSK}</div>
+                              )}
+                            </td>
+                            <td className="py-3.5 px-4 text-right">
+                              <div className="inline-flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => setDetailPkKey(row.key)}
+                                  className="px-2.5 py-1.5 rounded-lg border border-[var(--border-main)] text-xs font-medium text-[var(--text-main)] hover:bg-[var(--bg-app)] transition-colors inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                                >
+                                  <Eye size={13} />
+                                  <span>Detail</span>
+                                </button>
+                                {canSubmitSelfReport && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      evalToShow && canEditExistingEval(evalToShow)
+                                        ? openEditModal(evalToShow)
+                                        : openNewEvaluationModal(row.pk, row.namaPK)
+                                    }
+                                    className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium transition-colors whitespace-nowrap cursor-pointer"
+                                  >
+                                    {evalToShow && canEditExistingEval(evalToShow) ? 'Bimbing / Nilai' : 'Evaluasi'}
+                                  </button>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
           )}
 
-          {activeTab === 'list' && (
-            <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} className="space-y-6">
-              <div className="flex flex-col md:flex-row justify-between gap-4">
-                <div className="flex flex-1 gap-2">
-                  <div className="relative flex-1">
-                    <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-zinc-500" size={16} />
-                    <input 
-                      type="text"
-                      placeholder="Cari pimpinan atau periode..."
-                      value={searchQuery}
-                      onChange={(e) => setSearchQuery(e.target.value)}
-                      className="w-full bg-[var(--bg-card)] border border-[var(--border-main)] rounded-2xl py-3 pl-12 pr-4 text-xs font-bold outline-none focus:border-emerald-500 transition-all text-[var(--text-main)]"
-                    />
-                  </div>
-                  <select
-                    value={filterType}
-                    onChange={(e) => setFilterType(e.target.value)}
-                    className="bg-[var(--bg-card)] border border-[var(--border-main)] rounded-2xl px-4 py-3 text-xs font-bold outline-none focus:border-emerald-500 transition-all appearance-none text-[var(--text-main)]"
-                  >
-                    <option value="All">Semua Tingkat</option>
-                    <option value="PR">PR</option>
-                    <option value="PK">PK</option>
-                    <option value="PAC">PAC</option>
-                    <option value="PC">PC</option>
-                    <option value="SMA">SMA</option>
-                    <option value="SMK">SMK</option>
-                    <option value="MA">MA</option>
-                    <option value="Mts">Mts</option>
-                    <option value="SMP">SMP</option>
-                    <option value="Pondok Pesantren">Pondok Pesantren</option>
-                  </select>
+          {/* TAB 2: Evaluasi & Akreditasi 5 Pilar */}
+          {activeTab === 'evaluasi' && (
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+              {filteredEvaluations.length === 0 ? (
+                <div className="md:col-span-2 xl:col-span-3 bg-[var(--bg-card)] border border-[var(--border-main)] rounded-2xl p-12 text-center space-y-3">
+                  <ClipboardCheck className="mx-auto text-[var(--text-muted)]" size={32} />
+                  <p className="text-sm font-semibold">Belum ada data evaluasi PK</p>
+                  <p className="text-xs text-[var(--text-muted)]">
+                    Klik tombol {canCoachAndVerify ? '"Input Evaluasi & Bimbingan"' : '"Ajukan Laporan PK"'} untuk menilai 5 pilar PK.
+                  </p>
                 </div>
-                {(role === 'admin' || role === 'PC' || role === 'PAC' || role === 'PK' || role === 'PR') && (
-                  <button
-                    onClick={() => { resetForm(); setIsModalOpen(true); }}
-                    className="bg-emerald-500 text-black px-6 py-3 rounded-2xl font-black text-xs uppercase tracking-widest hover:bg-emerald-400 transition-all flex items-center justify-center gap-2"
-                  >
-                    <Plus size={16} /> Buat Evaluasi
-                  </button>
-                )}
-              </div>
+              ) : (
+                filteredEvaluations.map((ev) => {
+                  const statusNorm = normalizeEvaluationStatus(ev.status);
+                  const computed = calculateCoreScoreAndGrade(ev.scores);
+                  return (
+                    <div
+                      key={ev.id}
+                      className="bg-[var(--bg-card)] border border-[var(--border-main)] rounded-2xl p-5 flex flex-col justify-between gap-4"
+                    >
+                      <div className="space-y-3">
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="min-w-0">
+                            <p className="text-xs text-[var(--text-muted)]">
+                              {ev.organisasi || 'IPNU'} · {ev.entityType} · {ev.zona || 'Zona -'}
+                            </p>
+                            <h3 className="text-base font-bold text-[var(--text-main)] truncate mt-0.5">
+                              {ev.entityName}
+                            </h3>
+                            <p className="text-xs text-[var(--text-muted)]">
+                              {ev.period} · {ev.statusSK || 'SK Terdata'}
+                            </p>
+                          </div>
+                          <div
+                            className={cn(
+                              'w-11 h-11 rounded-xl border flex items-center justify-center text-lg font-bold shrink-0 tabular-nums',
+                              ev.grade === 'A'
+                                ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
+                                : ev.grade === 'B'
+                                ? 'border-sky-500/30 bg-sky-500/10 text-sky-600 dark:text-sky-400'
+                                : ev.grade === 'C'
+                                ? 'border-amber-500/30 bg-amber-500/10 text-amber-600 dark:text-amber-400'
+                                : 'border-rose-500/30 bg-rose-500/10 text-rose-600 dark:text-rose-400'
+                            )}
+                          >
+                            {ev.grade}
+                          </div>
+                        </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                {filteredEvaluations.map(evalItem => (
-                  <div key={evalItem.id} className="bg-[var(--bg-card)] border border-[var(--border-main)] p-6 rounded-[32px] relative overflow-hidden group">
-                    <div className="absolute top-0 right-0 p-4 flex gap-2 opacity-0 group-hover:opacity-100 transition-opacity">
-                      {(role === 'admin' || user?.uid === evalItem.createdBy) && (
-                        <button onClick={() => openEditModal(evalItem)} className="w-8 h-8 bg-[var(--bg-card)] border border-[var(--border-main)] rounded-lg flex items-center justify-center text-blue-500 hover:bg-blue-500/20 transition-all">
-                          <Edit2 size={14} />
-                        </button>
-                      )}
-                      {(role === 'admin') && (
-                        <button onClick={() => setDeleteConfirm({ isOpen: true, id: evalItem.id })} className="w-8 h-8 bg-[var(--bg-card)] border border-[var(--border-main)] rounded-lg flex items-center justify-center text-rose-500 hover:bg-rose-500/20 transition-all">
-                          <Trash2 size={14} />
-                        </button>
-                      )}
-                    </div>
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="text-[var(--text-muted)]">Capaian 5 Pilar</span>
+                            <span className="font-bold tabular-nums text-[var(--text-main)]">
+                              {ev.finalScore} / 100
+                            </span>
+                          </div>
+                          <div className="w-full h-2 rounded-full bg-[var(--bg-app)] overflow-hidden">
+                            <div
+                              className={cn(
+                                'h-full rounded-full transition-all',
+                                ev.grade === 'A'
+                                  ? 'bg-emerald-600'
+                                  : ev.grade === 'B'
+                                  ? 'bg-sky-600'
+                                  : ev.grade === 'C'
+                                  ? 'bg-amber-500'
+                                  : 'bg-rose-600'
+                              )}
+                              style={{ width: `${Math.min(100, Math.max(0, ev.finalScore))}%` }}
+                            />
+                          </div>
+                        </div>
 
-                    <div className="flex items-start justify-between mb-6">
-                      <div>
-                        <span className="px-2 py-1 bg-[var(--bg-app)] rounded-md text-[8px] font-black uppercase tracking-widest text-[var(--text-muted)] mb-2 inline-block">
-                          {evalItem.entityType}
-                        </span>
-                        <h3 className="font-black text-lg leading-tight text-[var(--text-main)]">{evalItem.entityName}</h3>
-                        <p className="text-[10px] text-zinc-500 uppercase tracking-widest mt-1">{evalItem.period}</p>
+                        <div className="text-xs text-[var(--text-muted)] space-y-1 pt-1 border-t border-[var(--border-main)]">
+                          <p>
+                            Fokus bimbingan:{' '}
+                            <span className="font-semibold text-[var(--text-main)]">
+                              {computed.weakestPillar.shortLabel} ({computed.pillarAverages[computed.weakestPillar.key]}%)
+                            </span>
+                          </p>
+                          {ev.catatanBimbingan && (
+                            <p className="line-clamp-2">Arahan PC: {ev.catatanBimbingan}</p>
+                          )}
+                        </div>
                       </div>
-                      <div className={cn(
-                        "w-12 h-12 rounded-2xl flex items-center justify-center font-black text-xl border",
-                        evalItem.grade === 'A' ? "bg-emerald-500/10 border-emerald-500/20 text-emerald-500" :
-                        evalItem.grade === 'B' ? "bg-blue-500/10 border-blue-500/20 text-blue-500" :
-                        evalItem.grade === 'C' ? "bg-amber-500/10 border-amber-500/20 text-amber-500" :
-                        "bg-rose-500/10 border-rose-500/20 text-rose-500"
-                      )}>
-                        {evalItem.grade}
-                      </div>
-                    </div>
 
-                    <div className="space-y-3 mb-6">
-                      <div className="flex justify-between items-center text-xs">
-                        <span className="text-zinc-500">Skor Akhir</span>
-                        <span className="font-black text-[var(--text-main)]">{evalItem.finalScore} / 100</span>
-                      </div>
-                      <div className="w-full bg-[var(--bg-app)] rounded-full h-2">
-                        <div 
+                      <div className="flex items-center justify-between pt-3 border-t border-[var(--border-main)] text-xs">
+                        <span
                           className={cn(
-                            "h-2 rounded-full",
-                            evalItem.grade === 'A' ? "bg-emerald-500" :
-                            evalItem.grade === 'B' ? "bg-blue-500" :
-                            evalItem.grade === 'C' ? "bg-amber-500" : "bg-rose-500"
-                          )} 
-                          style={{ width: `${evalItem.finalScore}%` }}
-                        />
+                            'font-semibold',
+                            statusNorm === 'Terverifikasi'
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : statusNorm === 'Dalam Bimbingan'
+                              ? 'text-amber-600 dark:text-amber-400'
+                              : statusNorm === 'Diajukan'
+                              ? 'text-sky-600 dark:text-sky-400'
+                              : 'text-[var(--text-muted)]'
+                          )}
+                        >
+                          {statusNorm}
+                        </span>
+
+                        <div className="flex items-center gap-2">
+                          {canCoachAndVerify && statusNorm !== 'Terverifikasi' && (
+                            <button
+                              type="button"
+                              onClick={() => handleVerifyQuick(ev)}
+                              className="text-emerald-600 dark:text-emerald-400 font-semibold hover:underline inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <CheckCircle2 size={13} />
+                              <span>Verifikasi</span>
+                            </button>
+                          )}
+                          {canEditExistingEval(ev) && (
+                            <button
+                              type="button"
+                              onClick={() => openEditModal(ev)}
+                              className="text-sky-600 dark:text-sky-400 font-semibold hover:underline inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Edit2 size={13} />
+                              <span>Ubah</span>
+                            </button>
+                          )}
+                          {isAdmin && (
+                            <button
+                              type="button"
+                              onClick={() => setDeleteConfirm({ isOpen: true, id: ev.id })}
+                              className="text-rose-600 dark:text-rose-400 font-semibold hover:underline inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          )}
+                        </div>
                       </div>
                     </div>
+                  );
+                })
+              )}
+            </div>
+          )}
 
-                    <div className="flex items-center justify-between pt-4 border-t border-[var(--border-main)]">
-                      <span className={cn(
-                        "px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-widest",
-                        evalItem.status === 'Verified' ? "bg-emerald-500/10 text-emerald-500" :
-                        evalItem.status === 'Submitted' ? "bg-blue-500/10 text-blue-500" :
-                        "bg-[var(--bg-app)] text-[var(--text-muted)]"
-                      )}>
-                        {evalItem.status}
-                      </span>
-                      
-                      {evalItem.status !== 'Verified' && (role === 'admin' || role === 'PC') && (
-                        <button 
-                          onClick={() => handleVerify(evalItem.id)}
-                          className="text-[10px] font-black text-emerald-500 uppercase tracking-widest hover:underline flex items-center gap-1"
-                        >
-                          <CheckCircle2 size={12} /> Verifikasi
-                        </button>
-                      )}
+          {/* TAB 3: Catatan Bimbingan & Rencana Tindak Lanjut (RTL) */}
+          {activeTab === 'bimbingan' && (
+            <div className="space-y-4">
+              {coachingItems.length === 0 ? (
+                <div className="bg-[var(--bg-card)] border border-[var(--border-main)] rounded-2xl p-12 text-center space-y-2">
+                  <MessageSquareText className="mx-auto text-[var(--text-muted)]" size={32} />
+                  <p className="text-sm font-semibold">Belum ada antrean kendala atau catatan bimbingan aktif</p>
+                  <p className="text-xs text-[var(--text-muted)]">
+                    Catatan kendala dari PK dan arahan tindak lanjut dari PC/Koorzon akan tampil berurutan di sini.
+                  </p>
+                </div>
+              ) : (
+                coachingItems.map((ev) => {
+                  const statusNorm = normalizeEvaluationStatus(ev.status);
+                  const computed = calculateCoreScoreAndGrade(ev.scores);
+                  return (
+                    <div
+                      key={ev.id}
+                      className="bg-[var(--bg-card)] border border-[var(--border-main)] rounded-2xl p-5 space-y-4"
+                    >
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-[var(--border-main)] pb-3">
+                        <div>
+                          <h3 className="text-base font-bold text-[var(--text-main)]">{ev.entityName}</h3>
+                          <p className="text-xs text-[var(--text-muted)]">
+                            {ev.organisasi || 'IPNU'} · {ev.entityType} · {ev.zona || '-'} · Status: {statusNorm} · Skor {ev.finalScore}% ({ev.grade})
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          {ev.buktiDokumenUrl && (
+                            <a
+                              href={ev.buktiDokumenUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="px-3 py-1.5 rounded-lg border border-[var(--border-main)] text-xs font-medium text-[var(--text-main)] hover:bg-[var(--bg-app)] inline-flex items-center gap-1"
+                            >
+                              <ExternalLink size={13} />
+                              <span>Bukti Arsip</span>
+                            </a>
+                          )}
+                          {canEditExistingEval(ev) && (
+                            <button
+                              type="button"
+                              onClick={() => openEditModal(ev)}
+                              className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer"
+                            >
+                              {canCoachAndVerify ? 'Tulis Bimbingan / Verifikasi' : 'Perbarui Progres'}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 text-xs">
+                        <div className="space-y-1.5">
+                          <p className="font-semibold text-rose-600 dark:text-rose-400 flex items-center gap-1.5">
+                            <AlertCircle size={14} />
+                            <span>Kendala Dilaporkan PK</span>
+                          </p>
+                          {ev.kendalaChecklist && ev.kendalaChecklist.length > 0 && (
+                            <ul className="list-disc pl-4 space-y-0.5 text-[var(--text-muted)]">
+                              {ev.kendalaChecklist.map((k) => (
+                                <li key={k}>{k}</li>
+                              ))}
+                            </ul>
+                          )}
+                          <p className="text-[var(--text-main)] leading-relaxed">
+                            {ev.kendalaUtama || 'Tidak ada catatan kendala tambahan.'}
+                          </p>
+                        </div>
+
+                        <div className="space-y-1.5">
+                          <p className="font-semibold text-sky-600 dark:text-sky-400 flex items-center gap-1.5">
+                            <Compass size={14} />
+                            <span>Arahan Pembimbingan PC / Koorzon</span>
+                          </p>
+                          <p className="text-[var(--text-main)] leading-relaxed">
+                            {ev.catatanBimbingan || computed.weakestPillar.coachingAction}
+                          </p>
+                          {ev.pembimbingName && (
+                            <p className="text-[var(--text-muted)]">Pembimbing: {ev.pembimbingName}</p>
+                          )}
+                        </div>
+
+                        <div className="space-y-1.5">
+                          <p className="font-semibold text-emerald-600 dark:text-emerald-400 flex items-center gap-1.5">
+                            <ShieldCheck size={14} />
+                            <span>Target Rencana Tindak Lanjut (RTL)</span>
+                          </p>
+                          <p className="text-[var(--text-main)] leading-relaxed">
+                            {ev.rencanaTindakLanjut || 'Menunggu penetapan target tindak lanjut bersama Koorzon.'}
+                          </p>
+                          {ev.tenggatTindakLanjut && (
+                            <p className="text-[var(--text-muted)] tabular-nums">
+                              Tenggat: {ev.tenggatTindakLanjut}
+                            </p>
+                          )}
+                        </div>
+                      </div>
                     </div>
-                  </div>
-                ))}
-              </div>
-            </motion.div>
+                  );
+                })
+              )}
+            </div>
           )}
         </>
       )}
 
-      {/* Evaluation Form Modal */}
+      {/* PK Holistic Detail Modal */}
       <AnimatePresence>
-        {isModalOpen && (
-          <div className="fixed inset-0 z-[100] flex items-center justify-center p-4">
+        {detailRow && (
+          <div className="fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-4">
             <motion.div
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
-              onClick={() => setIsModalOpen(false)}
-              className="absolute inset-0 bg-black/80 backdrop-blur-sm"
+              onClick={() => setDetailPkKey(null)}
+              className="absolute inset-0 bg-black/70 backdrop-blur-sm"
             />
             <motion.div
-              initial={{ y: '100%' }}
-              animate={{ y: 0 }}
-              exit={{ y: '100%' }}
-              className="relative w-full max-w-4xl bg-[var(--bg-card)] rounded-[40px] p-8 max-h-[90vh] overflow-y-auto no-scrollbar border border-[var(--border-main)] shadow-2xl"
+              initial={{ opacity: 0, scale: 0.97 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.97 }}
+              className="relative w-full max-w-3xl max-h-[92dvh] overflow-y-auto bg-[var(--bg-card)] border border-[var(--border-main)] rounded-2xl p-4 sm:p-5 space-y-3.5 shadow-2xl"
             >
-              <div className="flex justify-between items-center mb-8">
-                <h2 className="text-2xl font-black uppercase tracking-tighter text-[var(--text-main)]">Form Evaluasi CORE</h2>
-                <button onClick={() => setIsModalOpen(false)} className="w-10 h-10 bg-[var(--bg-app)] rounded-full flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-main)] transition-all">
-                  <X size={20} />
+              <div className="flex items-start justify-between gap-3 border-b border-[var(--border-main)] pb-3">
+                <div>
+                  <p className="text-[11px] font-medium text-[var(--text-muted)]">
+                    {detailRow.organisasi} · {detailRow.jenjang} · {detailRow.zona} ({detailRow.koorzon})
+                  </p>
+                  <h2 className="text-lg font-bold text-[var(--text-main)] mt-0.5">
+                    {detailRow.namaPK}
+                  </h2>
+                  <p className="text-xs text-[var(--text-muted)] mt-0.5">
+                    Kec. {detailRow.kecamatan} · Ketua: {detailRow.pk?.namaKetua || 'Belum terdata'} · {detailRow.memberCount} kader terdaftar
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setDetailPkKey(null)}
+                  className="p-1.5 rounded-lg border border-[var(--border-main)] text-[var(--text-muted)] hover:text-[var(--text-main)] cursor-pointer shrink-0"
+                >
+                  <X size={18} />
                 </button>
               </div>
 
-              <form onSubmit={handleSubmit} className="space-y-8">
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-6 bg-[var(--bg-app)] p-6 rounded-[32px] border border-[var(--border-main)]">
-                  <div className="space-y-2">
-                    <label className="text-[10px] font-black text-zinc-500 uppercase tracking-widest ml-4">Tingkat Pimpinan</label>
-                    <select
-                      value={formData.entityType}
-                      onChange={(e) => setFormData({...formData, entityType: e.target.value as any})}
-                      className="w-full bg-[var(--bg-card)] border border-[var(--border-main)] rounded-2xl p-4 text-sm outline-none focus:border-emerald-500 transition-all appearance-none text-[var(--text-main)]"
-                    >
-                      <option value="PR">PR (Pimpinan Ranting)</option>
-                      <option value="PK">PK (Pimpinan Komisariat)</option>
-                      <option value="PAC">PAC (Pimpinan Anak Cabang)</option>
-                      <option value="PC">PC (Pimpinan Cabang)</option>
-                      <option value="SMA">SMA</option>
-                      <option value="SMK">SMK</option>
-                      <option value="MA">MA</option>
-                      <option value="Mts">Mts</option>
-                      <option value="SMP">SMP</option>
-                      <option value="Pondok Pesantren">Pondok Pesantren</option>
-                    </select>
+              {detailRow.latestEval ? (
+                <>
+                  {(() => {
+                    const activeEv = detailRow.verifiedEval || detailRow.latestEval!;
+                    const breakdown = calculateCoreScoreAndGrade(activeEv.scores);
+                    return (
+                      <div className="space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2.5 bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl p-3">
+                          <div>
+                            <p className="text-[11px] text-[var(--text-muted)]">
+                              Evaluasi {activeEv.period} · {normalizeEvaluationStatus(activeEv.status)} · {activeEv.statusSK || 'SK Terdata'}
+                            </p>
+                            <p className="text-base font-bold tabular-nums text-[var(--text-main)] mt-0.5">
+                              Skor Ekosistem: {activeEv.finalScore}% (Grade {activeEv.grade})
+                            </p>
+                          </div>
+                          <p className="text-xs font-semibold text-emerald-600 dark:text-emerald-400">
+                            {detailRow.tahapPembinaan}
+                          </p>
+                        </div>
+
+                        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
+                          {PK_CORE_PILLARS.map((pillar) => {
+                            const val = breakdown.pillarAverages[pillar.key];
+                            return (
+                              <div
+                                key={pillar.key}
+                                className="border border-[var(--border-main)] rounded-xl p-2.5 space-y-1.5"
+                              >
+                                <div className="flex items-center justify-between gap-1 text-[11px]">
+                                  <span className="font-semibold text-[var(--text-main)] truncate" title={pillar.label}>{pillar.label}</span>
+                                  <span className="font-bold tabular-nums shrink-0">{val}%</span>
+                                </div>
+                                <div className="w-full h-1.5 rounded-full bg-[var(--bg-app)] overflow-hidden">
+                                  <div
+                                    className="h-full bg-emerald-600 rounded-full"
+                                    style={{ width: `${Math.min(100, val)}%` }}
+                                  />
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+
+                        <div className="border border-[var(--border-main)] rounded-xl p-3 space-y-1.5 text-xs">
+                          <p className="font-semibold text-[var(--text-main)]">
+                            Rekomendasi Prioritas ({breakdown.weakestPillar.label}):
+                          </p>
+                          <p className="text-[var(--text-muted)] leading-relaxed">
+                            {activeEv.catatanBimbingan || breakdown.weakestPillar.coachingAction}
+                          </p>
+                          {activeEv.rencanaTindakLanjut && (
+                            <p className="text-[var(--text-main)] pt-1 border-t border-[var(--border-main)]">
+                              Target RTL: {activeEv.rencanaTindakLanjut}
+                              {activeEv.tenggatTindakLanjut ? ` (Tenggat: ${activeEv.tenggatTindakLanjut})` : ''}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })()}
+                </>
+              ) : (
+                <div className="bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl p-4 text-xs text-[var(--text-muted)]">
+                  Komisariat ini belum memiliki catatan evaluasi CORE pada periode berjalan.
+                </div>
+              )}
+
+              <div className="border border-[var(--border-main)] rounded-xl p-3 space-y-1 text-xs">
+                <p className="font-semibold text-[var(--text-main)] flex items-center gap-1.5">
+                  <Compass size={14} className="text-sky-600" />
+                  <span>Riwayat Visitasi Lapangan ({detailRow.visitCount}x)</span>
+                </p>
+                {detailRow.lastVisit ? (
+                  <p className="text-[var(--text-muted)] leading-relaxed">
+                    Kunjungan terakhir: {detailRow.lastVisit.tanggalVisitasi} ({detailRow.lastVisit.status}) —{' '}
+                    {detailRow.lastVisit.rekomendasi ||
+                      detailRow.lastVisit.catatanKaderisasi ||
+                      detailRow.lastVisit.catatanAdministrasi ||
+                      'Dokumentasi visitasi tersimpan di menu Visitasi.'}
+                  </p>
+                ) : (
+                  <p className="text-[var(--text-muted)]">Belum ada jadwal/riwayat visitasi tercatat.</p>
+                )}
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-[var(--border-main)]">
+                <Link
+                  to="/visitasi"
+                  className="px-3.5 py-2 rounded-lg border border-[var(--border-main)] text-xs font-semibold text-[var(--text-main)] hover:bg-[var(--bg-app)]"
+                >
+                  Buka Menu Visitasi
+                </Link>
+                {canSubmitSelfReport && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const row = detailRow;
+                      setDetailPkKey(null);
+                      if (row.latestEval && canEditExistingEval(row.latestEval)) {
+                        openEditModal(row.latestEval);
+                      } else {
+                        openNewEvaluationModal(row.pk, row.namaPK);
+                      }
+                    }}
+                    className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer"
+                  >
+                    {detailRow.latestEval && canEditExistingEval(detailRow.latestEval)
+                      ? 'Perbarui Evaluasi & Bimbingan'
+                      : 'Buat Evaluasi PK Ini'}
+                  </button>
+                )}
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Evaluation & Coaching Modal */}
+      <AnimatePresence>
+        {isModalOpen && (
+          <div className="fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-4">
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => !saving && setIsModalOpen(false)}
+              className="absolute inset-0 bg-black/75 backdrop-blur-sm"
+            />
+            <motion.div
+              initial={{ opacity: 0, y: 20 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: 20 }}
+              className="relative w-full max-w-5xl max-h-[92dvh] overflow-y-auto bg-[var(--bg-card)] border border-[var(--border-main)] rounded-2xl p-4 sm:p-5 shadow-2xl space-y-3.5"
+            >
+              <div className="flex items-start justify-between gap-3 border-b border-[var(--border-main)] pb-2.5">
+                <div>
+                  <h2 className="text-base sm:text-lg font-bold text-[var(--text-main)]">
+                    {formData.id ? 'Perbarui Evaluasi & Pembimbingan PK' : 'Form Evaluasi Ekosistem PK'}
+                  </h2>
+                  <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
+                    Khusus Pimpinan Komisariat (SLTP, SLTA, dan Pondok Pesantren). Skor akhir: {formComputed.finalScore}% (Grade {formComputed.grade}).
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => !saving && setIsModalOpen(false)}
+                  className="p-1.5 rounded-lg border border-[var(--border-main)] text-[var(--text-muted)] hover:text-[var(--text-main)] cursor-pointer shrink-0"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+
+              <div className="space-y-3.5">
+                {/* Identity & Legalitas Block */}
+                <div className="bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl p-3.5 space-y-3">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
+                    1. Identitas & Legalitas Pimpinan Komisariat (PK)
+                  </h3>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                    <div className="space-y-1">
+                      <label className="text-[11px] font-medium text-[var(--text-muted)]">
+                        Pilih dari Master PK
+                      </label>
+                      <select
+                        value={isManualPkEntry ? '__manual__' : formData.pkDocId}
+                        onChange={(e) => handleSelectMasterPK(e.target.value)}
+                        className="w-full bg-[var(--bg-card)] border border-[var(--border-main)] rounded-lg px-3 py-2 text-xs text-[var(--text-main)] outline-none focus:border-emerald-600"
+                      >
+                        <option value="">-- Pilih PK Terdaftar --</option>
+                        {pks.map((pk) => (
+                          <option key={pk.id} value={pk.id}>
+                            {pk.namaPK} ({pk.organisasi} · {pk.zona})
+                          </option>
+                        ))}
+                        <option value="__manual__">+ Ketik PK Baru / Belum di Master PK</option>
+                      </select>
+                    </div>
+
+                    <div className="space-y-1">
+                      <label className="text-[11px] font-medium text-[var(--text-muted)]">
+                        Nama Resmi PK (Sekolah / Pondok)
+                      </label>
+                      <input
+                        type="text"
+                        value={formData.entityName}
+                        onChange={(e) => setFormData({ ...formData, entityName: e.target.value })}
+                        placeholder="Contoh: PK MA Babakan Ciwaringin"
+                        className="w-full bg-[var(--bg-card)] border border-[var(--border-main)] rounded-lg px-3 py-2 text-xs text-[var(--text-main)] outline-none focus:border-emerald-600"
+                      />
+                    </div>
                   </div>
-                  <div className="space-y-2">
-                    <label className="text-[10px] font-black text-zinc-500 uppercase tracking-widest ml-4">Nama Pimpinan</label>
-                    <input
-                      type="text"
-                      placeholder="Contoh: PK SMA N 1 Cirebon"
-                      value={formData.entityName}
-                      onChange={(e) => setFormData({...formData, entityName: e.target.value})}
-                      className="w-full bg-[var(--bg-card)] border border-[var(--border-main)] rounded-2xl p-4 text-sm outline-none focus:border-emerald-500 transition-all text-[var(--text-main)]"
-                      required
-                    />
+
+                  <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5">
+                    <div className="space-y-1">
+                      <label className="text-[11px] font-medium text-[var(--text-muted)]">Jenjang PK</label>
+                      <select
+                        value={formData.entityType}
+                        onChange={(e) =>
+                          setFormData({ ...formData, entityType: e.target.value as PKJenjangType })
+                        }
+                        className="w-full bg-[var(--bg-card)] border border-[var(--border-main)] rounded-lg px-2.5 py-2 text-xs text-[var(--text-main)] outline-none focus:border-emerald-600"
+                      >
+                        {PK_JENJANG_OPTIONS.map((j) => (
+                          <option key={j} value={j}>
+                            {j}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="space-y-1">
+                      <label className="text-[11px] font-medium text-[var(--text-muted)]">Banom</label>
+                      <select
+                        value={formData.organisasi}
+                        onChange={(e) =>
+                          setFormData({
+                            ...formData,
+                            organisasi: e.target.value as 'IPNU' | 'IPPNU' | 'BERSAMA',
+                          })
+                        }
+                        className="w-full bg-[var(--bg-card)] border border-[var(--border-main)] rounded-lg px-2.5 py-2 text-xs text-[var(--text-main)] outline-none focus:border-emerald-600"
+                      >
+                        <option value="IPNU">IPNU</option>
+                        <option value="IPPNU">IPPNU</option>
+                        <option value="BERSAMA">IPNU & IPPNU</option>
+                      </select>
+                    </div>
+
+                    <div className="space-y-1">
+                      <label className="text-[11px] font-medium text-[var(--text-muted)]">Status SK / SP</label>
+                      <select
+                        value={formData.statusSK}
+                        onChange={(e) =>
+                          setFormData({ ...formData, statusSK: e.target.value as PKSkStatus })
+                        }
+                        className="w-full bg-[var(--bg-card)] border border-[var(--border-main)] rounded-lg px-2.5 py-2 text-xs text-[var(--text-main)] outline-none focus:border-emerald-600"
+                      >
+                        <option value="SK Aktif">SK Aktif</option>
+                        <option value="Masa Perpanjangan">Masa Perpanjangan</option>
+                        <option value="Belum Ber-SK">Belum Ber-SK</option>
+                      </select>
+                    </div>
+
+                    <div className="space-y-1">
+                      <label className="text-[11px] font-medium text-[var(--text-muted)]">Periode Evaluasi</label>
+                      <input
+                        type="text"
+                        value={formData.period}
+                        onChange={(e) => setFormData({ ...formData, period: e.target.value })}
+                        placeholder="Semester 1 - 2026"
+                        className="w-full bg-[var(--bg-card)] border border-[var(--border-main)] rounded-lg px-2.5 py-2 text-xs text-[var(--text-main)] outline-none focus:border-emerald-600"
+                      />
+                    </div>
                   </div>
-                  <div className="space-y-2">
-                    <label className="text-[10px] font-black text-zinc-500 uppercase tracking-widest ml-4">Periode Evaluasi</label>
-                    <input
-                      type="text"
-                      placeholder="Contoh: Semester 1 - 2026"
-                      value={formData.period}
-                      onChange={(e) => setFormData({...formData, period: e.target.value})}
-                      className="w-full bg-[var(--bg-card)] border border-[var(--border-main)] rounded-2xl p-4 text-sm outline-none focus:border-emerald-500 transition-all text-[var(--text-main)]"
-                      required
-                    />
+
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+                    <div className="space-y-1">
+                      <label className="text-[11px] font-medium text-[var(--text-muted)]">Zona / Koorzon</label>
+                      <input
+                        type="text"
+                        value={formData.zona}
+                        onChange={(e) => setFormData({ ...formData, zona: e.target.value })}
+                        placeholder="Zona 1"
+                        className="w-full bg-[var(--bg-card)] border border-[var(--border-main)] rounded-lg px-2.5 py-2 text-xs text-[var(--text-main)] outline-none focus:border-emerald-600"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[11px] font-medium text-[var(--text-muted)]">Kecamatan</label>
+                      <input
+                        type="text"
+                        value={formData.kecamatan}
+                        onChange={(e) => setFormData({ ...formData, kecamatan: e.target.value })}
+                        placeholder="Nama Kecamatan"
+                        className="w-full bg-[var(--bg-card)] border border-[var(--border-main)] rounded-lg px-2.5 py-2 text-xs text-[var(--text-main)] outline-none focus:border-emerald-600"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[11px] font-medium text-[var(--text-muted)]">
+                        Tautan Bukti Arsip / LPJ (Opsional)
+                      </label>
+                      <input
+                        type="url"
+                        value={formData.buktiDokumenUrl}
+                        onChange={(e) =>
+                          setFormData({ ...formData, buktiDokumenUrl: e.target.value })
+                        }
+                        placeholder="https://drive.google.com/..."
+                        className="w-full bg-[var(--bg-card)] border border-[var(--border-main)] rounded-lg px-2.5 py-2 text-xs text-[var(--text-main)] outline-none focus:border-emerald-600"
+                      />
+                    </div>
                   </div>
                 </div>
 
-                <div className="space-y-8 pb-32">
-                  {Object.entries(EVALUATION_QUESTIONS).map(([category, questions], catIdx) => (
-                    <div key={category} className="bg-[var(--bg-app)] border border-[var(--border-main)] p-6 rounded-[32px]">
-                      <h3 className="text-lg font-black uppercase tracking-widest mb-6 text-emerald-500 flex items-center gap-2">
-                        <span className="w-8 h-8 bg-emerald-500/10 rounded-lg flex items-center justify-center text-sm">{catIdx + 1}</span>
-                        {category}
-                      </h3>
-                      <div className="space-y-6">
-                        {questions.map((question, qIdx) => (
-                          <div key={qIdx} className="flex flex-col gap-4 p-4 bg-[var(--bg-card)] rounded-2xl border border-[var(--border-main)]">
-                            <p className="text-sm text-[var(--text-main)]">{question}</p>
-                            <div className="flex flex-col gap-2">
-                              <div className="flex items-center gap-2">
-                                <span className="text-[10px] font-black text-zinc-500 uppercase tracking-widest mr-2">Skor (1-5):</span>
-                                {[1, 2, 3, 4, 5].map(score => (
+                {/* 5 Pillars Rubric */}
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
+                      2. Penilaian 5 Pilar Ekosistem PK (Skor 1–5)
+                    </h3>
+                    <span className="text-xs font-bold tabular-nums text-[var(--text-main)]">
+                      Skor Sementara: {formComputed.finalScore}% · Grade {formComputed.grade}
+                    </span>
+                  </div>
+
+                  {PK_CORE_PILLARS.map((pillar, pIdx) => (
+                    <div
+                      key={pillar.key}
+                      className="bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl p-3.5 space-y-2.5"
+                    >
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
+                        <div>
+                          <h4 className="text-xs sm:text-sm font-bold text-[var(--text-main)]">
+                            0{pIdx + 1}. {pillar.label}
+                          </h4>
+                          <p className="text-[11px] text-[var(--text-muted)]">{pillar.description}</p>
+                        </div>
+                        <span className="text-xs font-bold tabular-nums text-emerald-600 dark:text-emerald-400 shrink-0">
+                          {formComputed.pillarAverages[pillar.key]}%
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-1 lg:grid-cols-2 gap-2.5">
+                        {pillar.questions.map((question, qIdx) => {
+                          const currentScore = formData.scores[pillar.key][qIdx] || 0;
+                          return (
+                            <div
+                              key={qIdx}
+                              className="bg-[var(--bg-card)] border border-[var(--border-main)] rounded-xl p-3 space-y-2 flex flex-col justify-between"
+                            >
+                              <p className="text-xs font-medium text-[var(--text-main)]">{question}</p>
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                {[1, 2, 3, 4, 5].map((scoreVal) => (
                                   <button
-                                    key={score}
+                                    key={scoreVal}
                                     type="button"
-                                    onClick={() => handleScoreChange(category as keyof CoreEvaluation['scores'], qIdx, score)}
+                                    onClick={() => handleScoreChange(pillar.key, qIdx, scoreVal)}
                                     className={cn(
-                                      "w-10 h-10 rounded-xl font-black text-sm transition-all",
-                                      formData.scores?.[category as keyof CoreEvaluation['scores']][qIdx] === score
-                                        ? "bg-emerald-500 text-black"
-                                        : "bg-[var(--bg-app)] text-[var(--text-muted)] hover:text-[var(--text-main)] border border-[var(--border-main)]"
+                                      'w-8 h-8 rounded-lg text-xs font-bold transition-colors cursor-pointer tabular-nums',
+                                      currentScore === scoreVal
+                                        ? 'bg-emerald-600 text-white'
+                                        : 'bg-[var(--bg-app)] border border-[var(--border-main)] text-[var(--text-muted)] hover:text-[var(--text-main)]'
                                     )}
                                   >
-                                    {score}
+                                    {scoreVal}
                                   </button>
                                 ))}
+                                <span className="text-[11px] text-[var(--text-muted)] ml-1">
+                                  {currentScore ? RATING_DESCRIPTIONS[currentScore] : 'Pilih skor 1–5'}
+                                </span>
                               </div>
-                              <p className="text-[10px] text-zinc-500 italic">
-                                {formData.scores?.[category as keyof CoreEvaluation['scores']][qIdx] 
-                                  ? RATING_DESCRIPTIONS[formData.scores?.[category as keyof CoreEvaluation['scores']][qIdx] as 1|2|3|4|5]
-                                  : "Pilih skor untuk melihat deskripsi."}
-                              </p>
                             </div>
-                          </div>
-                        ))}
+                          );
+                        })}
                       </div>
                     </div>
                   ))}
                 </div>
 
-                <div className="flex gap-4 pt-4 sticky bottom-0 bg-[var(--bg-card)] p-4 border-t border-[var(--border-main)] -mx-8 -mb-8 rounded-b-[40px]">
+                {/* Kendala & Coaching Notes */}
+                <div className="bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl p-5 space-y-4">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
+                    3. Pemetaan Kendala, Pembimbingan & Rencana Tindak Lanjut
+                  </h3>
+
+                  <div className="space-y-2">
+                    <label className="text-xs font-medium text-[var(--text-muted)]">
+                      Kendala yang Dihadapi PK (Pilih yang sesuai)
+                    </label>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {PK_KENDALA_OPTIONS.map((opt) => {
+                        const checked = formData.kendalaChecklist.includes(opt);
+                        return (
+                          <button
+                            key={opt}
+                            type="button"
+                            onClick={() => toggleKendalaItem(opt)}
+                            className={cn(
+                              'text-left px-3 py-2 rounded-lg border text-xs transition-colors cursor-pointer',
+                              checked
+                                ? 'bg-rose-500/10 border-rose-500/40 text-rose-700 dark:text-rose-300 font-semibold'
+                                : 'bg-[var(--bg-card)] border-[var(--border-main)] text-[var(--text-muted)] hover:text-[var(--text-main)]'
+                            )}
+                          >
+                            {checked ? '✓ ' : ''}
+                            {opt}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-medium text-[var(--text-muted)]">
+                      Catatan Kendala / Situasi Spesifik di Sekolah atau Pesantren
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={formData.kendalaUtama}
+                      onChange={(e) => setFormData({ ...formData, kendalaUtama: e.target.value })}
+                      placeholder="Tuliskan kondisi lapangan, dukungan kepala sekolah/pengasuh, atau kebutuhan pendampingan..."
+                      className="w-full bg-[var(--bg-card)] border border-[var(--border-main)] rounded-lg p-3 text-xs text-[var(--text-main)] outline-none focus:border-emerald-600"
+                    />
+                  </div>
+
+                  {canCoachAndVerify && (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 border-t border-[var(--border-main)]">
+                      <div className="space-y-1.5">
+                        <label className="text-xs font-medium text-[var(--text-muted)]">
+                          Arahan & Catatan Pembimbingan PC / Koorzon
+                        </label>
+                        <textarea
+                          rows={3}
+                          value={formData.catatanBimbingan}
+                          onChange={(e) =>
+                            setFormData({ ...formData, catatanBimbingan: e.target.value })
+                          }
+                          placeholder={`Rekomendasi otomatis: ${formComputed.weakestPillar.coachingAction}`}
+                          className="w-full bg-[var(--bg-card)] border border-[var(--border-main)] rounded-lg p-3 text-xs text-[var(--text-main)] outline-none focus:border-emerald-600"
+                        />
+                      </div>
+
+                      <div className="space-y-3">
+                        <div className="space-y-1">
+                          <label className="text-xs font-medium text-[var(--text-muted)]">
+                            Target Rencana Tindak Lanjut (RTL)
+                          </label>
+                          <input
+                            type="text"
+                            value={formData.rencanaTindakLanjut}
+                            onChange={(e) =>
+                              setFormData({ ...formData, rencanaTindakLanjut: e.target.value })
+                            }
+                            placeholder="Contoh: Pengajuan SK baru & Makesta Zona 2"
+                            className="w-full bg-[var(--bg-card)] border border-[var(--border-main)] rounded-lg px-3 py-2 text-xs text-[var(--text-main)] outline-none focus:border-emerald-600"
+                          />
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-2">
+                          <div className="space-y-1">
+                            <label className="text-xs font-medium text-[var(--text-muted)]">
+                              Tahap Pembinaan
+                            </label>
+                            <select
+                              value={formData.tahapPembinaan}
+                              onChange={(e) =>
+                                setFormData({
+                                  ...formData,
+                                  tahapPembinaan: e.target.value as PKCoachingStage,
+                                })
+                              }
+                              className="w-full bg-[var(--bg-card)] border border-[var(--border-main)] rounded-lg px-2.5 py-2 text-xs text-[var(--text-main)] outline-none"
+                            >
+                              <option value="Mandiri & Unggul">Mandiri & Unggul</option>
+                              <option value="Berkembang">Berkembang</option>
+                              <option value="Perlu Pendampingan">Perlu Pendampingan</option>
+                              <option value="Perintis / Vakum">Perintis / Vakum</option>
+                            </select>
+                          </div>
+                          <div className="space-y-1">
+                            <label className="text-xs font-medium text-[var(--text-muted)]">
+                              Tenggat RTL
+                            </label>
+                            <input
+                              type="date"
+                              value={formData.tenggatTindakLanjut}
+                              onChange={(e) =>
+                                setFormData({ ...formData, tenggatTindakLanjut: e.target.value })
+                              }
+                              className="w-full bg-[var(--bg-card)] border border-[var(--border-main)] rounded-lg px-2.5 py-2 text-xs text-[var(--text-main)] outline-none"
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Sticky Footer Actions */}
+              <div className="flex flex-wrap items-center justify-end gap-2.5 pt-4 border-t border-[var(--border-main)]">
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => setIsModalOpen(false)}
+                  className="px-4 py-2.5 rounded-lg border border-[var(--border-main)] text-xs font-semibold text-[var(--text-muted)] hover:text-[var(--text-main)] cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => saveEvaluationWithStatus('Draft')}
+                  className="px-4 py-2.5 rounded-lg border border-[var(--border-main)] bg-[var(--bg-app)] text-xs font-semibold text-[var(--text-main)] hover:opacity-85 cursor-pointer"
+                >
+                  Simpan Draft
+                </button>
+                {canCoachAndVerify ? (
+                  <>
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => saveEvaluationWithStatus('Dalam Bimbingan')}
+                      className="px-4 py-2.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold cursor-pointer"
+                    >
+                      Tandai Dalam Bimbingan
+                    </button>
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => saveEvaluationWithStatus('Terverifikasi')}
+                      className="px-5 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer inline-flex items-center gap-1.5"
+                    >
+                      {saving && <Loader2 size={14} className="animate-spin" />}
+                      <span>Simpan & Verifikasi</span>
+                    </button>
+                  </>
+                ) : (
                   <button
                     type="button"
-                    onClick={() => setIsModalOpen(false)}
-                    className="flex-1 py-4 rounded-2xl text-xs font-black text-zinc-500 hover:bg-[var(--bg-app)] transition-all"
+                    disabled={saving}
+                    onClick={() => saveEvaluationWithStatus('Diajukan')}
+                    className="px-5 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer inline-flex items-center gap-1.5"
                   >
-                    BATAL
+                    {saving && <Loader2 size={14} className="animate-spin" />}
+                    <span>Ajukan ke PC / Koorzon</span>
                   </button>
-                  <button
-                    type="submit"
-                    onClick={() => setFormData({...formData, status: 'Draft'})}
-                    className="flex-1 bg-[var(--bg-app)] text-[var(--text-main)] font-black py-4 rounded-2xl hover:opacity-80 transition-all border border-[var(--border-main)]"
-                  >
-                    SIMPAN DRAFT
-                  </button>
-                  <button
-                    type="submit"
-                    onClick={() => setFormData({...formData, status: 'Submitted'})}
-                    className="flex-1 bg-emerald-500 text-black font-black py-4 rounded-2xl shadow-xl shadow-emerald-900/20 active:scale-95 transition-all"
-                  >
-                    SUBMIT EVALUASI
-                  </button>
-                </div>
-              </form>
+                )}
+              </div>
             </motion.div>
           </div>
         )}
@@ -602,8 +1926,8 @@ const CoreModule: React.FC = () => {
 
       <ConfirmDialog
         isOpen={deleteConfirm.isOpen}
-        title="Hapus Evaluasi"
-        message="Apakah Anda yakin ingin menghapus evaluasi ini? Tindakan ini tidak dapat dibatalkan."
+        title="Hapus Evaluasi PK"
+        message="Apakah Anda yakin ingin menghapus data evaluasi CORE PK ini? Tindakan ini tidak dapat dibatalkan."
         confirmLabel="Hapus"
         isDestructive={true}
         onConfirm={handleDelete}

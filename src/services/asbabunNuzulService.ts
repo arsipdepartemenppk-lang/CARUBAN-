@@ -3,6 +3,7 @@
  * Menggabungkan analisis kitab Lubabun Nuqul fi Asbabin Nuzul (Imam As-Suyuti),
  * Asbabun Nuzul Imam Al-Wahidi, Tafsir Kemenag RI, dan AI Gemini dengan caching offline.
  */
+import { authFetch } from '../utils/authFetch';
 
 export interface AsbabunNuzulResult {
   text: string;
@@ -84,7 +85,7 @@ export async function getAsbabunNuzul(
   // 2. Coba menggunakan Gemini API melalui server-side endpoint
   if (navigator.onLine) {
     try {
-      const response = await fetch('/api/gemini/asbabun-nuzul', {
+      const response = await authFetch('/api/gemini/asbabun-nuzul', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

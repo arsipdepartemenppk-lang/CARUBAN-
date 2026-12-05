@@ -1,15 +1,53 @@
-import React, { useState, useRef, useEffect } from 'react';
-import { 
-  Send, Bot, Sparkles, BookOpen, Trash2, Library, FileText, 
-  Download, ExternalLink, Search, CheckCircle, ChevronRight, ChevronLeft, Award, Compass,
-  Copy, Check, Printer, X, Shield, BookMarked, RotateCcw
+import React, { Suspense, useState, useRef, useEffect, useMemo, useDeferredValue } from 'react';
+import { lazyWithRetry } from '../components/LazyRoute';
+import {
+  Send,
+  BookOpen,
+  Trash2,
+  Search,
+  CheckCircle,
+  ChevronRight,
+  ChevronLeft,
+  X,
+  MessageSquareText,
+  BookOpenCheck,
+  RefreshCw,
+  ExternalLink,
+  FolderOpen,
+  Download,
+  AlertCircle,
+  Loader2,
+  Star,
 } from 'lucide-react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { motion } from 'framer-motion';
 import { cn } from '../lib/utils';
 import ReactMarkdown from 'react-markdown';
-
-import { DIGITAL_BOOKS, DigitalBook } from '../data/perpustakaanData';
+import { useFavorites } from '../hooks/useFavorites';
 import { useToast } from '../components/Toast';
+import { authFetch } from '../utils/authFetch';
+import { downloadAuthenticatedFile } from '../utils/safeDownload';
+
+import {
+  DIGITAL_BOOKS,
+  DigitalBook,
+  fetchPublic10kBooks,
+  type BookCategory,
+} from '../data/perpustakaanData';
+const PdfBookReader = lazyWithRetry(() => import('../components/PdfBookReader'));
+import {
+  DRIVE_LIBRARY_FOLDER_URL,
+  clearDriveAccessToken,
+  connectGoogleDrive,
+  downloadDriveBookFile,
+  fetchDriveBookPayload,
+  fetchDriveLibraryBooks,
+  fetchPublicDriveLibraryBooks,
+  getDriveAccessToken,
+  getDriveReaderFormat,
+  initDriveAuth,
+  isDriveBookPdfReadable,
+  type DriveLibraryResult,
+} from '../services/googleDriveLibrary';
 
 interface ChatMessage {
   role: 'user' | 'ai';
@@ -18,49 +56,145 @@ interface ChatMessage {
   verified?: boolean;
 }
 
+const LOCAL_SHELVES: {
+  key: string;
+  heading: string;
+}[] = [
+  { key: 'Rak Pedoman Organisasi', heading: 'Rak Pedoman Organisasi' },
+  { key: 'Rak Kaderisasi & Organisasi Pelajar NU', heading: 'Rak Kaderisasi & Organisasi Pelajar NU' },
+  { key: 'Rak Khazanah Aswaja', heading: 'Rak Khazanah Aswaja (Koleksi Utama)' },
+  { key: 'Rak Sejarah Nasional & Nusantara', heading: 'Rak Sejarah Nasional & Nusantara' },
+  { key: 'Rak Sejarah Islam & Peradaban Dunia', heading: 'Rak Sejarah Islam & Peradaban Dunia' },
+  { key: 'Rak Kitab Pesantren & Perbandingan Madzhab', heading: 'Rak Kitab Pesantren & Perbandingan Madzhab' },
+  { key: "Rak Sejarah Kenabian & Isra'iliyyat", heading: "Rak Sejarah Kenabian, Isra'iliyyat & Para Utusan" },
+  { key: 'Rak Pemikiran Para Filsuf Islam', heading: 'Rak Pemikiran Para Filsuf Islam' },
+  { key: 'Rak Khazanah Aswaja & Fikih Pesantren', heading: 'Rak Khazanah Aswaja & Fikih Pesantren' },
+  { key: 'Rak Karya Ulama & Tokoh NU', heading: 'Rak Karya Ulama & Tokoh NU' },
+  { key: 'Rak Pemikiran Islam Nusantara & Kebangsaan', heading: 'Rak Pemikiran Islam Nusantara & Kebangsaan' },
+  { key: 'Rak Akhlak, Tafsir & Literasi Pelajar', heading: 'Rak Akhlak, Tafsir & Literasi Pelajar' },
+  { key: 'Rak Sains, Sastra & Literasi Umum', heading: 'Rak Sains, Sastra & Literasi Umum' },
+];
+
+const CATEGORY_FILTERS: readonly ('Semua' | 'Favorite' | BookCategory)[] = [
+  'Semua',
+  'Favorite',
+  'Koleksi Google Drive',
+  'Pedoman IPNU',
+  'Pedoman IPPNU',
+  'Khazanah Aswaja',
+  'Sejarah & Tokoh NU',
+  'Sejarah Nasional & Nusantara',
+  'Sejarah Islam & Peradaban',
+  'Sejarah Dunia & Peradaban',
+  'Kitab Pesantren',
+  'Perbandingan Madzhab',
+  "Sejarah Kenabian & Isra'iliyyat",
+  'Pemikiran Filsuf Islam',
+  'Fikih, Akhlak & Pendidikan',
+  'Sains, Sastra & Literasi Umum',
+];
+
+const GoogleSignInButton: React.FC<{
+  onClick: () => void;
+  loading?: boolean;
+  label?: string;
+}> = ({ onClick, loading = false, label = 'Sign in with Google' }) => (
+  <button
+    type="button"
+    onClick={onClick}
+    disabled={loading}
+    className="inline-flex items-center justify-center gap-3 h-10 px-4 rounded-md bg-white hover:bg-zinc-100 active:bg-zinc-200 text-[#1f1f1f] border border-[#747775]/40 text-sm font-medium shadow-sm transition-colors disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer"
+  >
+    {loading ? (
+      <Loader2 size={18} className="animate-spin text-zinc-700" />
+    ) : (
+      <svg
+        width="18"
+        height="18"
+        viewBox="0 0 48 48"
+        aria-hidden="true"
+        className="shrink-0 block"
+      >
+        <path
+          fill="#EA4335"
+          d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
+        />
+        <path
+          fill="#4285F4"
+          d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
+        />
+        <path
+          fill="#FBBC05"
+          d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
+        />
+        <path
+          fill="#34A853"
+          d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
+        />
+      </svg>
+    )}
+    <span>{loading ? 'Menghubungkan...' : label}</span>
+  </button>
+);
+
 const MessageBubble = React.memo(({ msg }: { msg: ChatMessage }) => (
   <motion.div
-    initial={{ opacity: 0, y: 10 }}
+    initial={{ opacity: 0, y: 6 }}
     animate={{ opacity: 1, y: 0 }}
-    className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
+    transition={{ duration: 0.16 }}
+    className={cn('flex', msg.role === 'user' ? 'justify-end' : 'justify-start')}
   >
-    <div className={`max-w-[85%] p-4 rounded-3xl ${
-      msg.role === 'user' 
-        ? 'bg-emerald-600 text-white rounded-tr-none' 
-        : 'bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-main)] rounded-tl-none shadow-sm'
-    }`}>
+    <div
+      className={cn(
+        'max-w-[85%] sm:max-w-[78%] px-4 py-3.5 rounded-2xl text-sm leading-relaxed',
+        msg.role === 'user'
+          ? 'bg-emerald-600 text-white rounded-br-sm'
+          : 'bg-white dark:bg-zinc-900/90 text-slate-800 dark:text-zinc-100 border border-slate-200 dark:border-white/[0.06] shadow-sm dark:shadow-none rounded-bl-sm'
+      )}
+    >
       {msg.role === 'ai' && msg.verified && (
-        <div className="flex items-center gap-1.5 mb-2 px-2 py-1 bg-emerald-500/10 border border-emerald-500/20 rounded-lg w-fit">
-          <CheckCircle size={12} className="text-emerald-500" />
-          <span className="text-[10px] font-black uppercase tracking-widest text-emerald-500">Respon Terverifikasi</span>
+        <div className="flex items-center gap-1.5 mb-2 text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+          <CheckCircle size={13} />
+          <span>Respon Terverifikasi Pustaka</span>
         </div>
       )}
-      <div className="text-sm leading-relaxed prose prose-invert prose-p:my-2 prose-headings:font-black prose-a:text-emerald-400">
+
+      <div className="prose prose-slate dark:prose-invert prose-sm max-w-none prose-p:my-2 prose-headings:font-semibold prose-a:text-emerald-600 dark:prose-a:text-emerald-400">
         <ReactMarkdown>{msg.text}</ReactMarkdown>
       </div>
+
       {msg.sources && msg.sources.length > 0 && (
-        <div className="mt-4 pt-3 border-t border-neutral-800/50">
-          <p className="text-[10px] font-black uppercase tracking-widest text-neutral-500 mb-2">Sumber Referensi:</p>
+        <div className="mt-4 pt-3 border-t border-slate-200 dark:border-white/[0.06] space-y-1.5">
+          <p className="text-[11px] font-medium text-slate-500 dark:text-zinc-400">Sumber Referensi</p>
           <div className="flex flex-col gap-1.5">
-            {msg.sources.map((source, idx) => (
-              <a 
-                key={idx} 
-                href={source.uri} 
-                target="_blank" 
-                rel="noopener noreferrer"
-                className="text-[11px] text-emerald-400 hover:text-emerald-300 truncate flex items-center gap-1.5 transition-colors"
-              >
-                {source.type === 'official' ? (
-                  <BookOpen size={11} className="shrink-0 text-emerald-500" />
-                ) : (
-                  <span className="w-1 h-1 rounded-full bg-emerald-500 shrink-0"></span>
-                )}
-                <span className="flex-1 truncate">{source.title}</span>
-                {source.type === 'official' && (
-                  <span className="px-1.5 py-0.5 rounded-md bg-emerald-500/10 text-[9px] font-black text-emerald-500 border border-emerald-500/20 uppercase">Resmi</span>
-                )}
-              </a>
-            ))}
+            {msg.sources.map((source, idx) =>
+              source.uri && /^https?:\/\//i.test(source.uri) ? (
+                <a
+                  key={idx}
+                  href={source.uri}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-xs text-emerald-600 hover:text-emerald-700 dark:text-emerald-400 dark:hover:text-emerald-300 flex items-center gap-2 transition-colors truncate"
+                >
+                  <BookOpen size={12} className="shrink-0 opacity-80" />
+                  <span className="truncate flex-1">{source.title}</span>
+                  {source.type === 'official' && (
+                    <span className="text-[11px] text-slate-500 dark:text-zinc-400 shrink-0">Resmi</span>
+                  )}
+                </a>
+              ) : (
+                <div
+                  key={idx}
+                  className="text-xs text-slate-700 dark:text-zinc-300 flex items-center gap-2 truncate"
+                >
+                  <BookOpen size={12} className="shrink-0 opacity-80 text-emerald-600 dark:text-emerald-400" />
+                  <span className="truncate flex-1">{source.title}</span>
+                  {source.type === 'official' && (
+                    <span className="text-[11px] text-slate-500 dark:text-zinc-400 shrink-0">Resmi</span>
+                  )}
+                </div>
+              )
+            )}
           </div>
         </div>
       )}
@@ -68,19 +202,366 @@ const MessageBubble = React.memo(({ msg }: { msg: ChatMessage }) => (
   </motion.div>
 ));
 
+const BookShelfCard: React.FC<{
+  book: DigitalBook;
+  onSelect: (book: DigitalBook) => void;
+  fullWidth?: boolean;
+  isStarred?: boolean;
+  onToggleStar?: (book: DigitalBook) => void;
+}> = ({ book, onSelect, fullWidth = false, isStarred = false, onToggleStar }) => {
+  const [imgError, setImgError] = useState(false);
+
+  useEffect(() => {
+    setImgError(false);
+  }, [book.coverImage]);
+
+  return (
+    <div
+      className={cn(
+        'group relative',
+        fullWidth ? 'w-full' : 'w-40 sm:w-44 shrink-0 snap-start'
+      )}
+    >
+      {onToggleStar && (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onToggleStar(book);
+          }}
+          title={isStarred ? 'Hapus dari Favorite' : 'Simpan ke Favorite'}
+          aria-label={isStarred ? 'Hapus dari Favorite' : 'Simpan ke Favorite'}
+          className={cn(
+            'absolute top-2.5 right-2.5 z-10 w-8 h-8 rounded-full flex items-center justify-center backdrop-blur-md border transition-all cursor-pointer shadow-sm',
+            isStarred
+              ? 'bg-amber-500/90 text-white border-amber-300 opacity-100'
+              : 'bg-zinc-950/60 text-zinc-200 border-white/15 opacity-80 group-hover:opacity-100 hover:bg-amber-500 hover:text-white hover:border-amber-300'
+          )}
+        >
+          <Star size={14} className={cn(isStarred && 'fill-white')} />
+        </button>
+      )}
+
+      <button
+        type="button"
+        onClick={() => onSelect(book)}
+        className="w-full text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/60 rounded-xl cursor-pointer"
+      >
+        <div className="relative aspect-[3/4] w-full rounded-xl overflow-hidden bg-slate-100 dark:bg-zinc-950 border border-slate-200/90 dark:border-white/[0.08] p-1.5 flex items-center justify-center shadow-md shadow-slate-900/10 dark:shadow-xl dark:shadow-black/60 transition-transform duration-300 ease-out group-hover:scale-[1.03] group-hover:-translate-y-1">
+          {!imgError && book.coverImage ? (
+            <img
+              src={book.coverImage}
+              alt={`Sampul ${book.title}`}
+              loading="lazy"
+              referrerPolicy="no-referrer"
+              onError={() => setImgError(true)}
+              className="max-w-full max-h-full w-auto h-auto object-contain rounded-sm transition-opacity duration-300"
+            />
+          ) : (
+            <div
+              className={cn(
+                'w-full h-full rounded-lg bg-gradient-to-br flex flex-col justify-between p-3.5',
+                book.coverGradient
+              )}
+            >
+              <BookOpen size={20} className="text-zinc-200/80" />
+              <span className="text-xs font-medium text-zinc-100 line-clamp-4 leading-relaxed">
+                {book.title}
+              </span>
+            </div>
+          )}
+
+          {/* Realistic subtle book spine crease & highlight without obscuring cover artwork */}
+          <div className="absolute inset-y-0 left-0 w-1.5 bg-gradient-to-r from-black/15 dark:from-black/40 via-black/5 dark:via-black/10 to-transparent pointer-events-none" />
+          <div className="absolute inset-0 ring-1 ring-inset ring-black/5 dark:ring-white/10 rounded-xl pointer-events-none" />
+        </div>
+
+        <h3 className="mt-2.5 text-sm font-medium text-slate-900 dark:text-zinc-100 group-hover:text-emerald-600 dark:group-hover:text-emerald-300 leading-snug line-clamp-2 transition-colors">
+          {book.title}
+        </h3>
+        <p className="mt-1 text-[11px] text-slate-500 dark:text-zinc-400 truncate">
+          {book.sourceType === 'gdrive' && book.subtitle ? book.subtitle : book.category}
+        </p>
+      </button>
+    </div>
+  );
+};
+
+const ShelfCarousel: React.FC<{
+  title: string;
+  books: DigitalBook[];
+  onSelectBook: (book: DigitalBook) => void;
+  isBookStarred?: (bookId: string) => boolean;
+  onToggleStarBook?: (book: DigitalBook) => void;
+}> = ({ title, books, onSelectBook, isBookStarred, onToggleStarBook }) => {
+  const rowRef = useRef<HTMLDivElement>(null);
+  const [expanded, setExpanded] = useState(false);
+  const [gridPage, setGridPage] = useState(1);
+
+  const SHELF_GRID_PAGE_SIZE = 30;
+  const ROW_PREVIEW_LIMIT = 24;
+
+  if (books.length === 0) return null;
+
+  const totalGridPages = Math.max(1, Math.ceil(books.length / SHELF_GRID_PAGE_SIZE));
+  const safeGridPage = Math.min(gridPage, totalGridPages);
+  const visibleRowBooks = books.slice(0, ROW_PREVIEW_LIMIT);
+  const visibleGridBooks = books.slice(
+    (safeGridPage - 1) * SHELF_GRID_PAGE_SIZE,
+    safeGridPage * SHELF_GRID_PAGE_SIZE
+  );
+
+  const scrollRow = (direction: 'left' | 'right') => {
+    if (!rowRef.current) return;
+    const distance = direction === 'left' ? -340 : 340;
+    rowRef.current.scrollBy({ left: distance, behavior: 'smooth' });
+  };
+
+  return (
+    <section className="space-y-3.5">
+      <div className="flex items-center justify-between gap-4">
+        <div className="flex items-baseline gap-3 min-w-0">
+          <h2 className="text-lg sm:text-xl font-semibold tracking-tight text-slate-900 dark:text-zinc-100 truncate">
+            {title}
+          </h2>
+          <span className="text-xs text-slate-500 dark:text-zinc-500 tabular-nums shrink-0">
+            {books.length.toLocaleString('id-ID')} buku
+          </span>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          {books.length > 4 && (
+            <button
+              type="button"
+              onClick={() => {
+                setExpanded((v) => !v);
+                setGridPage(1);
+              }}
+              className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-white/[0.08] bg-white/80 dark:bg-transparent text-[11px] font-medium text-slate-600 dark:text-zinc-300 hover:text-slate-950 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/[0.06] transition-colors whitespace-nowrap cursor-pointer"
+            >
+              {expanded
+                ? 'Mode Baris'
+                : books.length > ROW_PREVIEW_LIMIT
+                ? `Lihat Semua (${books.length.toLocaleString('id-ID')})`
+                : 'Lihat Grid'}
+            </button>
+          )}
+          {!expanded && (
+            <div className="hidden sm:flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => scrollRow('left')}
+                aria-label={`Geser kiri ${title}`}
+                className="p-1.5 rounded-lg text-slate-500 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-100 hover:bg-slate-200/70 dark:hover:bg-white/[0.06] transition-colors cursor-pointer"
+              >
+                <ChevronLeft size={18} />
+              </button>
+              <button
+                type="button"
+                onClick={() => scrollRow('right')}
+                aria-label={`Geser kanan ${title}`}
+                className="p-1.5 rounded-lg text-slate-500 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-100 hover:bg-slate-200/70 dark:hover:bg-white/[0.06] transition-colors cursor-pointer"
+              >
+                <ChevronRight size={18} />
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {expanded ? (
+        <div className="space-y-5">
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-5 sm:gap-6">
+            {visibleGridBooks.map((book) => (
+              <BookShelfCard
+                key={book.id}
+                book={book}
+                onSelect={onSelectBook}
+                fullWidth
+                isStarred={isBookStarred?.(book.id)}
+                onToggleStar={onToggleStarBook}
+              />
+            ))}
+          </div>
+
+          {totalGridPages > 1 && (
+            <div className="flex items-center justify-between gap-3 pt-2 border-t border-slate-200/80 dark:border-white/[0.06]">
+              <span className="text-xs text-slate-500 dark:text-zinc-400 tabular-nums">
+                Halaman {safeGridPage.toLocaleString('id-ID')} dari{' '}
+                {totalGridPages.toLocaleString('id-ID')}
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={safeGridPage <= 1}
+                  onClick={() => setGridPage((p) => Math.max(1, p - 1))}
+                  className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-white/[0.08] text-xs font-medium text-slate-700 dark:text-zinc-200 hover:bg-slate-100 dark:hover:bg-white/[0.06] disabled:opacity-40 transition-colors cursor-pointer"
+                >
+                  Sebelumnya
+                </button>
+                <button
+                  type="button"
+                  disabled={safeGridPage >= totalGridPages}
+                  onClick={() => setGridPage((p) => Math.min(totalGridPages, p + 1))}
+                  className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-white/[0.08] text-xs font-medium text-slate-700 dark:text-zinc-200 hover:bg-slate-100 dark:hover:bg-white/[0.06] disabled:opacity-40 transition-colors cursor-pointer"
+                >
+                  Berikutnya
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      ) : (
+        <div
+          ref={rowRef}
+          className="flex gap-4 sm:gap-5 overflow-x-auto pb-2 scroll-smooth snap-x snap-mandatory [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        >
+          {visibleRowBooks.map((book) => (
+            <BookShelfCard
+              key={book.id}
+              book={book}
+              onSelect={onSelectBook}
+              isStarred={isBookStarred?.(book.id)}
+              onToggleStar={onToggleStarBook}
+            />
+          ))}
+        </div>
+      )}
+    </section>
+  );
+};
+
+type SapaanMode = 'Rekan/Rekanita' | 'Rekan' | 'Rekanita';
+
+const buildCatalogSummary = (
+  extraDriveBooks: DigitalBook[] = [],
+  totalArchiveCount = DIGITAL_BOOKS.length
+) => {
+  const coreAndCurated = [...extraDriveBooks, ...DIGITAL_BOOKS.slice(0, 80)]
+    .map((b) =>
+      b.chapters.length > 0
+        ? `- [${b.shelf}] "${b.title}" (${b.category}, oleh ${b.author}) | Bab: ${b.chapters
+            .map((c) => c.title)
+            .join('; ')}`
+        : `- [${b.shelf}] "${b.title}" (${b.category}${b.subtitle ? `, ${b.subtitle}` : ''})`
+    )
+    .join('\n');
+  return `${coreAndCurated}\n\n(Selain daftar utama di atas, perpustakaan juga memuat ${totalArchiveCount.toLocaleString('id-ID')} koleksi e-book akses bebas Domain Publik & Creative Commons yang dapat ditelusuri pengguna di tab Koleksi Literatur.)`;
+};
+
+const retrieveRelevantChapters = (
+  userMsg: string,
+  extraDriveBooks: DigitalBook[] = [],
+  allCatalogBooks: DigitalBook[] = DIGITAL_BOOKS
+) => {
+  const normalizedQuery = userMsg.toLowerCase();
+  const terms = normalizedQuery
+    .split(/\W+/)
+    .filter((w) => w.length >= 2);
+
+  const scored: {
+    score: number;
+    book: DigitalBook;
+    chapterTitle: string;
+    content: string;
+  }[] = [];
+
+  for (const book of [...extraDriveBooks, ...allCatalogBooks]) {
+    if (book.chapters.length === 0) {
+      const quickMeta = `${book.title} ${book.author} ${book.category} ${book.description || ''}`.toLowerCase();
+      let score = 0;
+      if (quickMeta.includes(normalizedQuery)) score += 6;
+      for (const term of terms) {
+        if (quickMeta.includes(term)) score += 2;
+      }
+      if (score > 0) {
+        scored.push({
+          score,
+          book,
+          chapterTitle: book.shelf,
+          content: `${book.description}${book.driveWebViewLink ? ` (Tautan: ${book.driveWebViewLink})` : ''}`,
+        });
+      }
+      continue;
+    }
+
+    const bookMeta = `${book.title} ${book.subtitle || ''} ${book.category} ${book.shelf} ${book.description}`.toLowerCase();
+    for (const ch of book.chapters) {
+      const chText = `${ch.title} ${ch.subtitle || ''} ${ch.content}`.toLowerCase();
+      let score = 0;
+
+      if (bookMeta.includes(normalizedQuery)) score += 6;
+      if (chText.includes(normalizedQuery)) score += 8;
+
+      for (const term of terms) {
+        if (bookMeta.includes(term)) score += 2;
+        if (ch.title.toLowerCase().includes(term)) score += 3;
+        if (ch.content.toLowerCase().includes(term)) score += 1;
+      }
+
+      if (score > 0) {
+        scored.push({
+          score,
+          book,
+          chapterTitle: ch.title,
+          content: ch.content,
+        });
+      }
+    }
+  }
+
+  scored.sort((a, b) => b.score - a.score);
+  const top = scored.slice(0, 5);
+
+  const relevantContext: string[] = [];
+  const internalSources: { title: string; uri: string; type: 'official' }[] = [];
+
+  for (const item of top) {
+    const snippet =
+      item.content.length > 1200 ? item.content.slice(0, 1200) + '...' : item.content;
+    relevantContext.push(
+      `[RAK: ${item.book.shelf} | BUKU: ${item.book.title} | BAB: ${item.chapterTitle}]\n${snippet}`
+    );
+    if (!internalSources.some((s) => s.title === item.book.title)) {
+      internalSources.push({
+        title: item.book.title,
+        uri: item.book.sourceUrl || '#',
+        type: 'official',
+      });
+    }
+  }
+
+  return { relevantContext, internalSources };
+};
+
+const CATALOG_PAGE_SIZE = 40;
+
 const PerpustakaanAI: React.FC = () => {
   const { showToast } = useToast();
-  const [activeTab, setActiveTab] = useState<'chat' | 'koleksi'>('koleksi');
-  const [selectedCategory, setSelectedCategory] = useState<string>('Semua');
+  const { favorites, isFavorite, toggleFavorite } = useFavorites();
+  const [activeTab, setActiveTab] = useState<'koleksi' | 'chat'>('koleksi');
+  const [selectedCategory, setSelectedCategory] = useState<'Semua' | 'Favorite' | BookCategory>('Semua');
+  const [sapaanMode, setSapaanMode] = useState<SapaanMode>('Rekan/Rekanita');
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
   const [searchDoc, setSearchDoc] = useState('');
+  const deferredSearchDoc = useDeferredValue(searchDoc);
+  const [catalogPage, setCatalogPage] = useState(1);
+  const [public10kBooks, setPublic10kBooks] = useState<DigitalBook[]>([]);
+  const [loadingPublic10k, setLoadingPublic10k] = useState(true);
   const [selectedBook, setSelectedBook] = useState<DigitalBook | null>(null);
-  const [activeChapterIdx, setActiveChapterIdx] = useState<number>(0);
-  const [pageTurnDir, setPageTurnDir] = useState<'next' | 'prev'>('next');
-  const [readerFontSize, setReaderFontSize] = useState<'normal' | 'large' | 'xlarge'>('normal');
-  const [copiedChapter, setCopiedChapter] = useState(false);
+  const [nonPdfBook, setNonPdfBook] = useState<DigitalBook | null>(null);
+  const [downloadingNonPdf, setDownloadingNonPdf] = useState(false);
+
+  // Google Drive Library state (access token cached in memory only)
+  const [driveToken, setDriveToken] = useState<string | null>(() => getDriveAccessToken());
+  const [driveConnectedEmail, setDriveConnectedEmail] = useState<string | null>(null);
+  const [driveConnecting, setDriveConnecting] = useState(false);
+  const [driveLoading, setDriveLoading] = useState(false);
+  const [driveError, setDriveError] = useState<string | null>(null);
+  const [driveData, setDriveData] = useState<DriveLibraryResult | null>(null);
+
   const scrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -89,119 +570,243 @@ const PerpustakaanAI: React.FC = () => {
     }
   }, [messages]);
 
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (!selectedBook) return;
-      if (e.key === 'ArrowRight' || e.key === 'PageDown') {
-        if (activeChapterIdx < selectedBook.chapters.length - 1) {
-          setPageTurnDir('next');
-          setActiveChapterIdx(prev => prev + 1);
-        }
-      } else if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
-        if (activeChapterIdx > 0) {
-          setPageTurnDir('prev');
-          setActiveChapterIdx(prev => prev - 1);
-        }
+  const loadPublicDriveBooks = async (forceRefresh = false) => {
+    setDriveLoading(true);
+    setDriveError(null);
+    try {
+      const result = await fetchPublicDriveLibraryBooks(forceRefresh);
+      setDriveData(result);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : '';
+      setDriveError(msg || 'Gagal memuat koleksi ebook dari Google Drive.');
+    } finally {
+      setDriveLoading(false);
+    }
+  };
+
+  const loadDriveBooks = async (tokenToUse: string) => {
+    setDriveLoading(true);
+    setDriveError(null);
+    try {
+      const result = await fetchDriveLibraryBooks(tokenToUse);
+      setDriveData(result);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg === 'DRIVE_UNAUTHORIZED') {
+        clearDriveAccessToken();
+        setDriveToken(null);
+        await loadPublicDriveBooks(true);
+      } else if (msg.startsWith('DRIVE_ACCESS_ERROR:')) {
+        const detail = msg.replace('DRIVE_ACCESS_ERROR:', '');
+        setDriveError(
+          `Akun Google ini belum memiliki akses ke folder perpustakaan (${detail}). Pastikan Anda login dengan akun yang diberi akses atau folder telah dibagikan.`
+        );
+      } else {
+        setDriveError(msg || 'Gagal memuat koleksi ebook dari Google Drive.');
       }
+    } finally {
+      setDriveLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    let active = true;
+    setLoadingPublic10k(true);
+    fetchPublic10kBooks()
+      .then((books) => {
+        if (active) setPublic10kBooks(books);
+      })
+      .catch(() => {
+        // Keep base 159 curated books even if static JSON fails
+      })
+      .finally(() => {
+        if (active) setLoadingPublic10k(false);
+      });
+
+    // Load public Drive library immediately on mount so full source ebooks are ready
+    loadPublicDriveBooks(false);
+
+    const unsub = initDriveAuth(
+      (user, token) => {
+        setDriveToken(token);
+        setDriveConnectedEmail(user.email);
+      },
+      () => {
+        setDriveToken(null);
+        setDriveConnectedEmail(null);
+      }
+    );
+    return () => {
+      active = false;
+      unsub();
     };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [selectedBook, activeChapterIdx]);
+  }, []);
+
+  useEffect(() => {
+    if (driveToken) {
+      loadDriveBooks(driveToken);
+    }
+  }, [driveToken]);
+
+  const handleConnectDrive = async () => {
+    setDriveConnecting(true);
+    setDriveError(null);
+    try {
+      const { user, accessToken } = await connectGoogleDrive();
+      setDriveToken(accessToken);
+      setDriveConnectedEmail(user.email);
+      await loadDriveBooks(accessToken);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Gagal menghubungkan Google Drive.';
+      if (!msg.includes('popup-closed-by-user')) {
+        setDriveError(msg);
+      }
+    } finally {
+      setDriveConnecting(false);
+    }
+  };
 
   const handleSend = async (message: string = input) => {
     if (!message.trim() || loading) return;
     const userMsg = message.trim();
+    const isFirstTurn = messages.length === 0;
+    const conversationHistory = messages
+      .filter((m) => m.text.trim().length > 0)
+      .slice(-8)
+      .map((m) => ({
+        role: m.role === 'ai' ? 'model' : 'user',
+        text: m.text,
+      }));
+
     setInput('');
     setActiveTab('chat');
-    
-    setMessages(prev => [...prev, { role: 'user', text: userMsg }, { role: 'ai', text: '' }]);
+
+    setMessages((prev) => [...prev, { role: 'user', text: userMsg }, { role: 'ai', text: '' }]);
     setLoading(true);
 
-    // 1. Context Injection: Find relevant data from internal DIGITAL_BOOKS
-    const relevantContext: string[] = [];
-    const internalSources: { title: string; uri: string; type: 'official' }[] = [];
-    
-    // Simple but faster keyword matching
-    const searchTerms = userMsg.toLowerCase().split(/\W+/).filter(w => w.length > 3);
-    
-    for (const book of DIGITAL_BOOKS) {
-      const bookTitleLower = book.title.toLowerCase();
-      const bookCatLower = book.category.toLowerCase();
-      
-      const isBookDirectlyRelevant = 
-        bookTitleLower.includes(userMsg.toLowerCase()) || 
-        bookCatLower.includes(userMsg.toLowerCase());
-      
-      let bookUsed = false;
-      
-      for (const ch of book.chapters) {
-        const chTitleLower = ch.title.toLowerCase();
-        const chContentLower = ch.content.toLowerCase();
-        
-        // Match if book title is mentioned OR if enough keywords match in title/content
-        const keywordMatch = searchTerms.some(term => chTitleLower.includes(term) || chContentLower.includes(term));
-        
-        if (isBookDirectlyRelevant || keywordMatch) {
-          // Truncate chapter content snippet to 250 characters for ultra-fast response latency
-          const snippet = ch.content.length > 250 ? ch.content.slice(0, 250) + '...' : ch.content;
-          relevantContext.push(`[DOKUMEN RESMI: ${book.title} - ${ch.title}]\n${snippet}`);
-          bookUsed = true;
-          if (relevantContext.length >= 1) break;
-        }
-      }
+    const driveBooksList = driveData?.books || [];
+    const { relevantContext, internalSources } = retrieveRelevantChapters(
+      userMsg,
+      driveBooksList,
+      allLocalBooks
+    );
+    const catalogIndex = buildCatalogSummary(driveBooksList, allLocalBooks.length);
 
-      if (bookUsed) {
-        internalSources.push({ title: book.title, uri: '#', type: 'official' });
-      }
-      
-      if (relevantContext.length >= 1) break;
-    }
+    const contextStr =
+      relevantContext.length > 0
+        ? `\n\nKUTIPAN DOKUMEN RESMI RELEVAN DARI PUSTAKA INTERNAL:\n${relevantContext.join('\n\n')}`
+        : '\n\n(Tidak ditemukan kutipan langsung dari bab buku internal untuk kata kunci ini.)';
 
-    const contextStr = relevantContext.length > 0 
-      ? `\n\nREFERENSI UTAMA (INTERNAL TERVERIFIKASI):\n${relevantContext.join('\n\n')}`
-      : "";
+    const greetingRule = isFirstTurn
+      ? `INI ADALAH PERCAKAPAN PERTAMA: Wajib buka jawabanmu dengan salam khas "Assalamu'alaikum warahmatullahi wabarakatuh. Salam Belajar, Berjuang, Bertaqwa." diikuti sapaan "${sapaanMode}".`
+      : `INI ADALAH PERCAKAPAN LANJUTAN: Langsung sapa dengan "${sapaanMode}" secara sopan dan ringkas tanpa mengulang salam pembuka panjang.`;
 
-    const systemInstruction = `Anda adalah Pustakawan AI Perpustakaan Digital Caruban Core (PC IPNU & IPPNU Kabupaten Cirebon).
-Jawablah pertanyaan user secara **langsung, ringkas, padat, dan to-the-point** tanpa kalimat pembuka yang terlalu panjang. Gunakan format poin-poin bila memungkinkan agar respon selesai lebih cepat dan nyaman dibaca.
-Motto: Belajar, Berjuang, Bertaqwa.
-${contextStr}`;
+    const systemInstruction = `Kamu adalah 'Rekan AI', seorang asisten pustakawan digital dan ahli konstitusi organisasi resmi untuk Ikatan Pelajar Nahdlatul Ulama (IPNU) dan Ikatan Pelajar Putri Nahdlatul Ulama (IPPNU) di aplikasi Caruban CORE.
+
+Gaya Bahasa & Persona:
+- Selalu sapa pengguna dengan sebutan '${sapaanMode}' (gunakan 'Rekan' jika diketahui laki-laki, 'Rekanita' jika diketahui perempuan, atau 'Rekan/Rekanita' jika tidak spesifik).
+- Gunakan bahasa Indonesia yang sopan, santun, tawadhu, ramah, dan ringkas.
+- ${greetingRule}
+
+Tugas Utama:
+1. Membantu anggota mencari aturan dalam Peraturan Dasar/Peraturan Rumah Tangga (PD/PRT), Peraturan Organisasi (PO), serta administrasi surat-menyurat (termasuk Kode Organisasi IPNU 7354, IPPNU 7455, Indeks A/Internal, Indeks B/Eksternal, kop surat, stempel, kaki surat, motto, dan aturan kegiatan bersama).
+2. Mencarikan dan merangkum isi buku/literatur yang ada di rak 'Rak Pedoman Organisasi', 'Rak Khazanah Aswaja', serta modul kaderisasi (MAKESTA, LAKMUD, LAKUT, LATPAS, CBP, KPP).
+3. Jika ditanya tentang format surat atau aturan spesifik, berikan jawaban yang akurat, langsung pada intinya, dan sertakan format strukturnya dengan jelas (gunakan daftar atau blok kode agar mudah disalin).
+4. KEJUJURAN KONSTITUSI (WAJIB): Jika kamu tidak mengetahui jawaban pastinya berdasarkan dokumen resmi organisasi di bawah atau ketentuan resmi organisasi IPNU/IPPNU yang terverifikasi, katakan dengan jujur tanpa mengarang aturan organisasi apa pun, lalu sarankan ${sapaanMode} untuk membaca langsung di modul 'Koleksi Literatur'.
+5. PENGETAHUAN UMUM & ILMIAH: Untuk pertanyaan di luar konstitusi organisasi (sains, sejarah, teknologi, keislaman umum, tips akademik, dll.), kamu dapat menjawab apa saja secara objektif berdasarkan dasar ilmiah yang valid serta menyertakan sumber terpercaya.
+
+DAFTAR BUKU & RAK TERSEDIA DI MODUL KOLEKSI LITERATUR:
+${catalogIndex}${contextStr}`;
+
+    const needsWebGrounding = internalSources.length === 0;
 
     try {
-      const response = await fetch('/api/gemini/stream', {
+      const response = await authFetch('/api/gemini/stream', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           message: userMsg,
+          history: conversationHistory,
           systemInstruction,
-          model: 'gemini-3.8-flash'
-        })
+          model: 'gemini-4-hydrogen',
+          useSearchGrounding: needsWebGrounding,
+        }),
       });
 
+      if (response.status === 429) {
+        const prefixGreeting = isFirstTurn
+          ? `Assalamu'alaikum warahmatullahi wabarakatuh. Salam Belajar, Berjuang, Bertaqwa.\n\n`
+          : '';
+        const localAnswer =
+          relevantContext.length > 0
+            ? `${prefixGreeting}Mohon maaf ${sapaanMode}, kuota layanan Gemini API sedang mencapai batas sementara (429). Namun berikut rangkuman langsung dari **Koleksi Literatur** resmi kami:\n\n${relevantContext.join('\n\n---\n\n')}\n\n*(${sapaanMode} juga dapat membaca naskah lengkapnya pada tab **Koleksi Literatur**, atau memperbarui/memilih API key berbayar di **Settings > Secrets** untuk kuota penuh.)*`
+            : `${prefixGreeting}Mohon maaf ${sapaanMode}, kuota layanan Gemini API sedang penuh untuk sementara waktu (429 RESOURCE_EXHAUSTED). Silakan baca langsung referensi resmi pada modul **Koleksi Literatur**, atau periksa paket API key pada panel **Settings > Secrets** untuk melanjutkan tanya jawab AI.`;
+
+        setMessages((prev) => {
+          const copy = [...prev];
+          const last = { ...copy[copy.length - 1] };
+          last.text = localAnswer;
+          if (internalSources.length > 0) last.sources = internalSources;
+          last.verified = relevantContext.length > 0;
+          copy[copy.length - 1] = last;
+          return copy;
+        });
+        return;
+      }
+
       if (!response.ok || !response.body) {
-        // Fallback to fast non-streaming generate endpoint if streaming fails or 500 error
-        console.warn(`Stream response not ok (${response.status}), attempting fallback generate...`);
-        const fallbackRes = await fetch('/api/gemini/generate', {
+        const fallbackRes = await authFetch('/api/gemini/generate', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             prompt: userMsg,
             systemInstruction,
-            model: 'gemini-3.8-flash'
-          })
+            model: 'gemini-4-hydrogen',
+            useSearchGrounding: false,
+          }),
         });
+
+        if (fallbackRes.status === 429) {
+          const prefixGreeting = isFirstTurn
+            ? `Assalamu'alaikum warahmatullahi wabarakatuh. Salam Belajar, Berjuang, Bertaqwa.\n\n`
+            : '';
+          const localAnswer =
+            relevantContext.length > 0
+              ? `${prefixGreeting}Mohon maaf ${sapaanMode}, kuota Gemini API sedang penuh sementara (429). Berikut referensi resmi dari **Koleksi Literatur**:\n\n${relevantContext.join('\n\n---\n\n')}`
+              : `${prefixGreeting}Mohon maaf ${sapaanMode}, kuota API Gemini sedang penuh (429). Silakan telusuri buku pedoman pada tab **Koleksi Literatur** atau periksa billing API key di **Settings > Secrets**.`;
+
+          setMessages((prev) => {
+            const copy = [...prev];
+            const last = { ...copy[copy.length - 1] };
+            last.text = localAnswer;
+            if (internalSources.length > 0) last.sources = internalSources;
+            last.verified = relevantContext.length > 0;
+            copy[copy.length - 1] = last;
+            return copy;
+          });
+          return;
+        }
 
         if (!fallbackRes.ok) {
           throw new Error(`Fallback returned status ${fallbackRes.status}`);
         }
 
         const fallbackData = await fallbackRes.json();
-        const textResult = fallbackData.text || 'Maaf, tidak dapat memproses jawaban.';
+        const textResult = fallbackData.text || 'Maaf, Rekan AI belum dapat memproses jawaban.';
+        const sources: { title: string; uri: string; type?: 'official' | 'web' }[] = [...internalSources];
+        if (Array.isArray(fallbackData.grounding)) {
+          fallbackData.grounding.forEach((c: any) => {
+            if (c.web?.uri && c.web?.title && !sources.find((s) => s.uri === c.web.uri)) {
+              sources.push({ title: c.web.title, uri: c.web.uri, type: 'web' });
+            }
+          });
+        }
 
-        setMessages(prev => {
+        setMessages((prev) => {
           const copy = [...prev];
           const last = { ...copy[copy.length - 1] };
           last.text = textResult;
-          if (internalSources.length > 0) last.sources = [...internalSources];
+          if (sources.length > 0) last.sources = sources;
           last.verified = internalSources.length > 0;
           copy[copy.length - 1] = last;
           return copy;
@@ -212,7 +817,7 @@ ${contextStr}`;
       const reader = response.body.getReader();
       const decoder = new TextDecoder('utf-8');
       let fullText = '';
-      let sources: { title: string; uri: string; type?: 'official' | 'web' }[] = [...internalSources];
+      const sources: { title: string; uri: string; type?: 'official' | 'web' }[] = [...internalSources];
       let buffer = '';
 
       while (true) {
@@ -236,31 +841,38 @@ ${contextStr}`;
             }
             if (parsed.grounding && Array.isArray(parsed.grounding)) {
               parsed.grounding.forEach((c: any) => {
-                if (c.web?.uri && c.web?.title && !sources.find(s => s.uri === c.web.uri)) {
+                if (c.web?.uri && c.web?.title && !sources.find((s) => s.uri === c.web.uri)) {
                   sources.push({ title: c.web.title, uri: c.web.uri, type: 'web' });
                 }
               });
             }
 
-            setMessages(prev => {
+            setMessages((prev) => {
               const copy = [...prev];
               const last = { ...copy[copy.length - 1] };
               last.text = fullText;
               if (sources.length > 0) last.sources = [...sources];
-              last.verified = internalSources.length > 0 || fullText.toLowerCase().includes('berdasarkan pedoman');
+              last.verified =
+                internalSources.length > 0 || fullText.toLowerCase().includes('berdasarkan pedoman');
               copy[copy.length - 1] = last;
               return copy;
             });
-          } catch (e) {
-            // Ignore parse errors on partial chunks
+          } catch {
+            // Ignore partial chunk JSON parse error
           }
         }
       }
-    } catch (error: any) {
-      console.error('AI Processing Error:', error);
-      setMessages(prev => {
+    } catch {
+      setMessages((prev) => {
         const copy = [...prev];
-        copy[copy.length - 1].text = "Pustakawan AI Caruban CORE telah merespons. Silakan tanyakan topik atau pedoman lain yang Anda butuhkan.";
+        const lastMsg = copy[copy.length - 1];
+        if (lastMsg && !lastMsg.text) {
+          const isOffline = typeof navigator !== 'undefined' && !navigator.onLine;
+          lastMsg.text = isOffline
+            ? 'Mode Offline: Saat ini perangkat tidak terhubung ke internet. Seluruh koleksi buku digital pada tab Koleksi Literatur tetap dapat dibaca secara penuh.'
+            : 'Pustakawan AI belum dapat tersambung saat ini. Anda dapat membuka buku pedoman langsung pada tab Koleksi Literatur atau mencoba mengirim ulang pertanyaan.';
+          lastMsg.verified = true;
+        }
         return copy;
       });
     } finally {
@@ -268,545 +880,872 @@ ${contextStr}`;
     }
   };
 
-  const clearChat = () => {
-    setMessages([]);
+  const driveBooks = driveData?.books || [];
+  const allLocalBooks = useMemo(
+    () => [...DIGITAL_BOOKS, ...public10kBooks],
+    [public10kBooks]
+  );
+
+  const queryLower = deferredSearchDoc.trim().toLowerCase();
+
+  useEffect(() => {
+    setCatalogPage(1);
+  }, [selectedCategory, queryLower]);
+
+  const matchesSearch = (b: DigitalBook) => {
+    if (!queryLower) return true;
+    return (
+      b.title.toLowerCase().includes(queryLower) ||
+      (b.subtitle || '').toLowerCase().includes(queryLower) ||
+      b.author.toLowerCase().includes(queryLower) ||
+      b.publisher.toLowerCase().includes(queryLower) ||
+      b.category.toLowerCase().includes(queryLower) ||
+      b.shelf.toLowerCase().includes(queryLower) ||
+      (b.chapters.length > 0 &&
+        (b.description.toLowerCase().includes(queryLower) ||
+          b.chapters.some(
+            (c) =>
+              c.title.toLowerCase().includes(queryLower) ||
+              c.content.toLowerCase().includes(queryLower)
+          )))
+    );
   };
 
-  const filteredBooks = DIGITAL_BOOKS.filter(b => {
-    const matchCat = selectedCategory === 'Semua' || b.category === selectedCategory;
-    const matchSearch = 
-      b.title.toLowerCase().includes(searchDoc.toLowerCase()) ||
-      b.category.toLowerCase().includes(searchDoc.toLowerCase()) ||
-      b.description.toLowerCase().includes(searchDoc.toLowerCase()) ||
-      b.chapters.some(c => c.title.toLowerCase().includes(searchDoc.toLowerCase()) || c.content.toLowerCase().includes(searchDoc.toLowerCase()));
-    return matchCat && matchSearch;
-  });
+  const handleToggleFavoriteBook = async (book: DigitalBook) => {
+    const readerFmt =
+      book.sourceType === 'gdrive'
+        ? getDriveReaderFormat(book.driveMimeType, book.driveFileName || book.title)
+        : 'pdf';
+    const resolvedFileType =
+      readerFmt === 'pdf' ? 'application/pdf' : book.driveMimeType || 'application/pdf';
+
+    const added = await toggleFavorite({
+      itemId: book.id,
+      type: 'dokumen_perpustakaan',
+      title: book.title,
+      subtitle: `${book.category} · ${book.author}`,
+      route: '/perpustakaan',
+      fileUrl: book.pdfUrl || book.driveWebViewLink || book.sourceUrl || undefined,
+      fileName: book.driveFileName || book.title,
+      fileType: resolvedFileType,
+    });
+    showToast(
+      added ? 'Dokumen ditambahkan ke Favorite' : 'Dokumen dihapus dari Favorite',
+      'success'
+    );
+  };
+
+  const docFavoriteCount = useMemo(
+    () => favorites.filter((f) => f.type === 'dokumen_perpustakaan').length,
+    [favorites]
+  );
+
+  const favoriteBooks = useMemo(() => {
+    const combined = [...driveBooks, ...allLocalBooks];
+    const seen = new Set<string>();
+    const result: DigitalBook[] = [];
+    for (const b of combined) {
+      if (seen.has(b.id)) continue;
+      if (isFavorite('dokumen_perpustakaan', b.id) && matchesSearch(b)) {
+        seen.add(b.id);
+        result.push(b);
+      }
+    }
+    return result;
+  }, [driveBooks, allLocalBooks, isFavorite, queryLower]);
+
+  const filteredDriveShelves = (driveData?.shelves || [])
+    .map((shelf) => ({
+      ...shelf,
+      books:
+        selectedCategory === 'Semua' || selectedCategory === 'Koleksi Google Drive'
+          ? shelf.books.filter(matchesSearch)
+          : [],
+    }))
+    .filter((shelf) => shelf.books.length > 0);
+
+  const filteredLocalBooks = useMemo(() => {
+    if (selectedCategory === 'Favorite') return [];
+    return allLocalBooks.filter((b) => {
+      const matchCat = selectedCategory === 'Semua' || b.category === selectedCategory;
+      if (!matchCat) return false;
+      if (!queryLower) return true;
+      return (
+        b.title.toLowerCase().includes(queryLower) ||
+        (b.subtitle || '').toLowerCase().includes(queryLower) ||
+        b.author.toLowerCase().includes(queryLower) ||
+        b.publisher.toLowerCase().includes(queryLower) ||
+        b.category.toLowerCase().includes(queryLower) ||
+        b.shelf.toLowerCase().includes(queryLower) ||
+        (b.chapters.length > 0 &&
+          (b.description.toLowerCase().includes(queryLower) ||
+            b.chapters.some(
+              (c) =>
+                c.title.toLowerCase().includes(queryLower) ||
+                c.content.toLowerCase().includes(queryLower)
+            )))
+      );
+    });
+  }, [allLocalBooks, selectedCategory, queryLower]);
+
+  const shelfBuckets = useMemo(() => {
+    const map = new Map<string, DigitalBook[]>();
+    for (const b of filteredLocalBooks) {
+      const arr = map.get(b.shelf);
+      if (arr) arr.push(b);
+      else map.set(b.shelf, [b]);
+    }
+    return map;
+  }, [filteredLocalBooks]);
+
+  const totalCatalogPages = Math.max(1, Math.ceil(filteredLocalBooks.length / CATALOG_PAGE_SIZE));
+  const safeCatalogPage = Math.min(catalogPage, totalCatalogPages);
+  const pagedLocalBooks = useMemo(
+    () =>
+      filteredLocalBooks.slice(
+        (safeCatalogPage - 1) * CATALOG_PAGE_SIZE,
+        safeCatalogPage * CATALOG_PAGE_SIZE
+      ),
+    [filteredLocalBooks, safeCatalogPage]
+  );
+
+  const handleOpenBook = (book: DigitalBook) => {
+    if (
+      book.sourceType === 'gdrive' &&
+      !isDriveBookPdfReadable(book.driveMimeType, book.driveFileName || book.title)
+    ) {
+      setNonPdfBook(book);
+      return;
+    }
+    setSelectedBook(book);
+  };
+
+  const handleDownloadNonPdf = async () => {
+    if (!nonPdfBook?.driveFileId || downloadingNonPdf) return;
+    setDownloadingNonPdf(true);
+    try {
+      await downloadDriveBookFile(
+        nonPdfBook.driveFileId,
+        nonPdfBook.driveFileName || nonPdfBook.title,
+        nonPdfBook.driveMimeType || 'application/octet-stream',
+        driveToken || getDriveAccessToken() || null
+      );
+      showToast('Berkas ebook berhasil diunduh.', 'success');
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Gagal mengunduh berkas ebook.';
+      showToast(msg, 'error');
+    } finally {
+      setDownloadingNonPdf(false);
+    }
+  };
+
+  const hasAnyVisibleBooks =
+    selectedCategory === 'Favorite'
+      ? favoriteBooks.length > 0
+      : filteredDriveShelves.length > 0 || filteredLocalBooks.length > 0;
 
   return (
-    <div className="flex flex-col min-h-screen bg-[var(--bg-app)] text-[var(--text-main)] font-sans">
-      {/* Top Header */}
-      <div className="p-4 md:p-6 border-b border-[var(--border-main)] flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-[var(--bg-app)]/80 backdrop-blur-md sticky top-0 z-20">
-        <div className="flex items-center gap-3">
-          <div className="w-12 h-12 bg-emerald-500/20 rounded-2xl flex items-center justify-center text-emerald-500 border border-emerald-500/20">
-            <Library size={26} />
-          </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <h1 className="font-black text-lg tracking-tight">Perpustakaan Digital</h1>
-              <span className="px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-                IPNU & IPPNU
-              </span>
-            </div>
-            <p className="text-[10px] text-emerald-500 font-bold uppercase tracking-[0.2em] flex items-center gap-1">
-              <Sparkles size={10} /> Khazanah Aswaja & Modul Kaderisasi
+    <div className="text-[var(--text-main)] rounded-2xl px-1 sm:px-3 py-1">
+      <div className="max-w-6xl mx-auto">
+        {/* 1. Header & Modern Segmented Control */}
+        <header className="flex flex-col items-center text-center space-y-3 pb-4">
+          <div className="space-y-1.5 max-w-2xl">
+            <p className="text-xs font-medium text-slate-500 dark:text-zinc-400 tracking-wide tabular-nums">
+              Caruban CORE · Perpustakaan Digital 1:1 Sumber &amp; Google Drive (
+              {(allLocalBooks.length + driveBooks.length).toLocaleString('id-ID')} Koleksi
+              {loadingPublic10k ? ' · Memuat arsip 10.000+ buku...' : ''})
             </p>
+            <h1 className="text-2xl sm:text-3xl lg:text-4xl font-semibold tracking-tight text-slate-900 dark:text-zinc-50 text-balance">
+              Perpustakaan Digital IPNU &amp; IPPNU
+            </h1>
           </div>
-        </div>
 
-        <div className="flex items-center gap-2">
-          <div className="flex bg-[var(--bg-card)] border border-[var(--border-main)] rounded-2xl p-1">
+          <div
+            role="tablist"
+            aria-label="Mode Perpustakaan"
+            className="inline-flex items-center p-1 rounded-xl bg-slate-200/75 dark:bg-zinc-900 border border-slate-200 dark:border-white/[0.06]"
+          >
             <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'koleksi'}
               onClick={() => setActiveTab('koleksi')}
               className={cn(
-                "px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5",
+                'px-5 py-2 rounded-lg text-xs sm:text-sm font-medium transition-colors whitespace-nowrap shrink-0 flex items-center gap-2 cursor-pointer',
                 activeTab === 'koleksi'
-                  ? "bg-emerald-600 text-white shadow-md shadow-emerald-900/20"
-                  : "text-[var(--text-muted)] hover:text-[var(--text-main)]"
+                  ? 'bg-white dark:bg-zinc-800 text-slate-900 dark:text-white shadow-sm'
+                  : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
               )}
             >
-              <BookOpen size={14} /> Koleksi Literatur
+              <BookOpen size={15} />
+              <span>Koleksi Literatur</span>
             </button>
+
             <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'chat'}
               onClick={() => setActiveTab('chat')}
               className={cn(
-                "px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5",
+                'px-5 py-2 rounded-lg text-xs sm:text-sm font-medium transition-colors whitespace-nowrap shrink-0 flex items-center gap-2 cursor-pointer',
                 activeTab === 'chat'
-                  ? "bg-emerald-600 text-white shadow-md shadow-emerald-900/20"
-                  : "text-[var(--text-muted)] hover:text-[var(--text-main)]"
+                  ? 'bg-white dark:bg-zinc-800 text-slate-900 dark:text-white shadow-sm'
+                  : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
               )}
             >
-              <Bot size={14} /> Tanya Pustakawan AI
+              <MessageSquareText size={15} />
+              <span>Pustakawan AI</span>
             </button>
           </div>
+        </header>
 
-          {activeTab === 'chat' && (
-            <button 
-              onClick={clearChat}
-              title="Bersihkan Percakapan"
-              className="p-2.5 bg-[var(--bg-card)] border border-[var(--border-main)] rounded-2xl text-[var(--text-muted)] hover:text-red-500 transition-all active:scale-90"
-            >
-              <Trash2 size={16} />
-            </button>
-          )}
-        </div>
-      </div>
+        {/* Tab Views */}
+        {activeTab === 'koleksi' ? (
+          <div className="space-y-5">
+            {/* 2. Centered Search Bar & Filter Tabs */}
+            <div className="max-w-4xl mx-auto space-y-3">
+              <div className="max-w-xl mx-auto relative flex items-center">
+                <Search
+                  size={17}
+                  className="absolute left-4 text-slate-400 dark:text-zinc-500 pointer-events-none"
+                />
+                <input
+                  type="text"
+                  value={searchDoc}
+                  onChange={(e) => setSearchDoc(e.target.value)}
+                  placeholder="Cari judul ebook, penulis, ulama, pedoman, atau khazanah..."
+                  className="w-full bg-white dark:bg-zinc-900/75 hover:bg-white dark:hover:bg-zinc-900 focus:bg-white dark:focus:bg-zinc-900 border border-slate-200 dark:border-white/[0.06] focus:border-emerald-500/50 rounded-xl py-2.5 pl-11 pr-10 text-sm text-slate-900 dark:text-zinc-100 placeholder:text-slate-400 dark:placeholder:text-zinc-500 shadow-xs dark:shadow-none focus:outline-none transition-colors"
+                />
+                {searchDoc && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchDoc('')}
+                    aria-label="Hapus pencarian"
+                    className="absolute right-3 p-1 rounded-lg text-slate-400 dark:text-zinc-500 hover:text-slate-800 dark:hover:text-zinc-200 transition-colors cursor-pointer"
+                  >
+                    <X size={15} />
+                  </button>
+                )}
+              </div>
 
-      {/* Main Tab Content */}
-      {activeTab === 'koleksi' ? (
-        <div className="p-4 md:p-8 space-y-6 max-w-6xl mx-auto w-full">
-          {/* Search Bar & Category Filter */}
-          <div className="space-y-3">
-            <div className="relative">
-              <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-zinc-500" size={18} />
-              <input
-                type="text"
-                placeholder="Cari naskah pedoman, pasal PD/PRT, kurikulum kaderisasi, atau mars..."
-                value={searchDoc}
-                onChange={(e) => setSearchDoc(e.target.value)}
-                className="w-full bg-[var(--bg-card)] border border-[var(--border-main)] rounded-2xl py-3 pl-12 pr-4 text-sm focus:outline-none focus:border-emerald-500 transition-colors"
-              />
+              <div className="flex items-center justify-center flex-wrap gap-1.5">
+                {CATEGORY_FILTERS.map((cat) => {
+                  const active = selectedCategory === cat;
+                  const isFavChip = cat === 'Favorite';
+                  return (
+                    <button
+                      key={cat}
+                      type="button"
+                      onClick={() => setSelectedCategory(cat)}
+                      className={cn(
+                        'px-3 py-1 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 border cursor-pointer inline-flex items-center gap-1.5',
+                        active
+                          ? isFavChip
+                            ? 'bg-amber-50 text-amber-700 border-amber-300 dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-500/35'
+                            : 'bg-emerald-50 text-emerald-700 border-emerald-300 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/35'
+                          : 'bg-white dark:bg-zinc-900/50 text-slate-600 dark:text-zinc-400 border-slate-200 dark:border-white/[0.07] hover:text-slate-900 dark:hover:text-zinc-200 hover:bg-slate-100 dark:hover:bg-white/[0.05]'
+                      )}
+                    >
+                      {isFavChip && (
+                        <Star
+                          size={12}
+                          className={cn(active ? 'fill-amber-500 text-amber-500 dark:fill-amber-400 dark:text-amber-400' : 'text-amber-500')}
+                        />
+                      )}
+                      <span>{isFavChip ? `Favorite (${docFavoriteCount})` : cat}</span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
-            {/* Filter Kategori */}
-            <div className="flex items-center gap-2 overflow-x-auto pb-1 custom-scrollbar">
-              {['Semua', 'Pedoman IPNU', 'Pedoman IPPNU', 'Modul Kaderisasi', 'Khazanah Aswaja'].map(cat => (
-                <button
-                  key={cat}
-                  onClick={() => setSelectedCategory(cat)}
-                  className={cn(
-                    "px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all whitespace-nowrap",
-                    selectedCategory === cat
-                      ? "bg-emerald-600 text-white shadow-md shadow-emerald-900/20"
-                      : "bg-[var(--bg-card)] text-[var(--text-muted)] hover:text-white border border-[var(--border-main)]"
-                  )}
-                >
-                  {cat}
-                </button>
-              ))}
-            </div>
-          </div>
+            {/* Favorite Shelf / View */}
+            {selectedCategory === 'Favorite' ? (
+              favoriteBooks.length === 0 ? (
+                <div className="py-14 px-6 text-center rounded-2xl border border-dashed border-slate-200 dark:border-white/10 space-y-3">
+                  <Star size={28} className="mx-auto text-amber-400" />
+                  <p className="text-sm font-medium text-slate-700 dark:text-zinc-200">
+                    Belum ada dokumen atau buku yang disimpan ke Favorite.
+                  </p>
+                  <p className="text-xs text-slate-500 dark:text-zinc-400 max-w-md mx-auto">
+                    Klik ikon bintang pada sampul buku atau modul pedoman untuk mengaksesnya dengan cepat di sini.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedCategory('Semua')}
+                    className="px-4 py-2 rounded-lg text-xs font-medium text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/25 hover:bg-emerald-100 transition-colors cursor-pointer"
+                  >
+                    Jelajahi Koleksi Literatur
+                  </button>
+                </div>
+              ) : (
+                <section className="space-y-5">
+                  <div className="flex items-center gap-2">
+                    <Star size={18} className="fill-amber-400 text-amber-400" />
+                    <h2 className="text-lg sm:text-xl font-semibold tracking-tight text-slate-900 dark:text-zinc-100">
+                      Koleksi &amp; Dokumen Favorite ({favoriteBooks.length})
+                    </h2>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-5 sm:gap-6">
+                    {favoriteBooks.map((book) => (
+                      <BookShelfCard
+                        key={`fav-${book.id}`}
+                        book={book}
+                        onSelect={handleOpenBook}
+                        fullWidth
+                        isStarred={isFavorite('dokumen_perpustakaan', book.id)}
+                        onToggleStar={handleToggleFavoriteBook}
+                      />
+                    ))}
+                  </div>
+                </section>
+              )
+            ) : selectedCategory === 'Semua' && favoriteBooks.length > 0 ? (
+              <section className="rounded-2xl bg-amber-50/60 dark:bg-amber-500/[0.04] border border-amber-200/80 dark:border-amber-500/20 p-5 sm:p-6">
+                <ShelfCarousel
+                  title="★ Koleksi & Dokumen Favorite Saya"
+                  books={favoriteBooks}
+                  onSelectBook={handleOpenBook}
+                  isBookStarred={(id) => isFavorite('dokumen_perpustakaan', id)}
+                  onToggleStarBook={handleToggleFavoriteBook}
+                />
+              </section>
+            ) : null}
 
-          {/* Banner Informasi Organisasi */}
-          <div className="p-6 rounded-3xl bg-gradient-to-r from-emerald-950/40 via-emerald-900/20 to-[var(--bg-card)] border border-emerald-500/20 flex flex-col md:flex-row md:items-center justify-between gap-4">
-            <div className="space-y-1">
-              <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-emerald-500/20 text-emerald-400">
-                Pusat Referensi Resmi
-              </span>
-              <h2 className="text-xl font-black text-white">Khazanah Intelektual IPNU & IPPNU</h2>
-              <p className="text-xs text-zinc-400 max-w-xl">
-                Seluruh materi dasar kaderisasi, tata aturan administrasi, dan landasan Aswaja An-Nahdliyah untuk pengurus Cabang, PAC, hingga Pimpinan Komisariat Kab. Cirebon.
-              </p>
-            </div>
-            <button
-              onClick={() => handleSend("Jelaskan garis besar kurikulum kaderisasi formal dari Makesta, Lakmud, Lakut, hingga Latin di IPNU dan IPPNU.")}
-              className="px-4 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black uppercase tracking-wider flex items-center gap-2 shrink-0 self-start md:self-auto shadow-lg shadow-emerald-900/30"
-            >
-              <Sparkles size={14} /> Bedah Kurikulum AI
-            </button>
-          </div>
-
-          {/* Book Cards Grid */}
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {filteredBooks.map((book) => (
-              <div 
-                key={book.id}
-                className="bg-[var(--bg-card)] border border-[var(--border-main)] rounded-3xl p-6 flex flex-col justify-between hover:border-emerald-500/40 transition-all group shadow-sm"
-              >
-                <div className="space-y-3">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[10px] font-black uppercase tracking-wider px-2.5 py-0.5 rounded-lg bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-                      {book.category}
-                    </span>
-                    <span className="text-[11px] text-zinc-500 font-medium">{book.author}</span>
+            {/* 3. Google Drive Ebook Library Connection / Status Panel */}
+            {(selectedCategory === 'Semua' || selectedCategory === 'Koleksi Google Drive') && (
+              <section className="rounded-2xl bg-white dark:bg-zinc-900/50 border border-slate-200 dark:border-white/[0.06] shadow-sm dark:shadow-none p-4 sm:p-5 space-y-4">
+                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3.5">
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex items-center gap-2 text-xs text-emerald-600 dark:text-emerald-400 font-medium">
+                      <FolderOpen size={15} />
+                      <span>Sumber Pustaka Google Drive</span>
+                      {driveConnectedEmail && (
+                        <>
+                          <span aria-hidden="true" className="text-slate-400 dark:text-zinc-600">·</span>
+                          <span className="text-slate-500 dark:text-zinc-400 truncate">{driveConnectedEmail}</span>
+                        </>
+                      )}
+                    </div>
+                    <h2 className="text-lg sm:text-xl font-semibold tracking-tight text-slate-900 dark:text-zinc-50">
+                      {driveData?.folderName || 'Koleksi Buku Ebook Google Drive'}
+                    </h2>
+                    <p className="text-xs sm:text-sm text-slate-600 dark:text-zinc-400 max-w-2xl">
+                      {driveBooks.length > 0
+                        ? `Menampilkan ${driveBooks.length} buku sumber asli lengkap sesuai berkas sumber (Lembar Asli 1:1 & Mode Teks).`
+                        : 'Memuat daftar buku sumber asli dari folder Google Drive untuk dibaca langsung sesuai tampilan sumber.'}
+                    </p>
                   </div>
 
-                  <h3 className="font-black text-lg text-[var(--text-main)] group-hover:text-emerald-400 transition-colors">
-                    {book.title}
-                  </h3>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        driveToken ? loadDriveBooks(driveToken) : loadPublicDriveBooks(true)
+                      }
+                      disabled={driveLoading}
+                      className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-xs font-medium text-slate-800 dark:text-zinc-100 transition-colors disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <RefreshCw
+                        size={14}
+                        className={driveLoading ? 'animate-spin' : ''}
+                      />
+                      <span>{driveLoading ? 'Menyinkronkan...' : 'Sinkronkan'}</span>
+                    </button>
 
-                  <p className="text-xs text-[var(--text-muted)] line-clamp-3 leading-relaxed">
-                    {book.description}
-                  </p>
+                    {driveToken ? (
+                      <button
+                        type="button"
+                        onClick={handleConnectDrive}
+                        disabled={driveConnecting}
+                        className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-white/[0.08] hover:bg-slate-100 dark:hover:bg-white/[0.05] text-xs font-medium text-slate-700 dark:text-zinc-300 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        <span>Ganti Akun</span>
+                      </button>
+                    ) : driveBooks.length > 0 && !driveError ? (
+                      <button
+                        type="button"
+                        onClick={handleConnectDrive}
+                        disabled={driveConnecting}
+                        className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-white/[0.08] hover:bg-slate-100 dark:hover:bg-white/[0.05] text-xs font-medium text-slate-700 dark:text-zinc-300 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        {driveConnecting && <Loader2 size={13} className="animate-spin" />}
+                        <span>Akses Akun Google</span>
+                      </button>
+                    ) : (
+                      <GoogleSignInButton
+                        onClick={handleConnectDrive}
+                        loading={driveConnecting}
+                      />
+                    )}
 
-                  <div className="pt-2 border-t border-[var(--border-main)]">
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-500 block mb-1.5">
-                      Daftar Bab & Bahasan:
-                    </span>
+                    <a
+                      href={DRIVE_LIBRARY_FOLDER_URL}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-white/[0.08] hover:bg-slate-100 dark:hover:bg-white/[0.05] text-xs font-medium text-slate-700 dark:text-zinc-300 transition-colors whitespace-nowrap shrink-0"
+                    >
+                      <ExternalLink size={14} />
+                      <span>Buka Folder Drive</span>
+                    </a>
+                  </div>
+                </div>
+
+                {/* Loading Skeleton for Google Drive Books */}
+                {driveLoading && !driveData && (
+                  <div className="flex gap-5 sm:gap-7 overflow-hidden pt-2">
+                    {[1, 2, 3, 4].map((idx) => (
+                      <div key={idx} className="w-40 sm:w-48 shrink-0 space-y-3 animate-pulse">
+                        <div className="aspect-[3/4] w-full rounded-xl bg-slate-200 dark:bg-zinc-800/80" />
+                        <div className="h-3.5 w-4/5 rounded bg-slate-200 dark:bg-zinc-800/80" />
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {/* Error State */}
+                {driveError && (
+                  <div className="rounded-xl bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/25 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="flex items-start gap-2.5 text-xs text-rose-800 dark:text-rose-200 leading-relaxed">
+                      <AlertCircle size={16} className="text-rose-500 dark:text-rose-400 shrink-0 mt-0.5" />
+                      <span>{driveError}</span>
+                    </div>
+                    <GoogleSignInButton
+                      onClick={handleConnectDrive}
+                      loading={driveConnecting}
+                      label="Hubungkan Google"
+                    />
+                  </div>
+                )}
+
+                {/* Empty Folder State */}
+                {!driveLoading && !driveError && driveData && driveBooks.length === 0 && (
+                  <div className="py-8 text-center space-y-3 border-t border-slate-200 dark:border-white/[0.06]">
+                    <p className="text-sm text-slate-700 dark:text-zinc-300">
+                      Belum ada file ebook (PDF, EPUB, DOCX, PPTX, TXT, atau Google Docs) di dalam folder Google Drive ini.
+                    </p>
+                    <p className="text-xs text-slate-500 dark:text-zinc-500">
+                      Unggah file buku ke folder Drive lalu tekan tombol Sinkronkan.
+                    </p>
+                  </div>
+                )}
+
+                {/* Populated Google Drive Book Shelves */}
+                {filteredDriveShelves.length > 0 && (
+                  <div className="space-y-6 pt-1">
+                    {filteredDriveShelves.map((shelf) => (
+                      <ShelfCarousel
+                        key={shelf.key}
+                        title={shelf.heading}
+                        books={shelf.books}
+                        onSelectBook={handleOpenBook}
+                        isBookStarred={(id) => isFavorite('dokumen_perpustakaan', id)}
+                        onToggleStarBook={handleToggleFavoriteBook}
+                      />
+                    ))}
+                  </div>
+                )}
+
+                {selectedCategory === 'Koleksi Google Drive' &&
+                  driveBooks.length > 0 &&
+                  filteredDriveShelves.length === 0 &&
+                  queryLower.length > 0 && (
+                    <div className="py-6 text-center space-y-3 border-t border-slate-200 dark:border-white/[0.06]">
+                      <p className="text-xs sm:text-sm text-slate-600 dark:text-zinc-400">
+                        Tidak ada buku Google Drive yang cocok dengan pencarian &ldquo;{searchDoc}&rdquo;.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setSearchDoc('')}
+                        className="px-3.5 py-1.5 rounded-lg text-xs font-medium text-slate-700 dark:text-zinc-200 border border-slate-200 dark:border-white/[0.08] hover:bg-slate-100 dark:hover:bg-white/[0.05] transition-colors cursor-pointer"
+                      >
+                        Reset Pencarian
+                      </button>
+                    </div>
+                  )}
+              </section>
+            )}
+
+            {/* 4. Curated Local & Archival E-Book Shelves */}
+            {selectedCategory !== 'Favorite' &&
+              selectedCategory !== 'Koleksi Google Drive' && (
+              !hasAnyVisibleBooks ? (
+              <div className="py-10 text-center space-y-3">
+                <p className="text-sm text-slate-600 dark:text-zinc-400">
+                  {queryLower.length > 0
+                    ? `Tidak ada buku yang cocok dengan pencarian "${searchDoc}".`
+                    : `Belum ada koleksi pada kategori "${selectedCategory}".`}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchDoc('');
+                    setSelectedCategory('Semua');
+                  }}
+                  className="px-4 py-2 rounded-lg text-xs font-medium text-slate-700 dark:text-zinc-200 border border-slate-200 dark:border-white/[0.08] hover:bg-slate-100 dark:hover:bg-white/[0.05] transition-colors cursor-pointer"
+                >
+                  Tampilkan Semua Koleksi
+                </button>
+              </div>
+            ) : (
+              filteredLocalBooks.length > 0 && (
+                <div className="space-y-6 pt-3 border-t border-slate-200 dark:border-white/[0.06]">
+                  <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2">
                     <div className="space-y-1">
-                      {book.chapters.map((ch, idx) => (
-                        <div key={idx} className="flex items-center gap-1.5 text-[11px] text-zinc-400">
-                          <CheckCircle size={11} className="text-emerald-500 shrink-0" />
-                          <span className="truncate">{ch.title}</span>
-                        </div>
-                      ))}
+                      <h2 className="text-sm sm:text-base font-medium text-slate-800 dark:text-zinc-300 tabular-nums">
+                        Koleksi Pedoman Organisasi, Aswaja &amp; Pustaka Bebas Publik (
+                        {filteredLocalBooks.length.toLocaleString('id-ID')} E-Book)
+                      </h2>
+                      <p className="text-xs text-slate-500 dark:text-zinc-500">
+                        Naskah akses terbuka Domain Publik, Creative Commons, lembaga resmi, dan khazanah pesantren dalam tampilan Lembar Asli (1:1 Sumber) &amp; Mode Teks.
+                      </p>
                     </div>
                   </div>
-                </div>
 
-                <div className="pt-4 mt-4 border-t border-[var(--border-main)] flex items-center gap-2">
-                  <button
-                    onClick={() => {
-                      setSelectedBook(book);
-                      setActiveChapterIdx(0);
-                    }}
-                    className="flex-1 py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition-all flex items-center justify-center gap-1.5 shadow-md shadow-emerald-900/20"
-                  >
-                    <BookOpen size={14} /> Baca Naskah
-                  </button>
-                  <button
-                    onClick={() => handleSend(book.samplePrompt)}
-                    className="py-2 px-3 rounded-xl bg-[var(--bg-app)] hover:bg-[var(--bg-card)] border border-[var(--border-main)] text-emerald-400 hover:text-white text-xs font-bold transition-all flex items-center gap-1"
-                    title="Tanya AI Tentang Kitab Ini"
-                  >
-                    <Bot size={14} />
-                    <span>Tanya AI</span>
-                  </button>
+                  {selectedCategory !== 'Semua' || queryLower.length > 0 ? (
+                    <div className="space-y-6">
+                      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-5 sm:gap-6">
+                        {pagedLocalBooks.map((book) => (
+                          <BookShelfCard
+                            key={book.id}
+                            book={book}
+                            onSelect={handleOpenBook}
+                            fullWidth
+                            isStarred={isFavorite('dokumen_perpustakaan', book.id)}
+                            onToggleStar={handleToggleFavoriteBook}
+                          />
+                        ))}
+                      </div>
+
+                      {totalCatalogPages > 1 && (
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-4 border-t border-slate-200 dark:border-white/[0.06]">
+                          <span className="text-xs text-slate-500 dark:text-zinc-400 tabular-nums">
+                            Menampilkan {((safeCatalogPage - 1) * CATALOG_PAGE_SIZE + 1).toLocaleString('id-ID')}–
+                            {Math.min(
+                              safeCatalogPage * CATALOG_PAGE_SIZE,
+                              filteredLocalBooks.length
+                            ).toLocaleString('id-ID')}{' '}
+                            dari {filteredLocalBooks.length.toLocaleString('id-ID')} E-Book · Halaman{' '}
+                            {safeCatalogPage.toLocaleString('id-ID')} /{' '}
+                            {totalCatalogPages.toLocaleString('id-ID')}
+                          </span>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              disabled={safeCatalogPage <= 1}
+                              onClick={() => {
+                                setCatalogPage((p) => Math.max(1, p - 1));
+                                window.scrollTo({ top: 0, behavior: 'smooth' });
+                              }}
+                              className="px-3.5 py-2 rounded-lg border border-slate-200 dark:border-white/[0.08] bg-white dark:bg-zinc-900 text-xs font-medium text-slate-700 dark:text-zinc-200 hover:bg-slate-100 dark:hover:bg-white/[0.06] disabled:opacity-40 transition-colors cursor-pointer"
+                            >
+                              Sebelumnya
+                            </button>
+                            <button
+                              type="button"
+                              disabled={safeCatalogPage >= totalCatalogPages}
+                              onClick={() => {
+                                setCatalogPage((p) => Math.min(totalCatalogPages, p + 1));
+                                window.scrollTo({ top: 0, behavior: 'smooth' });
+                              }}
+                              className="px-3.5 py-2 rounded-lg border border-slate-200 dark:border-white/[0.08] bg-white dark:bg-zinc-900 text-xs font-medium text-slate-700 dark:text-zinc-200 hover:bg-slate-100 dark:hover:bg-white/[0.06] disabled:opacity-40 transition-colors cursor-pointer"
+                            >
+                              Berikutnya
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="space-y-6">
+                      {LOCAL_SHELVES.map((shelf) => {
+                        const shelfBooks = shelfBuckets.get(shelf.key) || [];
+                        return (
+                          <ShelfCarousel
+                            key={shelf.key}
+                            title={shelf.heading}
+                            books={shelfBooks}
+                            onSelectBook={handleOpenBook}
+                            isBookStarred={(id) => isFavorite('dokumen_perpustakaan', id)}
+                            onToggleStarBook={handleToggleFavoriteBook}
+                          />
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
-              </div>
+              )
             ))}
           </div>
-        </div>
-      ) : (
-        /* Chat with AI View */
-        <div className="flex flex-col flex-1 overflow-hidden">
-          <div 
-            ref={scrollRef}
-            className="flex-1 overflow-y-auto p-4 md:p-6 space-y-6 max-w-4xl mx-auto w-full no-scrollbar"
-          >
-            {messages.length === 0 && (
-              <div className="h-full flex flex-col items-center justify-center text-center px-6 py-12">
-                <motion.div 
-                  initial={{ scale: 0.8, opacity: 0 }}
-                  animate={{ scale: 1, opacity: 1 }}
-                  className="w-20 h-20 bg-[var(--bg-card)] rounded-[32px] flex items-center justify-center text-emerald-500 mb-6 border border-[var(--border-main)] shadow-xl relative"
-                >
-                  <BookOpen size={40} />
-                  <div className="absolute -top-2 -right-2 w-8 h-8 bg-emerald-600 rounded-full flex items-center justify-center text-white border-4 border-[var(--bg-app)]">
-                    <CheckCircle size={14} />
-                  </div>
-                </motion.div>
-                <h2 className="text-2xl font-black mb-2 tracking-tight">Pustakawan AI Terverifikasi</h2>
-                <p className="text-zinc-500 text-xs leading-relaxed max-w-md mb-8">
-                  Tanyakan apa saja seputar konstitusi IPNU & IPPNU, pedoman kaderisasi, sejarah, dan khazanah Aswaja. Jawaban diprioritaskan dari dokumen resmi organisasi.
+        ) : (
+          /* Pustakawan AI (Rekan AI) View */
+          <div className="max-w-3xl mx-auto pt-2">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 mb-4 border-b border-slate-200 dark:border-white/[0.06]">
+              <div>
+                <h2 className="text-base font-medium text-slate-900 dark:text-zinc-100">Rekan AI · Pustakawan Digital</h2>
+                <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
+                  Ahli konstitusi PD/PRT, PO, administrasi surat IPNU–IPPNU, serta rujukan ilmiah.
                 </p>
-
-                {/* Verification Info Box */}
-                <div className="mb-8 p-4 bg-emerald-500/5 border border-emerald-500/10 rounded-2xl max-w-md w-full">
-                  <div className="flex items-center gap-2 mb-2 text-emerald-500">
-                    <Shield size={14} />
-                    <span className="text-[10px] font-black uppercase tracking-widest">Sistem Verifikasi</span>
-                  </div>
-                  <div className="grid grid-cols-2 gap-4 text-left">
-                    <div className="space-y-1">
-                      <div className="flex items-center gap-1.5 text-emerald-400 font-bold text-[10px]">
-                        <CheckCircle size={10} /> <span>TERVERIFIKASI</span>
-                      </div>
-                      <p className="text-[9px] text-zinc-500 leading-tight">Jawaban bersumber dari PD/PRT, Modul Kaderisasi, atau Kitab Aswaja Resmi.</p>
-                    </div>
-                    <div className="space-y-1">
-                      <div className="flex items-center gap-1.5 text-zinc-500 font-bold text-[10px]">
-                        <Search size={10} /> <span>PENGETAHUAN UMUM</span>
-                      </div>
-                      <p className="text-[9px] text-zinc-500 leading-tight">Jawaban bersumber dari internet (grounding) bila data internal tidak tersedia.</p>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 w-full max-w-lg">
-                  {[
-                    { label: 'Sejarah Kelahiran IPNU & IPPNU', icon: '📜' },
-                    { label: 'Prinsip Aswaja An-Nahdliyah', icon: '🕌' },
-                    { label: 'Format Surat Resmi PP IPNU IPPNU', icon: '📑' },
-                    { label: 'Tahapan Kaderisasi Pelajar NU', icon: '🌱' }
-                  ].map(q => (
-                    <button 
-                      key={q.label}
-                      onClick={() => handleSend(q.label)}
-                      className="p-3 bg-[var(--bg-card)] border border-[var(--border-main)] rounded-2xl text-[11px] font-bold text-[var(--text-muted)] hover:border-emerald-500 hover:text-[var(--text-main)] transition-all flex items-center justify-between group text-left"
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <div
+                  role="group"
+                  aria-label="Pilih sapaan"
+                  className="inline-flex items-center p-0.5 rounded-lg bg-slate-200/75 dark:bg-zinc-900 border border-slate-200 dark:border-white/[0.06]"
+                >
+                  {(['Rekan/Rekanita', 'Rekan', 'Rekanita'] as const).map((mode) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      onClick={() => setSapaanMode(mode)}
+                      className={cn(
+                        'px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap',
+                        sapaanMode === mode
+                          ? 'bg-white dark:bg-zinc-800 text-emerald-700 dark:text-emerald-300 shadow-xs'
+                          : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
+                      )}
                     >
-                      <span>{q.label}</span>
-                      <span>{q.icon}</span>
+                      {mode}
                     </button>
                   ))}
                 </div>
+
+                {messages.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setMessages([])}
+                    className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-500 dark:text-zinc-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-slate-100 dark:hover:bg-white/[0.04] transition-colors"
+                  >
+                    <Trash2 size={14} />
+                    <span>Reset</span>
+                  </button>
+                )}
               </div>
-            )}
+            </div>
 
-            {messages.map((msg, i) => (
-              <MessageBubble key={i} msg={msg} />
-            ))}
+            <div
+              ref={scrollRef}
+              className="h-[52dvh] min-h-[360px] overflow-y-auto space-y-5 pr-1 pb-6 custom-scrollbar"
+            >
+              {messages.length === 0 ? (
+                <div className="h-full flex flex-col items-center justify-center text-center py-8 space-y-7">
+                  <div className="space-y-2.5 max-w-lg">
+                    <div className="w-11 h-11 rounded-2xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center mx-auto mb-2">
+                      <BookOpenCheck size={20} />
+                    </div>
+                    <p className="text-xs font-medium text-emerald-600 dark:text-emerald-400">
+                      Assalamu&apos;alaikum · Salam Belajar, Berjuang, Bertaqwa
+                    </p>
+                    <h3 className="text-lg font-medium text-slate-900 dark:text-zinc-100">
+                      Halo {sapaanMode}, ada yang bisa Rekan AI bantu?
+                    </h3>
+                    <p className="text-xs text-slate-600 dark:text-zinc-400 leading-relaxed">
+                      Silakan tanyakan aturan PD/PRT, PO, penomoran surat Indeks A/B, ringkasan Khazanah Aswaja, modul kaderisasi, maupun topik ilmiah lainnya.
+                    </p>
+                  </div>
 
-            {loading && (
-              <div className="flex justify-start">
-                <div className="bg-[var(--bg-card)] border border-[var(--border-main)] p-4 rounded-3xl rounded-tl-none flex flex-col gap-2 shadow-sm min-w-[120px]">
-                   <div className="flex items-center gap-2 mb-1">
-                      <span className="w-1.5 h-1.5 bg-emerald-500 rounded-full animate-bounce" />
-                      <span className="w-1.5 h-1.5 bg-emerald-500 rounded-full animate-bounce [animation-delay:0.2s]" />
-                      <span className="w-1.5 h-1.5 bg-emerald-500 rounded-full animate-bounce [animation-delay:0.4s]" />
-                   </div>
-                   <span className="text-[9px] text-emerald-500 font-black uppercase tracking-widest animate-pulse">Meninjau Dokumen Resmi...</span>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 w-full max-w-lg text-left">
+                    {[
+                      'Format penomoran surat Indeks A & B resmi IPNU IPPNU',
+                      'Rangkum isi buku Risalah Aswaja An-Nahdliyah',
+                      'Syarat usia & jenjang kaderisasi di PD/PRT IPNU IPPNU',
+                      'Jelaskan perbedaan Tawasuth, Tawazun, Tasamuh secara ilmiah',
+                    ].map((prompt) => (
+                      <button
+                        key={prompt}
+                        type="button"
+                        onClick={() => handleSend(prompt)}
+                        className="px-4 py-3 rounded-xl bg-white dark:bg-zinc-900/70 hover:bg-slate-50 dark:hover:bg-zinc-900 border border-slate-200 dark:border-white/[0.06] text-xs font-medium text-slate-700 dark:text-zinc-300 hover:text-slate-950 dark:hover:text-white shadow-xs dark:shadow-none transition-colors text-left cursor-pointer"
+                      >
+                        {prompt}
+                      </button>
+                    ))}
+                  </div>
                 </div>
-              </div>
-            )}
-          </div>
+              ) : (
+                messages.map((msg, i) => <MessageBubble key={i} msg={msg} />)
+              )}
 
-          {/* Chat Input Bar */}
-          <div className="p-4 bg-[var(--bg-app)]/90 backdrop-blur-md border-t border-[var(--border-main)] pb-28 md:pb-8">
-            <div className="max-w-4xl mx-auto flex items-center gap-3">
+              {loading && (
+                <div className="flex justify-start">
+                  <div className="px-4 py-3 rounded-2xl bg-white dark:bg-zinc-900/80 border border-slate-200 dark:border-white/[0.06] text-xs text-slate-600 dark:text-zinc-400 shadow-xs dark:shadow-none">
+                    Rekan AI sedang menelaah pustaka &amp; referensi ilmiah...
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                handleSend();
+              }}
+              className="pt-4 border-t border-slate-200 dark:border-white/[0.06] flex items-center gap-2.5"
+            >
               <input
                 type="text"
-                placeholder="Ketik pertanyaan atau topik literatur..."
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
-                onKeyPress={(e) => e.key === 'Enter' && handleSend()}
-                className="flex-1 bg-[var(--bg-card)] border border-[var(--border-main)] rounded-2xl py-3.5 px-5 text-sm focus:outline-none focus:border-emerald-500 transition-colors text-[var(--text-main)]"
+                placeholder={`Tanya Rekan AI, ${sapaanMode}...`}
+                className="flex-1 bg-white dark:bg-zinc-900/80 border border-slate-200 dark:border-white/[0.07] focus:border-emerald-500/50 rounded-full py-3 px-5 text-sm text-slate-900 dark:text-zinc-100 placeholder:text-slate-400 dark:placeholder:text-zinc-500 focus:outline-none shadow-xs dark:shadow-none transition-colors"
               />
               <button
-                onClick={() => handleSend()}
+                type="submit"
                 disabled={!input.trim() || loading}
-                className="p-3.5 bg-emerald-600 hover:bg-emerald-500 rounded-2xl shadow-lg shadow-emerald-900/30 active:scale-95 transition-transform disabled:opacity-50 text-white"
+                aria-label="Kirim pertanyaan ke Rekan AI"
+                className="p-3 rounded-full bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white transition-colors shrink-0 cursor-pointer"
               >
-                <Send size={18} />
+                <Send size={17} />
+              </button>
+            </form>
+          </div>
+        )}
+      </div>
+
+      {/* Mushaf E-Book Reader (Verbatim Source Content + Original PDF Sheet Mode) */}
+      {selectedBook && (
+        <Suspense
+          fallback={
+            <div className="fixed inset-0 z-[850] bg-black/75 backdrop-blur-sm flex flex-col items-center justify-center gap-3 text-white text-xs">
+              <Loader2 size={26} className="animate-spin text-emerald-400" />
+              <span>Memuat pembaca e-book...</span>
+            </div>
+          }
+        >
+          <PdfBookReader
+            book={selectedBook}
+            onClose={() => setSelectedBook(null)}
+            onAskAI={(prompt) => {
+              setSelectedBook(null);
+              handleSend(prompt);
+            }}
+            loadBookPayload={
+              selectedBook.sourceType === 'gdrive' && selectedBook.driveFileId
+                ? (() => {
+                    const token = driveToken || getDriveAccessToken() || null;
+                    const fmt = getDriveReaderFormat(
+                      selectedBook.driveMimeType || '',
+                      selectedBook.driveFileName || selectedBook.title
+                    );
+                    const isGoogleNativeDoc = (selectedBook.driveMimeType || '').startsWith(
+                      'application/vnd.google-apps.'
+                    );
+                    // Let pdf.js stream public binary PDFs via Range requests instead of downloading 85+ MB upfront
+                    if (!token && fmt === 'pdf' && !isGoogleNativeDoc && selectedBook.pdfUrl) {
+                      return undefined;
+                    }
+                    return async () =>
+                      fetchDriveBookPayload(
+                        selectedBook.driveFileId!,
+                        selectedBook.driveMimeType || 'application/pdf',
+                        selectedBook.driveFileName || selectedBook.title,
+                        token
+                      );
+                  })()
+                : undefined
+            }
+            onDownload={async () => {
+              try {
+                if (selectedBook.sourceType === 'gdrive' && selectedBook.driveFileId) {
+                  const token = driveToken || getDriveAccessToken() || null;
+                  await downloadDriveBookFile(
+                    selectedBook.driveFileId,
+                    selectedBook.driveFileName || selectedBook.title,
+                    selectedBook.driveMimeType || 'application/pdf',
+                    token
+                  );
+                  showToast('E-book berhasil diunduh.', 'success');
+                } else if (selectedBook.pdfUrl) {
+                  const downloadUrl = selectedBook.pdfUrl.startsWith('/api/external-books/pdf/')
+                    ? `${selectedBook.pdfUrl}?download=1`
+                    : selectedBook.pdfUrl;
+                  await downloadAuthenticatedFile(
+                    downloadUrl,
+                    `${selectedBook.id}.pdf`,
+                    'application/pdf'
+                  );
+                  showToast('E-book berhasil diunduh.', 'success');
+                }
+              } catch (err: unknown) {
+                const msg = err instanceof Error ? err.message : 'Gagal mengunduh ebook.';
+                showToast(msg, 'error');
+                throw err;
+              }
+            }}
+          />
+        </Suspense>
+      )}
+
+      {/* Clean Modal for Non-PDF Drive Ebooks (EPUB / DOCX / etc.) */}
+      {nonPdfBook && (
+        <div className="fixed inset-0 z-50 bg-black/60 dark:bg-black/75 flex items-center justify-center p-4">
+          <div className="w-full max-w-md rounded-2xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-white/[0.08] p-6 space-y-5 shadow-2xl">
+            <div className="flex items-start justify-between gap-3">
+              <div className="space-y-1 min-w-0">
+                <p className="text-xs text-emerald-600 dark:text-emerald-400 font-medium">
+                  {nonPdfBook.subtitle || 'Koleksi Ebook Google Drive'}
+                </p>
+                <h3 className="text-lg font-semibold text-slate-900 dark:text-zinc-50 leading-snug">
+                  {nonPdfBook.title}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setNonPdfBook(null)}
+                aria-label="Tutup detail ebook"
+                className="p-1.5 rounded-lg text-slate-400 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/[0.06] transition-colors shrink-0 cursor-pointer"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <p className="text-xs sm:text-sm text-slate-600 dark:text-zinc-300 leading-relaxed">
+              {nonPdfBook.description}
+            </p>
+
+            <div className="flex flex-wrap items-center gap-2.5 pt-2">
+              {nonPdfBook.driveFileId && (
+                <button
+                  type="button"
+                  onClick={handleDownloadNonPdf}
+                  disabled={downloadingNonPdf}
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-medium text-white transition-colors disabled:opacity-60 cursor-pointer"
+                >
+                  {downloadingNonPdf ? (
+                    <Loader2 size={14} className="animate-spin" />
+                  ) : (
+                    <Download size={14} />
+                  )}
+                  <span>Unduh Ebook</span>
+                </button>
+              )}
+
+              <a
+                href={nonPdfBook.driveWebViewLink || nonPdfBook.sourceUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-xs font-medium text-slate-800 dark:text-zinc-100 transition-colors"
+              >
+                <ExternalLink size={14} />
+                <span>Buka di Google Drive</span>
+              </a>
+
+              <button
+                type="button"
+                onClick={() => {
+                  const prompt = nonPdfBook.samplePrompt;
+                  setNonPdfBook(null);
+                  handleSend(prompt);
+                }}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-slate-200 dark:border-white/[0.08] hover:bg-slate-100 dark:hover:bg-white/[0.05] text-xs font-medium text-slate-700 dark:text-zinc-300 transition-colors cursor-pointer"
+              >
+                <MessageSquareText size={14} />
+                <span>Tanya AI</span>
               </button>
             </div>
           </div>
         </div>
       )}
-
-      {/* Comprehensive Document Reader Modal */}
-      {/* Interactive 3D/2D Book Flip Reader Modal */}
-      <AnimatePresence>
-        {selectedBook && (
-          <div className="fixed inset-0 bg-black/85 backdrop-blur-md flex items-center justify-center z-50 p-2 sm:p-4">
-            <motion.div
-              initial={{ opacity: 0, scale: 0.95 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.95 }}
-              className="bg-[var(--bg-card)] border border-[var(--border-main)] rounded-3xl max-w-5xl w-full h-[92vh] flex flex-col shadow-2xl overflow-hidden"
-            >
-              {/* Reader Header */}
-              <div className="p-3 sm:p-4 border-b border-[var(--border-main)] flex items-center justify-between bg-[var(--bg-app)]/80 shrink-0">
-                <div className="flex items-center gap-3 min-w-0">
-                  <div className="w-10 h-10 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-400 shrink-0">
-                    <BookOpen size={20} />
-                  </div>
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className="px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-                        {selectedBook.category}
-                      </span>
-                      <span className="text-[11px] text-[var(--text-muted)] font-medium truncate">
-                        {selectedBook.author}
-                      </span>
-                    </div>
-                    <h3 className="text-sm sm:text-base font-black text-[var(--text-main)] truncate leading-tight mt-0.5">
-                      {selectedBook.title}
-                    </h3>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-1.5 shrink-0">
-                  {/* Font Size Selector */}
-                  <div className="hidden sm:flex items-center bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl p-1 text-[11px] font-bold">
-                    <button
-                      onClick={() => setReaderFontSize('normal')}
-                      className={cn("px-2 py-1 rounded-lg transition-all", readerFontSize === 'normal' ? "bg-emerald-600 text-white" : "text-[var(--text-muted)]")}
-                      title="Ukuran Teks Normal"
-                    >
-                      A
-                    </button>
-                    <button
-                      onClick={() => setReaderFontSize('large')}
-                      className={cn("px-2 py-1 rounded-lg transition-all text-xs font-black", readerFontSize === 'large' ? "bg-emerald-600 text-white" : "text-[var(--text-muted)]")}
-                      title="Ukuran Teks Sedang"
-                    >
-                      A+
-                    </button>
-                    <button
-                      onClick={() => setReaderFontSize('xlarge')}
-                      className={cn("px-2 py-1 rounded-lg transition-all text-sm font-black", readerFontSize === 'xlarge' ? "bg-emerald-600 text-white" : "text-[var(--text-muted)]")}
-                      title="Ukuran Teks Besar"
-                    >
-                      A++
-                    </button>
-                  </div>
-
-                  <button
-                    onClick={() => {
-                      const ch = selectedBook.chapters[activeChapterIdx];
-                      if (ch) {
-                        navigator.clipboard.writeText(`${selectedBook.title} - ${ch.title}\n\n${ch.content}`);
-                        setCopiedChapter(true);
-                        showToast('Teks bab berhasil disalin ke clipboard');
-                        setTimeout(() => setCopiedChapter(false), 2000);
-                      }
-                    }}
-                    className="p-2 sm:px-3 sm:py-2 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-[var(--text-muted)] hover:text-emerald-400 hover:border-emerald-500/30 text-xs font-bold flex items-center gap-1.5 transition-all"
-                    title="Salin Halaman Ini"
-                  >
-                    {copiedChapter ? <Check size={14} className="text-emerald-400" /> : <Copy size={14} />}
-                    <span className="hidden md:inline">{copiedChapter ? 'Tersalin' : 'Salin'}</span>
-                  </button>
-
-                  <button
-                    onClick={() => {
-                      setSelectedBook(null);
-                      setActiveChapterIdx(0);
-                    }}
-                    className="p-2 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-[var(--text-muted)] hover:text-white transition-all"
-                  >
-                    <X size={18} />
-                  </button>
-                </div>
-              </div>
-
-              {/* Reader Body: Chapter Sidebar + Book Pages View */}
-              <div className="flex-1 flex flex-col md:flex-row overflow-hidden relative">
-                {/* Chapter List Sidebar */}
-                <div className="w-full md:w-64 border-b md:border-b-0 md:border-r border-[var(--border-main)] bg-[var(--bg-app)]/40 p-3 overflow-y-auto shrink-0 space-y-1.5 max-h-36 md:max-h-full">
-                  <div className="flex items-center justify-between px-2 mb-1.5">
-                    <p className="text-[10px] font-black uppercase tracking-wider text-[var(--text-muted)]">
-                      Daftar Halaman ({selectedBook.chapters.length})
-                    </p>
-                    <span className="text-[9px] font-bold text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/20">
-                      Buku Digital
-                    </span>
-                  </div>
-                  {selectedBook.chapters.map((ch, idx) => (
-                    <button
-                      key={idx}
-                      onClick={() => {
-                        setPageTurnDir(idx > activeChapterIdx ? 'next' : 'prev');
-                        setActiveChapterIdx(idx);
-                      }}
-                      className={cn(
-                        "w-full text-left p-2.5 rounded-xl text-xs font-bold transition-all flex items-center gap-2",
-                        activeChapterIdx === idx
-                          ? "bg-emerald-600 text-white shadow-md shadow-emerald-900/30 font-black"
-                          : "text-[var(--text-muted)] hover:text-[var(--text-main)] hover:bg-[var(--bg-card)] border border-transparent"
-                      )}
-                    >
-                      <span className={cn("w-5 h-5 rounded-full flex items-center justify-center text-[10px] shrink-0 font-bold", activeChapterIdx === idx ? "bg-white/20 text-white" : "bg-zinc-800 text-zinc-400")}>
-                        {idx + 1}
-                      </span>
-                      <span className="truncate flex-1">{ch.title}</span>
-                    </button>
-                  ))}
-                </div>
-
-                {/* Main Interactive Book Canvas */}
-                <div className="flex-1 p-4 sm:p-8 overflow-y-auto bg-gradient-to-b from-[var(--bg-app)] via-[var(--bg-card)] to-[var(--bg-app)] flex flex-col justify-between relative">
-                  {/* Book Spine Simulation & Pages */}
-                  <div className="max-w-3xl mx-auto w-full flex-1 flex flex-col justify-between">
-                    <AnimatePresence mode="wait">
-                      <motion.div
-                        key={activeChapterIdx}
-                        initial={{ opacity: 0, x: pageTurnDir === 'next' ? 40 : -40, rotateY: pageTurnDir === 'next' ? 15 : -15 }}
-                        animate={{ opacity: 1, x: 0, rotateY: 0 }}
-                        exit={{ opacity: 0, x: pageTurnDir === 'next' ? -40 : 40, rotateY: pageTurnDir === 'next' ? -15 : 15 }}
-                        transition={{ duration: 0.25, ease: 'easeOut' }}
-                        className="bg-[var(--bg-card)] border border-[var(--border-main)] rounded-2xl p-6 sm:p-10 shadow-2xl relative border-l-4 border-l-emerald-600/60 min-h-[420px] flex flex-col justify-between"
-                      >
-                        {/* Book Spine Texture Line */}
-                        <div className="absolute left-0 top-0 bottom-0 w-3 bg-gradient-to-r from-emerald-950/40 via-transparent to-transparent pointer-events-none rounded-l-2xl" />
-
-                        <div>
-                          {/* Page Running Header */}
-                          <div className="flex items-center justify-between border-b border-[var(--border-main)] pb-3 mb-5">
-                            <span className="text-[10px] font-black uppercase tracking-[0.2em] text-emerald-500 flex items-center gap-1.5">
-                              <BookMarked size={12} /> {selectedBook.title}
-                            </span>
-                            <span className="text-[10px] font-bold text-[var(--text-muted)] font-mono">
-                              Halaman {activeChapterIdx + 1} / {selectedBook.chapters.length}
-                            </span>
-                          </div>
-
-                          {/* Chapter Title */}
-                          <div className="space-y-1 mb-4">
-                            <span className="text-[11px] font-black uppercase tracking-widest text-emerald-400 block">
-                              BAB {activeChapterIdx + 1}
-                            </span>
-                            <h4 className="text-xl sm:text-2xl font-black text-[var(--text-main)] tracking-tight">
-                              {selectedBook.chapters[activeChapterIdx]?.title}
-                            </h4>
-                          </div>
-
-                          {/* Page Body Text */}
-                          <div className={cn(
-                            "prose prose-invert max-w-none text-[var(--text-main)] leading-relaxed prose-headings:font-black prose-headings:text-emerald-400 prose-p:my-3 prose-strong:text-emerald-300 font-sans",
-                            readerFontSize === 'normal' && "text-sm",
-                            readerFontSize === 'large' && "text-base",
-                            readerFontSize === 'xlarge' && "text-lg"
-                          )}>
-                            <ReactMarkdown>
-                              {selectedBook.chapters[activeChapterIdx]?.content || ''}
-                            </ReactMarkdown>
-                          </div>
-                        </div>
-
-                        {/* Page Running Footer */}
-                        <div className="pt-6 border-t border-[var(--border-main)] mt-8 flex items-center justify-between text-[10px] text-[var(--text-muted)]">
-                          <span>PC IPNU & IPPNU Kabupaten Cirebon</span>
-                          <span className="font-mono font-bold text-emerald-400 text-xs">- {activeChapterIdx + 1} -</span>
-                        </div>
-                      </motion.div>
-                    </AnimatePresence>
-
-                    {/* Quick Page Flip Arrow Controls */}
-                    <div className="flex items-center justify-between mt-4">
-                      <button
-                        onClick={() => {
-                          if (activeChapterIdx > 0) {
-                            setPageTurnDir('prev');
-                            setActiveChapterIdx(prev => prev - 1);
-                          }
-                        }}
-                        disabled={activeChapterIdx === 0}
-                        className="px-4 py-2.5 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-main)] hover:border-emerald-500 text-xs font-bold text-[var(--text-main)] disabled:opacity-30 disabled:hover:border-[var(--border-main)] flex items-center gap-1.5 transition-all shadow-sm active:scale-95"
-                      >
-                        <ChevronLeft size={16} />
-                        <span>Halaman Sebelumnya</span>
-                      </button>
-
-                      {/* Page Counter Slider */}
-                      <div className="hidden sm:flex items-center gap-2">
-                        <span className="text-[11px] font-bold text-[var(--text-muted)]">
-                          Halaman {activeChapterIdx + 1} dari {selectedBook.chapters.length}
-                        </span>
-                      </div>
-
-                      <button
-                        onClick={() => {
-                          if (activeChapterIdx < selectedBook.chapters.length - 1) {
-                            setPageTurnDir('next');
-                            setActiveChapterIdx(prev => prev + 1);
-                          }
-                        }}
-                        disabled={activeChapterIdx === selectedBook.chapters.length - 1}
-                        className="px-4 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black uppercase tracking-wider disabled:opacity-30 flex items-center gap-1.5 transition-all shadow-lg shadow-emerald-900/30 active:scale-95"
-                      >
-                        <span>Halaman Selanjutnya</span>
-                        <ChevronRight size={16} />
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              {/* Reader Footer Toolbar */}
-              <div className="p-3 sm:p-4 border-t border-[var(--border-main)] bg-[var(--bg-app)]/80 flex items-center justify-between shrink-0">
-                <div className="text-[11px] text-[var(--text-muted)] font-bold hidden sm:block">
-                  Gunakan tombol panah keyboard (&larr; / &rarr;) untuk memindahkan halaman buku
-                </div>
-
-                <div className="flex items-center gap-2 w-full sm:w-auto justify-end">
-                  <button
-                    onClick={() => {
-                      const ch = selectedBook.chapters[activeChapterIdx];
-                      const prompt = `Saya sedang membaca naskah ${selectedBook.title} - ${ch.title}. Mohon jelaskan secara mendalam tentang bab ini, relevansi praktisnya untuk kader IPNU IPPNU Kabupaten Cirebon, serta implementasinya.`;
-                      setSelectedBook(null);
-                      handleSend(prompt);
-                    }}
-                    className="flex-1 sm:flex-none px-4 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center justify-center gap-2 transition-all shadow-md shadow-emerald-900/30"
-                  >
-                    <Bot size={15} /> Tanya Pustakawan AI Bab Ini
-                  </button>
-                </div>
-              </div>
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
     </div>
   );
 };

@@ -1,11 +1,14 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Search, X, User, FileText, MapPin, ArrowRight, Loader2 } from 'lucide-react';
+import { Search, X, User, FileText, MapPin, ArrowRight, Loader2, Calendar } from 'lucide-react';
 import { collection, getDocs, query, limit } from 'firebase/firestore';
 import { db } from '../firebase';
 import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { cn } from '../lib/utils';
 import { useTheme } from './ThemeProvider';
+import { useFirebase } from './FirebaseProvider';
+import { isPKOrAbove, isPROrAbove } from '../utils/rbac';
+import { decryptData } from '../utils/securityEncryption';
 import Fuse from 'fuse.js';
 
 export const GlobalSearch: React.FC = () => {
@@ -18,6 +21,7 @@ export const GlobalSearch: React.FC = () => {
   const [isSearching, setIsSearching] = useState(false);
   const navigate = useNavigate();
   const { resolvedTheme } = useTheme();
+  const { role } = useFirebase();
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -35,12 +39,13 @@ export const GlobalSearch: React.FC = () => {
     const search = async () => {
       setIsSearching(true);
       const collections = [
-        { id: 'members', label: 'Anggota', icon: User, route: 'anggota' },
-        { id: 'pks', label: 'Master PK', icon: MapPin, route: 'master-pk' },
-        { id: 'suratMasuk', label: 'Surat Masuk', icon: FileText, route: 'surat-masuk' },
-        { id: 'suratKeluar', label: 'Surat Keluar', icon: FileText, route: 'surat-keluar' },
-        { id: 'visitations', label: 'Visitasi', icon: MapPin, route: 'data-visitasi' }
-      ];
+        { id: 'members', label: 'Anggota', icon: User, route: 'anggota', allowed: true },
+        { id: 'pks', label: 'Master PK', icon: MapPin, route: 'master-pk', allowed: true },
+        { id: 'agendas', label: 'Agenda', icon: Calendar, route: 'agenda', allowed: true },
+        { id: 'suratMasuk', label: 'Surat Masuk', icon: FileText, route: 'surat-masuk', allowed: isPROrAbove(role) },
+        { id: 'suratKeluar', label: 'Surat Keluar', icon: FileText, route: 'surat-keluar', allowed: isPROrAbove(role) },
+        { id: 'visitasis', label: 'Visitasi', icon: MapPin, route: 'visitasi', allowed: isPKOrAbove(role) }
+      ].filter(c => c.allowed);
       
       const allItems: any[] = [];
       
@@ -48,28 +53,37 @@ export const GlobalSearch: React.FC = () => {
         try {
           const q = query(collection(db, col.id), limit(100));
           const snapshot = await getDocs(q);
-          snapshot.forEach(doc => {
-            const data = doc.data();
+          snapshot.forEach(docSnap => {
+            const rawData = docSnap.data();
+            const data = col.id === 'members' && rawData._isEncrypted
+              ? {
+                  ...rawData,
+                  namaLengkap: decryptData(rawData.namaLengkap),
+                  noHp: rawData.noHp ? decryptData(rawData.noHp) : '',
+                  email: rawData.email ? decryptData(rawData.email) : '',
+                  alamatLengkap: rawData.alamatLengkap ? decryptData(rawData.alamatLengkap) : '',
+                }
+              : rawData;
             
-            const date = data.tglSurat || data.tglDiterima || data.tglVisitasi || data.createdAt || '';
+            const date = data.tglSurat || data.tglDiterima || data.tanggalVisitasi || data.tglVisitasi || data.date || data.createdAt || '';
             const matchesDate = (!startDate || date >= startDate) && (!endDate || date <= endDate);
             const matchesStatus = statusFilter === 'Semua' || data.status === statusFilter;
             
             if (matchesDate && matchesStatus) {
               allItems.push({
-                id: doc.id,
+                id: docSnap.id,
                 collection: col.id,
                 label: col.label,
                 icon: col.icon,
                 route: col.route,
-                title: data.namaLengkap || data.namaPK || data.judul || data.noSurat || data.perihal || data.id,
-                subtitle: data.pkId || data.jabatan || data.asalSurat || data.tglSurat || data.lokasi || '',
+                title: data.namaLengkap || data.namaPK || data.title || data.judul || data.noSurat || data.perihal || data.targetLembaga || docSnap.id,
+                subtitle: data.nomorIndukAnggota || data.pkId || data.jabatan || data.asalSurat || data.location || data.tglSurat || data.lokasi || '',
                 raw: data
               });
             }
           });
         } catch (error) {
-          console.error(`Error searching collection ${col.id}:`, error);
+          console.warn(`GlobalSearch skipped ${col.id}:`, error);
         }
       }
 
@@ -90,23 +104,19 @@ export const GlobalSearch: React.FC = () => {
 
     const timeout = setTimeout(search, 300);
     return () => clearTimeout(timeout);
-  }, [searchTerm, startDate, endDate, statusFilter]);
+  }, [searchTerm, startDate, endDate, statusFilter, role]);
 
   return (
-    <div className="relative w-full">
-      <button 
-        onClick={() => setIsOpen(true)} 
-        className={cn(
-          "w-full flex items-center gap-3 px-4 py-2.5 rounded-2xl border transition-all group",
-          resolvedTheme === 'dark' ? "bg-zinc-900/50 border-zinc-800 text-zinc-500" : "bg-slate-50 border-zinc-100 text-zinc-400"
-        )}
+    <div className="relative inline-flex">
+      <button
+        type="button"
+        id="tour-search"
+        onClick={() => setIsOpen(true)}
+        aria-label="Cari data"
+        title="Cari data (Anggota, PK, Surat, Agenda)"
+        className="px-2.5 py-2 rounded-lg border transition-colors bg-[var(--bg-app)] text-[var(--text-muted)] hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-[var(--bg-card)] border-[var(--border-main)] flex items-center justify-center cursor-pointer"
       >
-        <Search size={18} className="group-hover:text-emerald-500 transition-colors" />
-        <span className="text-sm font-bold uppercase tracking-widest">Cari data (Anggota, PK, Surat)...</span>
-        <div className="ml-auto flex items-center gap-1">
-          <span className="px-1.5 py-0.5 rounded bg-zinc-800 text-[8px] font-black border border-zinc-700">⌘</span>
-          <span className="px-1.5 py-0.5 rounded bg-zinc-800 text-[8px] font-black border border-zinc-700">K</span>
-        </div>
+        <Search size={16} />
       </button>
       
       <AnimatePresence>
@@ -184,7 +194,7 @@ export const GlobalSearch: React.FC = () => {
                       {[
                         { label: 'Anggota', icon: User, color: 'text-blue-500' },
                         { label: 'PK', icon: MapPin, color: 'text-emerald-500' },
-                        { label: 'Surat', icon: FileText, color: 'text-indigo-500' },
+                        { label: 'Surat', icon: FileText, color: 'text-teal-500' },
                         { label: 'Agenda', icon: ArrowRight, color: 'text-orange-500' }
                       ].map(item => (
                         <div key={item.label} className="flex flex-col items-center gap-2 p-4 rounded-2xl bg-zinc-900/50 border border-zinc-800">
@@ -202,7 +212,8 @@ export const GlobalSearch: React.FC = () => {
                       key={res.id}
                       onClick={() => {
                         setIsOpen(false);
-                        navigate(`/${res.route}`);
+                        const supportsSearch = res.route === 'anggota' || res.route === 'master-pk';
+                        navigate(supportsSearch && res.title ? `/${res.route}?search=${encodeURIComponent(res.title)}` : `/${res.route}`);
                       }}
                       className={cn(
                         "w-full flex items-center gap-4 p-4 rounded-2xl border transition-all group text-left",

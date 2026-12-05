@@ -1,4 +1,5 @@
 import React from 'react';
+import { createPortal } from 'react-dom';
 import { X, Printer, Download, Eye, CheckCircle2, ShieldCheck } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { cn } from '../lib/utils';
@@ -7,6 +8,8 @@ interface PDFPreviewModalProps {
   isOpen: boolean;
   onClose: () => void;
   onPrint: () => void;
+  onDownloadPdf?: () => void | Promise<void>;
+  isDownloadingPdf?: boolean;
   organisasi: 'IPNU' | 'IPPNU' | 'BERSAMA';
   letterContentRef: React.RefObject<HTMLDivElement>;
   letterTitle?: string;
@@ -18,6 +21,8 @@ export const PDFPreviewModal: React.FC<PDFPreviewModalProps> = ({
   isOpen,
   onClose,
   onPrint,
+  onDownloadPdf,
+  isDownloadingPdf = false,
   organisasi,
   letterContentRef,
   letterTitle = 'Surat Resmi',
@@ -26,9 +31,9 @@ export const PDFPreviewModal: React.FC<PDFPreviewModalProps> = ({
 }) => {
   if (!isOpen) return null;
 
-  return (
+  const content = (
     <AnimatePresence>
-      <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/85 backdrop-blur-md">
+      <div className="fixed inset-0 z-[850] flex items-center justify-center p-2 sm:p-4 bg-black/85 backdrop-blur-md">
         <motion.div
           initial={{ opacity: 0, scale: 0.96 }}
           animate={{ opacity: 1, scale: 1 }}
@@ -36,17 +41,17 @@ export const PDFPreviewModal: React.FC<PDFPreviewModalProps> = ({
           className="relative w-full max-w-4xl bg-[var(--bg-card)] border border-[var(--border-main)] rounded-3xl overflow-hidden shadow-2xl flex flex-col h-[92vh]"
         >
           {/* Modal Header */}
-          <div className="p-4 bg-[var(--bg-app)] border-b border-[var(--border-main)] flex items-center justify-between shrink-0">
-            <div className="flex items-center gap-3">
-              <div className="p-2.5 rounded-2xl bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+          <div className="p-4 bg-[var(--bg-app)] border-b border-[var(--border-main)] flex flex-wrap items-center justify-between gap-2 shrink-0">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="p-2.5 rounded-2xl bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 shrink-0">
                 <Eye size={20} />
               </div>
-              <div>
+              <div className="min-w-0">
                 <div className="flex items-center gap-2">
-                  <h3 className="font-black text-sm text-[var(--text-main)]">
+                  <h3 className="font-black text-sm text-[var(--text-main)] truncate">
                     Pratinjau Cetak / PDF Resmi (A4)
                   </h3>
-                  <span className="text-[9px] font-black uppercase px-2 py-0.5 rounded-md bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
+                  <span className="text-[9px] font-black uppercase px-2 py-0.5 rounded-md bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 shrink-0">
                     Standar PP {organisasi}
                   </span>
                 </div>
@@ -59,22 +64,38 @@ export const PDFPreviewModal: React.FC<PDFPreviewModalProps> = ({
             </div>
 
             <div className="flex items-center gap-2">
+              {onDownloadPdf && (
+                <button
+                  type="button"
+                  onClick={() => void onDownloadPdf()}
+                  disabled={isAuthorityViolated || isDownloadingPdf}
+                  className={
+                    isAuthorityViolated
+                      ? "px-4 py-2 rounded-xl bg-red-950/80 border border-red-500/50 text-red-300 font-bold text-xs flex items-center gap-1.5 cursor-not-allowed opacity-80"
+                      : "px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white font-black text-xs shadow-lg shadow-emerald-950 flex items-center gap-1.5 transition-all active:scale-95 cursor-pointer"
+                  }
+                >
+                  <Download size={15} />
+                  <span>{isAuthorityViolated ? 'Diblokir' : isDownloadingPdf ? 'Mengunduh...' : 'Unduh PDF'}</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={onPrint}
                 disabled={isAuthorityViolated}
                 className={
                   isAuthorityViolated
-                    ? "px-4 py-2 rounded-xl bg-red-950/80 border border-red-500/50 text-red-300 font-bold text-xs flex items-center gap-1.5 cursor-not-allowed opacity-80"
-                    : "px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs shadow-lg shadow-emerald-950 flex items-center gap-1.5 transition-all active:scale-95"
+                    ? "px-3.5 py-2 rounded-xl bg-red-950/80 border border-red-500/50 text-red-300 font-bold text-xs flex items-center gap-1.5 cursor-not-allowed opacity-80"
+                    : "px-3.5 py-2 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] hover:bg-[var(--bg-app)] text-[var(--text-main)] font-bold text-xs flex items-center gap-1.5 transition-all active:scale-95 cursor-pointer"
                 }
               >
-                <Printer size={15} /> {isAuthorityViolated ? 'Penerbitan Diblokir' : 'Cetak / Unduh PDF'}
+                <Printer size={15} /> {isAuthorityViolated ? 'Penerbitan Diblokir' : 'Cetak'}
               </button>
               <button
                 type="button"
                 onClick={onClose}
                 className="p-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-400 hover:text-white transition-all"
+                aria-label="Tutup pratinjau"
               >
                 <X size={18} />
               </button>
@@ -82,10 +103,10 @@ export const PDFPreviewModal: React.FC<PDFPreviewModalProps> = ({
           </div>
 
           {/* Modal Sheet Preview Container */}
-          <div className="flex-1 overflow-y-auto p-4 sm:p-8 bg-zinc-950 flex justify-center custom-scrollbar">
+          <div className="flex-1 overflow-y-auto overflow-x-hidden p-3 sm:p-6 md:p-8 bg-zinc-950 custom-scrollbar">
             <div 
               className={cn(
-                "w-full max-w-[760px] bg-white text-black p-8 sm:p-12 shadow-2xl rounded-lg min-h-[960px] border border-gray-300",
+                "mx-auto w-full max-w-[760px] bg-white text-black p-5 sm:p-10 md:p-12 shadow-2xl rounded-lg min-h-[820px] sm:min-h-[960px] h-auto border border-gray-300 overflow-x-auto",
                 organisasi === 'IPPNU' ? "font-serif" : "font-sans"
               )}
               style={{
@@ -97,7 +118,7 @@ export const PDFPreviewModal: React.FC<PDFPreviewModalProps> = ({
               {letterContentRef.current ? (
                 <div 
                   dangerouslySetInnerHTML={{ __html: letterContentRef.current.innerHTML }} 
-                  className="preview-sheet-rendered"
+                  className="preview-sheet-rendered pb-2"
                 />
               ) : (
                 <div className="text-center py-20 text-gray-400 text-sm">
@@ -121,4 +142,6 @@ export const PDFPreviewModal: React.FC<PDFPreviewModalProps> = ({
       </div>
     </AnimatePresence>
   );
+
+  return typeof document !== 'undefined' ? createPortal(content, document.body) : content;
 };

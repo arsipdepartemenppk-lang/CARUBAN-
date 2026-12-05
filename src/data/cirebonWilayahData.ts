@@ -57,23 +57,23 @@ export type KecamatanName = typeof KECAMATAN_CIREBON[number];
 export const DESA_PER_KECAMATAN: Record<string, string[]> = {
   'ARJAWINANGUN': [
     'Arjawinangun', 'Bulak', 'Geyongan', 'Jungjang', 'Jungjang Wetan',
-    'Karangsambung', 'Rawagatel', 'Sende', 'Tegalgubug', 'Tegalgubug Lor'
+    'Karangsambung', 'Kebonturi', 'Rawagatel', 'Sende', 'Tegalgubug', 'Tegalgubug Lor'
   ],
   'ASTANAJAPURA': [
-    'Astanajapura', 'Buntet', 'Japura Bakti', 'Jatimulya', 'Kanci',
+    'Astanajapura', 'Buntet', 'Japura Bakti', 'Japura Kidul', 'Jatimulya', 'Kanci',
     'Kanci Kulon', 'Kendal', 'Mertapada Kulon', 'Mertapada Wetan', 'Munjul', 'Sidamulya'
   ],
   'BABAKAN': [
-    'Babakan', 'Babakangebang', 'Bojonggebang', 'Cangkuang', 'Gembongan',
+    'Babakan', 'Babakangebang', 'Bojonggebang', 'Cangkuang', 'Gembongan', 'Gembonganmekar',
     'Karangwangun', 'Kudukeras', 'Kudumulya', 'Pakusamben', 'Serang Kulon',
-    'Serang Wetan', 'Sumber Lor'
+    'Serang Wetan', 'Sumber Kidul', 'Sumber Lor'
   ],
   'BEBER': [
     'Beber', 'Ciawigajah', 'Cikancas', 'Cipinang', 'Halimpu',
     'Kondangsari', 'Patapan', 'Sindanghayu', 'Sindangkasih', 'Wanayasa'
   ],
   'CILEDUG': [
-    'Ciledug Kulon', 'Ciledug Lor', 'Ciledug Tengah', 'Ciledug Wetan',
+    'Bojongnegara', 'Ciledug Kulon', 'Ciledug Lor', 'Ciledug Tengah', 'Ciledug Wetan',
     'Damarguna', 'Jatiseeng', 'Jatiseeng Kidul', 'Leuweunggajah', 'Tenjomulyo'
   ],
   'CIWARINGIN': [
@@ -81,16 +81,16 @@ export const DESA_PER_KECAMATAN: Record<string, string[]> = {
     'Gintung Kidul', 'Gintung Tengah', 'Gintungranjeng'
   ],
   'DEPOK': [
-    'Cikeduk', 'Depok', 'Kasugengan Kidul', 'Kasugengan Lor', 'Keduanan',
-    'Kejuden', 'Warugede', 'Warukawung', 'Waruroyom'
+    'Cikeduk', 'Depok', 'Getasan', 'Karangwangi', 'Kasugengan Kidul', 'Kasugengan Lor',
+    'Keduanan', 'Kejuden', 'Warugede', 'Warujaya', 'Warukawung', 'Waruroyom'
   ],
   'DUKUPUNTANG': [
-    'Balad', 'Bobos', 'Cangkoak', 'Cikalahang', 'Cipanas',
-    'Cisaat', 'Dukupuntang', 'Kedongdong Kidul', 'Kepunduan', 'Sindangjawa', 'Sindangmekar'
+    'Balad', 'Bobos', 'Cangkoak', 'Cikalahang', 'Cipanas', 'Cisaat',
+    'Dukupuntang', 'Girinata', 'Kedongdong Kidul', 'Kepunduan', 'Mandala', 'Sindangjawa', 'Sindangmekar'
   ],
   'GEBANG': [
-    'Dompyong Kulon', 'Dompyong Wetan', 'Gagasari', 'Gebang', 'Gebangkulon',
-    'Gebangmekar', 'Gebangudik', 'Kalimaro', 'Kalimekar', 'Melakasari'
+    'Dompyong Kulon', 'Dompyong Wetan', 'Gagasari', 'Gebang', 'Gebangilir', 'Gebangkulon',
+    'Gebangmekar', 'Gebangudik', 'Kalimaro', 'Kalimekar', 'Kalipasung', 'Melakasari', 'Pelayangan'
   ],
   'GEGESIK': [
     'Bayalangu Kidul', 'Bayalangu Lor', 'Gegesik Kidul', 'Gegesik Kulon',
@@ -98,14 +98,14 @@ export const DESA_PER_KECAMATAN: Record<string, string[]> = {
     'Jagapura Lor', 'Jagapura Wetan', 'Kedungdalem', 'Panunggul', 'Sibubut', 'Slendra'
   ],
   'GEMPOL': [
-    'Cikeusal', 'Cupang', 'Gempol', 'Kedungbunder', 'Palimanan Barat', 'Walahar'
+    'Cikeusal', 'Cupang', 'Gempol', 'Kedungbunder', 'Kempek', 'Palimanan Barat', 'Patuanan', 'Walahar', 'Winong'
   ],
   'GREGED': [
     'Durajaya', 'Greged', 'Gumulunglebak', 'Gumulungtonggoh', 'Jatipancur',
     'Kamarang', 'Kamarang Lebak', 'Lebakmekar', 'Nanggela', 'Sindangkempeng'
   ],
   'GUNUNGJATI': [
-    'Astana', 'Babadan', 'Buyut', 'Grogol', 'Jadimulya',
+    'Adidharma', 'Astana', 'Babadan', 'Buyut', 'Grogol', 'Jadimulya',
     'Jatimerta', 'Kalisapu', 'Klayan', 'Mayung', 'Mertasinga',
     'Pasindangan', 'Sambeng', 'Sirnabaya', 'Wanakaya'
   ],
@@ -142,7 +142,7 @@ export const DESA_PER_KECAMATAN: Record<string, string[]> = {
     'Leuwidingding', 'Picungpugur', 'Sigong', 'Sindanglaut', 'Tuk Karangsuwung', 'Wangkelang'
   ],
   'LOSARI': [
-    'Astanalanggar', 'Barisan', 'Kalirahayu', 'Kalisari', 'Losari Kidul',
+    'Ambulu', 'Astanalanggar', 'Barisan', 'Kalirahayu', 'Kalisari', 'Losari Kidul',
     'Losari Lor', 'Mulyasari', 'Panggangsari', 'Tawangsari'
   ],
   'MUNDU': [
@@ -211,8 +211,8 @@ export const DESA_PER_KECAMATAN: Record<string, string[]> = {
     'Kalibaru', 'Kalitengah', 'Kemlakagede', 'Palir'
   ],
   'WALED': [
-    'Ambit', 'Cibogo', 'Cikangas', 'Ciuyah', 'Karangsari',
-    'Waled Asem', 'Waled Desa', 'Waled Kota'
+    'Ambit', 'Cibogo', 'Cikangas', 'Cikulak', 'Cikulak Kidul', 'Ciuyah',
+    'Gunungsari', 'Karangsari', 'Mekarsari', 'Waled Asem', 'Waled Desa', 'Waled Kota'
   ],
   'WERU': [
     'Karangsari', 'Kertawinangun', 'Megugede', 'Megucilik',
@@ -281,12 +281,13 @@ export const SEKOLAH_PER_KECAMATAN: Record<string, SchoolEntry[]> = {
   ],
   'CIWARINGIN': [
     { nama: 'SMPN 1 CIWARINGIN', jenjang: 'SLTP', jenis: 'SMP', status: 'Negeri', kecamatan: 'CIWARINGIN' },
-    { nama: 'MTS MA\'HAD AL-ZAYTUN / AL-HIKMAH CIWARINGIN', jenjang: 'SLTP', jenis: 'MTS', status: 'Swasta', kecamatan: 'CIWARINGIN' },
+    { nama: 'SMPN 2 CIWARINGIN', jenjang: 'SLTP', jenis: 'SMP', status: 'Negeri', kecamatan: 'CIWARINGIN' },
+    { nama: 'MTS AL-HIKMAH CIWARINGIN', jenjang: 'SLTP', jenis: 'MTS', status: 'Swasta', kecamatan: 'CIWARINGIN' },
     { nama: 'MTS SALAFIYAH BABAKAN CIWARINGIN', jenjang: 'SLTP', jenis: 'MTS', status: 'Swasta', kecamatan: 'CIWARINGIN' },
     { nama: 'SMAN 1 CIWARINGIN', jenjang: 'SLTA', jenis: 'SMA', status: 'Negeri', kecamatan: 'CIWARINGIN' },
     { nama: 'SMK MAARIF NU CIWARINGIN', jenjang: 'SLTA', jenis: 'SMK', status: 'Swasta', kecamatan: 'CIWARINGIN' },
     { nama: 'MA SALAFIYAH BABAKAN CIWARINGIN', jenjang: 'SLTA', jenis: 'MA', status: 'Swasta', kecamatan: 'CIWARINGIN' },
-    { nama: 'MA MA\'HAD AL-HIKMAH CIWARINGIN', jenjang: 'SLTA', jenis: 'MA', status: 'Swasta', kecamatan: 'CIWARINGIN' },
+    { nama: 'MA AL-HIKMAH CIWARINGIN', jenjang: 'SLTA', jenis: 'MA', status: 'Swasta', kecamatan: 'CIWARINGIN' },
     { nama: 'PONDOK PESANTREN BABAKAN CIWARINGIN', jenjang: 'SLTA', jenis: 'PESANTREN', status: 'Swasta', kecamatan: 'CIWARINGIN' }
   ],
   'DEPOK': [
@@ -317,7 +318,11 @@ export const SEKOLAH_PER_KECAMATAN: Record<string, SchoolEntry[]> = {
     { nama: 'SMPN 2 GEGESIK', jenjang: 'SLTP', jenis: 'SMP', status: 'Negeri', kecamatan: 'GEGESIK' },
     { nama: 'MTSN 8 CIREBON (GEGESIK)', jenjang: 'SLTP', jenis: 'MTS', status: 'Negeri', kecamatan: 'GEGESIK' },
     { nama: 'SMAN 1 GEGESIK', jenjang: 'SLTA', jenis: 'SMA', status: 'Negeri', kecamatan: 'GEGESIK' },
+    { nama: 'SMAS NASRUL ULUM GEGESIK', jenjang: 'SLTA', jenis: 'SMA', status: 'Swasta', kecamatan: 'GEGESIK' },
+    { nama: 'SMAS PUI GEGESIK', jenjang: 'SLTA', jenis: 'SMA', status: 'Swasta', kecamatan: 'GEGESIK' },
     { nama: 'SMK KARYA NASIONAL GEGESIK', jenjang: 'SLTA', jenis: 'SMK', status: 'Swasta', kecamatan: 'GEGESIK' },
+    { nama: 'SMKS AS SALAM GEGESIK', jenjang: 'SLTA', jenis: 'SMK', status: 'Swasta', kecamatan: 'GEGESIK' },
+    { nama: 'SMKS BUDI MULYA GEGESIK', jenjang: 'SLTA', jenis: 'SMK', status: 'Swasta', kecamatan: 'GEGESIK' },
     { nama: 'MA MAARIF NU GEGESIK', jenjang: 'SLTA', jenis: 'MA', status: 'Swasta', kecamatan: 'GEGESIK' }
   ],
   'GEMPOL': [
@@ -329,8 +334,12 @@ export const SEKOLAH_PER_KECAMATAN: Record<string, SchoolEntry[]> = {
   ],
   'GREGED': [
     { nama: 'SMPN 1 GREGED', jenjang: 'SLTP', jenis: 'SMP', status: 'Negeri', kecamatan: 'GREGED' },
+    { nama: 'SMPIT IBNU KHALDUN GREGED', jenjang: 'SLTP', jenis: 'SMP', status: 'Swasta', kecamatan: 'GREGED' },
     { nama: 'MTS NURUL HUDA GREGED', jenjang: 'SLTP', jenis: 'MTS', status: 'Swasta', kecamatan: 'GREGED' },
+    { nama: 'MTS AL-ISHLAH GREGED', jenjang: 'SLTP', jenis: 'MTS', status: 'Swasta', kecamatan: 'GREGED' },
+    { nama: 'MTS MIFTAHUL ULUM GREGED', jenjang: 'SLTP', jenis: 'MTS', status: 'Swasta', kecamatan: 'GREGED' },
     { nama: 'SMK ITIKURIH HIBARNA GREGED', jenjang: 'SLTA', jenis: 'SMK', status: 'Swasta', kecamatan: 'GREGED' },
+    { nama: 'SMK IBNU KHALDUN GREGED', jenjang: 'SLTA', jenis: 'SMK', status: 'Swasta', kecamatan: 'GREGED' },
     { nama: 'MA AL-FALAH GREGED', jenjang: 'SLTA', jenis: 'MA', status: 'Swasta', kecamatan: 'GREGED' }
   ],
   'GUNUNGJATI': [
@@ -370,8 +379,12 @@ export const SEKOLAH_PER_KECAMATAN: Record<string, SchoolEntry[]> = {
   ],
   'KARANGWARENG': [
     { nama: 'SMPN 1 KARANGWARENG', jenjang: 'SLTP', jenis: 'SMP', status: 'Negeri', kecamatan: 'KARANGWARENG' },
+    { nama: 'SMP SATU ATAP NEGERI KARANGWARENG', jenjang: 'SLTP', jenis: 'SMP', status: 'Negeri', kecamatan: 'KARANGWARENG' },
+    { nama: 'SMP PLUS HEMAZ KARANGWARENG', jenjang: 'SLTP', jenis: 'SMP', status: 'Swasta', kecamatan: 'KARANGWARENG' },
     { nama: 'MTS NURUL HUDA KARANGWARENG', jenjang: 'SLTP', jenis: 'MTS', status: 'Swasta', kecamatan: 'KARANGWARENG' },
-    { nama: 'SMK AL-JABBAR KARANGWARENG', jenjang: 'SLTA', jenis: 'SMK', status: 'Swasta', kecamatan: 'KARANGWARENG' }
+    { nama: 'SMAN 1 KARANGWARENG', jenjang: 'SLTA', jenis: 'SMA', status: 'Negeri', kecamatan: 'KARANGWARENG' },
+    { nama: 'SMK AL-JABBAR KARANGWARENG', jenjang: 'SLTA', jenis: 'SMK', status: 'Swasta', kecamatan: 'KARANGWARENG' },
+    { nama: 'SMKS HEMAZ KARANGWARENG', jenjang: 'SLTA', jenis: 'SMK', status: 'Swasta', kecamatan: 'KARANGWARENG' }
   ],
   'KEDAWUNG': [
     { nama: 'SMPN 1 KEDAWUNG', jenjang: 'SLTP', jenis: 'SMP', status: 'Negeri', kecamatan: 'KEDAWUNG' },
@@ -442,8 +455,20 @@ export const SEKOLAH_PER_KECAMATAN: Record<string, SchoolEntry[]> = {
   ],
   'PANGENAN': [
     { nama: 'SMPN 1 PANGENAN', jenjang: 'SLTP', jenis: 'SMP', status: 'Negeri', kecamatan: 'PANGENAN' },
+    { nama: 'SMPN 2 PANGENAN', jenjang: 'SLTP', jenis: 'SMP', status: 'Negeri', kecamatan: 'PANGENAN' },
+    { nama: 'SMP AL-ALAWIYAH PESANTREN GEDONGAN', jenjang: 'SLTP', jenis: 'SMP', status: 'Swasta', kecamatan: 'PANGENAN' },
+    { nama: 'SMP ASH SHIGHOR PANGENAN', jenjang: 'SLTP', jenis: 'SMP', status: 'Swasta', kecamatan: 'PANGENAN' },
+    { nama: 'SMP MA\'ARIF PANGENAN', jenjang: 'SLTP', jenis: 'SMP', status: 'Swasta', kecamatan: 'PANGENAN' },
+    { nama: 'SMP MUALLIMIN MUALLIMAT PANGENAN', jenjang: 'SLTP', jenis: 'SMP', status: 'Swasta', kecamatan: 'PANGENAN' },
     { nama: 'MTS AL-IKHLAS PANGENAN', jenjang: 'SLTP', jenis: 'MTS', status: 'Swasta', kecamatan: 'PANGENAN' },
+    { nama: 'MTS RIYADLUL ULUM PANGENAN', jenjang: 'SLTP', jenis: 'MTS', status: 'Swasta', kecamatan: 'PANGENAN' },
     { nama: 'SMKN 1 PANGENAN', jenjang: 'SLTA', jenis: 'SMK', status: 'Negeri', kecamatan: 'PANGENAN' },
+    { nama: 'SMA PESANTREN GEDONGAN', jenjang: 'SLTA', jenis: 'SMA', status: 'Swasta', kecamatan: 'PANGENAN' },
+    { nama: 'SMK ASSA\'IDIYYAH PONPES GEDONGAN', jenjang: 'SLTA', jenis: 'SMK', status: 'Swasta', kecamatan: 'PANGENAN' },
+    { nama: 'SMKS AL-SHIGHOR PANGENAN', jenjang: 'SLTA', jenis: 'SMK', status: 'Swasta', kecamatan: 'PANGENAN' },
+    { nama: 'SMKS MA\'ARIF PANGENAN', jenjang: 'SLTA', jenis: 'SMK', status: 'Swasta', kecamatan: 'PANGENAN' },
+    { nama: 'MA MANBAUL HIKMAH PESANTREN GEDONGAN', jenjang: 'SLTA', jenis: 'MA', status: 'Swasta', kecamatan: 'PANGENAN' },
+    { nama: 'MA ASSA\'IDIYYAH TAKHASUS AL-QURAN', jenjang: 'SLTA', jenis: 'MA', status: 'Swasta', kecamatan: 'PANGENAN' },
     { nama: 'PONDOK PESANTREN GEDONGAN PANGENAN', jenjang: 'SLTA', jenis: 'PESANTREN', status: 'Swasta', kecamatan: 'PANGENAN' }
   ],
   'PANGURAGAN': [
@@ -454,8 +479,11 @@ export const SEKOLAH_PER_KECAMATAN: Record<string, SchoolEntry[]> = {
   ],
   'PASALEMAN': [
     { nama: 'SMPN 1 PASALEMAN', jenjang: 'SLTP', jenis: 'SMP', status: 'Negeri', kecamatan: 'PASALEMAN' },
+    { nama: 'SMP AN-NUUR PASALEMAN', jenjang: 'SLTP', jenis: 'SMP', status: 'Swasta', kecamatan: 'PASALEMAN' },
     { nama: 'MTS AL-FALAH PASALEMAN', jenjang: 'SLTP', jenis: 'MTS', status: 'Swasta', kecamatan: 'PASALEMAN' },
-    { nama: 'SMAN 1 PASALEMAN', jenjang: 'SLTA', jenis: 'SMA', status: 'Negeri', kecamatan: 'PASALEMAN' }
+    { nama: 'SMAN 1 PASALEMAN', jenjang: 'SLTA', jenis: 'SMA', status: 'Negeri', kecamatan: 'PASALEMAN' },
+    { nama: 'SMKS AN-NUUR PASALEMAN', jenjang: 'SLTA', jenis: 'SMK', status: 'Swasta', kecamatan: 'PASALEMAN' },
+    { nama: 'SMK BISNIS DAN TEKNOLOGI PASALEMAN', jenjang: 'SLTA', jenis: 'SMK', status: 'Swasta', kecamatan: 'PASALEMAN' }
   ],
   'PLERED': [
     { nama: 'SMPN 1 PLERED', jenjang: 'SLTP', jenis: 'SMP', status: 'Negeri', kecamatan: 'PLERED' },
@@ -468,6 +496,9 @@ export const SEKOLAH_PER_KECAMATAN: Record<string, SchoolEntry[]> = {
   'PLUMBON': [
     { nama: 'SMPN 1 PLUMBON', jenjang: 'SLTP', jenis: 'SMP', status: 'Negeri', kecamatan: 'PLUMBON' },
     { nama: 'SMPN 2 PLUMBON', jenjang: 'SLTP', jenis: 'SMP', status: 'Negeri', kecamatan: 'PLUMBON' },
+    { nama: 'SMP BOARDING SCHOOL AL HUDA PLUMBON', jenjang: 'SLTP', jenis: 'SMP', status: 'Swasta', kecamatan: 'PLUMBON' },
+    { nama: 'SMP IT AL BURHANY PLUMBON', jenjang: 'SLTP', jenis: 'SMP', status: 'Swasta', kecamatan: 'PLUMBON' },
+    { nama: 'SMP PGRI PLUMBON', jenjang: 'SLTP', jenis: 'SMP', status: 'Swasta', kecamatan: 'PLUMBON' },
     { nama: 'MTS AL-MUTTAQIEN PLUMBON', jenjang: 'SLTP', jenis: 'MTS', status: 'Swasta', kecamatan: 'PLUMBON' },
     { nama: 'SMAN 1 PLUMBON', jenjang: 'SLTA', jenis: 'SMA', status: 'Negeri', kecamatan: 'PLUMBON' },
     { nama: 'SMKN 1 PLUMBON', jenjang: 'SLTA', jenis: 'SMK', status: 'Negeri', kecamatan: 'PLUMBON' },
@@ -577,3 +608,20 @@ export const getAllSekolahList = (): (SchoolEntry & { label: string })[] => {
   });
   return result.sort((a, b) => a.nama.localeCompare(b.nama));
 };
+
+export const getFilteredSekolahList = (
+  kecamatan?: string,
+  jenjang: 'ALL' | 'SLTP' | 'SLTA' = 'ALL',
+  status: 'ALL' | 'Negeri' | 'Swasta' = 'ALL'
+): SchoolEntry[] => {
+  const baseList: SchoolEntry[] =
+    kecamatan && kecamatan !== 'SEMUA' && SEKOLAH_PER_KECAMATAN[kecamatan]
+      ? SEKOLAH_PER_KECAMATAN[kecamatan]
+      : Object.values(SEKOLAH_PER_KECAMATAN).flat();
+
+  return baseList
+    .filter((s) => (jenjang === 'ALL' || s.jenjang === jenjang) && (status === 'ALL' || s.status === status))
+    .slice()
+    .sort((a, b) => a.nama.localeCompare(b.nama));
+};
+

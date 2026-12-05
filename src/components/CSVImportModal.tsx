@@ -163,7 +163,7 @@ export const CSVImportModal: React.FC<CSVImportModalProps> = ({ isOpen, onClose,
             onClick={() => fileInputRef.current?.click()}
             className={cn(
               "border-2 border-dashed rounded-[24px] p-12 flex flex-col items-center justify-center gap-4 cursor-pointer transition-all",
-              file ? "border-purple-500 bg-purple-500/5" : "border-zinc-800 hover:border-zinc-700 bg-zinc-950/50"
+              file ? "border-emerald-500 bg-emerald-500/5" : "border-zinc-800 hover:border-zinc-700 bg-zinc-950/50"
             )}
           >
             <input 
@@ -175,7 +175,7 @@ export const CSVImportModal: React.FC<CSVImportModalProps> = ({ isOpen, onClose,
             />
             {file ? (
               <>
-                <div className="w-16 h-16 bg-purple-600 rounded-2xl flex items-center justify-center text-white shadow-lg shadow-purple-900/20">
+                <div className="w-16 h-16 bg-emerald-600 rounded-2xl flex items-center justify-center text-white shadow-lg shadow-emerald-900/20">
                   <FileText size={32} />
                 </div>
                 <div className="text-center">
@@ -232,7 +232,7 @@ export const CSVImportModal: React.FC<CSVImportModalProps> = ({ isOpen, onClose,
                 "w-full py-4 rounded-2xl font-black uppercase tracking-widest flex items-center justify-center gap-2 transition-all",
                 !file || isProcessing 
                   ? "bg-zinc-800 text-zinc-600 cursor-not-allowed" 
-                  : "bg-purple-600 text-white shadow-xl shadow-purple-900/20 active:scale-95"
+                  : "bg-emerald-600 hover:bg-emerald-500 text-white shadow-xl shadow-emerald-900/20 active:scale-95"
               )}
             >
               {isProcessing ? (

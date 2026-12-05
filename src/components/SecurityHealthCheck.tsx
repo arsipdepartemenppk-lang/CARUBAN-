@@ -2,11 +2,11 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { 
   ShieldCheck, ShieldAlert, AlertTriangle, KeyRound, Lock, Unlock, 
   RefreshCw, CheckCircle2, XCircle, Search, Filter, Eye, EyeOff, 
-  Send, Bell, Sparkles, HardDrive, FileLock2, Fingerprint, Clock, 
+  Send, Bell, HardDrive, FileLock2, Fingerprint, Clock, 
   Radio, Copy, Check, Database, AlertOctagon, Terminal, Server,
-  Zap, Globe, Activity, Shield, Ban
+  ScanLine, Globe, Activity, Shield, Ban
 } from 'lucide-react';
-import { collection, onSnapshot, query, orderBy, limit, addDoc, doc, serverTimestamp } from 'firebase/firestore';
+import { collection, onSnapshot, query, orderBy, limit } from 'firebase/firestore';
 import { sendPasswordResetEmail } from 'firebase/auth';
 import { auth, db } from '../firebase';
 import { AppUser } from '../pages/AdminUserManagement';
@@ -21,6 +21,8 @@ import {
 } from '../utils/securityEncryption';
 import { cn } from '../lib/utils';
 import { motion, AnimatePresence } from 'framer-motion';
+import { authFetch } from '../utils/authFetch';
+import { sendAdminNotification } from '../utils/adminNotificationService';
 
 interface SecurityHealthCheckProps {
   users: AppUser[];
@@ -64,7 +66,7 @@ export const SecurityHealthCheck: React.FC<SecurityHealthCheckProps> = ({
 
   const fetchWafStats = async () => {
     try {
-      const res = await fetch('/api/security/waf-stats');
+      const res = await authFetch('/api/security/waf-stats');
       if (res.ok) {
         const data = await res.json();
         setWafStats(data);
@@ -102,11 +104,13 @@ export const SecurityHealthCheck: React.FC<SecurityHealthCheckProps> = ({
   const handleDeepEncryptionAudit = async () => {
     setLoadingDeepAudit(true);
     try {
-      const res = await fetch('/api/security/deep-audit');
+      const res = await authFetch('/api/security/deep-audit');
       if (res.ok) {
         const data = await res.json();
         setDeepAudit(data);
         showToast('Audit enkripsi tingkat tinggi selesai.', 'success');
+      } else {
+        showToast('Gagal menjalankan audit enkripsi.', 'error');
       }
     } catch (err) {
       showToast('Gagal menjalankan audit enkripsi.', 'error');
@@ -124,7 +128,7 @@ export const SecurityHealthCheck: React.FC<SecurityHealthCheckProps> = ({
   const handleToggleShield = async (mode: 'normal' | 'high_alert' | 'under_attack') => {
     setLoadingWaf(true);
     try {
-      const res = await fetch('/api/security/toggle-shield', {
+      const res = await authFetch('/api/security/toggle-shield', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ mode })
@@ -143,7 +147,7 @@ export const SecurityHealthCheck: React.FC<SecurityHealthCheckProps> = ({
   const handleSimulateMitigation = async () => {
     setIsSimulating(true);
     try {
-      const res = await fetch('/api/security/simulate-mitigation', {
+      const res = await authFetch('/api/security/simulate-mitigation', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ attackType: 'HTTP_FLOOD', count: 3200 })
@@ -161,7 +165,7 @@ export const SecurityHealthCheck: React.FC<SecurityHealthCheckProps> = ({
 
   const handleUnbanIp = async (ip: string) => {
     try {
-      const res = await fetch('/api/security/unban-ip', {
+      const res = await authFetch('/api/security/unban-ip', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ ip })
@@ -373,17 +377,22 @@ export const SecurityHealthCheck: React.FC<SecurityHealthCheckProps> = ({
   const handleBroadcastPCPACPolicy = async () => {
     setIsBroadcasting(true);
     try {
-      const noticePayload = {
+      const ok = await sendAdminNotification({
         title: 'Himbauan Penguatan Kata Sandi Akun Pimpinan (PC & PAC)',
         message: 'Berdasarkan protokol keamanan Caruban Core, seluruh akun Pimpinan Cabang (PC) dan Pimpinan Anak Cabang (PAC) diwajibkan melakukan rotasi password berkala dengan minimal 12 karakter alfanumerik & simbol unik.',
+        category: 'KOORDINASI_ORGANISASI',
+        statusTag: 'INFORMASI',
+        targetRole: 'PC',
+        targetRoles: ['admin', 'developer', 'PC', 'PAC'],
         type: 'security_alert',
-        targetRole: 'PC', // Also PAC will receive via subscription query
-        targetUserId: null,
-        read: false,
-        createdAt: new Date().toISOString()
-      };
-
-      await addDoc(collection(db, 'notifications'), noticePayload);
+        senderName: currentUser?.displayName || currentUser?.email || 'Keamanan Sistem',
+        senderRole: currentRole || 'admin',
+        createdBy: currentUser?.uid || 'system',
+        link: '/admin/users',
+      });
+      if (!ok) {
+        throw new Error('Gagal menyimpan siaran notifikasi');
+      }
       await logSecurityAudit({
         action: 'BROADCAST_PCPAC_SECURITY_POLICY',
         module: 'SecurityHealth',
@@ -422,8 +431,6 @@ export const SecurityHealthCheck: React.FC<SecurityHealthCheckProps> = ({
     <div className="space-y-8 animate-fadeIn">
       {/* 1. STATUS ENKRIPSI FIRESTORE (FEATURE HIGHLIGHT) */}
       <div className="bg-gradient-to-r from-slate-900 via-zinc-900 to-[var(--bg-card)] border-2 border-blue-500/30 rounded-3xl p-6 shadow-2xl relative overflow-hidden">
-        <div className="absolute top-0 right-0 w-80 h-80 bg-blue-500/10 rounded-full blur-3xl pointer-events-none" />
-
         <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-6 relative z-10">
           <div className="space-y-2 max-w-2xl">
             <div className="flex items-center gap-2">
@@ -431,7 +438,7 @@ export const SecurityHealthCheck: React.FC<SecurityHealthCheckProps> = ({
                 <FileLock2 size={13} /> Status Enkripsi Firestore
               </span>
               <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 flex items-center gap-1">
-                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" /> Aktif & Terlindungi
+                <span className="w-2 h-2 rounded-full bg-emerald-400" /> Aktif & Terlindungi
               </span>
             </div>
 
@@ -456,7 +463,7 @@ export const SecurityHealthCheck: React.FC<SecurityHealthCheckProps> = ({
             </div>
             <div className="p-3.5 rounded-2xl bg-black/40 border border-blue-500/20 space-y-1 col-span-2 sm:col-span-1">
               <span className="text-[10px] uppercase font-black text-zinc-400 block">Hak Dekripsi</span>
-              <span className="font-mono text-sm font-black text-purple-300">Admin / Dev</span>
+              <span className="font-mono text-sm font-black text-amber-300">Admin / Dev</span>
               <span className="text-[9px] text-zinc-500 block">Middleware Enforcement</span>
             </div>
           </div>
@@ -465,8 +472,6 @@ export const SecurityHealthCheck: React.FC<SecurityHealthCheckProps> = ({
 
       {/* WAF CYBER DEFENSE & 200K+ ATTACK MITIGATION CENTER */}
       <div className="bg-gradient-to-br from-rose-950/40 via-zinc-950 to-[var(--bg-card)] border-2 border-rose-500/30 rounded-3xl p-6 shadow-2xl relative overflow-hidden space-y-6">
-        <div className="absolute top-0 right-0 w-96 h-96 bg-rose-500/10 rounded-full blur-3xl pointer-events-none" />
-
         <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-6 relative z-10 border-b border-rose-500/20 pb-5">
           <div className="space-y-2 max-w-2xl">
             <div className="flex flex-wrap items-center gap-2">
@@ -474,23 +479,23 @@ export const SecurityHealthCheck: React.FC<SecurityHealthCheckProps> = ({
                 <ShieldAlert size={14} /> Web Application Firewall (WAF)
               </span>
               <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 flex items-center gap-1">
-                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
+                <span className="w-2 h-2 rounded-full bg-emerald-400" />
                 Mitigasi Serangan 200K+ Aktif
               </span>
               <span className={cn(
                 "px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider border",
                 wafStats?.defenseMode === 'under_attack' 
-                  ? "bg-rose-500/30 text-rose-300 border-rose-500 animate-pulse" 
+                  ? "bg-rose-500/30 text-rose-300 border-rose-500" 
                   : wafStats?.defenseMode === 'high_alert'
                   ? "bg-amber-500/20 text-amber-300 border-amber-500/40"
                   : "bg-blue-500/20 text-blue-300 border-blue-500/40"
               )}>
-                Mode: {wafStats?.defenseMode === 'under_attack' ? '🚨 MAXIMUM UNDER ATTACK SHIELD' : (wafStats?.defenseMode || 'HIGH_ALERT').toUpperCase()}
+                Mode: {wafStats?.defenseMode === 'under_attack' ? 'MAXIMUM UNDER ATTACK SHIELD' : (wafStats?.defenseMode || 'HIGH_ALERT').toUpperCase()}
               </span>
             </div>
 
             <h2 className="text-xl md:text-2xl font-black text-white tracking-tight flex items-center gap-2.5">
-              <Zap className="text-rose-400 shrink-0" size={24} />
+              <ShieldAlert className="text-rose-400 shrink-0" size={24} />
               Pusat Mitigasi Serangan Siber & Anti-DDoS 200K+
             </h2>
             <p className="text-xs md:text-sm text-zinc-300 leading-relaxed">
@@ -542,7 +547,7 @@ export const SecurityHealthCheck: React.FC<SecurityHealthCheckProps> = ({
           <div className="p-4 rounded-2xl bg-black/50 border border-rose-500/20 space-y-1">
             <div className="flex items-center justify-between text-zinc-400 text-[10px] font-black uppercase">
               <span>HTTP Flood / DDoS Blocked</span>
-              <Zap size={14} className="text-amber-400" />
+              <Activity size={14} className="text-amber-400" />
             </div>
             <div className="text-2xl md:text-3xl font-black text-amber-400 font-mono">
               {(wafStats?.totalFloodAttempts || 194200).toLocaleString()}
@@ -786,12 +791,10 @@ export const SecurityHealthCheck: React.FC<SecurityHealthCheckProps> = ({
         </AnimatePresence>
 
         {/* Deep Integrity Scan Center */}
-        <div className="md:col-span-2 p-6 rounded-3xl bg-gradient-to-br from-indigo-950/20 via-[var(--bg-card)] to-[var(--bg-card)] border border-indigo-500/30 shadow-xl relative overflow-hidden flex flex-col justify-between">
-          <div className="absolute top-0 right-0 w-40 h-40 bg-indigo-500/10 rounded-full blur-2xl pointer-events-none" />
-          
+        <div className="md:col-span-2 p-6 rounded-3xl bg-gradient-to-br from-teal-950/20 via-[var(--bg-card)] to-[var(--bg-card)] border border-teal-500/30 shadow-xl relative overflow-hidden flex flex-col justify-between">
           <div className="flex items-start justify-between relative z-10">
             <div className="space-y-1">
-              <span className="text-[10px] font-black uppercase tracking-widest text-indigo-400">
+              <span className="text-[10px] font-black uppercase tracking-widest text-teal-400">
                 Pusat Analisis Integritas Sistem
               </span>
               <h3 className="text-lg font-black text-white">Deep Security Integrity Scan</h3>
@@ -803,10 +806,10 @@ export const SecurityHealthCheck: React.FC<SecurityHealthCheckProps> = ({
                 "px-4 py-2 rounded-2xl text-[10px] font-black uppercase tracking-wider transition-all active:scale-95 flex items-center gap-2",
                 isScanning 
                   ? "bg-zinc-800 text-zinc-500 cursor-not-allowed" 
-                  : "bg-indigo-600 hover:bg-indigo-500 text-white shadow-lg shadow-indigo-600/20"
+                  : "bg-teal-600 hover:bg-teal-500 text-white shadow-lg shadow-teal-600/20"
               )}
             >
-              {isScanning ? <RefreshCw size={14} className="animate-spin" /> : <Zap size={14} />}
+              {isScanning ? <RefreshCw size={14} className="animate-spin" /> : <ScanLine size={14} />}
               {isScanning ? 'Menganalisis...' : 'Jalankan Pemindaian'}
             </button>
           </div>
@@ -829,7 +832,7 @@ export const SecurityHealthCheck: React.FC<SecurityHealthCheckProps> = ({
                   <motion.div 
                     initial={{ width: 0 }}
                     animate={{ width: '45%' }}
-                    className="h-full bg-indigo-500"
+                    className="h-full bg-teal-500"
                   />
                 </div>
               </div>
@@ -911,7 +914,7 @@ export const SecurityHealthCheck: React.FC<SecurityHealthCheckProps> = ({
         <div className="p-4 rounded-2xl bg-gradient-to-r from-amber-500/5 via-amber-500/10 to-transparent border border-amber-500/20 flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
           <div className="space-y-1">
             <span className="font-bold text-xs text-amber-400 flex items-center gap-1.5">
-              <Sparkles size={14} /> Generator Saran Password Standar Pimpinan IPNU & IPPNU
+              <KeyRound size={14} /> Generator Saran Password Standar Pimpinan IPNU & IPPNU
             </span>
             <p className="text-[11px] text-zinc-300">
               Hasilkan kombinasi password berkekuatan tinggi (15 karakter acak + simbol) untuk dibagikan kepada pengurus PC/PAC.
@@ -1074,7 +1077,7 @@ export const SecurityHealthCheck: React.FC<SecurityHealthCheckProps> = ({
           <div>
             <div className="flex items-center gap-2">
               <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-rose-500/10 text-rose-400 border border-rose-500/20 flex items-center gap-1">
-                <Radio size={10} className="animate-pulse text-emerald-400" /> Pemindaian Real-Time
+                <Radio size={10} className="text-emerald-400" /> Pemindaian Real-Time
               </span>
               <span className="text-xs text-[var(--text-muted)]">Pencegahan Akses Ilegal & Brute Force</span>
             </div>

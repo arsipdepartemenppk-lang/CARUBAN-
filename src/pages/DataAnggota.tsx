@@ -1,8 +1,9 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { 
   Users, UserPlus, Search, Filter, Download, Upload, MapPin, 
   Trash2, Edit, Eye, QrCode, Phone, Mail, Award, School, Map as MapIcon, 
-  List, RefreshCw, X, Check, ShieldCheck, Wifi, WifiOff, HardDrive, Database, Loader2, Activity
+  List, RefreshCw, X, Check, ShieldCheck, Wifi, WifiOff, HardDrive, Database, Loader2, Activity, Link2
 } from 'lucide-react';
 import { collection, onSnapshot, query, orderBy, addDoc, updateDoc, deleteDoc, doc } from 'firebase/firestore';
 import { db } from '../firebase';
@@ -27,7 +28,23 @@ import { where, getDocs, limit as firestoreLimit } from 'firebase/firestore';
 import { generateAutomaticNIA } from '../utils/niaGenerator';
 import { handleFirestoreError, OperationType } from '../utils/firebaseUtils';
 import { auth } from '../firebase';
-import { encryptData, decryptData } from '../utils/securityEncryption';
+import {
+  decryptMemberRecord,
+  encryptMemberRecord,
+  syncMemberToLinkedUser,
+} from '../utils/memberUserSync';
+import { isAdminOrDeveloper } from '../utils/rbac';
+import { ReadOnlyBanner } from '../components/ReadOnlyBanner';
+import { FirstTimeHint } from '../components/FirstTimeHint';
+import { LOGO_IPNU, LOGO_IPPNU } from '../utils/pdfUtils';
+import {
+  DEFAULT_CIREBON_LAT,
+  DEFAULT_CIREBON_LNG,
+  geocodeAddress,
+  isDefaultCirebonPlaceholder,
+  isValidLatLng,
+  resolveEntityCoordinates,
+} from '../utils/coordinateSync';
 
 export interface Member {
   id: string;
@@ -40,7 +57,7 @@ export interface Member {
   alamatLengkap: string;
   statusPimpinan: 'PAC' | 'PR' | 'PK' | 'PC' | 'Anggota';
   organisasi?: 'IPNU' | 'IPPNU';
-  jenjangKaderisasi?: 'MAKESTA' | 'LAKMUD' | 'LAKUT' | 'LATIN' | 'Belum Kaderisasi';
+  jenjangKaderisasi?: 'MAKESTA' | 'LAKMUD' | 'LAKUT' | 'LAKNAS' | 'LATIN' | 'Belum Kaderisasi';
   waktuKaderisasi?: string;
   tempatKaderisasi?: string;
   riwayatKaderisasi?: Record<string, { diikuti?: boolean; waktu?: string; tempat?: string }>;
@@ -51,6 +68,8 @@ export interface Member {
   lat?: number;
   lng?: number;
   statusKeanggotaan?: 'Aktif' | 'Alumni' | 'Pengurus';
+  userId?: string;
+  linkedEmailMasked?: string;
   createdAt?: string;
 }
 
@@ -64,56 +83,38 @@ const INITIAL_FORM_DATA = {
   alamatLengkap: '',
   statusPimpinan: 'PK' as const,
   organisasi: 'IPNU' as 'IPNU' | 'IPPNU',
-  jenjangKaderisasi: 'Belum Kaderisasi' as 'MAKESTA' | 'LAKMUD' | 'LAKUT' | 'LATIN' | 'Belum Kaderisasi',
+  jenjangKaderisasi: 'Belum Kaderisasi' as 'MAKESTA' | 'LAKMUD' | 'LAKUT' | 'LAKNAS' | 'LATIN' | 'Belum Kaderisasi',
   waktuKaderisasi: '',
   tempatKaderisasi: '',
   riwayatKaderisasi: {
     makesta: { diikuti: false, waktu: '', tempat: '' },
     lakmud: { diikuti: false, waktu: '', tempat: '' },
     lakut: { diikuti: false, waktu: '', tempat: '' },
+    laknas: { diikuti: false, waktu: '', tempat: '' },
     latin: { diikuti: false, waktu: '', tempat: '' }
   },
   kelasTingkat: '',
   tanggalLahir: '',
   minatBakat: ['Jurnalistik'],
   foto: '',
-  lat: -6.7372,
-  lng: 108.5507,
+  lat: DEFAULT_CIREBON_LAT,
+  lng: DEFAULT_CIREBON_LNG,
   statusKeanggotaan: 'Aktif'
 };
 
-const PI_FIELDS = ['namaLengkap', 'noHp', 'email', 'alamatLengkap', 'alamatSekolah', 'tempatKaderisasi', 'tanggalLahir'];
+const encryptMemberData = (data: any) => encryptMemberRecord(data);
 
-const encryptMemberData = (data: any) => {
-  const encrypted = { ...data };
-  PI_FIELDS.forEach(field => {
-    if (data[field]) {
-      const { encrypted: cipher } = encryptData(data[field]);
-      encrypted[field] = cipher;
-    }
-  });
-  encrypted._isEncrypted = true;
-  return encrypted;
-};
-
-const decryptMemberData = (data: any) => {
-  if (!data._isEncrypted) return data;
-  const decrypted = { ...data };
-  PI_FIELDS.forEach(field => {
-    if (data[field]) {
-      decrypted[field] = decryptData(data[field]);
-    }
-  });
-  return decrypted;
-};
+const decryptMemberData = (data: any) => decryptMemberRecord(data) || data;
 
 export const DataAnggota: React.FC = () => {
   const { user, role } = useFirebase();
   const { showToast } = useToast();
+  const canEditDatabase = isAdminOrDeveloper(role);
   
+  const [searchParams] = useSearchParams();
   const [members, setMembers] = useState<Member[]>([]);
   const [loading, setLoading] = useState(true);
-  const [searchTerm, setSearchTerm] = useState('');
+  const [searchTerm, setSearchTerm] = useState(searchParams.get('search') || '');
   const [filterStatus, setFilterStatus] = useState<string>('Semua');
   const [filterOrg, setFilterOrg] = useState<string>('Semua');
   const [viewMode, setViewMode] = useState<'table' | 'map'>('table');
@@ -128,6 +129,9 @@ export const DataAnggota: React.FC = () => {
   const [formData, setFormData] = useState<any>(INITIAL_FORM_DATA);
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
+  const [isSavingMember, setIsSavingMember] = useState(false);
+  const [initialMemberAddress, setInitialMemberAddress] = useState('');
+  const [hasManualMemberPin, setHasManualMemberPin] = useState(false);
   const [isOfflineMode, setIsOfflineMode] = useState(!navigator.onLine);
   const [offlineCacheCount, setOfflineCacheCount] = useState<number>(0);
   const [activeDetailTab, setActiveDetailTab] = useState<'kta' | 'aktivitas'>('kta');
@@ -135,24 +139,40 @@ export const DataAnggota: React.FC = () => {
   const [isActivityLoading, setIsActivityLoading] = useState(false);
 
   useEffect(() => {
+    const q = searchParams.get('search');
+    if (q !== null) {
+      setSearchTerm(q);
+    }
+  }, [searchParams]);
+
+  useEffect(() => {
     if (isDetailOpen && selectedMember) {
-      fetchMemberActivity(selectedMember.id);
+      fetchMemberActivity(selectedMember.id, selectedMember.nomorIndukAnggota);
     } else {
       setActiveDetailTab('kta');
     }
   }, [isDetailOpen, selectedMember]);
 
-  const fetchMemberActivity = async (memberId: string) => {
+  const fetchMemberActivity = async (memberId: string, memberNia?: string) => {
     setIsActivityLoading(true);
     try {
-      const q = query(
-        collection(db, 'attendances'), 
-        where('memberId', '==', memberId),
-        orderBy('createdAt', 'desc'),
-        firestoreLimit(20)
+      const snapById = await getDocs(
+        query(collection(db, 'attendances'), where('memberId', '==', memberId))
       );
-      const snapshot = await getDocs(q);
-      const docs = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
+      let docs: any[] = snapById.docs.map(d => ({ id: d.id, ...d.data() }));
+
+      if (docs.length === 0 && memberNia) {
+        const snapByNia = await getDocs(
+          query(collection(db, 'attendances'), where('memberNia', '==', memberNia))
+        );
+        docs = snapByNia.docs.map(d => ({ id: d.id, ...d.data() }));
+      }
+
+      docs.sort((a, b) => {
+        const dateA = new Date(a.scannedAt || a.createdAt || 0).getTime();
+        const dateB = new Date(b.scannedAt || b.createdAt || 0).getTime();
+        return dateB - dateA;
+      });
       
       // Group by month/year for chart
       const months = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
@@ -160,8 +180,10 @@ export const DataAnggota: React.FC = () => {
       const initialData = months.map(m => ({ name: m, count: 0 }));
       
       docs.forEach((doc: any) => {
-        const date = doc.createdAt ? new Date(doc.createdAt) : new Date();
-        if (date.getFullYear() === currentYear) {
+        const rawDate = doc.scannedAt || doc.createdAt;
+        if (!rawDate) return;
+        const date = rawDate?.toDate ? rawDate.toDate() : new Date(rawDate);
+        if (!isNaN(date.getTime()) && date.getFullYear() === currentYear) {
           initialData[date.getMonth()].count += 1;
         }
       });
@@ -202,7 +224,7 @@ export const DataAnggota: React.FC = () => {
       }
     };
 
-    const q = query(collection(db, 'members'));
+    const q = query(collection(db, 'members'), firestoreLimit(500));
     const unsub = onSnapshot(q, (snapshot) => {
       if (!snapshot.empty) {
         const data = snapshot.docs.map(d => decryptMemberData({ id: d.id, ...d.data() }) as Member);
@@ -266,11 +288,17 @@ export const DataAnggota: React.FC = () => {
   };
 
   const handleOpenAddForm = () => {
+    if (!canEditDatabase) {
+      showToast('Mode Baca: Hanya Admin dan Developer yang dapat menambah data anggota.', 'error');
+      return;
+    }
     const autoNia = generateAutomaticNIA({
       statusPimpinan: 'PK',
       existingNias: members.map(m => m.nomorIndukAnggota)
     });
     setEditingId(null);
+    setInitialMemberAddress('');
+    setHasManualMemberPin(false);
     setFormData({
       ...INITIAL_FORM_DATA,
       nomorIndukAnggota: autoNia
@@ -280,22 +308,64 @@ export const DataAnggota: React.FC = () => {
 
   const handleFormSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canEditDatabase) {
+      showToast('Akses ditolak: Hanya Admin dan Developer yang dapat mengubah database anggota.', 'error');
+      return;
+    }
+    setIsSavingMember(true);
     try {
       // Pastikan foto profil tersimpan konsisten
       const photoValue = formData.foto || formData.fotoUrl || '';
+      const trimmedAlamat = (formData.alamatLengkap || '').trim();
+      let finalLat = formData.lat;
+      let finalLng = formData.lng;
+
+      if (
+        trimmedAlamat &&
+        !hasManualMemberPin &&
+        (trimmedAlamat.toLowerCase() !== initialMemberAddress.trim().toLowerCase() ||
+          !isValidLatLng(finalLat, finalLng) ||
+          isDefaultCirebonPlaceholder(finalLat, finalLng))
+      ) {
+        const autoGeo = await geocodeAddress({
+          address: trimmedAlamat,
+          kecamatan: formData.kecamatan,
+        });
+        finalLat = autoGeo.lat;
+        finalLng = autoGeo.lng;
+      }
+
+      const resolvedCoords = resolveEntityCoordinates({
+        primaryLat: finalLat,
+        primaryLng: finalLng,
+        kecamatan: formData.kecamatan,
+        alamat: trimmedAlamat,
+        organisasi: formData.organisasi || 'IPNU',
+      });
+
       const cleanedData = {
         ...formData,
+        lat: resolvedCoords.lat,
+        lng: resolvedCoords.lng,
         foto: photoValue,
         fotoUrl: photoValue,
       };
 
       if (editingId) {
+        const existingMember = members.find((m) => m.id === editingId);
         await updateDoc(doc(db, 'members', editingId), encryptMemberData({
           ...cleanedData,
           updatedAt: new Date().toISOString(),
           updatedBy: user?.uid || 'system'
         }));
-        showToast('Data anggota berhasil diperbarui (AES-256 Secured)', 'success');
+        syncMemberToLinkedUser({
+          memberId: editingId,
+          memberPlainData: {
+            userId: existingMember?.userId,
+            ...cleanedData,
+          },
+        }).catch(() => {});
+        showToast('Data anggota berhasil diperbarui & disinkronkan (AES-256 Secured)', 'success');
         logActivity(user?.uid, user?.email, 'UPDATE_MEMBER', 'members', editingId, { nama: formData.namaLengkap });
       } else {
         const docRef = await addDoc(collection(db, 'members'), encryptMemberData({
@@ -303,6 +373,10 @@ export const DataAnggota: React.FC = () => {
           createdAt: new Date().toISOString(),
           createdBy: user?.uid || 'system'
         }));
+        syncMemberToLinkedUser({
+          memberId: docRef.id,
+          memberPlainData: cleanedData,
+        }).catch(() => {});
         showToast('Anggota baru berhasil ditambahkan dengan NIA ' + (cleanedData.nomorIndukAnggota || '') + ' (AES-256 Secured)', 'success');
         logActivity(user?.uid, user?.email, 'ADD_MEMBER', 'members', docRef.id, { nama: formData.namaLengkap });
       }
@@ -317,10 +391,17 @@ export const DataAnggota: React.FC = () => {
         const msg = (fErr.message && fErr.message.startsWith('{')) ? (JSON.parse(fErr.message)?.userFriendlyMessage || err.message) : err.message;
         showToast('Gagal menyimpan anggota: ' + msg, 'error');
       }
+    } finally {
+      setIsSavingMember(false);
     }
   };
 
   const handleDeleteMember = async () => {
+    if (!canEditDatabase) {
+      showToast('Akses ditolak: Hanya Admin dan Developer yang dapat menghapus data anggota.', 'error');
+      setDeleteConfirmId(null);
+      return;
+    }
     if (!deleteConfirmId) return;
     try {
       await deleteDoc(doc(db, 'members', deleteConfirmId));
@@ -332,6 +413,10 @@ export const DataAnggota: React.FC = () => {
   };
 
   const handleBatchImport = async (importedList: any[]) => {
+    if (!canEditDatabase) {
+      showToast('Akses ditolak: Hanya Admin dan Developer yang dapat mengimpor data ke database.', 'error');
+      return;
+    }
     try {
       let count = 0;
       const currentNias = [...members.map(m => m.nomorIndukAnggota)];
@@ -344,6 +429,15 @@ export const DataAnggota: React.FC = () => {
           });
           currentNias.push(memberNia);
 
+          const alamatVal = item.alamatLengkap || item.Alamat || 'Kabupaten Cirebon';
+          const importedCoords = resolveEntityCoordinates({
+            primaryLat: item.lat ?? item.Latitude,
+            primaryLng: item.lng ?? item.Longitude,
+            kecamatan: item.kecamatan || item.Kecamatan,
+            alamat: alamatVal,
+            organisasi: item.organisasi === 'IPPNU' ? 'IPPNU' : 'IPNU',
+          });
+
           await addDoc(collection(db, 'members'), encryptMemberData({
             namaLengkap: item.namaLengkap || item.Nama || 'Anggota',
             nomorIndukAnggota: memberNia,
@@ -351,15 +445,15 @@ export const DataAnggota: React.FC = () => {
             email: item.email || item.Email || '',
             namaSekolah: item.namaSekolah || item.Sekolah || 'Sekolah/Pesantren',
             alamatSekolah: item.alamatSekolah || '',
-            alamatLengkap: item.alamatLengkap || item.Alamat || 'Kabupaten Cirebon',
+            alamatLengkap: alamatVal,
             statusPimpinan: pimpinan,
             kelasTingkat: item.kelasTingkat || 'X',
             tanggalLahir: item.tanggalLahir || '2005-01-01',
             minatBakat: item.minatBakat ? String(item.minatBakat).split(',') : ['Organisasi'],
             foto: item.foto || item.fotoUrl || '',
             fotoUrl: item.foto || item.fotoUrl || '',
-            lat: item.lat || -6.7372,
-            lng: item.lng || 108.5507,
+            lat: importedCoords.lat,
+            lng: importedCoords.lng,
             statusKeanggotaan: 'Aktif',
             createdAt: new Date().toISOString()
           }));
@@ -398,32 +492,31 @@ export const DataAnggota: React.FC = () => {
     showToast('File Excel berhasil diunduh', 'success');
   };
 
-  const filteredMembers = members.filter(m => {
-    const queryMatch = 
-      m.namaLengkap.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      m.nomorIndukAnggota.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      m.namaSekolah.toLowerCase().includes(searchTerm.toLowerCase());
-    const statusMatch = filterStatus === 'Semua' || m.statusPimpinan === filterStatus;
-    const orgMatch = filterOrg === 'Semua' || (m.organisasi || 'IPNU') === filterOrg;
-    return queryMatch && statusMatch && orgMatch;
-  });
+  const filteredMembers = useMemo(() => {
+    const query = searchTerm.toLowerCase().trim();
+    return members.filter(m => {
+      const queryMatch = 
+        !query ||
+        m.namaLengkap.toLowerCase().includes(query) ||
+        m.nomorIndukAnggota.toLowerCase().includes(query) ||
+        m.namaSekolah.toLowerCase().includes(query);
+      const statusMatch = filterStatus === 'Semua' || m.statusPimpinan === filterStatus;
+      const orgMatch = filterOrg === 'Semua' || (m.organisasi || 'IPNU') === filterOrg;
+      return queryMatch && statusMatch && orgMatch;
+    });
+  }, [members, searchTerm, filterStatus, filterOrg]);
 
   return (
-    <div className="p-4 md:p-8 min-h-screen bg-[var(--bg-app)] text-[var(--text-main)] space-y-6">
+    <div className="text-[var(--text-main)] space-y-5">
       {/* Header */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-[var(--border-main)] pb-6">
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-[var(--border-main)] pb-4">
         <div>
-          <div className="flex items-center gap-2 mb-1">
-            <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-              Database Kaderisasi
-            </span>
-          </div>
           <h1 className="text-2xl md:text-3xl font-black tracking-tight text-[var(--text-main)] flex items-center gap-3">
             <Users className="text-emerald-500" />
             Data Anggota & Kader Pelajar
           </h1>
-          <p className="text-sm text-[var(--text-muted)]">
-            Total {members.length} anggota terdaftar di seluruh PAC dan PK se-Kabupaten Cirebon.
+          <p className="text-sm text-[var(--text-muted)] mt-1">
+            {members.length} anggota terdaftar se-Kabupaten Cirebon.
           </p>
         </div>
 
@@ -445,13 +538,15 @@ export const DataAnggota: React.FC = () => {
             {viewMode === 'table' ? 'Peta Sebaran' : 'Tampilan Tabel'}
           </button>
 
-          <button
-            onClick={() => setIsImportOpen(true)}
-            className="flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-main)] text-xs font-bold text-[var(--text-main)] hover:bg-[var(--bg-app)] transition-all shadow-sm"
-          >
-            <Upload size={16} className="text-indigo-400" />
-            Import CSV
-          </button>
+          {canEditDatabase && (
+            <button
+              onClick={() => setIsImportOpen(true)}
+              className="flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-main)] text-xs font-bold text-[var(--text-main)] hover:bg-[var(--bg-app)] transition-all shadow-sm"
+            >
+              <Upload size={16} className="text-teal-600 dark:text-teal-400" />
+              Import CSV
+            </button>
+          )}
 
           <button
             onClick={handleExportExcel}
@@ -461,72 +556,37 @@ export const DataAnggota: React.FC = () => {
             Export Excel
           </button>
 
-          <button
-            onClick={handleOpenAddForm}
-            className="flex items-center gap-2 px-5 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-lg shadow-emerald-600/20 active:scale-95 transition-all"
-          >
-            <UserPlus size={16} /> Tambah Anggota
-          </button>
+          {canEditDatabase && (
+            <button
+              onClick={handleOpenAddForm}
+              className="flex items-center gap-2 px-5 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-lg shadow-emerald-600/20 active:scale-95 transition-all"
+            >
+              <UserPlus size={16} /> Tambah Anggota
+            </button>
+          )}
         </div>
       </div>
 
-      {/* Sync Center Banner */}
-      <div className="bg-emerald-500/5 border border-emerald-500/20 rounded-[32px] p-6 flex flex-col md:flex-row md:items-center justify-between gap-6 shadow-sm">
-        <div className="flex items-start gap-4">
-          <div className="w-12 h-12 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center shrink-0">
-            <Database className="text-emerald-500" size={24} />
-          </div>
-          <div>
-            <h3 className="text-base font-black text-[var(--text-main)] flex items-center gap-2">
-              Sync Center PWA
-              <span className={cn(
-                "px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-widest",
-                isOfflineMode ? "bg-amber-500/10 text-amber-400 border border-amber-500/20" : "bg-emerald-500/10 text-emerald-400 border border-emerald-500/20"
-              )}>
-                {isOfflineMode ? 'Offline Mode' : 'Online'}
-              </span>
-            </h3>
-            <p className="text-xs text-[var(--text-muted)] mt-1 max-w-xl">
-              Gunakan fitur ini untuk menyimpan data anggota ke memori perangkat sebelum melakukan visitasi ke area minim sinyal. 
-              Data yang tersimpan memungkinkan pencarian dan verifikasi NIA tetap berjalan tanpa koneksi internet.
-            </p>
-            <div className="flex items-center gap-4 mt-3">
-              <div className="flex items-center gap-1.5 text-[10px] font-bold text-emerald-500 uppercase tracking-wider">
-                <div className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                {offlineCacheCount} Data Tersimpan
-              </div>
-              <div className="text-[10px] text-[var(--text-muted)] font-medium">
-                Update Terakhir: {new Date().toLocaleDateString('id-ID', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}
-              </div>
-            </div>
-          </div>
-        </div>
-        
-        <button
-          onClick={handleManualOfflineSync}
-          disabled={loading}
-          className="flex items-center justify-center gap-2 px-6 py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-black text-xs uppercase tracking-widest transition-all shadow-lg shadow-emerald-600/20 active:scale-95 shrink-0"
-        >
-          <RefreshCw size={14} className={cn(loading && "animate-spin")} />
-          Sinkronisasi Data Sekarang
-        </button>
-      </div>
+      {!canEditDatabase && (
+        <ReadOnlyBanner role={role} moduleName="Data Anggota & Kader" />
+      )}
 
+      <FirstTimeHint
+        hintKey="anggota_offline_sync"
+        text="Gunakan tombol Cache Offline di atas untuk akses biodata & NIA saat tanpa sinyal."
+      />
 
       {/* Offline Status Alert Banner */}
       {isOfflineMode && (
-        <div className="bg-amber-500/10 border border-amber-500/30 rounded-2xl p-4 flex items-center justify-between text-xs text-amber-300">
-          <div className="flex items-center gap-3">
-            <WifiOff size={18} className="text-amber-400 shrink-0" />
-            <div>
-              <p className="font-bold">Mode Offline Kunjungan Aktif</p>
-              <p className="text-amber-300/80 text-[11px]">
-                Aplikasi sedang menggunakan data anggota yang dicache oleh Service Worker PWA ({offlineCacheCount} data). Anda tetap dapat melihat biodata, nomor NIA, dan peta sekolah secara offline.
-              </p>
-            </div>
+        <div className="bg-amber-500/10 border border-amber-500/30 rounded-2xl px-4 py-2.5 flex items-center justify-between text-xs text-amber-300">
+          <div className="flex items-center gap-2.5">
+            <WifiOff size={16} className="text-amber-400 shrink-0" />
+            <span className="font-semibold">
+              Mode Offline aktif ({offlineCacheCount} data tersimpan).
+            </span>
           </div>
-          <span className="px-2.5 py-1 rounded-lg bg-amber-500/20 text-[10px] font-mono font-bold uppercase shrink-0">
-            PWA Offline
+          <span className="px-2 py-0.5 rounded-lg bg-amber-500/20 text-[10px] font-mono font-bold uppercase shrink-0">
+            Offline
           </span>
         </div>
       )}
@@ -649,6 +709,14 @@ export const DataAnggota: React.FC = () => {
                           )}>
                             {m.organisasi || 'IPNU'}
                           </span>
+                          {m.userId && (
+                            <span
+                              className="px-1.5 py-0.5 rounded-md bg-sky-500/10 text-sky-400 border border-sky-500/25 text-[9px] font-bold inline-flex items-center gap-1"
+                              title={m.linkedEmailMasked ? `Terhubung ke akun: ${m.linkedEmailMasked}` : 'Terhubung ke akun pengguna'}
+                            >
+                              <Link2 size={9} /> Akun
+                            </span>
+                          )}
                         </div>
                         <p className="text-[11px] text-[var(--text-muted)] mt-1 flex items-center gap-1">
                           <Phone size={11} /> {m.noHp || '-'}
@@ -673,7 +741,7 @@ export const DataAnggota: React.FC = () => {
                           m.statusPimpinan === 'PC' ? "bg-rose-500/10 text-rose-400 border border-rose-500/20" :
                           m.statusPimpinan === 'PAC' ? "bg-amber-500/10 text-amber-400 border border-amber-500/20" :
                           m.statusPimpinan === 'PK' ? "bg-teal-500/10 text-teal-400 border border-teal-500/20" :
-                          m.statusPimpinan === 'PR' ? "bg-indigo-500/10 text-indigo-400 border border-indigo-500/20" :
+                          m.statusPimpinan === 'PR' ? "bg-sky-500/10 text-sky-600 dark:text-sky-400 border border-sky-500/20" :
                           "bg-emerald-500/10 text-emerald-400 border border-emerald-500/20"
                         )}>
                           {m.statusPimpinan}
@@ -692,50 +760,64 @@ export const DataAnggota: React.FC = () => {
                           >
                             <QrCode size={15} />
                           </button>
-                          <button
-                            onClick={() => {
-                              setEditingId(m.id);
-                              setFormData({
-                                namaLengkap: m.namaLengkap,
-                                nomorIndukAnggota: m.nomorIndukAnggota,
-                                noHp: m.noHp,
-                                email: m.email,
-                                namaSekolah: m.namaSekolah,
-                                alamatSekolah: m.alamatSekolah,
-                                alamatLengkap: m.alamatLengkap,
-                                statusPimpinan: m.statusPimpinan,
-                                organisasi: m.organisasi || 'IPNU',
-                                jenjangKaderisasi: m.jenjangKaderisasi || 'Belum Kaderisasi',
-                                waktuKaderisasi: m.waktuKaderisasi || '',
-                                tempatKaderisasi: m.tempatKaderisasi || '',
-                                riwayatKaderisasi: m.riwayatKaderisasi || {
-                                  makesta: { diikuti: m.jenjangKaderisasi === 'MAKESTA', waktu: m.waktuKaderisasi || '', tempat: m.tempatKaderisasi || '' },
-                                  lakmud: { diikuti: m.jenjangKaderisasi === 'LAKMUD', waktu: '', tempat: '' },
-                                  lakut: { diikuti: m.jenjangKaderisasi === 'LAKUT', waktu: '', tempat: '' },
-                                  latin: { diikuti: m.jenjangKaderisasi === 'LATIN', waktu: '', tempat: '' }
-                                },
-                                kelasTingkat: m.kelasTingkat,
-                                tanggalLahir: m.tanggalLahir,
-                                minatBakat: m.minatBakat || ['Organisasi'],
-                                foto: m.foto || '',
-                                lat: m.lat || -6.7372,
-                                lng: m.lng || 108.5507,
-                                statusKeanggotaan: m.statusKeanggotaan || 'Aktif'
-                              });
-                              setIsFormOpen(true);
-                            }}
-                            className="p-2 rounded-xl bg-[var(--bg-app)] hover:bg-blue-500/20 text-blue-400 transition-colors"
-                            title="Edit Data"
-                          >
-                            <Edit size={15} />
-                          </button>
-                          <button
-                            onClick={() => setDeleteConfirmId(m.id)}
-                            className="p-2 rounded-xl bg-[var(--bg-app)] hover:bg-rose-500/20 text-rose-400 transition-colors"
-                            title="Hapus Data"
-                          >
-                            <Trash2 size={15} />
-                          </button>
+                          {canEditDatabase && (
+                            <>
+                              <button
+                                onClick={() => {
+                                  setEditingId(m.id);
+                                  setInitialMemberAddress(m.alamatLengkap || '');
+                                  setHasManualMemberPin(false);
+                                  const resolvedMemberCoords = resolveEntityCoordinates({
+                                    primaryLat: m.lat,
+                                    primaryLng: m.lng,
+                                    kecamatan: (m as any).kecamatan,
+                                    alamat: m.alamatLengkap,
+                                    organisasi: m.organisasi || 'IPNU',
+                                  });
+                                  setFormData({
+                                    namaLengkap: m.namaLengkap,
+                                    nomorIndukAnggota: m.nomorIndukAnggota,
+                                    noHp: m.noHp,
+                                    email: m.email,
+                                    namaSekolah: m.namaSekolah,
+                                    alamatSekolah: m.alamatSekolah,
+                                    alamatLengkap: m.alamatLengkap,
+                                    statusPimpinan: m.statusPimpinan,
+                                    organisasi: m.organisasi || 'IPNU',
+                                    jenjangKaderisasi: m.jenjangKaderisasi || 'Belum Kaderisasi',
+                                    waktuKaderisasi: m.waktuKaderisasi || '',
+                                    tempatKaderisasi: m.tempatKaderisasi || '',
+                                    riwayatKaderisasi: m.riwayatKaderisasi || {
+                                      makesta: { diikuti: m.jenjangKaderisasi === 'MAKESTA', waktu: m.waktuKaderisasi || '', tempat: m.tempatKaderisasi || '' },
+                                      lakmud: { diikuti: m.jenjangKaderisasi === 'LAKMUD', waktu: '', tempat: '' },
+                                      lakut: { diikuti: m.jenjangKaderisasi === 'LAKUT', waktu: '', tempat: '' },
+                                      laknas: { diikuti: m.jenjangKaderisasi === 'LAKNAS', waktu: '', tempat: '' },
+                                      latin: { diikuti: m.jenjangKaderisasi === 'LATIN', waktu: '', tempat: '' }
+                                    },
+                                    kelasTingkat: m.kelasTingkat,
+                                    tanggalLahir: m.tanggalLahir,
+                                    minatBakat: m.minatBakat || ['Organisasi'],
+                                    foto: m.foto || '',
+                                    lat: resolvedMemberCoords.lat,
+                                    lng: resolvedMemberCoords.lng,
+                                    statusKeanggotaan: m.statusKeanggotaan || 'Aktif'
+                                  });
+                                  setIsFormOpen(true);
+                                }}
+                                className="p-2 rounded-xl bg-[var(--bg-app)] hover:bg-blue-500/20 text-blue-400 transition-colors"
+                                title="Edit Data"
+                              >
+                                <Edit size={15} />
+                              </button>
+                              <button
+                                onClick={() => setDeleteConfirmId(m.id)}
+                                className="p-2 rounded-xl bg-[var(--bg-app)] hover:bg-rose-500/20 text-rose-400 transition-colors"
+                                title="Hapus Data"
+                              >
+                                <Trash2 size={15} />
+                              </button>
+                            </>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -750,24 +832,24 @@ export const DataAnggota: React.FC = () => {
       {/* Form Modal (Add / Edit) */}
       <AnimatePresence>
         {isFormOpen && (
-          <div className="fixed inset-0 bg-black/80 backdrop-blur-sm flex items-center justify-center z-50 p-4 overflow-y-auto">
+          <div className="fixed inset-0 bg-black/80 backdrop-blur-sm flex items-center justify-center z-50 p-3 sm:p-4">
             <motion.div
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.95 }}
-              className="bg-[var(--bg-card)] border border-[var(--border-main)] rounded-3xl w-full max-w-3xl my-8 overflow-hidden shadow-2xl"
+              className="bg-[var(--bg-card)] border border-[var(--border-main)] rounded-2xl w-full max-w-4xl max-h-[92dvh] flex flex-col overflow-hidden shadow-2xl"
             >
-              <div className="flex justify-between items-center p-6 border-b border-[var(--border-main)]">
-                <h3 className="text-lg font-black text-[var(--text-main)] flex items-center gap-2">
-                  <UserPlus className="text-emerald-500" />
+              <div className="flex justify-between items-center px-4 py-3 sm:px-5 border-b border-[var(--border-main)] shrink-0">
+                <h3 className="text-base font-black text-[var(--text-main)] flex items-center gap-2">
+                  <UserPlus size={18} className="text-emerald-500" />
                   {editingId ? 'Edit Data Anggota' : 'Registrasi Anggota Baru'}
                 </h3>
-                <button onClick={() => setIsFormOpen(false)} className="text-[var(--text-muted)] hover:text-[var(--text-main)]">
-                  <X size={20} />
+                <button onClick={() => setIsFormOpen(false)} className="p-1 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-main)]">
+                  <X size={18} />
                 </button>
               </div>
 
-              <div className="p-6 max-h-[75vh] overflow-y-auto custom-scrollbar">
+              <div className="p-4 sm:p-5 flex-1 overflow-y-auto custom-scrollbar">
                 <MemberForm
                   formData={formData}
                   setFormData={setFormData}
@@ -785,6 +867,8 @@ export const DataAnggota: React.FC = () => {
                   existingNias={members.map(m => m.nomorIndukAnggota)}
                   membersList={members}
                   editingId={editingId}
+                  onManualPinChange={() => setHasManualMemberPin(true)}
+                  submitting={isSavingMember}
                 />
               </div>
             </motion.div>
@@ -795,29 +879,29 @@ export const DataAnggota: React.FC = () => {
       {/* KTA / Detail Member Modal */}
       <AnimatePresence>
         {isDetailOpen && selectedMember && (
-          <div className="fixed inset-0 bg-black/80 backdrop-blur-sm flex items-center justify-center z-50 p-4">
+          <div className="fixed inset-0 bg-black/80 backdrop-blur-sm flex items-center justify-center z-50 p-3 sm:p-4">
             <motion.div
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.95 }}
-              className="bg-[var(--bg-card)] border border-[var(--border-main)] rounded-3xl w-full max-w-md overflow-hidden shadow-2xl space-y-4"
+              className="bg-[var(--bg-card)] border border-[var(--border-main)] rounded-2xl w-full max-w-lg max-h-[92dvh] flex flex-col overflow-hidden shadow-2xl"
             >
-              <div className="flex justify-between items-center p-5 border-b border-[var(--border-main)]">
+              <div className="flex justify-between items-center px-4 py-3 border-b border-[var(--border-main)] shrink-0">
                 <h3 className="font-black text-sm text-[var(--text-main)] flex items-center gap-2">
                   <ShieldCheck size={18} className="text-emerald-400" />
                   KTA Digital Pelajar NU
                 </h3>
-                <button onClick={() => setIsDetailOpen(false)} className="text-[var(--text-muted)] hover:text-[var(--text-main)]">
+                <button onClick={() => setIsDetailOpen(false)} className="p-1 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-main)]">
                   <X size={18} />
                 </button>
               </div>
 
               {/* Tabs for Detail */}
-              <div className="flex px-6 pt-2 border-b border-[var(--border-main)]">
+              <div className="flex px-4 pt-1 border-b border-[var(--border-main)] shrink-0">
                 <button
                   onClick={() => setActiveDetailTab('kta')}
                   className={cn(
-                    "flex-1 py-3 text-[10px] font-black uppercase tracking-widest border-b-2 transition-all",
+                    "flex-1 py-2.5 text-[10px] font-black uppercase tracking-widest border-b-2 transition-all",
                     activeDetailTab === 'kta' ? "border-emerald-500 text-emerald-400" : "border-transparent text-[var(--text-muted)]"
                   )}
                 >
@@ -826,7 +910,7 @@ export const DataAnggota: React.FC = () => {
                 <button
                   onClick={() => setActiveDetailTab('aktivitas')}
                   className={cn(
-                    "flex-1 py-3 text-[10px] font-black uppercase tracking-widest border-b-2 transition-all",
+                    "flex-1 py-2.5 text-[10px] font-black uppercase tracking-widest border-b-2 transition-all",
                     activeDetailTab === 'aktivitas' ? "border-emerald-500 text-emerald-400" : "border-transparent text-[var(--text-muted)]"
                   )}
                 >
@@ -835,22 +919,33 @@ export const DataAnggota: React.FC = () => {
               </div>
 
               {/* Content Based on Tab */}
-              <div className="p-6">
+              <div className="p-4 sm:p-5 overflow-y-auto custom-scrollbar">
                 {activeDetailTab === 'kta' ? (
-                  <div className="space-y-4">
-                    <div className="bg-gradient-to-br from-emerald-900 via-teal-950 to-slate-950 p-6 rounded-3xl border border-emerald-500/30 text-white shadow-xl relative overflow-hidden">
-                      <div className="flex items-center justify-between border-b border-white/20 pb-4 mb-4">
-                        <div>
-                          <h4 className="text-[10px] font-bold text-emerald-400 uppercase tracking-widest">KARTU TANDA ANGGOTA DIGITAL</h4>
-                          <h2 className="text-base font-black tracking-tight">
-                            {selectedMember.organisasi === 'IPPNU' ? 'PC IPPNU KAB. CIREBON' : 'PC IPNU KAB. CIREBON'}
-                          </h2>
+                  <div className="space-y-3.5">
+                    <div className="bg-gradient-to-br from-emerald-900 via-teal-950 to-slate-950 p-4 sm:p-5 rounded-2xl border border-emerald-500/30 text-white shadow-xl relative overflow-hidden">
+                      <div className="flex items-center justify-between gap-3 border-b border-white/20 pb-4 mb-4">
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div className="w-11 h-11 flex items-center justify-center shrink-0">
+                            <img
+                              src={selectedMember.organisasi === 'IPPNU' ? LOGO_IPPNU : LOGO_IPNU}
+                              alt={`Logo ${selectedMember.organisasi === 'IPPNU' ? 'IPPNU' : 'IPNU'}`}
+                              className="w-full h-full object-contain drop-shadow-md"
+                              referrerPolicy="no-referrer"
+                            />
+                          </div>
+                          <div className="min-w-0">
+                            <h4 className="text-[10px] font-bold text-emerald-400 uppercase tracking-widest">KARTU TANDA ANGGOTA DIGITAL</h4>
+                            <h2 className="text-base font-black tracking-tight truncate">
+                              {selectedMember.organisasi === 'IPPNU' ? 'PC IPPNU KAB. CIREBON' : 'PC IPNU KAB. CIREBON'}
+                            </h2>
+                          </div>
                         </div>
-                        <div className="w-10 h-10 rounded-xl bg-white/10 p-1 flex items-center justify-center">
-                          <img 
-                            src="https://res.cloudinary.com/dxsbefd16/image/upload/q_auto/f_auto/v1775730419/Logo_CARUBAN_CORE_dengan_motif_Mega_Mendung-removebg-preview_gszxaq.png" 
-                            alt="Logo" 
-                            className="w-full h-full object-contain"
+                        <div className="w-10 h-10 flex items-center justify-center shrink-0">
+                          <img
+                            src="/assets/caruban-logo-mark-dark.png"
+                            alt="Caruban Core Logo"
+                            className="w-full h-full object-contain drop-shadow-sm"
+                            referrerPolicy="no-referrer"
                           />
                         </div>
                       </div>
@@ -905,6 +1000,27 @@ export const DataAnggota: React.FC = () => {
                           </div>
                         </div>
                       </div>
+                    </div>
+
+                    <div className={cn(
+                      "px-3.5 py-2.5 rounded-xl border text-xs flex items-center justify-between gap-2",
+                      selectedMember.userId
+                        ? "bg-emerald-500/10 border-emerald-500/25 text-emerald-300"
+                        : "bg-[var(--bg-app)] border-[var(--border-main)] text-[var(--text-muted)]"
+                    )}>
+                      <div className="flex items-center gap-2 min-w-0">
+                        <Link2 size={14} className={selectedMember.userId ? "text-emerald-400 shrink-0" : "text-zinc-500 shrink-0"} />
+                        <span className="truncate font-semibold">
+                          {selectedMember.userId
+                            ? `Terintegrasi Profil Pengguna (${selectedMember.linkedEmailMasked || 'Akun aktif'})`
+                            : 'Belum terhubung ke akun pengguna'}
+                        </span>
+                      </div>
+                      {selectedMember.userId && (
+                        <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-[9px] font-black uppercase shrink-0">
+                          Sinkron
+                        </span>
+                      )}
                     </div>
 
                     <div className="grid grid-cols-2 gap-2.5">

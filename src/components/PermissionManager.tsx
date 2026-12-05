@@ -63,7 +63,7 @@ export const PermissionManager: React.FC = () => {
             ) : (
               <button 
                 onClick={() => requestPermission(p.name)}
-                className="text-xs font-black bg-purple-600 text-white px-3 py-1.5 rounded-lg hover:bg-purple-700"
+                className="text-xs font-black bg-emerald-600 text-white px-3 py-1.5 rounded-lg hover:bg-emerald-500"
               >
                 Izinkan
               </button>
