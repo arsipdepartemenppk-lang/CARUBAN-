@@ -2,6 +2,7 @@ import React, { useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import QRCode from 'react-qr-code';
 import { X, Download, Copy, Check, ShieldCheck, QrCode as QrIcon } from 'lucide-react';
+import { copyToClipboard } from '../utils/clipboardUtils';
 
 interface MemberQRModalProps {
   isOpen: boolean;
@@ -26,10 +27,12 @@ export const MemberQRModal: React.FC<MemberQRModalProps> = ({ isOpen, onClose, m
   const orgName = (member.organisasi || 'IPNU') === 'IPPNU' ? 'IPPNU' : 'IPNU';
   const qrValue = `${orgName}:${member.nomorIndukAnggota}:${member.namaLengkap}`;
 
-  const handleCopy = () => {
-    navigator.clipboard.writeText(qrValue);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+  const handleCopy = async () => {
+    const ok = await copyToClipboard(qrValue);
+    if (ok) {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    }
   };
 
   const handleDownload = () => {

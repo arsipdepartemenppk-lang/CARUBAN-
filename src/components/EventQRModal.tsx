@@ -15,6 +15,7 @@ import {
   DEFAULT_DYNAMIC_QR_INTERVAL,
   DynamicQrInterval
 } from '../utils/dynamicQrUtils';
+import { copyToClipboard } from '../utils/clipboardUtils';
 
 interface EventQRModalProps {
   isOpen: boolean;
@@ -124,16 +125,20 @@ export const EventQRModal: React.FC<EventQRModalProps> = ({
     showToast('Token QR dinamis baru berhasil dibuat', 'success');
   };
 
-  const handleCopyLink = () => {
-    navigator.clipboard.writeText(qrPayload.url);
-    setCopied(true);
-    showToast(
-      qrMode === 'dynamic'
-        ? 'Tautan QR dinamis (aktif sementara) berhasil disalin'
-        : 'Tautan presensi publik berhasil disalin',
-      'success'
-    );
-    setTimeout(() => setCopied(false), 2000);
+  const handleCopyLink = async () => {
+    const ok = await copyToClipboard(qrPayload.url);
+    if (ok) {
+      setCopied(true);
+      showToast(
+        qrMode === 'dynamic'
+          ? 'Tautan QR dinamis (aktif sementara) berhasil disalin'
+          : 'Tautan presensi publik berhasil disalin',
+        'success'
+      );
+      setTimeout(() => setCopied(false), 2000);
+    } else {
+      showToast('Gagal menyalin tautan presensi', 'error');
+    }
   };
 
   const handleDownloadPNG = () => {
@@ -174,8 +179,13 @@ export const EventQRModal: React.FC<EventQRModalProps> = ({
         }
 
         ctx.fillStyle = '#FFFFFF';
-        ctx.roundRect(110, 140, 420, 420, 28);
-        ctx.fill();
+        if (typeof ctx.roundRect === 'function') {
+          ctx.beginPath();
+          ctx.roundRect(110, 140, 420, 420, 28);
+          ctx.fill();
+        } else {
+          ctx.fillRect(110, 140, 420, 420);
+        }
 
         ctx.drawImage(img, 145, 175, 350, 350);
 

@@ -913,22 +913,40 @@ export const PdfBookReader: React.FC<PdfBookReaderProps> = ({
         }
 
         // PDF (local URL or Drive PDF / Docs / Slides export) with full CMaps & standard fonts
-        loadedTask = bytes
-          ? pdfjsLib.getDocument({
-              data: bytes,
-              cMapUrl: '/cmaps/',
-              cMapPacked: true,
-              standardFontDataUrl: '/standard_fonts/',
-            })
-          : pdfjsLib.getDocument({
+        let doc: pdfjsLib.PDFDocumentProxy;
+        if (bytes) {
+          loadedTask = pdfjsLib.getDocument({
+            data: bytes,
+            cMapUrl: '/cmaps/',
+            cMapPacked: true,
+            standardFontDataUrl: '/standard_fonts/',
+          });
+          doc = await loadedTask.promise;
+        } else {
+          try {
+            loadedTask = pdfjsLib.getDocument({
               url: book.pdfUrl,
               cMapUrl: '/cmaps/',
               cMapPacked: true,
               standardFontDataUrl: '/standard_fonts/',
               rangeChunkSize: 262144,
             });
-
-        const doc = await loadedTask.promise;
+            doc = await loadedTask.promise;
+          } catch (rangeErr) {
+            if (cancelled) return;
+            console.warn('Range PDF load fallback to full stream:', rangeErr);
+            await loadedTask?.destroy().catch(() => {});
+            loadedTask = pdfjsLib.getDocument({
+              url: book.pdfUrl,
+              cMapUrl: '/cmaps/',
+              cMapPacked: true,
+              standardFontDataUrl: '/standard_fonts/',
+              disableRange: true,
+              disableStream: true,
+            });
+            doc = await loadedTask.promise;
+          }
+        }
         if (cancelled) return;
 
         setPdfDoc(doc);

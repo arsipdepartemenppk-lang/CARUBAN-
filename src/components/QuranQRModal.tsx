@@ -4,6 +4,7 @@ import QRCode from 'react-qr-code';
 import { Html5Qrcode, Html5QrcodeSupportedFormats } from 'html5-qrcode';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useToast } from './Toast';
+import { copyToClipboard } from '../utils/clipboardUtils';
 
 export interface QuranQRData {
   surahId: number;
@@ -39,11 +40,15 @@ export const QuranQRModal: React.FC<QuranQRModalProps> = ({ isOpen, onClose, dat
     url: targetUrl
   });
 
-  const handleCopyLink = () => {
-    navigator.clipboard.writeText(targetUrl);
-    setCopied(true);
-    showToast('Tautan ayat berhasil disalin', 'success');
-    setTimeout(() => setCopied(false), 2000);
+  const handleCopyLink = async () => {
+    const ok = await copyToClipboard(targetUrl);
+    if (ok) {
+      setCopied(true);
+      showToast('Tautan ayat berhasil disalin', 'success');
+      setTimeout(() => setCopied(false), 2000);
+    } else {
+      showToast('Gagal menyalin tautan ayat', 'error');
+    }
   };
 
   const handleShare = async () => {
@@ -320,13 +325,18 @@ export const QuranQRScanner: React.FC<QuranQRScannerProps> = ({ isOpen, onClose,
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files[0]) {
       const file = e.target.files[0];
+      let tempScanner: Html5Qrcode | null = null;
       try {
-        const tempScanner = new Html5Qrcode('quran-temp-scanner');
+        tempScanner = new Html5Qrcode('quran-temp-scanner');
         const decodedText = await tempScanner.scanFile(file, true);
-        tempScanner.clear();
         handleScanSuccess(decodedText);
-      } catch (err) {
+      } catch {
         showToast('Tidak dapat mendeteksi QR Code dari gambar yang dipilih', 'error');
+      } finally {
+        try {
+          tempScanner?.clear();
+        } catch {}
+        e.target.value = '';
       }
     }
   };

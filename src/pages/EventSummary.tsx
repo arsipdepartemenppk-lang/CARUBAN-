@@ -5,6 +5,8 @@ import { db } from '../firebase';
 import { Calendar, MapPin, Clock, CheckCircle2, ChevronLeft, Share2, Info } from 'lucide-react';
 import { motion } from 'framer-motion';
 import { cn } from '../lib/utils';
+import { toJSDate, formatDisplayDate } from '../utils/dateUtils';
+import { copyToClipboard } from '../utils/clipboardUtils';
 
 export const EventSummary: React.FC = () => {
   const { agendaId, attendanceId } = useParams<{ agendaId: string; attendanceId: string }>();
@@ -64,14 +66,21 @@ export const EventSummary: React.FC = () => {
           </Link>
           <h1 className="text-sm font-black uppercase tracking-widest text-emerald-400">Ringkasan Kegiatan</h1>
           <button 
-            onClick={() => {
+            onClick={async () => {
+              const url = window.location.href;
               if (navigator.share) {
-                navigator.share({
-                  title: agenda.title,
-                  text: `Ayo hadiri ${agenda.title} di ${agenda.location} pada ${agenda.date}!`,
-                  url: window.location.href
-                });
+                try {
+                  await navigator.share({
+                    title: agenda.title,
+                    text: `Ayo hadiri ${agenda.title} di ${agenda.location}!`,
+                    url
+                  });
+                  return;
+                } catch {
+                  // Ignore cancel or fall back
+                }
               }
+              await copyToClipboard(url);
             }}
             className="p-2 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-muted)] hover:text-[var(--text-main)] transition-all"
           >
@@ -101,7 +110,7 @@ export const EventSummary: React.FC = () => {
                 </div>
                 <div>
                   <p className="text-[10px] font-black uppercase tracking-widest text-zinc-500">Tanggal</p>
-                  <p className="text-sm font-bold mt-0.5">{new Date(agenda.date).toLocaleDateString('id-ID', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}</p>
+                  <p className="text-sm font-bold mt-0.5">{formatDisplayDate(agenda.date, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}</p>
                 </div>
               </div>
 
@@ -147,8 +156,8 @@ export const EventSummary: React.FC = () => {
                     </div>
                   </div>
                   <div className="hidden sm:block text-right">
-                    <p className="text-[10px] font-mono text-zinc-500">{new Date(attendance.scannedAt).toLocaleTimeString('id-ID')}</p>
-                    <p className="text-[10px] font-mono text-zinc-500">{new Date(attendance.scannedAt).toLocaleDateString('id-ID')}</p>
+                    <p className="text-[10px] font-mono text-zinc-500">{toJSDate(attendance.scannedAt).toLocaleTimeString('id-ID')}</p>
+                    <p className="text-[10px] font-mono text-zinc-500">{toJSDate(attendance.scannedAt).toLocaleDateString('id-ID')}</p>
                   </div>
                 </div>
               </div>

@@ -21,6 +21,7 @@ import { handleFirestoreError, OperationType } from '../utils/firebaseUtils';
 import { isAdminOrDeveloper, canCreateAgenda, getAllowedOrgTiers, getDefaultOrgTier, type OrgTier } from '../utils/rbac';
 import { ReadOnlyBanner } from '../components/ReadOnlyBanner';
 import { authFetch } from '../utils/authFetch';
+import { copyToClipboard } from '../utils/clipboardUtils';
 
 export interface AgendaItem {
   id: string;
@@ -158,10 +159,19 @@ export const Agenda: React.FC = () => {
   }, [reminders, agendas, userData?.notificationPreferences]);
 
   const toggleReminder = async (id: string) => {
+    if (typeof Notification === 'undefined') {
+      showToast('Notifikasi browser tidak didukung pada perangkat ini', 'info');
+      return;
+    }
     if (Notification.permission !== 'granted') {
-      const permission = await Notification.requestPermission();
-      if (permission !== 'granted') {
-        showToast('Izin notifikasi ditolak', 'error');
+      try {
+        const permission = await Notification.requestPermission();
+        if (permission !== 'granted') {
+          showToast('Izin notifikasi ditolak', 'error');
+          return;
+        }
+      } catch {
+        showToast('Gagal meminta izin notifikasi', 'error');
         return;
       }
     }
@@ -178,18 +188,26 @@ export const Agenda: React.FC = () => {
     });
   };
 
-  const handleShare = (item: AgendaItem) => {
+  const handleShare = async (item: AgendaItem) => {
     const shareText = `*AGENDA KEGIATAN*\n\n📌 *${item.title}*\n🗓️ ${formatDisplayDate(item.date, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}\n⏰ ${item.startTime || item.time} WIB\n📍 ${item.location}\n\n_${item.description || 'Tidak ada deskripsi rinci.'}_\n\nPresensi Kehadiran: ${window.location.origin}/presensi/public/${item.id}`;
 
     if (navigator.share) {
-      navigator.share({
-        title: item.title,
-        text: shareText,
-        url: `${window.location.origin}/event-summary/${item.id}`
-      }).catch(err => console.warn('Share error:', err));
-    } else {
-      navigator.clipboard.writeText(shareText);
+      try {
+        await navigator.share({
+          title: item.title,
+          text: shareText,
+          url: `${window.location.origin}/event-summary/${item.id}`
+        });
+        return;
+      } catch {
+        // Fallback to copy
+      }
+    }
+    const ok = await copyToClipboard(shareText);
+    if (ok) {
       showToast('Ringkasan agenda disalin ke papan klip', 'success');
+    } else {
+      showToast('Gagal menyalin ringkasan agenda', 'error');
     }
   };
 
@@ -711,7 +729,7 @@ export const Agenda: React.FC = () => {
     showToast('Susunan sesi diurutkan berdasarkan tanggal dan jam mulai', 'success');
   };
 
-  const copyRundownText = () => {
+  const copyRundownText = async () => {
     if (!aiGeneratedSchedule?.items?.length) return;
     const lines: string[] = [
       `*SUSUNAN KEGIATAN: ${aiForm.namaKegiatan.toUpperCase()}*`,
@@ -728,8 +746,12 @@ export const Agenda: React.FC = () => {
       if (s.description) lines.push(`   Ket    : ${s.description}`);
       lines.push('');
     });
-    navigator.clipboard.writeText(lines.join('\n'));
-    showToast('Teks susunan kegiatan disalin ke clipboard', 'success');
+    const ok = await copyToClipboard(lines.join('\n'));
+    if (ok) {
+      showToast('Teks susunan kegiatan disalin ke clipboard', 'success');
+    } else {
+      showToast('Gagal menyalin teks susunan kegiatan', 'error');
+    }
   };
 
   const handleSaveAllAIToAgenda = async () => {

@@ -131,14 +131,26 @@ export default function AppLayout() {
         try {
           const firestoreNow = Timestamp.now();
           
-          // 2. Scheduled Posts
+          // 2. Scheduled Posts (single-field query avoids composite index requirement)
           const postsRef = collection(db, 'internal_posts');
-          const postQ = query(postsRef, where('status', '==', 'scheduled'), where('scheduledAt', '<=', firestoreNow));
+          const postQ = query(postsRef, where('status', '==', 'scheduled'));
           const postSnapshot = await getDocs(postQ);
-          if (!postSnapshot.empty) {
-            console.log(`Processing ${postSnapshot.size} scheduled posts...`);
+          const nowMs = firestoreNow.toMillis();
+          const dueDocs = postSnapshot.docs.filter((d) => {
+            const sched = d.data()?.scheduledAt;
+            if (!sched) return false;
+            const ms =
+              typeof sched?.toMillis === 'function'
+                ? sched.toMillis()
+                : typeof sched?.seconds === 'number'
+                  ? sched.seconds * 1000
+                  : new Date(sched).getTime();
+            return Number.isFinite(ms) && ms <= nowMs;
+          });
+          if (dueDocs.length > 0) {
+            console.log(`Processing ${dueDocs.length} scheduled posts...`);
             const batch = writeBatch(db);
-            postSnapshot.forEach(doc => {
+            dueDocs.forEach(doc => {
               batch.update(doc.ref, {
                 status: 'published',
                 createdAt: firestoreNow,

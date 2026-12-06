@@ -23,6 +23,7 @@ import { cn } from '../lib/utils';
 import { motion, AnimatePresence } from 'framer-motion';
 import { authFetch } from '../utils/authFetch';
 import { sendAdminNotification } from '../utils/adminNotificationService';
+import { copyToClipboard } from '../utils/clipboardUtils';
 
 interface SecurityHealthCheckProps {
   users: AppUser[];
@@ -336,12 +337,16 @@ export const SecurityHealthCheck: React.FC<SecurityHealthCheckProps> = ({
     setCopiedPassword(false);
   };
 
-  const handleCopyGeneratedPassword = () => {
+  const handleCopyGeneratedPassword = async () => {
     if (!generatedPassword) return;
-    navigator.clipboard.writeText(generatedPassword);
-    setCopiedPassword(true);
-    showToast('Saran password kuat disalin ke clipboard!', 'success');
-    setTimeout(() => setCopiedPassword(false), 3000);
+    const ok = await copyToClipboard(generatedPassword);
+    if (ok) {
+      setCopiedPassword(true);
+      showToast('Saran password kuat disalin ke clipboard!', 'success');
+      setTimeout(() => setCopiedPassword(false), 3000);
+    } else {
+      showToast('Gagal menyalin password ke clipboard', 'error');
+    }
   };
 
   // 7. Send Password Reset Email from Admin panel

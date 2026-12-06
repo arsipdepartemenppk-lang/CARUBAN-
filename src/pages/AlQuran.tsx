@@ -13,6 +13,7 @@ import { useToast } from '../components/Toast';
 import { cn } from '../lib/utils';
 import { getAsbabunNuzul } from '../services/asbabunNuzulService';
 import { QuranQRModal, QuranQRScanner, QuranQRData } from '../components/QuranQRModal';
+import { copyToClipboard } from '../utils/clipboardUtils';
 
 interface Surah {
   id: number;
@@ -1053,12 +1054,16 @@ const AlQuran: React.FC = () => {
                                 </span>
                               )}
                               <button
-                                onClick={() => {
+                                onClick={async () => {
                                   if (!selectedSurah) return;
-                                  navigator.clipboard.writeText(`Asbabun Nuzul QS. ${selectedSurah.name_complex} Ayat ${verse.verse_number}:\n\n${verse.asbabun_nuzul}`);
-                                  setCopiedAsbabId(verse.id);
-                                  showToast('Asbabun Nuzul disalin ke clipboard', 'success');
-                                  setTimeout(() => setCopiedAsbabId(null), 2000);
+                                  const ok = await copyToClipboard(`Asbabun Nuzul QS. ${selectedSurah.name_complex} Ayat ${verse.verse_number}:\n\n${verse.asbabun_nuzul}`);
+                                  if (ok) {
+                                    setCopiedAsbabId(verse.id);
+                                    showToast('Asbabun Nuzul disalin ke clipboard', 'success');
+                                    setTimeout(() => setCopiedAsbabId(null), 2000);
+                                  } else {
+                                    showToast('Gagal menyalin Asbabun Nuzul', 'error');
+                                  }
                                 }}
                                 className="p-1.5 rounded-lg bg-zinc-800/80 hover:bg-zinc-700 text-zinc-300 transition-colors"
                                 title="Salin Asbabun Nuzul"

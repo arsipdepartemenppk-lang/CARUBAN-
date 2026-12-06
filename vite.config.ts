@@ -124,6 +124,7 @@ const CJS_NAMED_WRAPPER_SPECS = [
   'react-dom',
   'react-dom/client',
   'react/jsx-runtime',
+  'react-qr-code',
 ];
 
 function getCjsNamedExports(specifier: string): string[] {
@@ -199,7 +200,8 @@ const shimPlugin = {
       const names = shimExports[args.path] || [];
       const contents = [
         'import mod from ' + JSON.stringify(args.path) + ';',
-        'export default mod;',
+        'const resolvedDefault = (mod && typeof mod === "object" && mod.__esModule && "default" in mod) ? mod.default : mod;',
+        'export default resolvedDefault;',
         names.length > 0 ? 'export const { ' + names.join(', ') + ' } = mod;' : '',
       ].join('\\n');
       return { contents, resolveDir: rootDir, loader: 'js' };

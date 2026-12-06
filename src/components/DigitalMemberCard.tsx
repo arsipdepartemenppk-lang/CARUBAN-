@@ -25,18 +25,22 @@ export const DigitalMemberCard: React.FC<DigitalMemberCardProps> = ({
   organisasi,
 }) => {
   const [showQRModal, setShowQRModal] = useState(false);
+  const safeId = String(userId || 'IPNU-MEMBER');
+  const safeName = String(userName || 'Anggota');
+  const safeRole = String(userRole || 'Anggota');
+  const safeOrgTitle = String(organization || 'IPNU IPPNU KABUPATEN CIREBON');
   const resolvedOrg: 'IPNU' | 'IPPNU' =
-    organisasi?.toUpperCase() === 'IPPNU' ||
+    String(organisasi || '').toUpperCase() === 'IPPNU' ||
     (!organisasi &&
-      (/\bIPPNU\b/i.test(organization) ||
-        /\bIPPNU\b/i.test(userRole) ||
-        userId.toUpperCase().startsWith('IPPNU:')))
+      (/\bIPPNU\b/i.test(safeOrgTitle) ||
+        /\bIPPNU\b/i.test(safeRole) ||
+        safeId.toUpperCase().startsWith('IPPNU:')))
       ? 'IPPNU'
       : 'IPNU';
   const orgLogo = resolvedOrg === 'IPPNU' ? LOGO_IPPNU : LOGO_IPNU;
-  const qrValue = userId.startsWith('IPNU:') || userId.startsWith('IPPNU:')
-    ? userId
-    : `${resolvedOrg}:${userId}:${userName}`;
+  const qrValue = safeId.startsWith('IPNU:') || safeId.startsWith('IPPNU:')
+    ? safeId
+    : `${resolvedOrg}:${safeId}:${safeName}`;
   return (
     <motion.div
       initial={{ opacity: 0, y: 20 }}

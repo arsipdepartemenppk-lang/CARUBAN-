@@ -18,6 +18,8 @@ import {
   parseAgendaQRPayload,
   stripUndefined
 } from '../utils/dynamicQrUtils';
+import { formatDisplayDate } from '../utils/dateUtils';
+import { copyToClipboard } from '../utils/clipboardUtils';
 
 interface DetectedKTA {
   nia: string;
@@ -232,12 +234,11 @@ export default function PublicAttendance() {
     setScanError(null);
     setScannerMode('camera');
     try {
-      if (!html5QrCodeRef.current) {
-        html5QrCodeRef.current = new Html5Qrcode('public-kta-qr-reader', {
-          formatsToSupport: [Html5QrcodeSupportedFormats.QR_CODE],
-          verbose: false
-        });
-      }
+      await stopCameraScanner();
+      html5QrCodeRef.current = new Html5Qrcode('public-kta-qr-reader', {
+        formatsToSupport: [Html5QrcodeSupportedFormats.QR_CODE],
+        verbose: false
+      });
 
       const config = { fps: 15, qrbox: { width: 240, height: 240 } };
       let started = false;
@@ -302,6 +303,10 @@ export default function PublicAttendance() {
           await html5QrCodeRef.current.stop();
         }
       } catch {}
+      try {
+        html5QrCodeRef.current.clear();
+      } catch {}
+      html5QrCodeRef.current = null;
     }
   };
 
@@ -310,8 +315,9 @@ export default function PublicAttendance() {
     if (!file) return;
 
     setScanError(null);
+    let scanner: Html5Qrcode | null = null;
     try {
-      const scanner = new Html5Qrcode('public-kta-file-dummy', {
+      scanner = new Html5Qrcode('public-kta-file-dummy', {
         formatsToSupport: [Html5QrcodeSupportedFormats.QR_CODE],
         verbose: false
       });
@@ -320,6 +326,9 @@ export default function PublicAttendance() {
     } catch {
       setScanError('Gagal mendeteksi kode QR pada foto yang diunggah. Pastikan QR code terlihat jelas.');
     } finally {
+      try {
+        scanner?.clear();
+      } catch {}
       if (e.target) e.target.value = '';
     }
   };
@@ -513,7 +522,7 @@ export default function PublicAttendance() {
               <div className="space-y-2 text-xs text-zinc-400 font-bold">
                 <div className="flex items-center gap-2">
                   <Calendar size={14} className="text-zinc-600" />
-                  <span>{new Date(agenda.date).toLocaleDateString('id-ID', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}</span>
+                  <span>{formatDisplayDate(agenda.date, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}</span>
                 </div>
                 <div className="flex items-center gap-2">
                   <Clock size={14} className="text-zinc-600" />
@@ -885,10 +894,12 @@ export default function PublicAttendance() {
 
               <div className="grid grid-cols-2 gap-2 pt-2">
                 <button
-                  onClick={() => {
-                    navigator.clipboard.writeText(`${window.location.origin}/presensi/public/${agendaId}`);
-                    setCopiedLink(true);
-                    setTimeout(() => setCopiedLink(false), 2000);
+                  onClick={async () => {
+                    const ok = await copyToClipboard(`${window.location.origin}/presensi/public/${agendaId}`);
+                    if (ok) {
+                      setCopiedLink(true);
+                      setTimeout(() => setCopiedLink(false), 2000);
+                    }
                   }}
                   className="flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-2xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs font-bold text-zinc-200 transition-all active:scale-95"
                 >

@@ -17,33 +17,46 @@ export interface SyncItem {
 }
 
 class SyncQueue {
-  private dbPromise: Promise<IDBPDatabase>;
+  private dbPromise: Promise<IDBPDatabase | null> | null = null;
+  private memoryFallback: SyncItem[] = [];
+  private nextMemId = 1;
 
   constructor() {
-    this.dbPromise = openDB(DB_NAME, 2, {
-      upgrade(db, oldVersion) {
-        if (!db.objectStoreNames.contains(STORE_NAME)) {
-          db.createObjectStore(STORE_NAME, { keyPath: 'id', autoIncrement: true });
-        }
-      },
-    });
-
     // Auto-sync listener when browser reconnects
     if (typeof window !== 'undefined') {
       window.addEventListener('online', () => {
         console.log('Koneksi internet pulih. Memulai sinkronisasi otomatis data offline...');
-        this.syncAll();
+        this.syncAll().catch(() => {});
       });
     }
   }
 
+  private getDb(): Promise<IDBPDatabase | null> {
+    if (typeof indexedDB === 'undefined') {
+      return Promise.resolve(null);
+    }
+    if (!this.dbPromise) {
+      this.dbPromise = openDB(DB_NAME, 2, {
+        upgrade(db) {
+          if (!db.objectStoreNames.contains(STORE_NAME)) {
+            db.createObjectStore(STORE_NAME, { keyPath: 'id', autoIncrement: true });
+          }
+        },
+      }).catch((err) => {
+        console.warn('IndexedDB unavailable for SyncQueue, using memory fallback:', err);
+        this.dbPromise = null;
+        return null;
+      });
+    }
+    return this.dbPromise;
+  }
+
   async addToQueue(
-    data: any, 
+    data: any,
     type: 'visitasi' | 'attendance' | 'member' | 'surat' | 'agenda',
     options?: { action?: 'create' | 'update'; docId?: string; collectionName?: string }
   ): Promise<number> {
-    const db = await this.dbPromise;
-    const id = await db.add(STORE_NAME, {
+    const item: SyncItem = {
       data,
       type,
       action: options?.action || 'create',
@@ -51,23 +64,39 @@ class SyncQueue {
       collectionName: options?.collectionName,
       timestamp: Date.now(),
       status: 'pending',
-      errorCount: 0
-    });
+      errorCount: 0,
+    };
+    const db = await this.getDb();
+    if (!db) {
+      const id = this.nextMemId++;
+      this.memoryFallback.push({ ...item, id });
+      return id;
+    }
+    const id = await db.add(STORE_NAME, item);
     return id as number;
   }
 
   async getQueue(): Promise<SyncItem[]> {
-    const db = await this.dbPromise;
+    const db = await this.getDb();
+    if (!db) return [...this.memoryFallback];
     return db.getAll(STORE_NAME);
   }
 
   async removeFromQueue(id: number): Promise<void> {
-    const db = await this.dbPromise;
+    const db = await this.getDb();
+    if (!db) {
+      this.memoryFallback = this.memoryFallback.filter((x) => x.id !== id);
+      return;
+    }
     await db.delete(STORE_NAME, id);
   }
 
   async clearQueue(): Promise<void> {
-    const db = await this.dbPromise;
+    const db = await this.getDb();
+    if (!db) {
+      this.memoryFallback = [];
+      return;
+    }
     await db.clear(STORE_NAME);
   }
 

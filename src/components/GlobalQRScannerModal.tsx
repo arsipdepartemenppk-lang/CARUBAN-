@@ -26,6 +26,7 @@ import {
   formatDistance,
   AttendanceValidationResult
 } from '../utils/geoUtils';
+import { copyToClipboard } from '../utils/clipboardUtils';
 
 interface GlobalQRScannerModalProps {
   isOpen: boolean;
@@ -442,12 +443,16 @@ export const GlobalQRScannerModal: React.FC<GlobalQRScannerModalProps> = ({ isOp
     navigate(scanResult.actionPath);
   };
 
-  const handleCopyRaw = () => {
+  const handleCopyRaw = async () => {
     if (!scanResult) return;
-    navigator.clipboard.writeText(scanResult.raw);
-    setCopied(true);
-    showToast('Teks QR berhasil disalin', 'success');
-    setTimeout(() => setCopied(false), 2000);
+    const ok = await copyToClipboard(scanResult.raw);
+    if (ok) {
+      setCopied(true);
+      showToast('Teks QR berhasil disalin', 'success');
+      setTimeout(() => setCopied(false), 2000);
+    } else {
+      showToast('Gagal menyalin teks QR', 'error');
+    }
   };
 
   const handleResetScan = () => {

@@ -166,7 +166,7 @@ export function registerLibraryProxyRoutes(app: express.Express) {
       }
 
       const subResults = await Promise.all(
-        subfolders.slice(0, 8).map(async (sub) => {
+        subfolders.slice(0, 20).map(async (sub) => {
           try {
             const subParsed = await parseEmbeddedDriveFolder(sub.id);
             const subFiles = subParsed.entries
@@ -369,6 +369,54 @@ export function registerLibraryProxyRoutes(app: express.Express) {
     throw lastErr || new Error('Upstream request failed');
   };
 
+  const streamUpstreamToResponse = async (
+    req: express.Request,
+    res: express.Response,
+    upstream: Response,
+    contentType: string,
+    options?: { cacheControl?: string; downloadFilename?: string; forceAcceptRanges?: boolean }
+  ) => {
+    res.status(upstream.status);
+    res.setHeader('Content-Type', contentType);
+    if (options?.forceAcceptRanges || upstream.headers.get('accept-ranges')) {
+      res.setHeader('Accept-Ranges', upstream.headers.get('accept-ranges') || 'bytes');
+    }
+    res.setHeader('Cache-Control', options?.cacheControl || 'public, max-age=86400');
+    if (options?.downloadFilename) {
+      res.setHeader('Content-Disposition', `attachment; filename="${options.downloadFilename}"`);
+    }
+    const cr = upstream.headers.get('content-range');
+    const cl = upstream.headers.get('content-length');
+    if (cr) res.setHeader('Content-Range', cr);
+    if (cl) res.setHeader('Content-Length', cl);
+
+    if (req.method === 'HEAD') {
+      await upstream.body?.cancel().catch(() => {});
+      return res.end();
+    }
+
+    if (!upstream.body) {
+      const buf = Buffer.from(await upstream.arrayBuffer());
+      return res.send(buf);
+    }
+
+    const nodeStream = Readable.fromWeb(upstream.body as any);
+    const cleanup = () => {
+      if (!nodeStream.destroyed) {
+        nodeStream.destroy();
+      }
+    };
+    res.once('close', cleanup);
+    nodeStream.once('error', () => {
+      if (!res.headersSent) {
+        res.status(502).end();
+      } else if (!res.writableEnded) {
+        res.end();
+      }
+    });
+    return nodeStream.pipe(res);
+  };
+
   const serveCachedFileWithRange = (
     req: express.Request,
     res: express.Response,
@@ -398,11 +446,13 @@ export function registerLibraryProxyRoutes(app: express.Express) {
         res.status(206);
         res.setHeader('Content-Range', `bytes ${start}-${end}/${totalSize}`);
         res.setHeader('Content-Length', String(end - start + 1));
+        if (req.method === 'HEAD') return res.end();
         return fs.createReadStream(filePath, { start, end }).pipe(res);
       }
     }
 
     res.setHeader('Content-Length', String(totalSize));
+    if (req.method === 'HEAD') return res.end();
     return fs.createReadStream(filePath).pipe(res);
   };
 
@@ -436,10 +486,10 @@ export function registerLibraryProxyRoutes(app: express.Express) {
 
         if (validatePdfMagic) {
           const fd = fs.openSync(tmpPath, 'r');
-          const head = Buffer.alloc(16);
-          const bytesRead = fs.readSync(fd, head, 0, 16, 0);
+          const head = Buffer.alloc(1024);
+          const bytesRead = fs.readSync(fd, head, 0, 1024, 0);
           fs.closeSync(fd);
-          if (bytesRead < 5 || !head.subarray(0, 12).toString('ascii').includes('%PDF-')) {
+          if (bytesRead < 5 || !head.subarray(0, bytesRead).toString('latin1').includes('%PDF-')) {
             throw new Error('Berkas sumber tidak berformat PDF yang valid.');
           }
         }
@@ -492,47 +542,38 @@ export function registerLibraryProxyRoutes(app: express.Express) {
       }
 
       const rangeHeader = req.headers.range;
-      if (canCacheAsPdf && rangeHeader) {
+      if (canCacheAsPdf) {
+        // Warm disk cache in background without blocking the active streaming response
         ensureStreamedFileToDisk(fileId, drivePdfInFlight, pdfCachePath, downloadUrl, true).catch(() => {});
 
         const upstream = await fetchWithRetry(
           downloadUrl,
           {
+            method: req.method === 'HEAD' ? 'HEAD' : 'GET',
             headers: {
               'User-Agent': 'Mozilla/5.0 (compatible; CarubanCoreLibrary/1.0)',
-              Range: rangeHeader,
+              ...(rangeHeader ? { Range: rangeHeader } : {}),
             },
           },
-          { retries: 2, timeoutMs: 25000 }
+          { retries: 2, timeoutMs: 30000 }
         );
         const ct = (upstream.headers.get('content-type') || '').toLowerCase();
-        if (upstream.ok && !ct.includes('text/html') && upstream.body) {
-          res.status(upstream.status);
-          res.setHeader('Content-Type', 'application/pdf');
-          res.setHeader('Accept-Ranges', 'bytes');
-          res.setHeader('Cache-Control', 'public, max-age=1800');
-          const cr = upstream.headers.get('content-range');
-          const cl = upstream.headers.get('content-length');
-          if (cr) res.setHeader('Content-Range', cr);
-          if (cl) res.setHeader('Content-Length', cl);
-          return Readable.fromWeb(upstream.body as any).pipe(res);
+        if ((upstream.status === 200 || upstream.status === 206) && !ct.includes('text/html')) {
+          return streamUpstreamToResponse(req, res, upstream, 'application/pdf', {
+            cacheControl: 'public, max-age=1800',
+            forceAcceptRanges: true,
+          });
         }
-      }
-
-      if (canCacheAsPdf) {
-        try {
-          const cached = await ensureStreamedFileToDisk(fileId, drivePdfInFlight, pdfCachePath, downloadUrl, true);
-          return serveCachedFileWithRange(req, res, cached, 'application/pdf');
-        } catch {
-          // Fall through
-        }
+        await upstream.body?.cancel().catch(() => {});
       }
 
       const upstream = await fetchWithRetry(
         downloadUrl,
         {
+          method: req.method === 'HEAD' ? 'HEAD' : 'GET',
           headers: {
             'User-Agent': 'Mozilla/5.0 (compatible; CarubanCoreLibrary/1.0)',
+            ...(rangeHeader ? { Range: rangeHeader } : {}),
           },
         },
         { retries: 2, timeoutMs: 45000 }
@@ -547,7 +588,7 @@ export function registerLibraryProxyRoutes(app: express.Express) {
       const contentType = upstream.headers.get('content-type') || 'application/octet-stream';
       const contentLength = upstream.headers.get('content-length');
       if (contentType.includes('text/html')) {
-        const snippet = await upstream.text();
+        const snippet = req.method === 'HEAD' ? '' : await upstream.text();
         if (snippet.includes('accounts.google.com') || snippet.includes('ServiceLogin')) {
           return res.status(403).json({
             error: 'File memerlukan login Google atau izin akses publik.',
@@ -559,21 +600,17 @@ export function registerLibraryProxyRoutes(app: express.Express) {
       }
 
       if (contentLength && Number(contentLength) > 150 * 1024 * 1024) {
+        await upstream.body?.cancel().catch(() => {});
         return res.status(413).json({ error: 'Ukuran berkas melebihi batas 150 MB.' });
       }
 
-      res.setHeader('Content-Type', isGoogleNative ? 'application/pdf' : contentType);
-      if (contentLength) {
-        res.setHeader('Content-Length', contentLength);
-      }
-      res.setHeader('Cache-Control', 'public, max-age=1800');
-
-      if (!upstream.body) {
-        const buf = Buffer.from(await upstream.arrayBuffer());
-        return res.send(buf);
-      }
-
-      Readable.fromWeb(upstream.body as any).pipe(res);
+      return streamUpstreamToResponse(
+        req,
+        res,
+        upstream,
+        isGoogleNative ? 'application/pdf' : contentType,
+        { cacheControl: 'public, max-age=1800' }
+      );
     } catch (error: any) {
       console.error('Public Drive File Proxy Error:', error?.message || error);
       if (!res.headersSent) {
@@ -818,89 +855,65 @@ export function registerLibraryProxyRoutes(app: express.Express) {
 
       const rangeHeader = req.headers.range;
       let candidateUrls = [target.remoteUrl, ...target.fallbackUrls];
+      const upstreamMethod = req.method === 'HEAD' ? 'HEAD' : 'GET';
 
-      if (rangeHeader && req.query.download !== '1') {
-        const tryRangeCandidates = async (urls: string[]) => {
-          for (const url of urls) {
-            try {
-              const upstream = await fetchWithRetry(
-                url,
-                {
-                  headers: {
-                    'User-Agent': 'Mozilla/5.0 (compatible; CarubanCoreLibrary/1.0)',
-                    Range: rangeHeader,
-                  },
+      const tryStreamCandidates = async (urls: string[]) => {
+        for (const url of urls) {
+          try {
+            const upstream = await fetchWithRetry(
+              url,
+              {
+                method: upstreamMethod,
+                headers: {
+                  'User-Agent': 'Mozilla/5.0 (compatible; CarubanCoreLibrary/1.0)',
+                  ...(rangeHeader ? { Range: rangeHeader } : {}),
                 },
-                { retries: 1, timeoutMs: 12000 }
-              );
-              const ct = (upstream.headers.get('content-type') || '').toLowerCase();
-              if ((upstream.status === 206 || upstream.status === 200) && !ct.includes('text/html') && upstream.body) {
-                return { url, upstream };
-              }
-              await upstream.body?.cancel().catch(() => {});
-            } catch {
-              // Try next mirror URL
-            }
-          }
-          return null;
-        };
-
-        let matched = await tryRangeCandidates(candidateUrls);
-        if (!matched && target.archiveId) {
-          const refreshed = await resolveExternalBookTarget(bookId, true);
-          if (refreshed) {
-            target = refreshed;
-            const unseenUrls = [refreshed.remoteUrl, ...refreshed.fallbackUrls].filter(
-              (u) => !candidateUrls.includes(u)
+              },
+              { retries: 1, timeoutMs: 20000 }
             );
-            candidateUrls = [refreshed.remoteUrl, ...refreshed.fallbackUrls];
-            if (unseenUrls.length > 0) {
-              matched = await tryRangeCandidates(unseenUrls);
+            const ct = (upstream.headers.get('content-type') || '').toLowerCase();
+            if (
+              (upstream.status === 206 || upstream.status === 200) &&
+              !ct.includes('text/html') &&
+              (upstreamMethod === 'HEAD' || upstream.body)
+            ) {
+              return { url, upstream };
             }
+            await upstream.body?.cancel().catch(() => {});
+          } catch {
+            // Try next mirror URL
           }
         }
+        return null;
+      };
 
-        if (matched) {
-          ensureStreamedFileToDisk(bookId, extPdfInFlight, cachedPath, matched.url, true).catch(() => {});
-
-          res.status(matched.upstream.status);
-          res.setHeader('Content-Type', 'application/pdf');
-          res.setHeader('Accept-Ranges', 'bytes');
-          res.setHeader('Cache-Control', 'public, max-age=86400');
-          const cr = matched.upstream.headers.get('content-range');
-          const cl = matched.upstream.headers.get('content-length');
-          if (cr) res.setHeader('Content-Range', cr);
-          if (cl) res.setHeader('Content-Length', cl);
-          return Readable.fromWeb(matched.upstream.body as any).pipe(res);
-        }
-      }
-
-      let lastErr: any = null;
-      for (const url of candidateUrls) {
-        try {
-          const readyPath = await ensureStreamedFileToDisk(bookId, extPdfInFlight, cachedPath, url, true);
-          return serveCachedFileWithRange(req, res, readyPath, 'application/pdf', downloadName);
-        } catch (err) {
-          lastErr = err;
-        }
-      }
-      if (target.archiveId) {
+      let matched = await tryStreamCandidates(candidateUrls);
+      if (!matched && target.archiveId) {
         const refreshed = await resolveExternalBookTarget(bookId, true);
         if (refreshed) {
+          target = refreshed;
           const unseenUrls = [refreshed.remoteUrl, ...refreshed.fallbackUrls].filter(
             (u) => !candidateUrls.includes(u)
           );
-          for (const url of unseenUrls) {
-            try {
-              const readyPath = await ensureStreamedFileToDisk(bookId, extPdfInFlight, cachedPath, url, true);
-              return serveCachedFileWithRange(req, res, readyPath, 'application/pdf', downloadName);
-            } catch (err) {
-              lastErr = err;
-            }
+          candidateUrls = [refreshed.remoteUrl, ...refreshed.fallbackUrls];
+          if (unseenUrls.length > 0) {
+            matched = await tryStreamCandidates(unseenUrls);
           }
         }
       }
-      throw lastErr || new Error('Gagal memuat berkas PDF e-book dari semua mirror.');
+
+      if (matched) {
+        if (req.method !== 'HEAD' && req.query.download !== '1') {
+          ensureStreamedFileToDisk(bookId, extPdfInFlight, cachedPath, matched.url, true).catch(() => {});
+        }
+        return streamUpstreamToResponse(req, res, matched.upstream, 'application/pdf', {
+          cacheControl: 'public, max-age=86400',
+          downloadFilename: downloadName,
+          forceAcceptRanges: true,
+        });
+      }
+
+      throw new Error('Gagal memuat berkas PDF e-book dari semua mirror.');
     } catch (error: any) {
       console.error('External E-Book Proxy Error:', error?.message || error);
       if (!res.headersSent) {

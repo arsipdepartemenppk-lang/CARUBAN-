@@ -136,18 +136,22 @@ class WebApplicationFirewall {
       return;
     }
 
-    // 5. Exempt Vite dev module chunks, PWA manifest/SW, static assets, and normal SPA GET page loads
+    // 5. Exempt Vite dev module chunks, PWA manifest/SW, static assets, read-only ebook streaming, and normal SPA GET loads
     const cleanPath = url.split('?')[0];
+    const isReadOnlyLibraryRoute =
+      (req.method === 'GET' || req.method === 'HEAD') &&
+      (cleanPath.startsWith('/api/drive-library/') || cleanPath.startsWith('/api/external-books/'));
     const isStaticOrModule =
-      !cleanPath.startsWith('/api/') &&
-      (req.method === 'GET' ||
-        req.method === 'HEAD' ||
-        cleanPath.startsWith('/@') ||
-        cleanPath.startsWith('/src/') ||
-        cleanPath.startsWith('/node_modules/') ||
-        cleanPath.startsWith('/assets/') ||
-        cleanPath.startsWith('/books/') ||
-        /\.(js|mjs|ts|tsx|css|map|png|jpg|jpeg|webp|svg|ico|pdf|woff2?|json|webmanifest)$/i.test(cleanPath));
+      isReadOnlyLibraryRoute ||
+      (!cleanPath.startsWith('/api/') &&
+        (req.method === 'GET' ||
+          req.method === 'HEAD' ||
+          cleanPath.startsWith('/@') ||
+          cleanPath.startsWith('/src/') ||
+          cleanPath.startsWith('/node_modules/') ||
+          cleanPath.startsWith('/assets/') ||
+          cleanPath.startsWith('/books/') ||
+          /\.(js|mjs|ts|tsx|css|map|png|jpg|jpeg|webp|svg|ico|pdf|woff2?|json|webmanifest)$/i.test(cleanPath)));
 
     if (isStaticOrModule) {
       next();

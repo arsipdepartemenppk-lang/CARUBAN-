@@ -5,6 +5,7 @@ import { format, subDays, eachDayOfInterval } from 'date-fns';
 import { motion } from 'framer-motion';
 import { useFirebase } from './FirebaseProvider';
 import { isPKOrAbove } from '../utils/rbac';
+import { toJSDate } from '../utils/dateUtils';
 
 interface ContributionCalendarProps {
   userId: string;
@@ -48,7 +49,7 @@ export const ContributionCalendar: React.FC<ContributionCalendarProps> = ({ user
             const rawDate = data[src.dateField] || data.scannedAt || data.createdAt || data.timestamp || data.tanggalVisitasi;
             if (!rawDate) return;
             
-            const date = rawDate?.toDate ? rawDate.toDate() : new Date(rawDate);
+            const date = toJSDate(rawDate);
             if (!isNaN(date.getTime()) && date >= sixtyDaysAgo) {
               const dateStr = format(date, 'yyyy-MM-dd');
               activityMap[dateStr] = (activityMap[dateStr] || 0) + 1;

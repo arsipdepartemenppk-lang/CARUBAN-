@@ -41,6 +41,8 @@ import {
 import { UserOriginSelector } from '../components/UserOriginSelector';
 import { isAdminOrDeveloper } from '../utils/rbac';
 import { normalizeWhatsAppNumber } from '../utils/whatsappUtils';
+import { copyToClipboard } from '../utils/clipboardUtils';
+import { toSafeText } from '../utils/safeRender';
 
 export default function ProfilPengguna() {
   const { user, userData, loading: firebaseLoading, role } = useFirebase();
@@ -72,7 +74,12 @@ export default function ProfilPengguna() {
 
   // Resolve and subscribe in real-time to the individual's linked member document
   useEffect(() => {
-    if (!user) return;
+    if (!user) {
+      setLinkedMemberId(null);
+      setMemberData(null);
+      setPhotoPreview(null);
+      return;
+    }
     let active = true;
     let unsubMember: (() => void) | null = null;
 
@@ -307,9 +314,10 @@ export default function ProfilPengguna() {
     const file = e.target.files?.[0];
     if (!file || !user) return;
     
-    const validTypes = ['image/jpeg', 'image/png', 'image/jpg'];
+    const validTypes = ['image/jpeg', 'image/png', 'image/jpg', 'image/webp'];
     if (!validTypes.includes(file.type)) {
-      showToast('Hanya file JPG atau PNG yang diperbolehkan', 'error');
+      showToast('Hanya file JPG, PNG, atau WebP yang diperbolehkan', 'error');
+      e.target.value = '';
       return;
     }
     if (file.size > 2 * 1024 * 1024) {
@@ -357,20 +365,32 @@ export default function ProfilPengguna() {
       showToast(error.message || 'Gagal memperbarui foto profil', 'error');
     } finally {
       setIsUploadingPhoto(false);
+      e.target.value = '';
     }
   };
 
   const resolvedOrigin = resolveUserOrigin(userData, memberData);
   const canEditOrgIdentity = isAdminOrDeveloper(role || userData?.role) || !resolvedOrigin.isComplete;
-  const effectiveBanom = resolvedOrigin.banom || formData.banom;
-  const effectiveTingkatan = resolvedOrigin.tingkatanPimpinan || '';
-  const effectiveNia = memberData?.nomorIndukAnggota || userData?.nomorIndukAnggota || userData?.nia || user?.uid?.slice(0, 10).toUpperCase() || 'IPNU-MEMBER';
-  const effectiveName = memberData?.namaLengkap || formData.displayName || userData?.displayName || user?.displayName || 'Anggota IPNU';
-  const effectiveSekolah = resolvedOrigin.asalPimpinan || memberData?.namaSekolah || userData?.namaSekolah || userData?.sekolah || 'PC IPNU IPPNU Kab. Cirebon';
+  const effectiveBanom = toSafeText(resolvedOrigin.banom || formData.banom, 'IPNU');
+  const effectiveTingkatan = toSafeText(resolvedOrigin.tingkatanPimpinan, '');
+  const effectiveNia = toSafeText(
+    memberData?.nomorIndukAnggota || userData?.nomorIndukAnggota || userData?.nia || user?.uid?.slice(0, 10).toUpperCase(),
+    'IPNU-MEMBER'
+  );
+  const effectiveName = toSafeText(
+    memberData?.namaLengkap || formData.displayName || userData?.displayName || user?.displayName,
+    'Anggota IPNU'
+  );
+  const effectiveSekolah = toSafeText(
+    resolvedOrigin.asalPimpinan || memberData?.namaSekolah || userData?.namaSekolah || userData?.sekolah,
+    'PC IPNU IPPNU Kab. Cirebon'
+  );
   const effectivePimpinan = effectiveTingkatan
     ? `${effectiveBanom ? `${effectiveBanom} · ` : ''}${effectiveTingkatan}`
-    : (memberData?.statusPimpinan || userData?.statusPimpinan || userData?.role || 'Anggota');
+    : toSafeText(memberData?.statusPimpinan || userData?.statusPimpinan || userData?.role, 'Anggota');
   const qrIdentityValue = `${effectiveBanom || 'IPNU'}:${effectiveNia}:${effectiveName}`;
+  const displayRole = toSafeText(userData?.role, 'user');
+  const displayPoinSkill = toSafeText(userData?.poinSkill ?? 0, '0');
 
   const avatarSrc =
     photoPreview ||
@@ -424,14 +444,14 @@ export default function ProfilPengguna() {
               {effectiveName}
             </h1>
             <p className="text-xs text-[var(--text-muted)] truncate">
-              {formData.email} · {userData?.role || 'user'} · {userData?.poinSkill || 0} Poin
+              {toSafeText(formData.email, '-')} · {displayRole} · {displayPoinSkill} Poin
             </p>
             <p className="text-xs text-[var(--text-muted)] truncate">
               <span className="font-semibold text-emerald-600 dark:text-emerald-400">
                 {effectiveBanom || 'IPNU / IPPNU'}
               </span>
               {' · '}
-              <span>{effectiveTingkatan ? getTingkatanLabel(effectiveTingkatan) : 'Tingkatan belum diatur'}</span>
+              <span>{effectiveTingkatan ? getTingkatanLabel(effectiveTingkatan as TingkatanPimpinan) : 'Tingkatan belum diatur'}</span>
               {' · '}
               <span>{effectiveSekolah}</span>
             </p>
@@ -507,11 +527,15 @@ export default function ProfilPengguna() {
                 </div>
                 <button
                   type="button"
-                  onClick={() => {
-                    navigator.clipboard.writeText(qrIdentityValue);
-                    setCopiedCode(true);
-                    showToast('Kode presensi berhasil disalin!', 'success');
-                    setTimeout(() => setCopiedCode(false), 2000);
+                  onClick={async () => {
+                    const ok = await copyToClipboard(qrIdentityValue);
+                    if (ok) {
+                      setCopiedCode(true);
+                      showToast('Kode presensi berhasil disalin!', 'success');
+                      setTimeout(() => setCopiedCode(false), 2000);
+                    } else {
+                      showToast('Gagal menyalin kode presensi', 'error');
+                    }
                   }}
                   className="px-3 py-2 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] hover:border-emerald-500/40 text-xs font-semibold text-[var(--text-main)] inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
                 >
@@ -548,30 +572,31 @@ export default function ProfilPengguna() {
                     <div>
                       <span className="text-[11px] text-[var(--text-muted)] block">Status Keanggotaan</span>
                       <span className="font-bold text-emerald-600 dark:text-emerald-400">
-                        {memberData.statusKeanggotaan || 'Aktif'}
+                        {toSafeText(memberData.statusKeanggotaan, 'Aktif')}
                       </span>
                     </div>
                     <div>
                       <span className="text-[11px] text-[var(--text-muted)] block">Jenjang Kaderisasi</span>
                       <span className="font-bold text-amber-600 dark:text-amber-400">
-                        {memberData.jenjangKaderisasi || 'Belum Kaderisasi'}
+                        {toSafeText(memberData.jenjangKaderisasi, 'Belum Kaderisasi')}
                       </span>
                     </div>
                     <div>
                       <span className="text-[11px] text-[var(--text-muted)] block">Kelas / Tingkat</span>
                       <span className="font-semibold text-[var(--text-main)]">
-                        {memberData.kelasTingkat || '-'}
+                        {toSafeText(memberData.kelasTingkat, '-')}
                       </span>
                     </div>
                     <div>
                       <span className="text-[11px] text-[var(--text-muted)] block">Tanggal Lahir</span>
                       <span className="font-semibold text-[var(--text-main)]">
-                        {memberData.tanggalLahir || '-'}
+                        {toSafeText(memberData.tanggalLahir, '-')}
                       </span>
                     </div>
                   </div>
 
                   {memberData.riwayatKaderisasi &&
+                    typeof memberData.riwayatKaderisasi === 'object' &&
                     Object.values(memberData.riwayatKaderisasi).some((v: any) => v?.diikuti) && (
                       <div className="pt-3 border-t border-[var(--border-main)] space-y-1.5">
                         <span className="text-[11px] font-bold text-[var(--text-muted)] flex items-center gap-1.5">
@@ -580,17 +605,20 @@ export default function ProfilPengguna() {
                         <div className="flex flex-wrap gap-1.5">
                           {Object.entries(memberData.riwayatKaderisasi)
                             .filter(([_, v]: any) => v?.diikuti)
-                            .map(([jenjang, detail]: any) => (
-                              <span
-                                key={jenjang}
-                                className="px-2.5 py-1 rounded-lg bg-amber-500/10 border border-amber-500/20 text-amber-700 dark:text-amber-300 text-[11px] font-semibold"
-                              >
-                                {jenjang.toUpperCase()}
-                                {detail?.waktu || detail?.tempat
-                                  ? ` · ${[detail.waktu, detail.tempat].filter(Boolean).join(', ')}`
-                                  : ''}
-                              </span>
-                            ))}
+                            .map(([jenjang, detail]: any) => {
+                              const detailText = [toSafeText(detail?.waktu, ''), toSafeText(detail?.tempat, '')]
+                                .filter(Boolean)
+                                .join(', ');
+                              return (
+                                <span
+                                  key={jenjang}
+                                  className="px-2.5 py-1 rounded-lg bg-amber-500/10 border border-amber-500/20 text-amber-700 dark:text-amber-300 text-[11px] font-semibold"
+                                >
+                                  {jenjang.toUpperCase()}
+                                  {detailText ? ` · ${detailText}` : ''}
+                                </span>
+                              );
+                            })}
                         </div>
                       </div>
                     )}
@@ -1036,8 +1064,8 @@ export default function ProfilPengguna() {
           nomorIndukAnggota: effectiveNia,
           namaSekolah: effectiveSekolah,
           statusPimpinan: effectivePimpinan,
-          organisasi: effectiveBanom || memberData?.organisasi || 'IPNU',
-          foto: user.photoURL || undefined
+          organisasi: effectiveBanom || toSafeText(memberData?.organisasi, 'IPNU'),
+          foto: user?.photoURL || undefined
         }}
       />
 

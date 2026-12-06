@@ -19,6 +19,7 @@ import { ConfirmDialog } from '../components/ConfirmDialog';
 import { isAdminOrDeveloper, isPCOrAbove } from '../utils/rbac';
 import { ReadOnlyBanner } from '../components/ReadOnlyBanner';
 import { JENIS_BEASISWA_OPTIONS, KAMPUS_SUGGESTIONS } from '../utils/beasiswaConstants';
+import { copyToClipboard } from '../utils/clipboardUtils';
 
 export interface BeasiswaItem {
   id: string;
@@ -314,14 +315,18 @@ const Beasiswa: React.FC = () => {
     }
   };
 
-  const handleCopyRegistrationLink = (programId?: string) => {
+  const handleCopyRegistrationLink = async (programId?: string) => {
     const shareUrl = programId
       ? `${window.location.origin}/beasiswa/daftar/${programId}`
       : `${window.location.origin}/beasiswa/daftar`;
-    navigator.clipboard.writeText(shareUrl);
-    setCopiedId(programId || 'general');
-    showToast('Link pendaftaran disalin! Pendaftar lewat link ini otomatis masuk ke daftar peserta.', 'success');
-    setTimeout(() => setCopiedId(null), 2200);
+    const ok = await copyToClipboard(shareUrl);
+    if (ok) {
+      setCopiedId(programId || 'general');
+      showToast('Link pendaftaran disalin! Pendaftar lewat link ini otomatis masuk ke daftar peserta.', 'success');
+      setTimeout(() => setCopiedId(null), 2200);
+    } else {
+      showToast('Gagal menyalin link pendaftaran', 'error');
+    }
   };
 
   // Aggregations for summary & dropdowns

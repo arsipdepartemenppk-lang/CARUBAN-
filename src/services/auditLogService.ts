@@ -87,16 +87,19 @@ export function subscribeLetterAuditLogs(
   
   let q;
   if (letterNumber) {
-    q = query(colRef, where('letterNumber', '==', letterNumber), orderBy('timestamp', 'desc'), limit(50));
+    q = query(colRef, where('letterNumber', '==', letterNumber));
   } else {
     q = query(colRef, orderBy('timestamp', 'desc'), limit(100));
   }
 
   return onSnapshot(q, (snapshot) => {
-    const logs: LetterAuditLog[] = snapshot.docs.map(doc => ({
-      id: doc.id,
-      ...doc.data()
-    } as LetterAuditLog));
+    const logs: LetterAuditLog[] = snapshot.docs
+      .map(doc => ({
+        id: doc.id,
+        ...doc.data()
+      } as LetterAuditLog))
+      .sort((a, b) => String(b.timestamp || '').localeCompare(String(a.timestamp || '')))
+      .slice(0, letterNumber ? 50 : 100);
 
     callback(logs);
   }, (err) => {

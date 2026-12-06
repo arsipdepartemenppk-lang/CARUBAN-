@@ -312,14 +312,16 @@ export const AttendanceSystem: React.FC = () => {
       return;
     }
     setLoadingAttendees(true);
+    // Query by meetingId only to avoid composite-index requirement, then sort client-side
     const q = query(
       collection(db, 'attendances'),
-      where('meetingId', '==', selectedMeetingId),
-      orderBy('scannedAt', 'desc')
+      where('meetingId', '==', selectedMeetingId)
     );
 
     const unsub = onSnapshot(q, (snapshot) => {
-      const data = snapshot.docs.map(d => ({ id: d.id, ...d.data() } as AttendanceRecord));
+      const data = snapshot.docs
+        .map(d => ({ id: d.id, ...d.data() } as AttendanceRecord))
+        .sort((a, b) => toJSDate(b.scannedAt).getTime() - toJSDate(a.scannedAt).getTime());
       setAttendees(data);
       setLoadingAttendees(false);
     }, (err) => {
@@ -1073,7 +1075,7 @@ export const AttendanceSystem: React.FC = () => {
       const alreadySelfChecked = attendees.some(
         (a) =>
           (currentUserNia !== 'KADER' && a.memberNia === currentUserNia) ||
-          a.memberName.toLowerCase() === currentUserName.toLowerCase()
+          (a.memberName || '').toLowerCase() === currentUserName.toLowerCase()
       );
       if (alreadySelfChecked) {
         playBeep();
@@ -1262,6 +1264,7 @@ export const AttendanceSystem: React.FC = () => {
       return;
     }
 
+    const nowIso = new Date().toISOString();
     const record: AttendanceRecord = stripUndefined({
       meetingId: selectedMeetingId,
       meetingTitle: selectedMeetingTitle,
@@ -1271,8 +1274,10 @@ export const AttendanceSystem: React.FC = () => {
       memberPimpinan: 'Tamu',
       isGuest: true,
       guestOrigin: guestData.origin,
+      guestPhone: guestData.phone || undefined,
       status: 'Hadir',
-      scannedAt: new Date().toISOString(),
+      scannedAt: nowIso,
+      createdAt: nowIso,
       scannedBy: userData?.displayName || user?.displayName || user?.email || 'Panitia Presensi',
       attendeeCoords: userCoords || undefined,
       distanceMeters: attendanceValidation.distanceMeters
@@ -1799,10 +1804,15 @@ export const AttendanceSystem: React.FC = () => {
                   </button>
                   <button
                     type="button"
-                    onClick={() => {
+                    onClick={async () => {
                       setScanMode('face');
                       if (facingMode !== 'user') {
-                        toggleFacing();
+                        setFacingMode('user');
+                        if (isScanning) {
+                          await stopCamera();
+                          setTimeout(() => startCamera('user'), 350);
+                          return;
+                        }
                       }
                       if (!isScanning) {
                         startCamera('user');
@@ -2483,7 +2493,7 @@ export const AttendanceSystem: React.FC = () => {
                         <span className="px-2 py-0.5 rounded-md bg-zinc-800 text-zinc-400 font-bold text-[9px] uppercase">{item.data.memberPimpinan}</span>
                       </td>
                       <td className="px-6 py-4 text-right">
-                        <p className="text-[10px] font-mono text-zinc-500">{new Date(item.timestamp).toLocaleString('id-ID')}</p>
+                        <p className="text-[10px] font-mono text-zinc-500">{toJSDate(item.timestamp).toLocaleString('id-ID')}</p>
                       </td>
                     </tr>
                   ))}
@@ -2506,7 +2516,7 @@ export const AttendanceSystem: React.FC = () => {
                         <span className="px-2 py-0.5 rounded-md bg-zinc-800 text-zinc-400 font-bold text-[9px] uppercase">{a.memberPimpinan}</span>
                       </td>
                       <td className="px-6 py-4 text-right">
-                        <p className="text-[10px] font-mono text-zinc-500">{new Date(a.scannedAt).toLocaleString('id-ID')}</p>
+                        <p className="text-[10px] font-mono text-zinc-500">{toJSDate(a.scannedAt).toLocaleString('id-ID')}</p>
                       </td>
                     </tr>
                   ))}

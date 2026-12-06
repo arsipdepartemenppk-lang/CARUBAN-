@@ -19,6 +19,7 @@ import { PDFPreviewModal } from '../components/PDFPreviewModal';
 import { AuditTrailModal } from '../components/AuditTrailModal';
 import { addLetterAuditLog } from '../services/auditLogService';
 import { sendAdminNotification } from '../utils/adminNotificationService';
+import { copyToClipboard } from '../utils/clipboardUtils';
 import {
   isAdminOrDeveloper,
   canCreateLetterTemplate,
@@ -2534,15 +2535,19 @@ export const TemplateSurat: React.FC = () => {
     );
   };
 
-  const handleCopy = () => {
+  const handleCopy = async () => {
     if (isAuthorityViolated) {
       showToast(`Peringatan: Dokumen ini melanggar Pedoman Administrasi untuk akun ${userLevel} / tingkat ${kodeTingkat}`, 'error');
     }
     const text = getComputedLetterBody();
-    navigator.clipboard.writeText(text);
-    setCopied(true);
-    showToast('Teks surat berhasil disalin ke clipboard', 'success');
-    setTimeout(() => setCopied(false), 2000);
+    const ok = await copyToClipboard(text);
+    if (ok) {
+      setCopied(true);
+      showToast('Teks surat berhasil disalin ke clipboard', 'success');
+      setTimeout(() => setCopied(false), 2000);
+    } else {
+      showToast('Gagal menyalin teks surat', 'error');
+    }
   };
 
   const handlePrint = () => {

@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { JENIS_BEASISWA_OPTIONS, KAMPUS_SUGGESTIONS } from '../utils/beasiswaConstants';
+import { copyToClipboard } from '../utils/clipboardUtils';
 
 interface BeasiswaInfo {
   id: string;
@@ -143,10 +144,12 @@ export default function PublicBeasiswaRegister() {
 
           <button
             type="button"
-            onClick={() => {
-              navigator.clipboard.writeText(window.location.href);
-              setCopiedLink(true);
-              setTimeout(() => setCopiedLink(false), 2000);
+            onClick={async () => {
+              const ok = await copyToClipboard(window.location.href);
+              if (ok) {
+                setCopiedLink(true);
+                setTimeout(() => setCopiedLink(false), 2000);
+              }
             }}
             className="flex items-center gap-1.5 px-3 py-1 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-[11px] font-bold text-blue-400 transition-all"
           >
