@@ -417,6 +417,57 @@ export function registerLibraryProxyRoutes(app: express.Express) {
     return nodeStream.pipe(res);
   };
 
+  const isNonBinaryContentType = (ct: string): boolean => {
+    const lower = ct.toLowerCase();
+    return (
+      lower.includes('text/html') ||
+      lower.includes('application/xhtml') ||
+      lower.includes('application/json') ||
+      lower.includes('application/xml') ||
+      lower.includes('text/xml')
+    );
+  };
+
+  const isRangeResponseCompatible = (
+    rangeHeader: string | undefined,
+    upstreamStatus: number,
+    method: string
+  ): boolean => {
+    if (method === 'HEAD') {
+      return upstreamStatus === 200 || upstreamStatus === 206;
+    }
+    if (!rangeHeader) {
+      return upstreamStatus === 200 || upstreamStatus === 206;
+    }
+    if (upstreamStatus === 206) return true;
+    if (upstreamStatus === 200) {
+      // Only allow 200 fallback if caller requested starting from byte 0
+      const m = rangeHeader.match(/bytes=(\d*)-/);
+      const start = m?.[1] ? parseInt(m[1], 10) : 0;
+      return start === 0;
+    }
+    return false;
+  };
+
+  const isValidCachedPdfFile = (filePath: string, minSize = 1024): boolean => {
+    try {
+      if (!fs.existsSync(filePath)) return false;
+      const st = fs.statSync(filePath);
+      if (st.size <= minSize) return false;
+      const fd = fs.openSync(filePath, 'r');
+      const head = Buffer.alloc(1024);
+      const bytesRead = fs.readSync(fd, head, 0, 1024, 0);
+      fs.closeSync(fd);
+      if (bytesRead < 5 || !head.subarray(0, bytesRead).toString('latin1').includes('%PDF-')) {
+        fs.unlinkSync(filePath);
+        return false;
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
   const serveCachedFileWithRange = (
     req: express.Request,
     res: express.Response,
@@ -527,7 +578,7 @@ export function registerLibraryProxyRoutes(app: express.Express) {
       const pdfCachePath = path.join(DRIVE_PDF_CACHE_DIR, `${fileId}.pdf`);
       const canCacheAsPdf = !isGoogleNative && (!mimeTypeHint || mimeTypeHint === 'application/pdf');
 
-      if (canCacheAsPdf && fs.existsSync(pdfCachePath) && fs.statSync(pdfCachePath).size > 1024) {
+      if (canCacheAsPdf && isValidCachedPdfFile(pdfCachePath, 1024)) {
         return serveCachedFileWithRange(req, res, pdfCachePath, 'application/pdf');
       }
 
@@ -558,7 +609,10 @@ export function registerLibraryProxyRoutes(app: express.Express) {
           { retries: 2, timeoutMs: 30000 }
         );
         const ct = (upstream.headers.get('content-type') || '').toLowerCase();
-        if ((upstream.status === 200 || upstream.status === 206) && !ct.includes('text/html')) {
+        if (
+          isRangeResponseCompatible(rangeHeader, upstream.status, req.method) &&
+          !isNonBinaryContentType(ct)
+        ) {
           return streamUpstreamToResponse(req, res, upstream, 'application/pdf', {
             cacheControl: 'public, max-age=1800',
             forceAcceptRanges: true,
@@ -849,7 +903,7 @@ export function registerLibraryProxyRoutes(app: express.Express) {
       }
       const downloadName = req.query.download === '1' ? `${bookId}.pdf` : undefined;
 
-      if (fs.existsSync(cachedPath) && fs.statSync(cachedPath).size > 4096) {
+      if (isValidCachedPdfFile(cachedPath, 4096)) {
         return serveCachedFileWithRange(req, res, cachedPath, 'application/pdf', downloadName);
       }
 
@@ -873,8 +927,8 @@ export function registerLibraryProxyRoutes(app: express.Express) {
             );
             const ct = (upstream.headers.get('content-type') || '').toLowerCase();
             if (
-              (upstream.status === 206 || upstream.status === 200) &&
-              !ct.includes('text/html') &&
+              isRangeResponseCompatible(rangeHeader, upstream.status, upstreamMethod) &&
+              !isNonBinaryContentType(ct) &&
               (upstreamMethod === 'HEAD' || upstream.body)
             ) {
               return { url, upstream };

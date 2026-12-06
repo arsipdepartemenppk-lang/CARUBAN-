@@ -39,6 +39,14 @@ import {
   type EbookPageData,
 } from '../utils/ebookExtractor';
 import { triggerBlobDownload } from '../utils/safeDownload';
+import {
+  extractArchiveId,
+  fetchArchiveOcrPage,
+  fetchPdfBytesValidated,
+  hasPdfMagicHeader,
+  probeSameOriginPdfEndpoint,
+  resolveArchiveCorsPdfUrls,
+} from '../utils/archivePdfLoader';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = '/pdf.worker.min.mjs';
 
@@ -735,14 +743,36 @@ export const PdfBookReader: React.FC<PdfBookReaderProps> = ({
   });
   const [pageInput, setPageInput] = useState(String(currentPage));
   const [loadingDoc, setLoadingDoc] = useState(true);
+  const [loadProgress, setLoadProgress] = useState<number | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [useEmbedFallback, setUseEmbedFallback] = useState(false);
   const [reloadNonce, setReloadNonce] = useState(0);
   const [downloading, setDownloading] = useState(false);
   const [extractedChapters, setExtractedChapters] = useState<
     { title: string; pageNumber: number }[]
   >([]);
 
-  const isExternalArchiveBook = Boolean(book.pdfUrl?.startsWith('/api/external-books/pdf/'));
+  const resolvedArchiveId = useMemo(
+    () =>
+      book.archiveId ||
+      extractArchiveId(book.sourceUrl) ||
+      extractArchiveId(book.remotePdfUrl),
+    [book.archiveId, book.sourceUrl, book.remotePdfUrl]
+  );
+
+  const embedFallbackUrl = useMemo(() => {
+    if (resolvedArchiveId) {
+      return `https://archive.org/embed/${encodeURIComponent(resolvedArchiveId)}`;
+    }
+    if (book.driveFileId) {
+      return `https://drive.google.com/file/d/${encodeURIComponent(book.driveFileId)}/preview`;
+    }
+    return null;
+  }, [resolvedArchiveId, book.driveFileId]);
+
+  const isExternalArchiveBook = Boolean(
+    book.pdfUrl?.startsWith('/api/external-books/pdf/') || resolvedArchiveId
+  );
 
   const [isTwoPage, setIsTwoPage] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -823,9 +853,12 @@ export const PdfBookReader: React.FC<PdfBookReaderProps> = ({
   useEffect(() => {
     let cancelled = false;
     let loadedTask: pdfjsLib.PDFDocumentLoadingTask | null = null;
+    const loadAbortController = new AbortController();
 
     setLoadingDoc(true);
+    setLoadProgress(null);
     setLoadError(null);
+    setUseEmbedFallback(false);
     setPdfDoc(null);
     setStaticPages(null);
     pdfPageCacheRef.current.clear();
@@ -912,39 +945,119 @@ export const PdfBookReader: React.FC<PdfBookReaderProps> = ({
           return;
         }
 
-        // PDF (local URL or Drive PDF / Docs / Slides export) with full CMaps & standard fonts
-        let doc: pdfjsLib.PDFDocumentProxy;
-        if (bytes) {
+        // PDF (local static URL, /api proxy, Drive export, or Archive.org CORS fallback)
+        const openPdfFromBytes = async (pdfBytes: Uint8Array) => {
+          if (!hasPdfMagicHeader(pdfBytes)) {
+            throw new Error('Berkas sumber tidak berformat PDF yang valid.');
+          }
           loadedTask = pdfjsLib.getDocument({
-            data: bytes,
+            data: pdfBytes,
             cMapUrl: '/cmaps/',
             cMapPacked: true,
             standardFontDataUrl: '/standard_fonts/',
           });
-          doc = await loadedTask.promise;
+          return await loadedTask.promise;
+        };
+
+        let doc: pdfjsLib.PDFDocumentProxy | null = null;
+        if (bytes) {
+          doc = await openPdfFromBytes(bytes);
         } else {
-          try {
-            loadedTask = pdfjsLib.getDocument({
-              url: book.pdfUrl,
-              cMapUrl: '/cmaps/',
-              cMapPacked: true,
-              standardFontDataUrl: '/standard_fonts/',
-              rangeChunkSize: 262144,
-            });
-            doc = await loadedTask.promise;
-          } catch (rangeErr) {
+          if (!book.pdfUrl && !resolvedArchiveId && !book.remotePdfUrl) {
+            throw new Error('Tautan berkas PDF tidak tersedia.');
+          }
+
+          let primaryErr: unknown = null;
+          if (book.pdfUrl) {
+            const probe = await probeSameOriginPdfEndpoint(
+              book.pdfUrl,
+              loadAbortController.signal
+            );
             if (cancelled) return;
-            console.warn('Range PDF load fallback to full stream:', rangeErr);
-            await loadedTask?.destroy().catch(() => {});
-            loadedTask = pdfjsLib.getDocument({
-              url: book.pdfUrl,
-              cMapUrl: '/cmaps/',
-              cMapPacked: true,
-              standardFontDataUrl: '/standard_fonts/',
-              disableRange: true,
-              disableStream: true,
+
+            if (probe.ok) {
+              try {
+                loadedTask = pdfjsLib.getDocument({
+                  url: book.pdfUrl,
+                  cMapUrl: '/cmaps/',
+                  cMapPacked: true,
+                  standardFontDataUrl: '/standard_fonts/',
+                  ...(probe.supportsRange
+                    ? { rangeChunkSize: 262144 }
+                    : { disableRange: true, disableStream: true }),
+                });
+                doc = await loadedTask.promise;
+              } catch (rangeErr) {
+                primaryErr = rangeErr;
+                if (cancelled) return;
+                await loadedTask?.destroy().catch(() => {});
+                loadedTask = null;
+
+                try {
+                  loadedTask = pdfjsLib.getDocument({
+                    url: book.pdfUrl,
+                    cMapUrl: '/cmaps/',
+                    cMapPacked: true,
+                    standardFontDataUrl: '/standard_fonts/',
+                    disableRange: true,
+                    disableStream: true,
+                  });
+                  doc = await loadedTask.promise;
+                } catch (fullErr) {
+                  primaryErr = fullErr;
+                  await loadedTask?.destroy().catch(() => {});
+                  loadedTask = null;
+                  try {
+                    const directBytes = await fetchPdfBytesValidated(book.pdfUrl, {
+                      credentials: 'include',
+                      signal: loadAbortController.signal,
+                      onProgress: (pct) => {
+                        if (!cancelled) setLoadProgress(pct);
+                      },
+                    });
+                    if (cancelled) return;
+                    doc = await openPdfFromBytes(directBytes);
+                  } catch (bytesErr) {
+                    primaryErr = bytesErr;
+                  }
+                }
+              }
+            }
+          }
+
+          // Archive.org direct CORS fallback (works on static hosts like GitHub Pages or when /api proxy is unavailable)
+          if (!doc && !cancelled && (resolvedArchiveId || book.remotePdfUrl)) {
+            const corsUrls = await resolveArchiveCorsPdfUrls({
+              archiveId: resolvedArchiveId || undefined,
+              sourceUrl: book.sourceUrl,
+              remotePdfUrl: book.remotePdfUrl,
             });
-            doc = await loadedTask.promise;
+            for (const corsUrl of corsUrls) {
+              if (cancelled) return;
+              try {
+                setLoadProgress(0);
+                const corsBytes = await fetchPdfBytesValidated(corsUrl, {
+                  signal: loadAbortController.signal,
+                  timeoutMs: 120000,
+                  onProgress: (pct) => {
+                    if (!cancelled) setLoadProgress(pct);
+                  },
+                });
+                if (cancelled) return;
+                doc = await openPdfFromBytes(corsBytes);
+                break;
+              } catch (corsErr) {
+                primaryErr = corsErr;
+                await loadedTask?.destroy().catch(() => {});
+                loadedTask = null;
+              }
+            }
+          }
+
+          if (!doc) {
+            throw primaryErr instanceof Error
+              ? primaryErr
+              : new Error('Gagal memuat berkas PDF dari sumber arsip.');
           }
         }
         if (cancelled) return;
@@ -1013,11 +1126,12 @@ export const PdfBookReader: React.FC<PdfBookReaderProps> = ({
 
     return () => {
       cancelled = true;
+      loadAbortController.abort();
       if (loadedTask) {
         loadedTask.destroy().catch(() => {});
       }
     };
-  }, [book.id, book.pdfUrl, reloadNonce]);
+  }, [book.id, book.pdfUrl, book.remotePdfUrl, book.sourceUrl, resolvedArchiveId, reloadNonce]);
 
   const effectiveTwoPage = isTwoPage && canSpread;
 
@@ -1041,20 +1155,33 @@ export const PdfBookReader: React.FC<PdfBookReaderProps> = ({
       setCacheVersion((v) => v + 1);
 
       try {
-        const res = await fetch(
-          `/api/external-books/ocr/${encodeURIComponent(book.id)}?page=${pg}${
-            numPages > 0 ? `&pdfPages=${numPages}` : ''
-          }`
-        );
-        if (!res.ok) {
-          ocrPageCacheRef.current.set(pg, { blocks: [], rawText: '', checked: true });
-          return;
+        let rawText = '';
+        let loadedFromProxy = false;
+
+        try {
+          const res = await fetch(
+            `/api/external-books/ocr/${encodeURIComponent(book.id)}?page=${pg}${
+              numPages > 0 ? `&pdfPages=${numPages}` : ''
+            }`
+          );
+          const ct = (res.headers.get('content-type') || '').toLowerCase();
+          if (res.ok && ct.includes('application/json')) {
+            const data = (await res.json()) as {
+              available?: boolean;
+              text?: string;
+            };
+            rawText = typeof data.text === 'string' ? data.text : '';
+            loadedFromProxy = true;
+          }
+        } catch {
+          // Fall through to Archive.org client OCR fallback
         }
-        const data = (await res.json()) as {
-          available?: boolean;
-          text?: string;
-        };
-        const rawText = typeof data.text === 'string' ? data.text : '';
+
+        if (!loadedFromProxy && resolvedArchiveId) {
+          const fallbackOcr = await fetchArchiveOcrPage(resolvedArchiveId, pg, numPages);
+          rawText = fallbackOcr.text || '';
+        }
+
         const blocks = hasReadableOcrContent(rawText)
           ? parseOcrTextToBlocks(rawText)
           : [];
@@ -1070,7 +1197,7 @@ export const PdfBookReader: React.FC<PdfBookReaderProps> = ({
         setCacheVersion((v) => v + 1);
       }
     },
-    [book.id, isExternalArchiveBook, numPages]
+    [book.id, isExternalArchiveBook, numPages, resolvedArchiveId]
   );
 
   // Lazy-extract visible PDF page(s) verbatim when in Mushaf format (+ OCR fallback for scanned Archive books)
@@ -1793,9 +1920,47 @@ export const PdfBookReader: React.FC<PdfBookReaderProps> = ({
             className="flex-1 relative flex min-h-0"
           >
             {loadingDoc ? (
-              <div className="flex-1 flex flex-col items-center justify-center gap-3 text-slate-500 dark:text-zinc-400 text-xs">
+              <div className="flex-1 flex flex-col items-center justify-center gap-3 text-slate-500 dark:text-zinc-400 text-xs px-4 text-center">
                 <Loader2 size={24} className="animate-spin text-emerald-500 dark:text-emerald-400" />
-                <span>Membuka sumber e-book asli...</span>
+                <span>
+                  {loadProgress !== null && loadProgress > 0
+                    ? `Mengunduh naskah arsip... ${loadProgress}%`
+                    : 'Membuka sumber e-book asli...'}
+                </span>
+              </div>
+            ) : useEmbedFallback && embedFallbackUrl ? (
+              <div className="flex-1 flex flex-col min-h-0">
+                <div className="px-3 py-2 bg-zinc-900/90 border-b border-white/10 flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-300">
+                  <span>Mode Pratinjau Arsip Langsung</span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setUseEmbedFallback(false);
+                        setReloadNonce((n) => n + 1);
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-medium cursor-pointer"
+                    >
+                      <RefreshCw size={12} />
+                      <span>Muat Ulang PDF</span>
+                    </button>
+                    <a
+                      href={book.sourceUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-[11px] font-medium"
+                    >
+                      <ExternalLink size={12} />
+                      <span>Buka Asli</span>
+                    </a>
+                  </div>
+                </div>
+                <iframe
+                  src={embedFallbackUrl}
+                  title={book.title}
+                  className="flex-1 w-full border-0 bg-white"
+                  allow="autoplay; fullscreen"
+                />
               </div>
             ) : loadError ? (
               <div className="flex-1 flex flex-col items-center justify-center p-6 text-center space-y-4 max-w-lg mx-auto">
@@ -1815,6 +1980,16 @@ export const PdfBookReader: React.FC<PdfBookReaderProps> = ({
                     <RefreshCw size={14} />
                     <span>Coba Muat Ulang</span>
                   </button>
+                  {embedFallbackUrl && (
+                    <button
+                      type="button"
+                      onClick={() => setUseEmbedFallback(true)}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold transition-colors cursor-pointer"
+                    >
+                      <BookOpen size={14} />
+                      <span>Buka Pratinjau Arsip</span>
+                    </button>
+                  )}
                   <a
                     href={book.sourceUrl}
                     target="_blank"

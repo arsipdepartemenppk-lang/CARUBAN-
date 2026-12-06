@@ -25,7 +25,7 @@ import ReactMarkdown from 'react-markdown';
 import { useFavorites } from '../hooks/useFavorites';
 import { useToast } from '../components/Toast';
 import { authFetch } from '../utils/authFetch';
-import { downloadAuthenticatedFile } from '../utils/safeDownload';
+import { downloadBookPdfWithFallback } from '../utils/archivePdfLoader';
 
 import {
   DIGITAL_BOOKS,
@@ -1656,14 +1656,7 @@ ${catalogIndex}${contextStr}`;
                   );
                   showToast('E-book berhasil diunduh.', 'success');
                 } else if (selectedBook.pdfUrl) {
-                  const downloadUrl = selectedBook.pdfUrl.startsWith('/api/external-books/pdf/')
-                    ? `${selectedBook.pdfUrl}?download=1`
-                    : selectedBook.pdfUrl;
-                  await downloadAuthenticatedFile(
-                    downloadUrl,
-                    `${selectedBook.id}.pdf`,
-                    'application/pdf'
-                  );
+                  await downloadBookPdfWithFallback(selectedBook);
                   showToast('E-book berhasil diunduh.', 'success');
                 }
               } catch (err: unknown) {

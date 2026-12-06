@@ -39,6 +39,8 @@ export interface DigitalBook {
   driveFileSize?: string;
   driveModifiedTime?: string;
   driveWebViewLink?: string;
+  archiveId?: string;
+  remotePdfUrl?: string;
 }
 
 const CORE_DIGITAL_BOOKS: DigitalBook[] = [
@@ -615,6 +617,17 @@ function resolveExternalCoverImage(item: {
   return '';
 }
 
+function extractArchiveIdFromUrl(url?: string): string | undefined {
+  if (!url) return undefined;
+  const m = url.match(/archive\.org\/(?:details|download|embed)\/([^/?#]+)/i);
+  if (!m?.[1]) return undefined;
+  try {
+    return decodeURIComponent(m[1]).trim() || undefined;
+  } catch {
+    return m[1].trim() || undefined;
+  }
+}
+
 const EXTRA_CATALOG_BOOKS: DigitalBook[] = EXTERNAL_BOOKS_META.map((item) => ({
   id: item.id,
   title: item.title,
@@ -626,6 +639,8 @@ const EXTRA_CATALOG_BOOKS: DigitalBook[] = EXTERNAL_BOOKS_META.map((item) => ({
   publisher: item.publisher,
   sourceUrl: item.sourceUrl,
   pdfUrl: `/api/external-books/pdf/${item.id}`,
+  archiveId: extractArchiveIdFromUrl(item.sourceUrl) || extractArchiveIdFromUrl(item.remotePdfUrl),
+  remotePdfUrl: item.remotePdfUrl,
   coverGradient: normalizeBookStyle(item.coverGradient),
   badgeColor: normalizeBookStyle(item.badgeColor),
   description: item.description,
@@ -728,6 +743,7 @@ export function fetchPublic10kBooks(): Promise<DigitalBook[]> {
           publisher: item.p,
           sourceUrl: `https://archive.org/details/${encodeURIComponent(item.aid)}`,
           pdfUrl: `/api/external-books/pdf/${encodeURIComponent(item.id)}`,
+          archiveId: item.aid,
           coverGradient: style.coverGradient,
           badgeColor: style.badgeColor,
           description: `Naskah lengkap "${item.t}" oleh ${item.a} (${item.p} · ${item.l}). Tersedia bebas untuk dibaca penuh dalam platform.`,

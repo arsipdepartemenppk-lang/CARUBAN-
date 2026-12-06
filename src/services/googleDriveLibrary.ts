@@ -477,8 +477,14 @@ export async function fetchPublicDriveLibraryBooks(
     qs.set('refresh', '1');
   }
   const res = await fetch(`/api/drive-library/public?${qs.toString()}`);
-  if (!res.ok) {
-    const errBody = await res.json().catch(() => ({}));
+  const ct = (res.headers.get('content-type') || '').toLowerCase();
+  if (!res.ok || !ct.includes('application/json')) {
+    const errBody = ct.includes('application/json') ? await res.json().catch(() => ({})) : {};
+    if (res.status === 404 || ct.includes('text/html')) {
+      throw new Error(
+        'Daftar Drive publik membutuhkan server proxy atau koneksi akun Google. Silakan klik Hubungkan Google untuk mengakses folder Drive secara langsung.'
+      );
+    }
     throw new Error(errBody?.error || `Gagal memuat koleksi Google Drive (HTTP ${res.status}).`);
   }
 
