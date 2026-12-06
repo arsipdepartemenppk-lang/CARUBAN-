@@ -231,7 +231,7 @@ const DatabasePimpinan: React.FC = () => {
       });
       setHasManualPin(true);
       setFormData((prev) => ({ ...prev, lat: res.lat, lng: res.lng }));
-      if (res.precision === 'address') {
+      if (res.precision === 'address' || res.precision === 'village') {
         setGeocodeHint(`Koordinat disinkronkan dari alamat: ${res.displayName}`);
         showToast('Titik peta berhasil disinkronkan dengan alamat', 'success');
       } else {
@@ -953,7 +953,7 @@ const DatabasePimpinan: React.FC = () => {
                         ...prev,
                         lat: newLat,
                         lng: newLng,
-                        ...(resolvedAddr ? { alamatKantor: resolvedAddr } : {}),
+                        ...(resolvedAddr ? { alamatDomisili: resolvedAddr } : {}),
                       }));
                       setGeocodeHint(null);
                     }}

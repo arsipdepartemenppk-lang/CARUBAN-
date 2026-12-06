@@ -341,7 +341,7 @@ export const DataMasterPK: React.FC = () => {
       });
       setHasManualPin(true);
       setFormData((prev: any) => ({ ...prev, lat: res.lat, lng: res.lng }));
-      if (res.precision === 'address') {
+      if (res.precision === 'address' || res.precision === 'village') {
         setGeocodeHint(`Koordinat disinkronkan dari alamat: ${res.displayName}`);
         showToast('Titik peta berhasil disinkronkan dengan alamat', 'success');
       } else {

@@ -1,5 +1,19 @@
 import { KECAMATAN_COORDINATES, deterministicOffset, resolveKecamatanInfo } from '../data/cirebonCoordinates';
 import { authFetch } from './authFetch';
+import {
+  buildGeocodeCandidates,
+  classifyNominatimResultPrecision,
+  classifyPhotonPrecision,
+  deduplicateGeoResults,
+  extractGeocodeTokens,
+  formatPhotonDisplayName,
+  isMatchingGeoCandidate,
+  scoreGeoResult,
+  type GeocodePlaceResult,
+  type GeocodePrecision,
+} from './geocodeHelpers';
+
+export type { GeocodePlaceResult, GeocodePrecision };
 
 export const DEFAULT_CIREBON_LAT = -6.7372;
 export const DEFAULT_CIREBON_LNG = 108.5507;
@@ -8,8 +22,10 @@ export interface GeocodedResult {
   lat: number;
   lng: number;
   displayName: string;
-  precision: 'address' | 'kecamatan' | 'fallback';
+  shortName?: string;
+  precision: GeocodePrecision;
   matchedKecamatan?: string;
+  results?: GeocodePlaceResult[];
 }
 
 export function isValidLatLng(lat: unknown, lng: unknown): lat is number {
@@ -193,11 +209,167 @@ export function resolveEntityCoordinates(params: {
   };
 }
 
-export async function geocodeAddress(params: {
+async function searchDirectOsmFallback(params: {
   address?: string;
   kecamatan?: string;
   namaLembaga?: string;
-}): Promise<GeocodedResult> {
+}): Promise<GeocodePlaceResult[]> {
+  const tokens = extractGeocodeTokens(params);
+  const candidates = buildGeocodeCandidates(params);
+  if (candidates.length === 0) return [];
+
+  const matchContext = {
+    rawAddress: tokens.rawAddress,
+    cleanKec: tokens.cleanKec,
+    extractedVillage: tokens.extractedVillage,
+  };
+
+  const fetchClientNominatim = async (
+    queryText: string,
+    candidatePrecision: 'address' | 'village' | 'kecamatan'
+  ): Promise<GeocodePlaceResult[]> => {
+    try {
+      const qParams = new URLSearchParams({
+        q: queryText,
+        format: 'jsonv2',
+        limit: '6',
+        addressdetails: '1',
+        countrycodes: 'id',
+        viewbox: '108.20,-7.02,108.95,-6.45',
+        bounded: '0',
+        'accept-language': 'id,en',
+      });
+      const res = await fetch(`https://nominatim.openstreetmap.org/search?${qParams.toString()}`);
+      if (!res.ok) return [];
+      const data: any = await res.json();
+      if (!Array.isArray(data)) return [];
+      const out: GeocodePlaceResult[] = [];
+      for (const r of data) {
+        const lat = Number(r?.lat);
+        const lng = Number(r?.lon);
+        const displayName = String(r?.display_name || queryText);
+        if (!isMatchingGeoCandidate({ lat, lng, displayName }, matchContext)) continue;
+        out.push({
+          lat: Number(lat.toFixed(6)),
+          lng: Number(lng.toFixed(6)),
+          displayName,
+          shortName: String(r?.name || displayName.split(',')[0] || displayName).trim(),
+          precision: classifyNominatimResultPrecision(r, candidatePrecision),
+          queryUsed: queryText,
+          source: 'nominatim',
+        });
+      }
+      return out;
+    } catch {
+      return [];
+    }
+  };
+
+  const fetchClientPhoton = async (queryText: string): Promise<GeocodePlaceResult[]> => {
+    try {
+      const qParams = new URLSearchParams({
+        q: queryText,
+        lat: String(DEFAULT_CIREBON_LAT),
+        lon: String(DEFAULT_CIREBON_LNG),
+        limit: '6',
+      });
+      const res = await fetch(`https://photon.komoot.io/api/?${qParams.toString()}`);
+      if (!res.ok) return [];
+      const data: any = await res.json();
+      if (!Array.isArray(data?.features)) return [];
+      const out: GeocodePlaceResult[] = [];
+      for (const feat of data.features) {
+        const coords = feat?.geometry?.coordinates;
+        if (!Array.isArray(coords) || coords.length < 2) continue;
+        const lng = Number(coords[0]);
+        const lat = Number(coords[1]);
+        const props = feat?.properties || {};
+        if (props.countrycode && String(props.countrycode).toUpperCase() !== 'ID') continue;
+        const displayName = formatPhotonDisplayName(props) || queryText;
+        if (!isMatchingGeoCandidate({ lat, lng, displayName }, matchContext)) continue;
+        out.push({
+          lat: Number(lat.toFixed(6)),
+          lng: Number(lng.toFixed(6)),
+          displayName,
+          shortName: String(props.name || props.street || displayName.split(',')[0] || displayName).trim(),
+          precision: classifyPhotonPrecision(props),
+          queryUsed: queryText,
+          source: 'photon',
+        });
+      }
+      return out;
+    } catch {
+      return [];
+    }
+  };
+
+  const nonKecCandidates = candidates.filter((c) => c.precision !== 'kecamatan');
+  const kecCandidates = candidates.filter((c) => c.precision === 'kecamatan');
+
+  const specificPool: GeocodePlaceResult[] = [];
+  const kecamatanPool: GeocodePlaceResult[] = [];
+
+  for (const cand of nonKecCandidates.slice(0, 4)) {
+    const found = await fetchClientNominatim(cand.query, cand.precision);
+    for (const item of found) {
+      if (item.precision === 'kecamatan') kecamatanPool.push(item);
+      else specificPool.push(item);
+    }
+    if (specificPool.filter((i) => i.precision === 'address').length >= 3) break;
+  }
+
+  if (specificPool.filter((i) => i.precision === 'address').length < 3) {
+    const photonQueries = Array.from(
+      new Set(
+        [
+          tokens.osmCleanAddress && tokens.cleanKec
+            ? `${tokens.osmCleanAddress}, ${tokens.cleanKec}, Cirebon`
+            : '',
+          tokens.osmCleanAddress ? `${tokens.osmCleanAddress} Cirebon` : '',
+          tokens.rawAddress,
+        ]
+          .map((q) => q.trim())
+          .filter((q) => q.length >= 3)
+      )
+    ).slice(0, 2);
+
+    for (const pq of photonQueries) {
+      const ph = await fetchClientPhoton(pq);
+      for (const item of ph) {
+        if (item.precision === 'kecamatan') kecamatanPool.push(item);
+        else specificPool.push(item);
+      }
+      if (specificPool.filter((i) => i.precision === 'address').length >= 3) break;
+    }
+  }
+
+  if (specificPool.length > 0) {
+    const ranked = [...specificPool].sort((a, b) => scoreGeoResult(b, tokens) - scoreGeoResult(a, tokens));
+    return deduplicateGeoResults(ranked, 6);
+  }
+
+  for (const cand of kecCandidates) {
+    const found = await fetchClientNominatim(cand.query, 'kecamatan');
+    kecamatanPool.push(...found);
+  }
+
+  if (kecamatanPool.length > 0) {
+    const ranked = [...kecamatanPool].sort((a, b) => scoreGeoResult(b, tokens) - scoreGeoResult(a, tokens));
+    return deduplicateGeoResults(ranked, 4);
+  }
+
+  return [];
+}
+
+/**
+ * Searches matching real-world places/streets/villages from OSM (via backend proxy + client fallback)
+ * before falling back to any kecamatan centroid.
+ */
+export async function searchLocationCandidates(params: {
+  address?: string;
+  kecamatan?: string;
+  namaLembaga?: string;
+}): Promise<GeocodePlaceResult[]> {
   const primaryAddress = extractPrimaryAddressSegment(params.address) || params.address?.trim() || '';
   const effectiveKec =
     params.kecamatan?.trim() ||
@@ -217,18 +389,80 @@ export async function geocodeAddress(params: {
 
     if (res.ok) {
       const data = await res.json();
-      if (data?.ok && isValidLatLng(data.lat, data.lng)) {
-        return {
-          lat: Number(Number(data.lat).toFixed(6)),
-          lng: Number(Number(data.lng).toFixed(6)),
-          displayName: String(data.displayName || primaryAddress || effectiveKec || 'Kabupaten Cirebon'),
-          precision: data.precision === 'kecamatan' ? 'kecamatan' : 'address',
-          matchedKecamatan: effectiveKec,
-        };
+      if (data?.ok) {
+        const list: GeocodePlaceResult[] = Array.isArray(data.results) && data.results.length > 0
+          ? data.results
+              .filter((r: any) => isValidLatLng(r?.lat, r?.lng))
+              .map((r: any) => ({
+                lat: Number(Number(r.lat).toFixed(6)),
+                lng: Number(Number(r.lng).toFixed(6)),
+                displayName: String(r.displayName || primaryAddress || effectiveKec || 'Cirebon'),
+                shortName: r.shortName ? String(r.shortName) : undefined,
+                precision: (['address', 'village', 'kecamatan', 'fallback'].includes(r.precision)
+                  ? r.precision
+                  : 'address') as GeocodePrecision,
+                queryUsed: r.queryUsed ? String(r.queryUsed) : undefined,
+                source: r.source,
+              }))
+          : isValidLatLng(data.lat, data.lng)
+            ? [
+                {
+                  lat: Number(Number(data.lat).toFixed(6)),
+                  lng: Number(Number(data.lng).toFixed(6)),
+                  displayName: String(data.displayName || primaryAddress || effectiveKec || 'Cirebon'),
+                  shortName: data.shortName ? String(data.shortName) : undefined,
+                  precision: (['address', 'village', 'kecamatan', 'fallback'].includes(data.precision)
+                    ? data.precision
+                    : 'address') as GeocodePrecision,
+                  source: data.source,
+                },
+              ]
+            : [];
+
+        if (list.length > 0) {
+          return list;
+        }
       }
     }
   } catch {
-    // Fall back to kecamatan centroid below
+    // Fall through to direct OSM browser fallback
+  }
+
+  return searchDirectOsmFallback({
+    address: primaryAddress,
+    kecamatan: effectiveKec,
+    namaLembaga: params.namaLembaga,
+  });
+}
+
+export async function geocodeAddress(params: {
+  address?: string;
+  kecamatan?: string;
+  namaLembaga?: string;
+}): Promise<GeocodedResult> {
+  const primaryAddress = extractPrimaryAddressSegment(params.address) || params.address?.trim() || '';
+  const effectiveKec =
+    params.kecamatan?.trim() ||
+    extractKecamatanFromText(primaryAddress) ||
+    extractKecamatanFromText(params.address);
+
+  const candidates = await searchLocationCandidates({
+    address: primaryAddress,
+    kecamatan: effectiveKec,
+    namaLembaga: params.namaLembaga,
+  });
+
+  if (candidates.length > 0) {
+    const best = candidates[0];
+    return {
+      lat: Number(Number(best.lat).toFixed(6)),
+      lng: Number(Number(best.lng).toFixed(6)),
+      displayName: best.displayName || primaryAddress || effectiveKec || 'Kabupaten Cirebon',
+      shortName: best.shortName,
+      precision: best.precision,
+      matchedKecamatan: effectiveKec,
+      results: candidates,
+    };
   }
 
   const base = getKecamatanBaseCoords(effectiveKec, primaryAddress || params.address);
@@ -240,6 +474,7 @@ export async function geocodeAddress(params: {
       : 'Kabupaten Cirebon',
     precision: base.matchedKecamatan ? 'kecamatan' : 'fallback',
     matchedKecamatan: base.matchedKecamatan,
+    results: [],
   };
 }
 
@@ -257,8 +492,25 @@ export async function reverseGeocode(lat: number, lng: number): Promise<string |
       }
     }
   } catch {
+    // Try direct Nominatim reverse below
+  }
+
+  try {
+    const params = new URLSearchParams({
+      lat: String(lat),
+      lon: String(lng),
+      format: 'jsonv2',
+      'accept-language': 'id,en',
+    });
+    const res = await fetch(`https://nominatim.openstreetmap.org/reverse?${params.toString()}`);
+    if (res.ok) {
+      const data: any = await res.json();
+      if (data?.display_name) {
+        return String(data.display_name);
+      }
+    }
+  } catch {
     // ignore
   }
   return null;
 }
-

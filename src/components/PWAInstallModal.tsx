@@ -19,7 +19,7 @@ interface PWAInstallModalProps {
   onClose: () => void;
 }
 
-export const CARUBAN_LOGO_URL = '/assets/caruban-logo-mark-dark.png';
+export const CARUBAN_LOGO_URL = '/pwa-512x512.png';
 
 const detectInitialPlatform = (): 'android' | 'ios' | 'desktop' => {
   if (typeof navigator === 'undefined') return 'android';
@@ -87,11 +87,11 @@ export const PWAInstallModal: React.FC<PWAInstallModalProps> = ({ isOpen, onClos
           {/* Header Banner */}
           <div className="relative p-6 bg-gradient-to-br from-emerald-950 via-zinc-900 to-zinc-950 border-b border-[var(--border-main)] flex items-center justify-between overflow-hidden">
             <div className="flex items-center gap-4 relative z-10">
-              <div className="w-14 h-14 rounded-2xl bg-zinc-900/75 border border-emerald-500/35 p-1.5 flex items-center justify-center shadow-lg">
+              <div className="w-14 h-14 rounded-2xl flex items-center justify-center shadow-lg overflow-hidden shrink-0">
                 <img
                   src={CARUBAN_LOGO_URL}
                   alt="Caruban Core"
-                  className="w-full h-full object-contain drop-shadow-sm"
+                  className="w-full h-full object-cover"
                   referrerPolicy="no-referrer"
                 />
               </div>

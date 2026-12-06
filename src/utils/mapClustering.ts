@@ -81,7 +81,7 @@ export const ACCREDITATION_META: Record<AccreditationGradeKey, AccreditationMeta
 export interface ClusterablePoint {
   id: string;
   nama: string;
-  jenjang: 'PC' | 'PAC' | 'Ranting' | 'PK';
+  jenjang: 'PC' | 'PAC' | 'Ranting' | 'PK' | 'Anggota';
   organisasi?: string;
   kecamatan?: string;
   zona: string;

@@ -5,7 +5,7 @@ import {
   type ZoneDefinition,
 } from '../constants/zones';
 
-export type JenjangKepengurusan = 'PC' | 'PAC' | 'Ranting' | 'PK';
+export type JenjangKepengurusan = 'PC' | 'PAC' | 'Ranting' | 'PK' | 'Anggota';
 
 export const JENJANG_META: Record<
   JenjangKepengurusan,
@@ -59,6 +59,16 @@ export const JENJANG_META: Record<
     badgeBg: 'bg-teal-500/15',
     badgeText: 'text-teal-400',
     badgeBorder: 'border-teal-500/30',
+  },
+  Anggota: {
+    code: 'Anggota',
+    label: 'Anggota & Kader',
+    shortLabel: 'Anggota',
+    description: 'Domisili Anggota & Kader IPNU-IPPNU',
+    colorHex: '#6366f1',
+    badgeBg: 'bg-indigo-500/15',
+    badgeText: 'text-indigo-400',
+    badgeBorder: 'border-indigo-500/30',
   },
 };
 

@@ -41,16 +41,21 @@ import {
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { cn } from '../lib/utils';
-import MapComponent, { type MapFocusAction } from '../components/MapComponent';
+import * as maplibregl from 'maplibre-gl';
+import MapComponent, { type MapFocusAction, useMapLibre } from '../components/MapComponent';
 import MapClusterLayer, { type ClusterMapItem } from '../components/MapClusterLayer';
 import MapRouteOverlay from '../components/MapRouteOverlay';
 import MapPicker from '../components/MapPicker';
 import {
+  extractKecamatanFromText,
   geocodeAddress,
   isDefaultCirebonPlaceholder,
   isValidLatLng,
   resolveEntityCoordinates,
+  searchLocationCandidates,
+  type GeocodePlaceResult,
 } from '../utils/coordinateSync';
+import { decryptMemberRecord } from '../utils/memberUserSync';
 import { useFirebase } from '../components/FirebaseProvider';
 import { useToast } from '../components/Toast';
 import { authFetch } from '../utils/authFetch';
@@ -116,12 +121,14 @@ export interface KepengurusanLocation extends ClusterMapItem {
   tahapPembinaan?: string;
   schoolJenjang?: string;
   isApproximateCoords?: boolean;
-  firestoreCol?: 'pks' | 'pimpinan';
+  firestoreCol?: 'pks' | 'pimpinan' | 'members';
   firestoreId?: string;
   linkedPkDocId?: string;
+  asalSekolah?: string;
+  nia?: string;
 }
 
-const JENJANG_ORDER: JenjangKepengurusan[] = ['PC', 'PAC', 'Ranting', 'PK'];
+const JENJANG_ORDER: JenjangKepengurusan[] = ['PC', 'PAC', 'Ranting', 'PK', 'Anggota'];
 const PAGE_SIZE = 24;
 
 const normalizeKey = (val?: string): string =>
@@ -249,11 +256,50 @@ const formatRouteDuration = (seconds: number): string => {
   return mins > 0 ? `${hours} jam ${mins} mnt` : `${hours} jam`;
 };
 
+interface SearchedPinState extends GeocodePlaceResult {
+  linkedEntity?: KepengurusanLocation;
+}
+
+const SearchedLocationPinLayer: React.FC<{ pin: SearchedPinState | null }> = ({ pin }) => {
+  const { map, mapReady } = useMapLibre();
+
+  useEffect(() => {
+    if (!map || !mapReady || !pin) return;
+
+    const el = document.createElement('div');
+    el.className = 'relative flex items-center justify-center pointer-events-none';
+    el.style.width = '38px';
+    el.style.height = '38px';
+
+    const ping = document.createElement('span');
+    ping.className = 'absolute inset-0 rounded-full bg-rose-500 animate-ping opacity-55';
+
+    const pinDot = document.createElement('span');
+    pinDot.className =
+      'relative w-6 h-6 rounded-full bg-rose-600 border-[3px] border-white shadow-xl flex items-center justify-center text-white text-[9px] font-black';
+    pinDot.textContent = '★';
+
+    el.appendChild(ping);
+    el.appendChild(pinDot);
+
+    const marker = new maplibregl.Marker({ element: el, anchor: 'center' })
+      .setLngLat([pin.lng, pin.lat])
+      .addTo(map);
+
+    return () => {
+      marker.remove();
+    };
+  }, [map, mapReady, pin?.lat, pin?.lng]);
+
+  return null;
+};
+
 const Maps: React.FC = () => {
   const { user, role } = useFirebase();
   const { showToast } = useToast();
   const [pkDocs, setPkDocs] = useState<any[]>([]);
   const [pimpinanDocs, setPimpinanDocs] = useState<any[]>([]);
+  const [memberDocs, setMemberDocs] = useState<any[]>([]);
   const [coreEvalDocs, setCoreEvalDocs] = useState<CoreEvaluationRecord[]>([]);
   const [selectedCabang, setSelectedCabang] = useState<CabangOrganisasi>('IPNU');
   const [selectedItem, setSelectedItem] = useState<KepengurusanLocation | null>(null);
@@ -263,6 +309,11 @@ const Maps: React.FC = () => {
   const [activeAkreditasiFilter, setActiveAkreditasiFilter] = useState<'Semua' | AccreditationGradeKey>('Semua');
   const [activeZona, setActiveZona] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
+  const [isSearchDropdownOpen, setIsSearchDropdownOpen] = useState(false);
+  const [geoSearchResults, setGeoSearchResults] = useState<GeocodePlaceResult[]>([]);
+  const [isGeoSearching, setIsGeoSearching] = useState(false);
+  const [searchedLocationPin, setSearchedLocationPin] = useState<SearchedPinState | null>(null);
+  const [isResolvingEntityId, setIsResolvingEntityId] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<'grid' | 'map'>('map');
   const [isMapFullscreen, setIsMapFullscreen] = useState(false);
   const [clusterMode, setClusterMode] = useState<MapClusterMode>('coordinate');
@@ -436,9 +487,24 @@ const Maps: React.FC = () => {
       );
     }
 
+    const qMembers = query(collection(db, 'members'), limit(500));
+    const unsubMembers = onSnapshot(
+      qMembers,
+      (s) => {
+        const parsedMembers = s.docs
+          .map((d) => decryptMemberRecord(d.data(), d.id))
+          .filter(Boolean);
+        setMemberDocs(parsedMembers);
+      },
+      (error) => {
+        console.warn('Snapshot notice for members:', error);
+      }
+    );
+
     return () => {
       unsubPks();
       unsubCabangConfig();
+      unsubMembers();
       if (unsubPimpinan) unsubPimpinan();
       if (unsubCoreEvals) unsubCoreEvals();
     };
@@ -644,7 +710,7 @@ const Maps: React.FC = () => {
       });
       setHasManualConfigPin(true);
       setEditForm((prev) => prev && { ...prev, lat: res.lat, lng: res.lng });
-      if (res.precision === 'address') {
+      if (res.precision === 'address' || res.precision === 'village') {
         showToast('Titik peta kantor PC disinkronkan ke alamat', 'success');
       } else {
         showToast('Alamat detail belum terindeks, silakan geser pin langsung pada peta di bawah.', 'info');
@@ -1484,9 +1550,57 @@ const Maps: React.FC = () => {
           });
         });
 
+      // 5. Anggota (Database Kader / Members)
+      memberDocs
+        .filter((m) => matchesCabangOrg(m.organisasi || 'IPNU', cabang))
+        .forEach((m) => {
+          const fullAddress = String(m.alamatLengkap || m.alamatSekolah || '').trim();
+          const extractedKec = m.kecamatan?.trim() || extractKecamatanFromText(fullAddress) || '';
+          const info = resolveKecamatanInfo(extractedKec, cabang, zonesForCabang);
+          const resolvedMember = resolveEntityCoordinates({
+            primaryLat: m.lat,
+            primaryLng: m.lng,
+            kecamatan: extractedKec,
+            alamat: fullAddress,
+            organisasi: cabang,
+            fallbackSeed: `member-${cabang}-${m.id}`,
+            fallbackRadiusDeg: 0.009,
+          });
+          const rawStatus = String(m.statusKeanggotaan || 'Aktif');
+          const mappedStatus: KepengurusanStatusType =
+            rawStatus === 'Alumni' ? 'Non Aktif' : 'Aktif';
+
+          result.push({
+            id: `member-${cabang}-${m.id}`,
+            nama: m.namaLengkap || 'Anggota',
+            jenjang: 'Anggota',
+            organisasi: m.organisasi || cabang,
+            alamat:
+              fullAddress ||
+              (extractedKec ? `Kecamatan ${extractedKec}, Kabupaten Cirebon` : 'Kabupaten Cirebon'),
+            kecamatan: extractedKec || undefined,
+            zona: info.zona,
+            koorzon: info.koorzon,
+            namaKetua: m.namaSekolah ? `Asal: ${m.namaSekolah}` : undefined,
+            status: rawStatus,
+            kepengurusanStatus: mappedStatus,
+            hasKepengurusan: true,
+            lat: resolvedMember.lat,
+            lng: resolvedMember.lng,
+            isApproximateCoords: resolvedMember.isApproximate,
+            noHp: isPengurusOrAbove(role) ? m.noHp : undefined,
+            logoUrl: m.foto || m.fotoUrl,
+            source: 'firestore',
+            firestoreCol: 'members',
+            firestoreId: m.id,
+            asalSekolah: m.namaSekolah,
+            nia: m.nomorIndukAnggota,
+          });
+        });
+
       return result;
     };
-  }, [pkDocs, pimpinanDocs, coreEvalDocs, pcSummaryCards, zonesByCabang, resolvePkAccreditation]);
+  }, [pkDocs, pimpinanDocs, memberDocs, coreEvalDocs, pcSummaryCards, zonesByCabang, resolvePkAccreditation, role]);
 
   const ipnuLocations = useMemo(
     () => buildLocationsForCabang('IPNU'),
@@ -1527,6 +1641,7 @@ const Maps: React.FC = () => {
       PAC: createEmpty(),
       Ranting: createEmpty(),
       PK: createEmpty(),
+      Anggota: createEmpty(),
     };
 
     zoneScopedLocations.forEach((loc) => {
@@ -1562,13 +1677,14 @@ const Maps: React.FC = () => {
   const activeZoneUnits = useMemo(() => {
     if (!activeZona) return [];
     return allLocations
-      .filter((l) => l.zona === activeZona && l.jenjang !== 'PC')
+      .filter((l) => l.zona === activeZona && l.jenjang !== 'PC' && l.jenjang !== 'Anggota')
       .sort((a, b) => {
         const tierOrder: Record<JenjangKepengurusan, number> = {
           PC: 0,
           PAC: 1,
           Ranting: 2,
           PK: 3,
+          Anggota: 4,
         };
         if (tierOrder[a.jenjang] !== tierOrder[b.jenjang]) {
           return tierOrder[a.jenjang] - tierOrder[b.jenjang];
@@ -1680,6 +1796,9 @@ const Maps: React.FC = () => {
         l.zona.toLowerCase().includes(q) ||
         l.jenjang.toLowerCase().includes(q) ||
         l.status.toLowerCase().includes(q) ||
+        (l.namaKetua || '').toLowerCase().includes(q) ||
+        (l.asalSekolah || '').toLowerCase().includes(q) ||
+        (l.nia || '').toLowerCase().includes(q) ||
         (l.akreditasiStatus || '').toLowerCase().includes(q);
       return matchJenjang && matchStatus && matchAkreditasi && matchZona && matchSearch;
     });
@@ -1691,6 +1810,147 @@ const Maps: React.FC = () => {
     activeZona,
     searchTerm,
   ]);
+
+  // Quick entity search matches across both Pimpinan and Anggota (all organizations)
+  const entitySearchMatches = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
+    if (q.length < 2) return [];
+    const pool = [...ipnuLocations, ...ippnuLocations];
+    const seen = new Set<string>();
+    const matches: KepengurusanLocation[] = [];
+    for (const l of pool) {
+      if (seen.has(l.id)) continue;
+      const hay = `${l.nama} ${l.alamat} ${l.kecamatan || ''} ${l.namaKetua || ''} ${l.asalSekolah || ''} ${l.nia || ''} ${l.jenjang}`.toLowerCase();
+      if (hay.includes(q)) {
+        seen.add(l.id);
+        matches.push(l);
+        if (matches.length >= 6) break;
+      }
+    }
+    return matches;
+  }, [searchTerm, ipnuLocations, ippnuLocations]);
+
+  // Debounced OSM address/place search so typing a place/street resolves exact location
+  useEffect(() => {
+    const q = searchTerm.trim();
+    if (q.length < 3) {
+      setGeoSearchResults([]);
+      setIsGeoSearching(false);
+      return;
+    }
+
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      setIsGeoSearching(true);
+      try {
+        const res = await searchLocationCandidates({ address: q });
+        if (!cancelled) {
+          setGeoSearchResults(res);
+        }
+      } finally {
+        if (!cancelled) {
+          setIsGeoSearching(false);
+        }
+      }
+    }, 450);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [searchTerm]);
+
+  const handleRunManualGeoSearch = async () => {
+    const q = searchTerm.trim();
+    if (!q) return;
+    setIsSearchDropdownOpen(true);
+    setIsGeoSearching(true);
+    try {
+      const res = await searchLocationCandidates({ address: q });
+      setGeoSearchResults(res);
+      if (res.length > 0 && entitySearchMatches.length === 0) {
+        const best = res[0];
+        setSearchedLocationPin(best);
+        setViewMode('map');
+        setFocusAction({
+          center: [best.lat, best.lng],
+          zoom: best.precision === 'kecamatan' ? 14 : best.precision === 'village' ? 15 : 16,
+          nonce: Date.now(),
+        });
+        setIsSearchDropdownOpen(false);
+      } else if (res.length === 0 && entitySearchMatches.length === 0) {
+        showToast(`Lokasi "${q}" tidak ditemukan di peta. Coba sertakan nama jalan, desa, atau kecamatan.`, 'info');
+      }
+    } finally {
+      setIsGeoSearching(false);
+    }
+  };
+
+  const handleSelectGeoCandidate = (cand: GeocodePlaceResult, linkedEntity?: KepengurusanLocation) => {
+    setSearchedLocationPin({ ...cand, linkedEntity });
+    setViewMode('map');
+    setIsSearchDropdownOpen(false);
+    setFocusAction({
+      center: [cand.lat, cand.lng],
+      zoom: cand.precision === 'kecamatan' ? 14 : cand.precision === 'village' ? 15 : 16,
+      nonce: Date.now(),
+    });
+  };
+
+  const handleSelectSearchEntity = async (loc: KepengurusanLocation) => {
+    setIsSearchDropdownOpen(false);
+    setViewMode('map');
+    if (loc.organisasi === 'IPPNU' && selectedCabang !== 'IPPNU' && mapOrgScope !== 'all') {
+      setMapOrgScope('all');
+    } else if (loc.organisasi === 'IPNU' && selectedCabang !== 'IPNU' && mapOrgScope !== 'all') {
+      setMapOrgScope('all');
+    }
+
+    // If the entity lacks custom coordinates, geocode its real address so it focuses on the searched street/village instead of kecamatan center
+    if (loc.isApproximateCoords && loc.alamat && !/^Wilayah Kecamatan\s+/i.test(loc.alamat)) {
+      setIsResolvingEntityId(loc.id);
+      try {
+        const res = await geocodeAddress({
+          address: loc.alamat,
+          kecamatan: loc.kecamatan,
+          namaLembaga: loc.jenjang === 'Anggota' ? undefined : loc.nama,
+        });
+        if (res.precision === 'address' || res.precision === 'village') {
+          setSearchedLocationPin({
+            lat: res.lat,
+            lng: res.lng,
+            displayName: `${loc.nama} — ${res.displayName}`,
+            shortName: loc.nama,
+            precision: res.precision,
+            linkedEntity: loc,
+          });
+          setFocusAction({
+            center: [res.lat, res.lng],
+            zoom: res.precision === 'address' ? 16 : 15,
+            nonce: Date.now(),
+          });
+          showToast(`Lokasi diarahkan ke alamat: ${res.shortName || res.displayName}`, 'success');
+          return;
+        }
+      } finally {
+        setIsResolvingEntityId(null);
+      }
+    }
+
+    setSearchedLocationPin({
+      lat: loc.lat,
+      lng: loc.lng,
+      displayName: `${loc.nama} — ${loc.alamat}`,
+      shortName: loc.nama,
+      precision: loc.isApproximateCoords ? 'kecamatan' : 'address',
+      linkedEntity: loc,
+    });
+    setFocusAction({
+      center: [loc.lat, loc.lng],
+      zoom: loc.isApproximateCoords ? 14 : 16,
+      nonce: Date.now(),
+    });
+  };
 
   const pkDistributionStats = useMemo(() => {
     const pkOnly = mapScopedLocations.filter(
@@ -1866,7 +2126,7 @@ const Maps: React.FC = () => {
   }, [selectedCabang, pcSummaryCards]);
 
   const routePimpinanOptions = useMemo(() => {
-    const rank: Record<JenjangKepengurusan, number> = { PC: 0, PAC: 1, Ranting: 2, PK: 3 };
+    const rank: Record<JenjangKepengurusan, number> = { PC: 0, PAC: 1, Ranting: 2, PK: 3, Anggota: 4 };
     return [...allLocations].sort((a, b) => {
       if (rank[a.jenjang] !== rank[b.jenjang]) return rank[a.jenjang] - rank[b.jenjang];
       return a.nama.localeCompare(b.nama);
@@ -2138,6 +2398,8 @@ const Maps: React.FC = () => {
     setClusterColorMode('auto');
     handleSelectZona(null);
     setSearchTerm('');
+    setSearchedLocationPin(null);
+    setIsSearchDropdownOpen(false);
   };
 
   const activeFilterCount =
@@ -2271,28 +2533,174 @@ const Maps: React.FC = () => {
             })}
           </div>
 
-          {/* Search Input */}
-          <div className="relative flex-1 min-w-[200px]">
-            <Search
-              size={15}
-              className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)] pointer-events-none"
-            />
-            <input
-              type="text"
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              placeholder="Cari pimpinan, kecamatan, desa, atau PK..."
-              className="w-full h-10 bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl pl-9 pr-8 text-xs text-[var(--text-main)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent-primary)]"
-            />
-            {searchTerm && (
+          {/* Search Input + Direct OSM Location & Entity Dropdown */}
+          <div className="relative flex-1 min-w-[220px] z-[520]">
+            <div className="flex items-center gap-1.5">
+              <div className="relative flex-1">
+                <Search
+                  size={15}
+                  className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)] pointer-events-none"
+                />
+                <input
+                  type="text"
+                  value={searchTerm}
+                  onFocus={() => {
+                    if (searchTerm.trim().length >= 2) setIsSearchDropdownOpen(true);
+                  }}
+                  onChange={(e) => {
+                    setSearchTerm(e.target.value);
+                    setIsSearchDropdownOpen(e.target.value.trim().length >= 2);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      void handleRunManualGeoSearch();
+                    } else if (e.key === 'Escape') {
+                      setIsSearchDropdownOpen(false);
+                    }
+                  }}
+                  placeholder="Cari pimpinan, anggota, alamat, jalan, atau nama tempat..."
+                  className="w-full h-10 bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl pl-9 pr-8 text-xs text-[var(--text-main)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent-primary)]"
+                />
+                {searchTerm && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchTerm('');
+                      setGeoSearchResults([]);
+                      setIsSearchDropdownOpen(false);
+                    }}
+                    aria-label="Hapus pencarian"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-[var(--text-muted)] hover:text-[var(--text-main)] cursor-pointer"
+                  >
+                    <X size={13} />
+                  </button>
+                )}
+              </div>
               <button
                 type="button"
-                onClick={() => setSearchTerm('')}
-                aria-label="Hapus pencarian"
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-[var(--text-muted)] hover:text-[var(--text-main)] cursor-pointer"
+                onClick={() => void handleRunManualGeoSearch()}
+                disabled={isGeoSearching || !searchTerm.trim()}
+                title="Cari lokasi alamat tepat di peta"
+                className="h-10 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-50"
               >
-                <X size={13} />
+                {isGeoSearching ? <Loader2 size={13} className="animate-spin" /> : <Navigation size={13} />}
+                <span className="hidden sm:inline">Cari Lokasi</span>
               </button>
+            </div>
+
+            {isSearchDropdownOpen && searchTerm.trim().length >= 2 && (
+              <div className="absolute left-0 right-0 top-[44px] bg-[var(--bg-card)] border border-[var(--border-main)] rounded-2xl shadow-2xl overflow-hidden max-h-[360px] overflow-y-auto divide-y divide-[var(--border-main)] z-[600]">
+                <div className="px-3 py-1.5 bg-[var(--bg-app)] flex items-center justify-between text-[10px] font-bold text-[var(--text-muted)]">
+                  <span>Hasil Pencarian Pimpinan, Anggota &amp; Alamat Peta</span>
+                  <button
+                    type="button"
+                    onClick={() => setIsSearchDropdownOpen(false)}
+                    className="text-[var(--text-muted)] hover:text-[var(--text-main)] cursor-pointer"
+                  >
+                    Tutup
+                  </button>
+                </div>
+
+                {entitySearchMatches.length > 0 && (
+                  <div className="py-1">
+                    <p className="px-3 py-1 text-[9px] font-black uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+                      Pimpinan &amp; Anggota Terdaftar ({entitySearchMatches.length})
+                    </p>
+                    {entitySearchMatches.map((loc) => {
+                      const meta = JENJANG_META[loc.jenjang];
+                      const isResolving = isResolvingEntityId === loc.id;
+                      return (
+                        <button
+                          key={`search-ent-${loc.id}`}
+                          type="button"
+                          onClick={() => void handleSelectSearchEntity(loc)}
+                          className="w-full text-left px-3 py-2 hover:bg-emerald-500/10 flex items-start justify-between gap-2 transition-colors cursor-pointer"
+                        >
+                          <div className="flex items-start gap-2 min-w-0">
+                            <span
+                              className="w-2.5 h-2.5 rounded-full shrink-0 mt-1"
+                              style={{ backgroundColor: meta.colorHex }}
+                            />
+                            <div className="min-w-0">
+                              <p className="text-xs font-bold text-[var(--text-main)] truncate">
+                                {loc.nama}
+                              </p>
+                              <p className="text-[10px] text-[var(--text-muted)] line-clamp-1">
+                                {loc.alamat}
+                              </p>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {isResolving && <Loader2 size={11} className="animate-spin text-emerald-500" />}
+                            <span
+                              className="px-1.5 py-0.5 rounded text-[9px] font-black text-white"
+                              style={{ backgroundColor: meta.colorHex }}
+                            >
+                              {loc.jenjang === 'Ranting' ? 'PR' : loc.jenjang}
+                            </span>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <div className="py-1">
+                  <div className="px-3 py-1 flex items-center justify-between">
+                    <p className="text-[9px] font-black uppercase tracking-wider text-sky-600 dark:text-sky-400">
+                      Lokasi / Alamat di Peta {geoSearchResults.length > 0 ? `(${geoSearchResults.length})` : ''}
+                    </p>
+                    {isGeoSearching && (
+                      <span className="inline-flex items-center gap-1 text-[10px] text-[var(--text-muted)]">
+                        <Loader2 size={10} className="animate-spin" /> Mencari titik...
+                      </span>
+                    )}
+                  </div>
+                  {geoSearchResults.length > 0 ? (
+                    geoSearchResults.map((cand, idx) => (
+                      <button
+                        key={`search-geo-${cand.lat}-${cand.lng}-${idx}`}
+                        type="button"
+                        onClick={() => handleSelectGeoCandidate(cand)}
+                        className="w-full text-left px-3 py-2 hover:bg-sky-500/10 flex items-start justify-between gap-2 transition-colors cursor-pointer"
+                      >
+                        <div className="flex items-start gap-2 min-w-0">
+                          <MapPin size={13} className="text-rose-500 shrink-0 mt-0.5" />
+                          <div className="min-w-0">
+                            <p className="text-xs font-bold text-[var(--text-main)] truncate">
+                              {cand.shortName || cand.displayName.split(',')[0]}
+                            </p>
+                            <p className="text-[10px] text-[var(--text-muted)] line-clamp-2 leading-snug">
+                              {cand.displayName}
+                            </p>
+                          </div>
+                        </div>
+                        <span
+                          className={cn(
+                            'px-1.5 py-0.5 rounded text-[9px] font-bold border shrink-0',
+                            cand.precision === 'address'
+                              ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
+                              : cand.precision === 'village'
+                                ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-500/30'
+                                : 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30'
+                          )}
+                        >
+                          {cand.precision === 'address'
+                            ? 'Alamat/Tempat'
+                            : cand.precision === 'village'
+                              ? 'Desa/Kel.'
+                              : 'Kecamatan'}
+                        </span>
+                      </button>
+                    ))
+                  ) : !isGeoSearching && searchTerm.trim().length >= 3 ? (
+                    <p className="px-3 py-2 text-[11px] text-[var(--text-muted)]">
+                      Klik tombol &ldquo;Cari Lokasi&rdquo; atau tekan Enter untuk mencari alamat spesifik di peta.
+                    </p>
+                  ) : null}
+                </div>
+              </div>
             )}
           </div>
 
@@ -3143,7 +3551,7 @@ const Maps: React.FC = () => {
                 lat: loc.lat,
                 lng: loc.lng,
               }))}
-              fitBoundsKey={`${mapOrgScope}-${selectedCabang}-${activeJenjang}-${activeStatusFilter}-${activeAkreditasiFilter}-${activeZona || 'all'}-${searchTerm}`}
+              fitBoundsKey={`${mapOrgScope}-${selectedCabang}-${activeJenjang}-${activeStatusFilter}-${activeAkreditasiFilter}-${activeZona || 'all'}`}
               focusAction={focusAction}
               isFullscreen={isMapFullscreen}
             >
@@ -3157,6 +3565,8 @@ const Maps: React.FC = () => {
                 onExpandClusterToPoints={() => setClusterMode('coordinate')}
               />
 
+              <SearchedLocationPinLayer pin={searchedLocationPin} />
+
               <MapRouteOverlay
                 coordinates={routeData?.coordinates}
                 fallback={routeData?.fallback}
@@ -3168,6 +3578,90 @@ const Maps: React.FC = () => {
                 }
               />
             </MapComponent>
+
+            {/* Floating Searched Location Card */}
+            {searchedLocationPin && (
+              <div className="absolute top-14 left-3 z-[455] max-w-xs w-[calc(100%-24px)] sm:w-80 bg-zinc-950/92 text-white backdrop-blur-md border border-rose-500/40 rounded-2xl p-3 shadow-2xl space-y-2">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <span
+                      className={cn(
+                        'inline-block px-1.5 py-0.5 rounded text-[9px] font-black uppercase border mb-1',
+                        searchedLocationPin.precision === 'address'
+                          ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                          : searchedLocationPin.precision === 'village'
+                            ? 'bg-sky-500/20 text-sky-300 border-sky-500/40'
+                            : 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                      )}
+                    >
+                      {searchedLocationPin.precision === 'address'
+                        ? 'Titik Alamat / Tempat'
+                        : searchedLocationPin.precision === 'village'
+                          ? 'Area Desa / Kelurahan'
+                          : 'Pusat Kecamatan'}
+                    </span>
+                    <p className="text-xs font-black leading-snug truncate">
+                      {searchedLocationPin.shortName || searchedLocationPin.displayName.split(',')[0]}
+                    </p>
+                    <p className="text-[10px] text-zinc-300 line-clamp-2 leading-snug">
+                      {searchedLocationPin.displayName}
+                    </p>
+                    <p className="text-[10px] font-mono text-zinc-400 mt-0.5 tabular-nums">
+                      {searchedLocationPin.lat.toFixed(5)}, {searchedLocationPin.lng.toFixed(5)}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSearchedLocationPin(null)}
+                    aria-label="Tutup pin pencarian"
+                    className="p-1 rounded-lg text-zinc-400 hover:text-white hover:bg-white/10 shrink-0 cursor-pointer"
+                  >
+                    <X size={13} />
+                  </button>
+                </div>
+                <div className="flex items-center gap-1.5 pt-1">
+                  {searchedLocationPin.linkedEntity && (
+                    <button
+                      type="button"
+                      onClick={() => openModalItem(searchedLocationPin.linkedEntity!)}
+                      className="flex-1 py-1.5 px-2.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-white text-[10px] font-bold cursor-pointer"
+                    >
+                      Detail Data
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const destObj: KepengurusanLocation = searchedLocationPin.linkedEntity
+                        ? {
+                            ...searchedLocationPin.linkedEntity,
+                            lat: searchedLocationPin.lat,
+                            lng: searchedLocationPin.lng,
+                          }
+                        : {
+                            id: `geo-dest-${Date.now()}`,
+                            nama: searchedLocationPin.shortName || searchedLocationPin.displayName.split(',')[0],
+                            jenjang: 'PC',
+                            alamat: searchedLocationPin.displayName,
+                            zona: 'Lokasi Pencarian',
+                            koorzon: '-',
+                            status: 'Titik Peta',
+                            kepengurusanStatus: 'Aktif',
+                            hasKepengurusan: true,
+                            lat: searchedLocationPin.lat,
+                            lng: searchedLocationPin.lng,
+                            source: 'wilayah',
+                          };
+                      startRouteToLocation(destObj);
+                    }}
+                    className="flex-1 py-1.5 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-bold inline-flex items-center justify-center gap-1 cursor-pointer"
+                  >
+                    <Route size={11} />
+                    <span>Rute ke Sini</span>
+                  </button>
+                </div>
+              </div>
+            )}
 
             {/* Compact Floating Route HUD (minimal footprint so map & route line remain unobstructed) */}
             <AnimatePresence>
@@ -3857,10 +4351,10 @@ const Maps: React.FC = () => {
                                     });
                                     setItemPinDraft({ lat: res.lat, lng: res.lng });
                                     showToast(
-                                      res.precision === 'address'
+                                      res.precision === 'address' || res.precision === 'village'
                                         ? 'Titik disinkronkan dengan alamat. Klik Simpan Titik.'
                                         : 'Alamat belum terindeks, geser pin pada peta lalu klik Simpan Titik.',
-                                      res.precision === 'address' ? 'success' : 'info'
+                                      res.precision === 'address' || res.precision === 'village' ? 'success' : 'info'
                                     );
                                   } finally {
                                     setIsGeocodingItemPin(false);

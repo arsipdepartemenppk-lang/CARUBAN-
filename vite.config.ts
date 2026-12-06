@@ -334,6 +334,7 @@ export default defineConfig(({ command, mode }) => {
           'apple-touch-icon.png',
           'pwa-192x192.png',
           'pwa-512x512.png',
+          'pwa-maskable-192x192.png',
           'pwa-maskable-512x512.png',
         ],
         devOptions: {
@@ -343,11 +344,11 @@ export default defineConfig(({ command, mode }) => {
         manifest: {
           id: '/',
           name: 'Caruban Core — PC IPNU IPPNU Kabupaten Cirebon',
-          short_name: 'CarubanCore',
+          short_name: 'Caruban Core',
           description:
             'Pusat komando digital resmi PC IPNU IPPNU Kabupaten Cirebon. Kelola keanggotaan, akreditasi komisariat, presensi, dan pemetaan wilayah.',
           theme_color: '#059669',
-          background_color: '#020617',
+          background_color: '#059669',
           display: 'standalone',
           orientation: 'portrait-primary',
           start_url: '/',
@@ -364,6 +365,12 @@ export default defineConfig(({ command, mode }) => {
               sizes: '512x512',
               type: 'image/png',
               purpose: 'any',
+            },
+            {
+              src: '/pwa-maskable-192x192.png',
+              sizes: '192x192',
+              type: 'image/png',
+              purpose: 'maskable',
             },
             {
               src: '/pwa-maskable-512x512.png',

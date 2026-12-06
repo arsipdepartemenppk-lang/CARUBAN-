@@ -1085,7 +1085,7 @@ export const MemberForm: React.FC<MemberFormProps> = ({
                       onManualPinChange?.();
                       setFormData((prev: any) => ({ ...prev, lat: res.lat, lng: res.lng }));
                       setShowLocationPicker(true);
-                      if (res.precision === 'address') {
+                      if (res.precision === 'address' || res.precision === 'village') {
                         showToast('Titik domisili disinkronkan dengan alamat', 'success');
                       } else {
                         showToast(`Alamat belum terindeks, titik diarahkan ke Kec. ${res.matchedKecamatan || 'Cirebon'}. Sesuaikan di peta bila perlu.`, 'info');
@@ -1168,7 +1168,7 @@ export const MemberForm: React.FC<MemberFormProps> = ({
                       ...prev,
                       lat: newLat,
                       lng: newLng,
-                      ...(resolvedAddr ? { alamat: resolvedAddr } : {}),
+                      ...(resolvedAddr ? { alamatLengkap: resolvedAddr } : {}),
                     }));
                   }}
                 />

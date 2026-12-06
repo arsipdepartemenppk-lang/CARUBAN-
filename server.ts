@@ -15,6 +15,17 @@ import { GoogleGenAI, Type, ThinkingLevel } from '@google/genai';
 import { waf } from './src/server/waf';
 import { createAuthMiddleware } from './src/server/authMiddleware';
 import { registerLibraryProxyRoutes } from './src/server/libraryProxyRoutes';
+import {
+  buildGeocodeCandidates,
+  classifyNominatimResultPrecision,
+  classifyPhotonPrecision,
+  deduplicateGeoResults,
+  extractGeocodeTokens,
+  formatPhotonDisplayName,
+  isMatchingGeoCandidate,
+  scoreGeoResult,
+  type GeocodePlaceResult,
+} from './src/utils/geocodeHelpers';
 
 // Configure Cloudinary
 if (process.env.CLOUDINARY_CLOUD_NAME) {
@@ -1693,177 +1704,46 @@ Aturan:
     }
   });
 
-  // In-App Address Geocoding Proxy (Nominatim OpenStreetMap, biased to Kabupaten Cirebon)
+  // In-App Address Geocoding Proxy (Nominatim + Photon OpenStreetMap, biased to Kabupaten Cirebon)
   app.post('/api/maps/geocode', requireAuth, async (req, res) => {
     try {
       const rawAddressFull = String(req.body?.address || '').trim();
-      const rawAddress = rawAddressFull.split(/[·|\n]/)[0].trim();
       const rawKecamatan = String(req.body?.kecamatan || '').trim();
       const rawNamaLembaga = String(req.body?.namaLembaga || '').trim();
 
-      if (!rawAddress && !rawKecamatan && !rawNamaLembaga) {
+      if (!rawAddressFull && !rawKecamatan && !rawNamaLembaga) {
         return res.status(400).json({ ok: false, error: 'Alamat, kecamatan, atau nama lembaga harus diisi.' });
       }
 
-      // Extract parenthetical landmarks e.g. "(Depan MAN 1 Cirebon)" -> "MAN 1 Cirebon"
-      const parenLandmarks: string[] = [];
-      const parenMatches = rawAddress.matchAll(/\(([^)]+)\)/g);
-      for (const m of parenMatches) {
-        const cleanedLandmark = m[1]
-          .replace(/\b(depan|samping|sebelah|dekat|belakang|seberang|komplek|area|timur|barat|utara|selatan|pojok|pertigaan|perempatan)\b/gi, ' ')
-          .replace(/\s+/g, ' ')
-          .trim();
-        if (cleanedLandmark.length >= 4 && !/^\d+$/.test(cleanedLandmark)) {
-          parenLandmarks.push(cleanedLandmark);
-        }
-      }
-
-      // Extract village (Desa/Kelurahan) and kecamatan tokens without prefixes for OSM Indonesia
-      const villageMatch = rawAddress.match(/\b(?:Desa|Ds\.?|Kelurahan|Kel\.?)\s+([A-Za-z0-9\s'-]+?)(?=,|$)/i);
-      const extractedVillage = villageMatch ? villageMatch[1].replace(/\b(Kec|Kecamatan|Kab|Kabupaten)\b.*$/i, '').trim() : '';
-
-      const kecMatch = rawAddress.match(/\b(?:Kecamatan|Kec\.?)\s+([A-Za-z0-9\s'-]+?)(?=,|$)/i);
-      const cleanKec = (rawKecamatan || (kecMatch ? kecMatch[1] : ''))
-        .replace(/\b(Kecamatan|Kec\.?)\b/gi, '')
-        .trim();
-
-      const stripAdministrativeNoise = (input: string) =>
-        input
-          .replace(/\([^)]*\)/g, ' ')
-          .replace(/\bRT\.?\s*\d+\s*\/?\s*RW\.?\s*\d+\b/gi, ' ')
-          .replace(/\bNo\.?\s*\d+[A-Za-z]?\b/gi, ' ')
-          .replace(/\b\d{5}\b/g, ' ')
-          .replace(/\b(Desa|Ds\.?|Kelurahan|Kel\.?|Dusun|Blok|Kecamatan|Kec\.?)\b/gi, ' ')
-          .replace(/\bJln?\.?\b/gi, 'Jalan')
-          .replace(/\bKab\.?\b/gi, 'Kabupaten')
-          .replace(/\s*,\s*/g, ', ')
-          .replace(/\s+/g, ' ')
-          .replace(/^[,\s]+|[,\s]+$/g, '')
-          .trim();
-
-      const osmCleanAddress = stripAdministrativeNoise(rawAddress)
-        .replace(/,\s*,+/g, ', ')
-        .trim();
-
-      const streetMatch = rawAddress.match(/\b(?:Jalan|Jln?\.?)\s+([^,(]+?)(?=\s*(?:\(|,|\bNo\.?\b|$))/i);
-      const streetOnly = streetMatch ? `Jalan ${streetMatch[1].trim()}` : '';
-
-      const candidates: Array<{ query: string; precision: 'address' | 'kecamatan' }> = [];
-      const regionSuffix = cleanKec
-        ? `${extractedVillage && !cleanKec.toLowerCase().includes(extractedVillage.toLowerCase()) ? `${extractedVillage}, ` : ''}${cleanKec}, Kabupaten Cirebon, Jawa Barat, Indonesia`
-        : `${extractedVillage ? `${extractedVillage}, ` : ''}Kabupaten Cirebon, Jawa Barat, Indonesia`;
-
-      // 1. Cleaned OSM-friendly full address (no Desa/Kec/No./Postal noise)
-      if (osmCleanAddress) {
-        candidates.push({
-          query: /cirebon/i.test(osmCleanAddress)
-            ? `${osmCleanAddress}, Jawa Barat, Indonesia`
-            : `${osmCleanAddress}, Kabupaten Cirebon, Jawa Barat, Indonesia`,
-          precision: 'address',
-        });
-      }
-
-      // 2. Street + Village + Kecamatan (without postal/RT/RW)
-      if (streetOnly && (extractedVillage || cleanKec)) {
-        candidates.push({
-          query: `${streetOnly}, ${regionSuffix}`,
-          precision: 'address',
-        });
-      }
-
-      // 3. Landmark inside parentheses e.g. "MAN 1 Cirebon, Weru Kidul, Kabupaten Cirebon, Indonesia"
-      for (const lm of parenLandmarks) {
-        if (extractedVillage) {
-          candidates.push({
-            query: `${lm}, ${extractedVillage}, Kabupaten Cirebon, Indonesia`,
-            precision: 'address',
-          });
-        }
-        if (cleanKec) {
-          candidates.push({
-            query: `${lm}, ${cleanKec}, Kabupaten Cirebon, Indonesia`,
-            precision: 'address',
-          });
-        }
-        candidates.push({
-          query: `${lm}, Kabupaten Cirebon, Indonesia`,
-          precision: 'address',
-        });
-      }
-
-      // 4. Specific institution name (only if it's an actual school/madrasah/building, NOT generic "Kabupaten Cirebon")
-      if (rawNamaLembaga) {
-        const cleanSchool = rawNamaLembaga
-          .replace(/\b(PK|PR|PAC|PC|IPNU|IPPNU|PIMPINAN KOMISARIAT|PIMPINAN RANTING|PIMPINAN ANAK CABANG|PIMPINAN CABANG|KABUPATEN|KAB\.?|CIREBON)\b/gi, ' ')
-          .replace(/\s+/g, ' ')
-          .trim();
-        if (cleanSchool.length >= 4 && (!cleanKec || cleanSchool.toLowerCase() !== cleanKec.toLowerCase())) {
-          candidates.push({
-            query: `${cleanSchool}${extractedVillage ? `, ${extractedVillage}` : ''}${cleanKec ? `, ${cleanKec}` : ''}, Kabupaten Cirebon, Indonesia`,
-            precision: 'address',
-          });
-        }
-      }
-
-      // 5. Village level (Desa/Kelurahan without "Desa" prefix -> Nominatim finds village center cleanly)
-      if (extractedVillage) {
-        candidates.push({
-          query: `${extractedVillage}, Kabupaten Cirebon, Jawa Barat, Indonesia`,
-          precision: 'address',
-        });
-      }
-
-      // 6. Kecamatan fallback without "Kecamatan" prefix
-      if (cleanKec) {
-        candidates.push({
-          query: `${cleanKec}, Kabupaten Cirebon, Jawa Barat, Indonesia`,
-          precision: 'kecamatan',
-        });
-      }
-
-      const seen = new Set<string>();
-      const uniqueCandidates = candidates.filter((c) => {
-        const key = c.query.toLowerCase();
-        if (!key || seen.has(key)) return false;
-        seen.add(key);
-        return true;
+      const tokens = extractGeocodeTokens({
+        address: rawAddressFull,
+        kecamatan: rawKecamatan,
+        namaLembaga: rawNamaLembaga,
       });
 
-      const expectsKabupatenCirebon =
-        /kab\.?\s*cirebon|kabupaten\s*cirebon/i.test(rawAddress) || Boolean(cleanKec || extractedVillage);
+      const uniqueCandidates = buildGeocodeCandidates({
+        address: rawAddressFull,
+        kecamatan: rawKecamatan,
+        namaLembaga: rawNamaLembaga,
+      });
 
-      const isMatchingResult = (r: any): boolean => {
-        const lat = Number(r?.lat);
-        const lon = Number(r?.lon);
-        if (!Number.isFinite(lat) || !Number.isFinite(lon)) return false;
-        if (lat < -7.3 || lat > -6.2 || lon < 107.8 || lon > 109.2) return false;
-
-        const disp = String(r?.display_name || '').toLowerCase();
-        const villageLower = extractedVillage.toLowerCase();
-        const kecLower = cleanKec.toLowerCase();
-
-        // Guard against Kota Cirebon street collisions (e.g., "Jalan Pengayoman, Harjamukti, Kota Cirebon")
-        if (expectsKabupatenCirebon && disp.includes('kota cirebon') && !disp.includes('kabupaten cirebon')) {
-          const matchesVillage = villageLower && disp.includes(villageLower);
-          const matchesKec = kecLower && disp.includes(kecLower);
-          if (!matchesVillage && !matchesKec) {
-            return false;
-          }
-        }
-        return true;
+      const matchContext = {
+        rawAddress: tokens.rawAddress,
+        cleanKec: tokens.cleanKec,
+        extractedVillage: tokens.extractedVillage,
       };
 
-      for (const candidate of uniqueCandidates) {
+      const fetchNominatim = async (queryText: string, candidatePrecision: 'address' | 'village' | 'kecamatan'): Promise<GeocodePlaceResult[]> => {
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), 5000);
         try {
           const params = new URLSearchParams({
-            q: candidate.query,
+            q: queryText,
             format: 'jsonv2',
-            limit: '5',
+            limit: '6',
             addressdetails: '1',
             countrycodes: 'id',
-            viewbox: '108.25,-6.98,108.90,-6.48',
+            viewbox: '108.20,-7.02,108.95,-6.45',
             bounded: '0',
           });
           const nomRes = await fetch(`https://nominatim.openstreetmap.org/search?${params.toString()}`, {
@@ -1873,44 +1753,174 @@ Aturan:
               'Accept-Language': 'id,en',
             },
           });
-          clearTimeout(timer);
-
-          if (!nomRes.ok) continue;
+          if (!nomRes.ok) return [];
           const results: any = await nomRes.json();
-          if (Array.isArray(results) && results.length > 0) {
-            const validResults = results.filter(isMatchingResult);
-            if (validResults.length === 0) continue;
+          if (!Array.isArray(results)) return [];
 
-            // Prefer result matching both village and/or kecamatan name explicitly
-            const villageLower = extractedVillage.toLowerCase();
-            const kecLower = cleanKec.toLowerCase();
-            const preferred =
-              validResults.find((r) => {
-                const disp = String(r?.display_name || '').toLowerCase();
-                return (villageLower && disp.includes(villageLower)) || (kecLower && disp.includes(kecLower));
-              }) || validResults[0];
-
-            const lat = Number(preferred?.lat);
-            const lng = Number(preferred?.lon);
-            if (Number.isFinite(lat) && Number.isFinite(lng)) {
-              return res.json({
-                ok: true,
-                lat,
-                lng,
-                displayName: String(preferred?.display_name || candidate.query),
-                precision: candidate.precision,
-                queryUsed: candidate.query,
-              });
-            }
+          const mapped: GeocodePlaceResult[] = [];
+          for (const r of results) {
+            const lat = Number(r?.lat);
+            const lng = Number(r?.lon);
+            const displayName = String(r?.display_name || queryText);
+            if (!isMatchingGeoCandidate({ lat, lng, displayName }, matchContext)) continue;
+            const precision = classifyNominatimResultPrecision(r, candidatePrecision);
+            mapped.push({
+              lat,
+              lng,
+              displayName,
+              shortName: String(r?.name || displayName.split(',')[0] || displayName).trim(),
+              precision,
+              queryUsed: queryText,
+              source: 'nominatim',
+            });
           }
+          return mapped;
         } catch {
+          return [];
+        } finally {
           clearTimeout(timer);
         }
+      };
+
+      const fetchPhoton = async (queryText: string): Promise<GeocodePlaceResult[]> => {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 4500);
+        try {
+          const params = new URLSearchParams({
+            q: queryText,
+            lat: '-6.7372',
+            lon: '108.5507',
+            limit: '6',
+          });
+          const phRes = await fetch(`https://photon.komoot.io/api/?${params.toString()}`, {
+            signal: controller.signal,
+            headers: {
+              'User-Agent': 'CarubanCORE-IPNU-IPPNU-Cirebon/1.0',
+              'Accept': 'application/json',
+            },
+          });
+          if (!phRes.ok) return [];
+          const data: any = await phRes.json();
+          if (!Array.isArray(data?.features)) return [];
+
+          const mapped: GeocodePlaceResult[] = [];
+          for (const feat of data.features) {
+            const coords = feat?.geometry?.coordinates;
+            if (!Array.isArray(coords) || coords.length < 2) continue;
+            const lng = Number(coords[0]);
+            const lat = Number(coords[1]);
+            const props = feat?.properties || {};
+            if (props.countrycode && String(props.countrycode).toUpperCase() !== 'ID') continue;
+            const displayName = formatPhotonDisplayName(props) || queryText;
+            if (!isMatchingGeoCandidate({ lat, lng, displayName }, matchContext)) continue;
+            mapped.push({
+              lat,
+              lng,
+              displayName,
+              shortName: String(props.name || props.street || displayName.split(',')[0] || displayName).trim(),
+              precision: classifyPhotonPrecision(props),
+              queryUsed: queryText,
+              source: 'photon',
+            });
+          }
+          return mapped;
+        } catch {
+          return [];
+        } finally {
+          clearTimeout(timer);
+        }
+      };
+
+      const nonKecCandidates = uniqueCandidates.filter((c) => c.precision !== 'kecamatan');
+      const kecCandidates = uniqueCandidates.filter((c) => c.precision === 'kecamatan');
+
+      const specificPool: GeocodePlaceResult[] = [];
+      const kecamatanPool: GeocodePlaceResult[] = [];
+
+      // Query Nominatim through granular non-kecamatan candidates (address/POI/street/village)
+      for (const candidate of nonKecCandidates.slice(0, 7)) {
+        const found = await fetchNominatim(candidate.query, candidate.precision);
+        for (const item of found) {
+          if (item.precision === 'kecamatan') kecamatanPool.push(item);
+          else specificPool.push(item);
+        }
+        const addressCount = specificPool.filter((i) => i.precision === 'address').length;
+        if (addressCount >= 3) break;
+      }
+
+      // Always supplement with Photon fuzzy OSM search when specific address matches are sparse or missing
+      if (specificPool.filter((i) => i.precision === 'address').length < 3) {
+        const photonQueries = Array.from(
+          new Set(
+            [
+              tokens.osmCleanAddress && tokens.cleanKec
+                ? `${tokens.osmCleanAddress}, ${tokens.cleanKec}, Cirebon`
+                : '',
+              tokens.osmCleanAddress ? `${tokens.osmCleanAddress} Cirebon` : '',
+              tokens.rawAddress,
+              nonKecCandidates[0]?.query || '',
+            ]
+              .map((q) => q.trim())
+              .filter((q) => q.length >= 3)
+          )
+        ).slice(0, 2);
+
+        for (const pq of photonQueries) {
+          const phResults = await fetchPhoton(pq);
+          for (const item of phResults) {
+            if (item.precision === 'kecamatan') kecamatanPool.push(item);
+            else specificPool.push(item);
+          }
+          if (specificPool.filter((i) => i.precision === 'address').length >= 3) break;
+        }
+      }
+
+      if (specificPool.length > 0) {
+        const ranked = [...specificPool].sort(
+          (a, b) => scoreGeoResult(b, tokens) - scoreGeoResult(a, tokens)
+        );
+        const topResults = deduplicateGeoResults(ranked, 6);
+        const best = topResults[0];
+        return res.json({
+          ok: true,
+          lat: best.lat,
+          lng: best.lng,
+          displayName: best.displayName,
+          shortName: best.shortName,
+          precision: best.precision,
+          queryUsed: best.queryUsed,
+          source: best.source,
+          results: topResults,
+        });
+      }
+
+      // Strictly last resort: Kecamatan-level search
+      for (const candidate of kecCandidates) {
+        const found = await fetchNominatim(candidate.query, 'kecamatan');
+        kecamatanPool.push(...found);
+        if (kecamatanPool.length > 0) break;
+      }
+
+      if (kecamatanPool.length > 0) {
+        const topKec = deduplicateGeoResults(kecamatanPool, 4);
+        const best = topKec[0];
+        return res.json({
+          ok: true,
+          lat: best.lat,
+          lng: best.lng,
+          displayName: best.displayName,
+          shortName: best.shortName,
+          precision: 'kecamatan',
+          queryUsed: best.queryUsed,
+          source: best.source,
+          results: topKec,
+        });
       }
 
       return res.json({
         ok: false,
-        error: 'Alamat spesifik tidak ditemukan pada layanan peta; gunakan pusat kecamatan atau pilih titik manual di peta.',
+        results: [],
+        error: 'Alamat spesifik tidak ditemukan pada layanan peta; silakan pilih titik langsung pada peta.',
       });
     } catch (err: any) {
       console.error('Maps Geocode Error:', err);

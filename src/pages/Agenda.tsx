@@ -3,7 +3,7 @@ import {
   Calendar as CalendarIcon, Plus, Search, MapPin, Clock, 
   Trash2, Edit2, Users, CheckCircle, X, Share2, QrCode, 
   Bell, BellOff, ExternalLink, CalendarPlus, ClipboardList, Download, RefreshCw, Check,
-  ArrowUp, ArrowDown, Copy, AlertTriangle
+  ArrowUp, ArrowDown, Copy, AlertTriangle, Navigation, Loader2
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { collection, onSnapshot, query, orderBy, addDoc, updateDoc, deleteDoc, doc, where, getDocs } from 'firebase/firestore';
@@ -22,6 +22,14 @@ import { isAdminOrDeveloper, canCreateAgenda, getAllowedOrgTiers, getDefaultOrgT
 import { ReadOnlyBanner } from '../components/ReadOnlyBanner';
 import { authFetch } from '../utils/authFetch';
 import { copyToClipboard } from '../utils/clipboardUtils';
+import MapPicker from '../components/MapPicker';
+import {
+  DEFAULT_CIREBON_LAT,
+  DEFAULT_CIREBON_LNG,
+  geocodeAddress,
+  isValidLatLng,
+} from '../utils/coordinateSync';
+import { PRESET_VENUES } from '../utils/geoUtils';
 
 export interface AgendaItem {
   id: string;
@@ -33,6 +41,8 @@ export interface AgendaItem {
   startTime?: string;
   endTime?: string;
   location: string;
+  latitude?: number;
+  longitude?: number;
   description?: string;
   organizer: string;
   targetParticipants?: string;
@@ -214,6 +224,10 @@ export const Agenda: React.FC = () => {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
+  const [showVenueMap, setShowVenueMap] = useState(true);
+  const [isGeocodingVenue, setIsGeocodingVenue] = useState(false);
+  const [showAIVenueMap, setShowAIVenueMap] = useState(false);
+  const [isGeocodingAIVenue, setIsGeocodingAIVenue] = useState(false);
 
   const [formData, setFormData] = useState<{
     title: string;
@@ -223,6 +237,8 @@ export const Agenda: React.FC = () => {
     startTime: string;
     endTime: string;
     location: string;
+    latitude: number;
+    longitude: number;
     description: string;
     organizer: string;
     targetParticipants: string;
@@ -234,7 +250,9 @@ export const Agenda: React.FC = () => {
     date: new Date().toISOString().slice(0, 10),
     startTime: '19:30',
     endTime: '22:00',
-    location: 'Gedung PCNU Kab. Cirebon',
+    location: PRESET_VENUES[0].name,
+    latitude: PRESET_VENUES[0].lat,
+    longitude: PRESET_VENUES[0].lng,
     description: '',
     organizer: `${defaultTier} IPNU Kab. Cirebon`,
     targetParticipants: 'Pengurus Harian & Lembaga',
@@ -313,11 +331,22 @@ export const Agenda: React.FC = () => {
 
     const opPath = editingId ? `agendas/${editingId}` : 'agendas';
     try {
-      const submissionData = {
+      const hasValidCoords = isValidLatLng(formData.latitude, formData.longitude);
+      const submissionData: Record<string, any> = {
         ...formData,
+        ...(hasValidCoords
+          ? {
+              latitude: Number(Number(formData.latitude).toFixed(6)),
+              longitude: Number(Number(formData.longitude).toFixed(6)),
+            }
+          : {}),
         time: `${formData.startTime} - ${formData.endTime}`,
         updatedAt: new Date().toISOString()
       };
+      if (!hasValidCoords) {
+        delete submissionData.latitude;
+        delete submissionData.longitude;
+      }
 
       if (editingId) {
         await updateDoc(doc(db, 'agendas', editingId), submissionData);
@@ -416,6 +445,8 @@ export const Agenda: React.FC = () => {
     tanggalMulai: new Date().toISOString().slice(0, 10),
     durasiHari: 2,
     lokasi: 'Gedung MWC NU Palimanan',
+    lokasiLat: -6.7045,
+    lokasiLng: 108.4255,
     targetPeserta: 'Calon Anggota Pelajar & Santri',
     catatanKhusus: 'Mencakup materi Ke-Aswaja-an, Ke-NU-an, Ke-IPNU-IPPNU-an, Pembaiatan, dan RTL'
   });
@@ -783,6 +814,12 @@ export const Agenda: React.FC = () => {
           endTime: endT,
           time: `${startT} - ${endT}`,
           location: item.location || aiForm.lokasi,
+          ...(isValidLatLng(aiForm.lokasiLat, aiForm.lokasiLng)
+            ? {
+                latitude: Number(Number(aiForm.lokasiLat).toFixed(6)),
+                longitude: Number(Number(aiForm.lokasiLng).toFixed(6)),
+              }
+            : {}),
           description: item.description || '',
           organizer: item.organizer || `${aiForm.tingkat} ${aiForm.organisasi} ${aiForm.wilayah}`,
           targetParticipants: item.targetParticipants || aiForm.targetPeserta,
@@ -882,6 +919,7 @@ export const Agenda: React.FC = () => {
             <button
               onClick={() => {
                 setEditingId(null);
+                setShowVenueMap(true);
                 setFormData({
                   title: '',
                   category: 'Rapat',
@@ -889,7 +927,9 @@ export const Agenda: React.FC = () => {
                   date: new Date().toISOString().slice(0, 10),
                   startTime: '19:30',
                   endTime: '22:00',
-                  location: 'Gedung PCNU Kab. Cirebon',
+                  location: PRESET_VENUES[0].name,
+                  latitude: PRESET_VENUES[0].lat,
+                  longitude: PRESET_VENUES[0].lng,
                   description: '',
                   organizer: `${defaultTier} IPNU Kab. Cirebon`,
                   targetParticipants: 'Pengurus Harian & Lembaga',
@@ -991,9 +1031,23 @@ export const Agenda: React.FC = () => {
                   <Clock size={13} className="text-orange-400" />
                   <span>{item.startTime || item.time.split(' - ')[0] || item.time} - {item.endTime || item.time.split(' - ')[1] || ''} WIB</span>
                 </div>
-                <div className="flex items-center gap-2">
-                  <MapPin size={13} className="text-orange-400" />
-                  <span className="font-bold text-orange-400/90 truncate">Venue: {item.location}</span>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <MapPin size={13} className="text-orange-400 shrink-0" />
+                    <span className="font-bold text-orange-400/90 truncate">Venue: {item.location}</span>
+                  </div>
+                  {isValidLatLng(item.latitude, item.longitude) && (
+                    <a
+                      href={`https://www.google.com/maps?q=${item.latitude},${item.longitude}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/25 text-[10px] font-bold shrink-0 hover:bg-emerald-500/20 transition-colors"
+                      title={`Koordinat Venue: ${Number(item.latitude).toFixed(5)}, ${Number(item.longitude).toFixed(5)}`}
+                    >
+                      <Navigation size={10} />
+                      <span>Peta</span>
+                    </a>
+                  )}
                 </div>
                 {item.description && (
                   <p className="text-[11px] bg-zinc-950/50 p-2.5 rounded-xl border border-zinc-800/50 mt-2 italic line-clamp-3">
@@ -1076,6 +1130,7 @@ export const Agenda: React.FC = () => {
                       type="button"
                       onClick={() => {
                         setEditingId(item.id);
+                        setShowVenueMap(true);
                         setFormData({
                           title: item.title,
                           category: item.category,
@@ -1084,6 +1139,12 @@ export const Agenda: React.FC = () => {
                           startTime: item.startTime || item.time.split(' - ')[0] || '19:30',
                           endTime: item.endTime || item.time.split(' - ')[1] || '21:00',
                           location: item.location,
+                          latitude: isValidLatLng(item.latitude, item.longitude)
+                            ? Number(item.latitude)
+                            : PRESET_VENUES[0].lat,
+                          longitude: isValidLatLng(item.latitude, item.longitude)
+                            ? Number(item.longitude)
+                            : PRESET_VENUES[0].lng,
                           description: item.description || '',
                           organizer: item.organizer || `${defaultTier} IPNU`,
                           targetParticipants: item.targetParticipants || '',
@@ -1133,7 +1194,7 @@ export const Agenda: React.FC = () => {
               </div>
 
               <form onSubmit={handleSave} className="space-y-3">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div className="space-y-2.5">
                   <div>
                     <label className="text-xs font-bold text-[var(--text-muted)] block mb-1">Nama / Judul Agenda</label>
                     <input
@@ -1145,16 +1206,122 @@ export const Agenda: React.FC = () => {
                       className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-xs text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-orange-500"
                     />
                   </div>
-                  <div>
-                    <label className="text-xs font-bold text-[var(--text-muted)] block mb-1">Venue / Tempat Pelaksanaan</label>
+
+                  {/* Venue / Tempat Pelaksanaan dengan Pencarian & Penandaan Peta */}
+                  <div className="p-3 rounded-2xl bg-[var(--bg-app)] border border-[var(--border-main)] space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label className="text-xs font-bold text-[var(--text-main)] flex items-center gap-1.5">
+                        <MapPin size={14} className="text-orange-500" />
+                        <span>Venue / Tempat Pelaksanaan</span>
+                      </label>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={isGeocodingVenue}
+                          onClick={async () => {
+                            if (!formData.location.trim()) {
+                              showToast('Ketik nama venue atau alamat terlebih dahulu', 'error');
+                              return;
+                            }
+                            setIsGeocodingVenue(true);
+                            setShowVenueMap(true);
+                            try {
+                              const res = await geocodeAddress({ address: formData.location });
+                              setFormData((prev) => ({
+                                ...prev,
+                                latitude: res.lat,
+                                longitude: res.lng,
+                              }));
+                              if (res.precision === 'address' || res.precision === 'village') {
+                                showToast(`Titik venue ditemukan: ${res.shortName || res.displayName}`, 'success');
+                              } else {
+                                showToast('Lokasi detail belum ditemukan, arahkan pin langsung di peta', 'info');
+                              }
+                            } finally {
+                              setIsGeocodingVenue(false);
+                            }
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 text-[10px] font-bold transition-all cursor-pointer disabled:opacity-50"
+                        >
+                          {isGeocodingVenue ? <Loader2 size={11} className="animate-spin" /> : <Navigation size={11} />}
+                          <span>Cari di Peta</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setShowVenueMap((prev) => !prev)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[var(--bg-card)] hover:border-orange-500/40 text-[var(--text-main)] border border-[var(--border-main)] text-[10px] font-bold transition-all cursor-pointer"
+                        >
+                          <MapPin size={11} className="text-orange-500" />
+                          <span>{showVenueMap ? 'Tutup Peta' : 'Pilih Lewat Peta'}</span>
+                        </button>
+                      </div>
+                    </div>
+
                     <input
                       type="text"
                       required
                       value={formData.location}
                       onChange={(e) => setFormData({ ...formData, location: e.target.value })}
-                      placeholder="Contoh: Gedung PCNU Kab. Cirebon"
-                      className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-xs text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-orange-500"
+                      placeholder="Contoh: Gedung PCNU Kab. Cirebon / Masjid Agung Sumber"
+                      className="w-full bg-[var(--bg-card)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-xs text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-orange-500"
                     />
+
+                    {/* Preset Lokasi Cepat */}
+                    <div className="flex flex-wrap items-center gap-1">
+                      <span className="text-[10px] font-semibold text-[var(--text-muted)] mr-1">Cepat:</span>
+                      {PRESET_VENUES.slice(0, 5).map((preset) => (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          onClick={() => {
+                            setFormData((prev) => ({
+                              ...prev,
+                              location: `${preset.name} (${preset.address})`,
+                              latitude: preset.lat,
+                              longitude: preset.lng,
+                            }));
+                            setShowVenueMap(true);
+                          }}
+                          className={cn(
+                            'px-2 py-0.5 rounded-lg text-[10px] font-semibold border transition-all cursor-pointer',
+                            formData.location.includes(preset.name)
+                              ? 'bg-orange-500/15 text-orange-600 dark:text-orange-300 border-orange-500/35'
+                              : 'bg-[var(--bg-card)] text-[var(--text-muted)] border-[var(--border-main)] hover:text-[var(--text-main)]'
+                          )}
+                        >
+                          {preset.name.replace('Kabupaten Cirebon', 'Kab. Cirebon').replace('PC IPNU–IPPNU Kab. Cirebon', 'PC')}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-[var(--text-muted)]">
+                      <span>
+                        Koordinat presensi:{' '}
+                        <strong className="font-mono text-[var(--text-main)]">
+                          {Number(formData.latitude ?? DEFAULT_CIREBON_LAT).toFixed(5)}, {Number(formData.longitude ?? DEFAULT_CIREBON_LNG).toFixed(5)}
+                        </strong>
+                      </span>
+                      <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-semibold">
+                        Digunakan untuk verifikasi lokasi presensi &amp; peta acara
+                      </span>
+                    </div>
+
+                    {showVenueMap && (
+                      <MapPicker
+                        lat={formData.latitude}
+                        lng={formData.longitude}
+                        heightClassName="h-48"
+                        searchPlaceholder="Cari gedung, sekolah, masjid, atau jalan venue..."
+                        onChange={(newLat, newLng, resolvedAddr) => {
+                          setFormData((prev) => ({
+                            ...prev,
+                            latitude: newLat,
+                            longitude: newLng,
+                            ...(resolvedAddr ? { location: resolvedAddr } : {}),
+                          }));
+                        }}
+                      />
+                    )}
                   </div>
                 </div>
 
@@ -1469,8 +1636,43 @@ export const Agenda: React.FC = () => {
                     </div>
                   </div>
 
-                  <div>
-                    <label className="text-[10px] font-bold text-[var(--text-muted)] block mb-1">Lokasi Venue Kegiatan</label>
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-[10px] font-bold text-[var(--text-muted)]">Lokasi Venue Kegiatan</label>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          disabled={isGeocodingAIVenue}
+                          onClick={async () => {
+                            if (!aiForm.lokasi.trim()) return;
+                            setIsGeocodingAIVenue(true);
+                            setShowAIVenueMap(true);
+                            try {
+                              const res = await geocodeAddress({ address: aiForm.lokasi });
+                              setAiForm((prev) => ({
+                                ...prev,
+                                lokasiLat: res.lat,
+                                lokasiLng: res.lng,
+                              }));
+                            } finally {
+                              setIsGeocodingAIVenue(false);
+                            }
+                          }}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/25 text-[10px] font-bold cursor-pointer disabled:opacity-50"
+                        >
+                          {isGeocodingAIVenue ? <Loader2 size={10} className="animate-spin" /> : <Navigation size={10} />}
+                          <span>Cari Peta</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setShowAIVenueMap((prev) => !prev)}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[var(--bg-card)] text-[var(--text-main)] border border-[var(--border-main)] text-[10px] font-bold cursor-pointer"
+                        >
+                          <MapPin size={10} className="text-orange-500" />
+                          <span>{showAIVenueMap ? 'Tutup Peta' : 'Pilih di Peta'}</span>
+                        </button>
+                      </div>
+                    </div>
                     <input
                       type="text"
                       value={aiForm.lokasi}
@@ -1478,6 +1680,24 @@ export const Agenda: React.FC = () => {
                       placeholder="Gedung MWC NU / Balai Desa / Pondok Pesantren"
                       className="w-full bg-[var(--bg-card)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-xs text-[var(--text-main)] focus:outline-none focus:border-orange-500"
                     />
+                    {showAIVenueMap && (
+                      <div className="pt-1">
+                        <MapPicker
+                          lat={aiForm.lokasiLat}
+                          lng={aiForm.lokasiLng}
+                          heightClassName="h-44"
+                          searchPlaceholder="Cari lokasi venue kegiatan di peta..."
+                          onChange={(newLat, newLng, resolvedAddr) => {
+                            setAiForm((prev) => ({
+                              ...prev,
+                              lokasiLat: newLat,
+                              lokasiLng: newLng,
+                              ...(resolvedAddr ? { lokasi: resolvedAddr } : {}),
+                            }));
+                          }}
+                        />
+                      </div>
+                    )}
                   </div>
 
                   <div>

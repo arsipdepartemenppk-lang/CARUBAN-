@@ -391,7 +391,8 @@ service cloud.firestore {
              (!('createdAt' in resource.data) || request.resource.data.createdAt == resource.data.createdAt) &&
              changed.hasOnly([
                'title', 'category', 'tingkat', 'date', 'startTime', 'endTime', 'time',
-               'location', 'description', 'organizer', 'targetParticipants', 'status', 'updatedAt'
+               'location', 'latitude', 'longitude', 'radiusMeters', 'enforceLocation', 'enforceTime',
+               'description', 'organizer', 'targetParticipants', 'status', 'updatedAt'
              ]) &&
              request.resource.data.title is string &&
              request.resource.data.title.size() > 0 &&
@@ -401,6 +402,11 @@ service cloud.firestore {
              request.resource.data.date.size() <= 64 &&
              request.resource.data.location is string &&
              request.resource.data.location.size() <= 300 &&
+             (!('latitude' in request.resource.data) || (request.resource.data.latitude is number && request.resource.data.latitude >= -90 && request.resource.data.latitude <= 90)) &&
+             (!('longitude' in request.resource.data) || (request.resource.data.longitude is number && request.resource.data.longitude >= -180 && request.resource.data.longitude <= 180)) &&
+             (!('radiusMeters' in request.resource.data) || (request.resource.data.radiusMeters is number && request.resource.data.radiusMeters >= 10 && request.resource.data.radiusMeters <= 50000)) &&
+             (!('enforceLocation' in request.resource.data) || request.resource.data.enforceLocation is bool) &&
+             (!('enforceTime' in request.resource.data) || request.resource.data.enforceTime is bool) &&
              (!('category' in request.resource.data) || (request.resource.data.category is string && request.resource.data.category.size() <= 80)) &&
              (!('tingkat' in request.resource.data) || isValidTierCreate(request.resource.data.tingkat)) &&
              (!('startTime' in request.resource.data) || (request.resource.data.startTime is string && request.resource.data.startTime.size() <= 20)) &&
@@ -428,7 +434,12 @@ service cloud.firestore {
         request.resource.data.date is string &&
         request.resource.data.date.size() <= 64 &&
         request.resource.data.location is string &&
-        request.resource.data.location.size() <= 300
+        request.resource.data.location.size() <= 300 &&
+        (!('latitude' in request.resource.data) || (request.resource.data.latitude is number && request.resource.data.latitude >= -90 && request.resource.data.latitude <= 90)) &&
+        (!('longitude' in request.resource.data) || (request.resource.data.longitude is number && request.resource.data.longitude >= -180 && request.resource.data.longitude <= 180)) &&
+        (!('radiusMeters' in request.resource.data) || (request.resource.data.radiusMeters is number && request.resource.data.radiusMeters >= 10 && request.resource.data.radiusMeters <= 50000)) &&
+        (!('enforceLocation' in request.resource.data) || request.resource.data.enforceLocation is bool) &&
+        (!('enforceTime' in request.resource.data) || request.resource.data.enforceTime is bool)
       );
       allow update: if isAdmin() || (
         isPR() &&

@@ -141,8 +141,8 @@ function createSingleMarkerElement(
   }
 
   const meta = JENJANG_META[item.jenjang as JenjangKepengurusan];
-  const shortTag = item.jenjang === 'Ranting' ? 'PR' : item.jenjang;
-  const size = item.jenjang === 'PC' ? 36 : item.jenjang === 'PAC' ? 30 : 26;
+  const shortTag = item.jenjang === 'Ranting' ? 'PR' : item.jenjang === 'Anggota' ? 'AG' : item.jenjang;
+  const size = item.jenjang === 'PC' ? 36 : item.jenjang === 'PAC' ? 30 : item.jenjang === 'Anggota' ? 24 : 26;
   const isAktif = item.kepengurusanStatus === 'Aktif';
   const isNonAktif = item.kepengurusanStatus === 'Non Aktif';
   const bg = isAktif ? meta.colorHex : isNonAktif ? '#d97706' : '#64748b';
@@ -568,9 +568,13 @@ const MapClusterLayer: React.FC<MapClusterLayerProps> = ({
 
             <p className="text-[10px] font-semibold text-zinc-500 dark:text-zinc-400 tabular-nums">
               {loc.zona} · {loc.lat.toFixed(4)}, {loc.lng.toFixed(4)}
-              {loc.hasKepengurusan
-                ? `${loc.namaKetua ? ` · Ketua: ${loc.namaKetua}` : ''}`
-                : ' · Belum ada di DB Pimpinan'}
+              {loc.jenjang === 'Anggota'
+                ? loc.namaKetua
+                  ? ` · ${loc.namaKetua}`
+                  : ' · Kader / Anggota'
+                : loc.hasKepengurusan
+                  ? `${loc.namaKetua ? ` · Ketua: ${loc.namaKetua}` : ''}`
+                  : ' · Belum ada di DB Pimpinan'}
             </p>
 
             <div className="mt-1 flex items-center gap-1.5">
