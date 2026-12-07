@@ -6,9 +6,12 @@ import {
   classifyPhotonPrecision,
   deduplicateGeoResults,
   extractGeocodeTokens,
+  formatNominatimDisplayName,
   formatPhotonDisplayName,
+  isExplicitNonCirebonQuery,
   isMatchingGeoCandidate,
   scoreGeoResult,
+  type GeocodeCandidateQuery,
   type GeocodePlaceResult,
   type GeocodePrecision,
 } from './geocodeHelpers';
@@ -224,21 +227,31 @@ async function searchDirectOsmFallback(params: {
     extractedVillage: tokens.extractedVillage,
   };
 
+  const isOutsideCirebon = isExplicitNonCirebonQuery(tokens.rawAddress);
+
   const fetchClientNominatim = async (
-    queryText: string,
-    candidatePrecision: 'address' | 'village' | 'kecamatan'
+    cand: GeocodeCandidateQuery,
+    useBoundedCirebon: boolean
   ): Promise<GeocodePlaceResult[]> => {
     try {
       const qParams = new URLSearchParams({
-        q: queryText,
         format: 'jsonv2',
         limit: '6',
         addressdetails: '1',
         countrycodes: 'id',
-        viewbox: '108.20,-7.02,108.95,-6.45',
-        bounded: '0',
+        viewbox: '108.18,-7.02,108.95,-6.44',
+        bounded: useBoundedCirebon ? '1' : '0',
         'accept-language': 'id,en',
       });
+      if (cand.structured?.street) {
+        qParams.set('street', cand.structured.street);
+        if (cand.structured.city) qParams.set('city', cand.structured.city);
+        if (cand.structured.county) qParams.set('county', cand.structured.county);
+        if (cand.structured.state) qParams.set('state', cand.structured.state);
+      } else {
+        qParams.set('q', cand.query);
+      }
+
       const res = await fetch(`https://nominatim.openstreetmap.org/search?${qParams.toString()}`);
       if (!res.ok) return [];
       const data: any = await res.json();
@@ -247,15 +260,15 @@ async function searchDirectOsmFallback(params: {
       for (const r of data) {
         const lat = Number(r?.lat);
         const lng = Number(r?.lon);
-        const displayName = String(r?.display_name || queryText);
+        const displayName = formatNominatimDisplayName(r) || String(r?.display_name || cand.query);
         if (!isMatchingGeoCandidate({ lat, lng, displayName }, matchContext)) continue;
         out.push({
           lat: Number(lat.toFixed(6)),
           lng: Number(lng.toFixed(6)),
           displayName,
           shortName: String(r?.name || displayName.split(',')[0] || displayName).trim(),
-          precision: classifyNominatimResultPrecision(r, candidatePrecision),
-          queryUsed: queryText,
+          precision: classifyNominatimResultPrecision(r, cand.precision),
+          queryUsed: cand.query,
           source: 'nominatim',
         });
       }
@@ -309,8 +322,8 @@ async function searchDirectOsmFallback(params: {
   const specificPool: GeocodePlaceResult[] = [];
   const kecamatanPool: GeocodePlaceResult[] = [];
 
-  for (const cand of nonKecCandidates.slice(0, 4)) {
-    const found = await fetchClientNominatim(cand.query, cand.precision);
+  for (const cand of nonKecCandidates.slice(0, 5)) {
+    const found = await fetchClientNominatim(cand, !isOutsideCirebon);
     for (const item of found) {
       if (item.precision === 'kecamatan') kecamatanPool.push(item);
       else specificPool.push(item);
@@ -318,10 +331,24 @@ async function searchDirectOsmFallback(params: {
     if (specificPool.filter((i) => i.precision === 'address').length >= 3) break;
   }
 
+  // Unbounded retry if bounded Cirebon search returned few specific hits
+  if (specificPool.length === 0 && !isOutsideCirebon) {
+    for (const cand of nonKecCandidates.slice(0, 2)) {
+      const found = await fetchClientNominatim(cand, false);
+      for (const item of found) {
+        if (item.precision === 'kecamatan') kecamatanPool.push(item);
+        else specificPool.push(item);
+      }
+      if (specificPool.length >= 2) break;
+    }
+  }
+
   if (specificPool.filter((i) => i.precision === 'address').length < 3) {
     const photonQueries = Array.from(
       new Set(
         [
+          tokens.streetOnly && tokens.cleanKec ? `${tokens.streetOnly}, ${tokens.cleanKec}, Cirebon` : '',
+          tokens.extractedVillage && tokens.cleanKec ? `${tokens.extractedVillage}, ${tokens.cleanKec}, Cirebon` : '',
           tokens.osmCleanAddress && tokens.cleanKec
             ? `${tokens.osmCleanAddress}, ${tokens.cleanKec}, Cirebon`
             : '',
@@ -331,7 +358,7 @@ async function searchDirectOsmFallback(params: {
           .map((q) => q.trim())
           .filter((q) => q.length >= 3)
       )
-    ).slice(0, 2);
+    ).slice(0, 3);
 
     for (const pq of photonQueries) {
       const ph = await fetchClientPhoton(pq);
@@ -349,7 +376,7 @@ async function searchDirectOsmFallback(params: {
   }
 
   for (const cand of kecCandidates) {
-    const found = await fetchClientNominatim(cand.query, 'kecamatan');
+    const found = await fetchClientNominatim(cand, !isOutsideCirebon);
     kecamatanPool.push(...found);
   }
 

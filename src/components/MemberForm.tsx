@@ -1081,14 +1081,15 @@ export const MemberForm: React.FC<MemberFormProps> = ({
                       const res = await geocodeAddress({
                         address: formData.alamatLengkap,
                         kecamatan: formData.kecamatan,
+                        namaLembaga: formData.namaSekolah,
                       });
                       onManualPinChange?.();
                       setFormData((prev: any) => ({ ...prev, lat: res.lat, lng: res.lng }));
                       setShowLocationPicker(true);
                       if (res.precision === 'address' || res.precision === 'village') {
-                        showToast('Titik domisili disinkronkan dengan alamat', 'success');
+                        showToast(`Titik domisili disinkronkan: ${res.shortName || res.displayName}`, 'success');
                       } else {
-                        showToast(`Alamat belum terindeks, titik diarahkan ke Kec. ${res.matchedKecamatan || 'Cirebon'}. Sesuaikan di peta bila perlu.`, 'info');
+                        showToast(`Alamat detail belum terindeks, titik diarahkan ke Kec. ${res.matchedKecamatan || 'Cirebon'}. Cari atau geser pin di peta bila perlu.`, 'info');
                       }
                     } finally {
                       setIsGeocodingAddress(false);
@@ -1162,6 +1163,9 @@ export const MemberForm: React.FC<MemberFormProps> = ({
                   lat={formData.lat}
                   lng={formData.lng}
                   heightClassName="h-48"
+                  contextKecamatan={formData.kecamatan}
+                  contextNamaLembaga={formData.namaSekolah}
+                  searchPlaceholder="Cari jalan, desa, perumahan, atau blok rumah..."
                   onChange={(newLat, newLng, resolvedAddr) => {
                     onManualPinChange?.();
                     setFormData((prev: any) => ({

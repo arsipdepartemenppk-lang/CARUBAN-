@@ -2,6 +2,7 @@ import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { LOGO_IPNU, LOGO_IPPNU, addBrandedHeader } from './pdfUtils';
 import { triggerBlobDownload } from './safeDownload';
+import { resolveOfficialPaperSpec } from './letterPaperRules';
 
 export interface OfficialLetterPdfOptions {
   organisasi: 'IPNU' | 'IPPNU' | 'BERSAMA';
@@ -39,6 +40,11 @@ export interface OfficialLetterPdfOptions {
   sigSekretarisPanitia?: string | null;
   stempelUrl?: string | null;
   letterTitle?: string;
+  templateName?: string;
+  templateType?: string;
+  templateCategory?: string;
+  templateIndeks?: string;
+  kodeIndeksKhusus?: string;
 }
 
 export interface SuratSummaryPdfOptions {
@@ -142,14 +148,28 @@ function splitKopLines(raw: string): string[] {
 }
 
 /**
- * Generates a high-precision A4 PDF directly with jsPDF matching the official
- * Pedoman Administrasi PP IPNU & IPPNU layout and downloads it cleanly via Blob.
+ * Generates an official PDF directly with jsPDF matching the official paper size
+ * and Pedoman Administrasi PP IPNU & IPPNU layout and downloads it cleanly via Blob.
  */
 export async function downloadOfficialLetterPdf(options: OfficialLetterPdfOptions): Promise<string> {
+  const paperSpec = resolveOfficialPaperSpec({
+    organisasi: options.organisasi,
+    templateName: options.templateName || options.letterTitle,
+    templateType: options.templateType,
+    templateCategory: options.templateCategory,
+    templateIndeks: options.templateIndeks,
+    kodeIndeksKhusus: options.kodeIndeksKhusus,
+    isKeputusanTemplate: options.isKeputusanTemplate,
+    bodyText: options.bodyText,
+  });
+
   const doc = new jsPDF({
-    orientation: 'portrait',
+    orientation: paperSpec.orientation,
     unit: 'mm',
-    format: 'a4',
+    format:
+      paperSpec.code === 'A4' || paperSpec.code === 'A4_LANDSCAPE'
+        ? 'a4'
+        : [paperSpec.widthMm, paperSpec.heightMm],
   });
 
   const pageWidth = doc.internal.pageSize.getWidth();

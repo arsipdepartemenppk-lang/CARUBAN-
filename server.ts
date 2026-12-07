@@ -21,9 +21,12 @@ import {
   classifyPhotonPrecision,
   deduplicateGeoResults,
   extractGeocodeTokens,
+  formatNominatimDisplayName,
   formatPhotonDisplayName,
+  isExplicitNonCirebonQuery,
   isMatchingGeoCandidate,
   scoreGeoResult,
+  type GeocodeCandidateQuery,
   type GeocodePlaceResult,
 } from './src/utils/geocodeHelpers';
 
@@ -842,6 +845,27 @@ async function startServer() {
 
   const sleepMs = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+  const withTimeout = async <T,>(
+    promise: Promise<T>,
+    ms: number,
+    timeoutMessage = 'Waktu tunggu respons AI habis.'
+  ): Promise<T> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        const err: any = new Error(timeoutMessage);
+        err.status = 504;
+        err.code = 'AI_TIMEOUT';
+        reject(err);
+      }, ms);
+    });
+    try {
+      return await Promise.race([promise, timeoutPromise]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  };
+
   const getCandidateModels = (preferred?: string) => {
     const invalidOrDeprecated = new Set([
       'gemini-3.8-flash',
@@ -877,13 +901,12 @@ async function startServer() {
     if (omitThinking) {
       delete cfg.thinkingConfig;
     } else if (modelName.startsWith('gemini-4')) {
-      // Preserve explicit thinkingConfig if provided; otherwise let model use default reasoning
       if (cfg.thinkingConfig?.thinkingLevel === ThinkingLevel.MINIMAL) {
-        delete cfg.thinkingConfig;
+        cfg.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
       }
     } else if (modelName.startsWith('gemini-3')) {
-      // gemini-3.1-flash-lite defaults to MINIMAL; avoid forcing unsupported levels
-      if (!baseConfig.thinkingConfig) {
+      // gemini-3.1-flash-lite defaults to MINIMAL latency when omitted
+      if (!baseConfig.thinkingConfig || baseConfig.thinkingConfig?.thinkingLevel === ThinkingLevel.LOW) {
         delete cfg.thinkingConfig;
       }
     } else {
@@ -957,18 +980,23 @@ async function startServer() {
       attempts.push({ model: m, grounding: false, omitThinking: false });
     }
     if (baseConfig.thinkingConfig) {
-      attempts.push({ model: 'gemini-4-hydrogen', grounding: false, omitThinking: true });
+      attempts.push({ model: 'gemini-3.1-flash-lite', grounding: false, omitThinking: true });
     }
 
     let lastError: any;
     for (let i = 0; i < attempts.length; i++) {
       const attempt = attempts[i];
       try {
-        const response = await client.models.generateContent({
-          model: attempt.model,
-          contents,
-          config: buildModelConfig(attempt.model, baseConfig, attempt.grounding, attempt.omitThinking),
-        });
+        const timeoutMs = attempt.grounding ? 18000 : 14000;
+        const response = await withTimeout(
+          client.models.generateContent({
+            model: attempt.model,
+            contents,
+            config: buildModelConfig(attempt.model, baseConfig, attempt.grounding, attempt.omitThinking),
+          }),
+          timeoutMs,
+          `Respons model ${attempt.model} melebihi batas waktu.`
+        );
         return response;
       } catch (err: any) {
         lastError = err;
@@ -976,7 +1004,7 @@ async function startServer() {
           throw err;
         }
         if (i < attempts.length - 1) {
-          await sleepMs(isQuotaError(err) ? 350 * (i + 1) : 150);
+          await sleepMs(isQuotaError(err) ? 300 * (i + 1) : 120);
           continue;
         }
       }
@@ -1005,7 +1033,7 @@ async function startServer() {
 
   app.post('/api/gemini/chat', requireAuth, async (req, res) => {
     try {
-      const { message, history, systemInstruction, model } = req.body;
+      const { message, history, systemInstruction, model, useSearchGrounding } = req.body;
       if (!message) return res.status(400).json({ error: 'Message is required' });
 
       const contentsPayload =
@@ -1022,15 +1050,17 @@ async function startServer() {
       const response = await generateWithFallback(
         contentsPayload,
         {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
           systemInstruction:
             systemInstruction ||
             'Anda adalah Rekan AI, asisten pustakawan digital resmi Perpustakaan Digital Caruban CORE PC IPNU IPPNU Kabupaten Cirebon.',
         },
         model,
-        false
+        Boolean(useSearchGrounding)
       );
 
-      res.json({ text: response.text });
+      const grounding = response.candidates?.[0]?.groundingMetadata?.groundingChunks;
+      res.json({ text: response.text, grounding });
     } catch (error: any) {
       console.error('Server Gemini Chat Error:', error);
       return sendGeminiErrorResponse(res, error, 'Chat generation failed');
@@ -1038,6 +1068,11 @@ async function startServer() {
   });
 
   app.post('/api/gemini/stream', requireAuth, async (req, res) => {
+    let clientClosed = false;
+    req.on('close', () => {
+      clientClosed = true;
+    });
+
     try {
       const { message, history, systemInstruction, model, useSearchGrounding } = req.body;
       if (!message) return res.status(400).json({ error: 'Message is required' });
@@ -1055,6 +1090,7 @@ async function startServer() {
           : message;
 
       const baseConfig: Record<string, any> = {
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
         systemInstruction:
           systemInstruction ||
           'Anda adalah Rekan AI, asisten pustakawan digital resmi Perpustakaan Digital Caruban CORE untuk PC IPNU dan IPPNU Kabupaten Cirebon.',
@@ -1074,15 +1110,25 @@ async function startServer() {
       let lastError: any = null;
 
       for (let i = 0; i < attempts.length; i++) {
+        if (clientClosed) return;
         const attempt = attempts[i];
         try {
-          const responseStream = await client.models.generateContentStream({
-            model: attempt.model,
-            contents: contentsPayload,
-            config: buildModelConfig(attempt.model, baseConfig, attempt.grounding),
-          });
+          const firstChunkTimeoutMs = attempt.grounding ? 12000 : 9500;
+          const responseStream = await withTimeout(
+            client.models.generateContentStream({
+              model: attempt.model,
+              contents: contentsPayload,
+              config: buildModelConfig(attempt.model, baseConfig, attempt.grounding),
+            }),
+            firstChunkTimeoutMs,
+            `Stream ${attempt.model} lambat merespons.`
+          );
           const iterator = responseStream[Symbol.asyncIterator]();
-          const first = await iterator.next();
+          const first = await withTimeout(
+            iterator.next(),
+            firstChunkTimeoutMs,
+            `Token awal ${attempt.model} melebihi batas waktu.`
+          );
           activeIterator = iterator;
           firstResult = first;
           break;
@@ -1092,7 +1138,7 @@ async function startServer() {
             break;
           }
           if (i < attempts.length - 1) {
-            await sleepMs(isQuotaError(err) ? 350 * (i + 1) : 150);
+            await sleepMs(isQuotaError(err) ? 250 * (i + 1) : 80);
             continue;
           }
         }
@@ -1102,12 +1148,16 @@ async function startServer() {
         throw lastError || new Error('Streaming unavailable');
       }
 
-      res.setHeader('Content-Type', 'text/event-stream');
-      res.setHeader('Cache-Control', 'no-cache');
+      res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
       res.setHeader('Connection', 'keep-alive');
+      res.setHeader('X-Accel-Buffering', 'no');
+      if (typeof (res as any).flushHeaders === 'function') {
+        (res as any).flushHeaders();
+      }
 
       const emitChunk = (chunk: any) => {
-        if (!chunk?.candidates || chunk.candidates.length === 0) return;
+        if (clientClosed || !chunk?.candidates || chunk.candidates.length === 0) return;
         const text = chunk.text || '';
         const grounding = chunk.candidates[0]?.groundingMetadata?.groundingChunks;
         res.write(`data: ${JSON.stringify({ text, grounding })}\n\n`);
@@ -1115,15 +1165,21 @@ async function startServer() {
 
       if (!firstResult.done) {
         emitChunk(firstResult.value);
-        while (true) {
-          const step = await activeIterator.next();
+        while (!clientClosed) {
+          const step = await withTimeout(
+            activeIterator.next(),
+            18000,
+            'Koneksi stream AI terhenti.'
+          );
           if (step.done) break;
           emitChunk(step.value);
         }
       }
 
-      res.write('data: [DONE]\n\n');
-      res.end();
+      if (!clientClosed) {
+        res.write('data: [DONE]\n\n');
+        res.end();
+      }
     } catch (error: any) {
       if (!res.headersSent) {
         if (!isQuotaError(error)) {
@@ -1131,9 +1187,11 @@ async function startServer() {
         }
         return sendGeminiErrorResponse(res, error, 'Streaming failed');
       }
-      res.write(`data: ${JSON.stringify({ text: '\n\n*(Koneksi stream terhenti sementara. Silakan coba beberapa saat lagi.)*' })}\n\n`);
-      res.write('data: [DONE]\n\n');
-      res.end();
+      if (!clientClosed) {
+        res.write(`data: ${JSON.stringify({ text: '\n\n*(Koneksi stream terhenti sementara. Silakan coba beberapa saat lagi.)*' })}\n\n`);
+        res.write('data: [DONE]\n\n');
+        res.end();
+      }
     }
   });
 
@@ -1733,19 +1791,32 @@ Aturan:
         extractedVillage: tokens.extractedVillage,
       };
 
-      const fetchNominatim = async (queryText: string, candidatePrecision: 'address' | 'village' | 'kecamatan'): Promise<GeocodePlaceResult[]> => {
+      const isOutsideCirebon = isExplicitNonCirebonQuery(tokens.rawAddress);
+
+      const fetchNominatim = async (
+        cand: GeocodeCandidateQuery,
+        useBoundedCirebon: boolean
+      ): Promise<GeocodePlaceResult[]> => {
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), 5000);
         try {
           const params = new URLSearchParams({
-            q: queryText,
             format: 'jsonv2',
             limit: '6',
             addressdetails: '1',
             countrycodes: 'id',
-            viewbox: '108.20,-7.02,108.95,-6.45',
-            bounded: '0',
+            viewbox: '108.18,-7.02,108.95,-6.44',
+            bounded: useBoundedCirebon ? '1' : '0',
           });
+          if (cand.structured?.street) {
+            params.set('street', cand.structured.street);
+            if (cand.structured.city) params.set('city', cand.structured.city);
+            if (cand.structured.county) params.set('county', cand.structured.county);
+            if (cand.structured.state) params.set('state', cand.structured.state);
+          } else {
+            params.set('q', cand.query);
+          }
+
           const nomRes = await fetch(`https://nominatim.openstreetmap.org/search?${params.toString()}`, {
             signal: controller.signal,
             headers: {
@@ -1761,16 +1832,16 @@ Aturan:
           for (const r of results) {
             const lat = Number(r?.lat);
             const lng = Number(r?.lon);
-            const displayName = String(r?.display_name || queryText);
+            const displayName = formatNominatimDisplayName(r) || String(r?.display_name || cand.query);
             if (!isMatchingGeoCandidate({ lat, lng, displayName }, matchContext)) continue;
-            const precision = classifyNominatimResultPrecision(r, candidatePrecision);
+            const precision = classifyNominatimResultPrecision(r, cand.precision);
             mapped.push({
               lat,
               lng,
               displayName,
               shortName: String(r?.name || displayName.split(',')[0] || displayName).trim(),
               precision,
-              queryUsed: queryText,
+              queryUsed: cand.query,
               source: 'nominatim',
             });
           }
@@ -1837,9 +1908,9 @@ Aturan:
       const specificPool: GeocodePlaceResult[] = [];
       const kecamatanPool: GeocodePlaceResult[] = [];
 
-      // Query Nominatim through granular non-kecamatan candidates (address/POI/street/village)
+      // Query Nominatim with Cirebon bounded priority first
       for (const candidate of nonKecCandidates.slice(0, 7)) {
-        const found = await fetchNominatim(candidate.query, candidate.precision);
+        const found = await fetchNominatim(candidate, !isOutsideCirebon);
         for (const item of found) {
           if (item.precision === 'kecamatan') kecamatanPool.push(item);
           else specificPool.push(item);
@@ -1848,11 +1919,24 @@ Aturan:
         if (addressCount >= 3) break;
       }
 
-      // Always supplement with Photon fuzzy OSM search when specific address matches are sparse or missing
+      if (specificPool.length === 0 && !isOutsideCirebon) {
+        for (const candidate of nonKecCandidates.slice(0, 2)) {
+          const found = await fetchNominatim(candidate, false);
+          for (const item of found) {
+            if (item.precision === 'kecamatan') kecamatanPool.push(item);
+            else specificPool.push(item);
+          }
+          if (specificPool.length >= 2) break;
+        }
+      }
+
+      // Supplement with Photon fuzzy OSM search using street/village/clean variants
       if (specificPool.filter((i) => i.precision === 'address').length < 3) {
         const photonQueries = Array.from(
           new Set(
             [
+              tokens.streetOnly && tokens.cleanKec ? `${tokens.streetOnly}, ${tokens.cleanKec}, Cirebon` : '',
+              tokens.extractedVillage && tokens.cleanKec ? `${tokens.extractedVillage}, ${tokens.cleanKec}, Cirebon` : '',
               tokens.osmCleanAddress && tokens.cleanKec
                 ? `${tokens.osmCleanAddress}, ${tokens.cleanKec}, Cirebon`
                 : '',
@@ -1863,7 +1947,7 @@ Aturan:
               .map((q) => q.trim())
               .filter((q) => q.length >= 3)
           )
-        ).slice(0, 2);
+        ).slice(0, 3);
 
         for (const pq of photonQueries) {
           const phResults = await fetchPhoton(pq);
@@ -1896,7 +1980,7 @@ Aturan:
 
       // Strictly last resort: Kecamatan-level search
       for (const candidate of kecCandidates) {
-        const found = await fetchNominatim(candidate.query, 'kecamatan');
+        const found = await fetchNominatim(candidate, !isOutsideCirebon);
         kecamatanPool.push(...found);
         if (kecamatanPool.length > 0) break;
       }

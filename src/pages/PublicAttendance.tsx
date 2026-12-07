@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { useParams, useSearchParams, Link } from 'react-router-dom';
-import { doc, getDoc, addDoc, collection } from 'firebase/firestore';
+import { doc, getDoc, addDoc, collection, getDocs, query, where } from 'firebase/firestore';
 import { db } from '../firebase';
 import { useFirebase } from '../components/FirebaseProvider';
 import {
@@ -20,6 +20,29 @@ import {
 } from '../utils/dynamicQrUtils';
 import { formatDisplayDate } from '../utils/dateUtils';
 import { copyToClipboard } from '../utils/clipboardUtils';
+import {
+  buildParticipantLockKey,
+  canAccessAttendanceMethod,
+  loadAttendanceLockState,
+  markAttendanceCompleted,
+  markAttendanceMethodFailed,
+  saveAttendanceLockState,
+  selectAttendanceMethod,
+  type AgendaAttendanceLockState,
+  type PublicAttendanceMethodId,
+} from '../utils/attendanceLockUtils';
+
+const PUBLIC_ATTENDANCE_METHODS: readonly PublicAttendanceMethodId[] = [
+  'kta_scan',
+  'dynamic_qr',
+  'web_form',
+] as const;
+
+const PUBLIC_METHOD_LABELS: Record<PublicAttendanceMethodId, string> = {
+  kta_scan: 'Pindai KTA Digital',
+  dynamic_qr: 'QR Dinamis Acara',
+  web_form: 'Formulir Kehadiran',
+};
 
 interface DetectedKTA {
   nia: string;
@@ -65,6 +88,73 @@ export default function PublicAttendance() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const html5QrCodeRef = useRef<Html5Qrcode | null>(null);
 
+  const participantLockKey = useMemo(
+    () =>
+      buildParticipantLockKey(
+        user?.uid,
+        detectedKTA?.nia || userData?.nomorIndukAnggota || userData?.nia,
+        'public-browser'
+      ),
+    [user?.uid, detectedKTA?.nia, userData?.nomorIndukAnggota, userData?.nia]
+  );
+
+  const [lockState, setLockState] = useState<AgendaAttendanceLockState<PublicAttendanceMethodId>>(() =>
+    loadAttendanceLockState<PublicAttendanceMethodId>('public', agendaId || '', participantLockKey)
+  );
+  const [selectedMethod, setSelectedMethod] = useState<PublicAttendanceMethodId | null>(null);
+
+  useEffect(() => {
+    if (!agendaId) return;
+    const loaded = loadAttendanceLockState<PublicAttendanceMethodId>(
+      'public',
+      agendaId,
+      participantLockKey
+    );
+    setLockState(loaded);
+    if (loaded.completedMethod) {
+      setSuccessId(loaded.completedRecordId || 'recorded');
+      setSelectedMethod(loaded.completedMethod);
+    } else if (loaded.lockedMethod) {
+      setSelectedMethod(loaded.lockedMethod);
+    }
+  }, [agendaId, participantLockKey]);
+
+  const updateLockState = (
+    updater: (
+      prev: AgendaAttendanceLockState<PublicAttendanceMethodId>
+    ) => AgendaAttendanceLockState<PublicAttendanceMethodId>
+  ) => {
+    setLockState((prev) => {
+      const next = updater(prev);
+      saveAttendanceLockState('public', next);
+      return next;
+    });
+  };
+
+  const failMethodWithReason = (method: PublicAttendanceMethodId, reason: string) => {
+    updateLockState((prev) =>
+      markAttendanceMethodFailed(prev, method, reason, PUBLIC_ATTENDANCE_METHODS)
+    );
+    setSelectedMethod(null);
+  };
+
+  const handleSelectPublicMethod = (method: PublicAttendanceMethodId) => {
+    const access = canAccessAttendanceMethod(lockState, method);
+    if (!access.allowed) {
+      setSubmitError(access.reason || 'Opsi absensi terkunci.');
+      return;
+    }
+    const { nextState, accepted, reason } = selectAttendanceMethod(lockState, method);
+    if (!accepted) {
+      setSubmitError(reason || 'Opsi absensi terkunci.');
+      return;
+    }
+    saveAttendanceLockState('public', nextState);
+    setLockState(nextState);
+    setSelectedMethod(method);
+    setSubmitError(null);
+  };
+
   useEffect(() => {
     if (!dynToken && !dynSlot) return;
     const timer = setInterval(() => setNowMs(Date.now()), 5000);
@@ -93,9 +183,62 @@ export default function PublicAttendance() {
     }
   }, [user, userData]);
 
+  // Cross-device server duplicate guard when user is logged in
+  useEffect(() => {
+    if (!agendaId || (!user?.uid && !userData?.nomorIndukAnggota && !userData?.nia)) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const snap = await getDocs(
+          query(collection(db, 'attendances'), where('meetingId', '==', agendaId))
+        );
+        const myUid = user?.uid;
+        const myNia = String(userData?.nomorIndukAnggota || userData?.nia || '').trim().toUpperCase();
+        const existingDoc = snap.docs.find((d) => {
+          const data = d.data();
+          if (myUid && data.memberId && data.memberId === myUid) return true;
+          if (myNia && data.memberNia && String(data.memberNia).trim().toUpperCase() === myNia) {
+            return true;
+          }
+          return false;
+        });
+        if (!cancelled && existingDoc) {
+          setSuccessId(existingDoc.id);
+          updateLockState((prev) =>
+            markAttendanceCompleted(
+              prev,
+              prev.completedMethod || 'web_form',
+              existingDoc.id,
+              existingDoc.data()?.memberName
+            )
+          );
+        }
+      } catch {
+        // Offline or rule-restricted query: rely on local lock state
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [agendaId, user?.uid, userData?.nomorIndukAnggota, userData?.nia]);
+
   const dynamicVerification = useMemo(() => {
     return verifyDynamicAgendaToken(agendaId || '', dynToken, dynSlot, dynInterval, nowMs);
   }, [agendaId, dynToken, dynSlot, dynInterval, nowMs]);
+
+  useEffect(() => {
+    if (!dynamicVerification.isDynamic) return;
+    if (!dynamicVerification.isAcceptable && selectedMethod === 'dynamic_qr') {
+      failMethodWithReason('dynamic_qr', dynamicVerification.message);
+    } else if (
+      dynamicVerification.isAcceptable &&
+      !lockState.completedMethod &&
+      !lockState.lockedMethod &&
+      !lockState.failedMethods['dynamic_qr']
+    ) {
+      handleSelectPublicMethod('dynamic_qr');
+    }
+  }, [dynamicVerification.isDynamic, dynamicVerification.isAcceptable]);
 
   const refreshLocation = async () => {
     setIsLocating(true);
@@ -192,6 +335,9 @@ export default function PublicAttendance() {
       );
       if (!verify.isAcceptable) {
         setScanError(verify.message);
+        if (scannerPurpose === 'dynamic_qr') {
+          failMethodWithReason('dynamic_qr', verify.message);
+        }
         return;
       }
       if (agendaPayload.isDynamic && agendaPayload.token && agendaPayload.slot) {
@@ -222,11 +368,12 @@ export default function PublicAttendance() {
       stopCameraScanner();
       setShowScannerModal(false);
     } else {
-      setScanError(
+      const errMsg =
         scannerPurpose === 'dynamic_qr'
           ? 'QR Code ini bukan QR Dinamis agenda yang valid.'
-          : `Format QR tidak dikenali sebagai KTA: "${decodedText.slice(0, 30)}..."`
-      );
+          : `Format QR tidak dikenali sebagai KTA: "${decodedText.slice(0, 30)}..."`;
+      setScanError(errMsg);
+      failMethodWithReason(scannerPurpose === 'dynamic_qr' ? 'dynamic_qr' : 'kta_scan', errMsg);
     }
   };
 
@@ -292,7 +439,10 @@ export default function PublicAttendance() {
       }
     } catch (err: any) {
       console.error('Camera start error:', err);
-      setScanError('Tidak dapat membuka kamera. Periksa izin kamera browser atau gunakan opsi Unggah Foto.');
+      const camFailMsg =
+        'Kamera gagal dibuka atau izin ditolak. Anda sekarang diperbolehkan memilih opsi absensi lain atau mengunggah foto QR.';
+      setScanError(camFailMsg);
+      failMethodWithReason(scannerPurpose === 'dynamic_qr' ? 'dynamic_qr' : 'kta_scan', camFailMsg);
     }
   };
 
@@ -324,7 +474,9 @@ export default function PublicAttendance() {
       const decodedText = await scanner.scanFile(file, true);
       handleApplyDecodedText(decodedText);
     } catch {
-      setScanError('Gagal mendeteksi kode QR pada foto yang diunggah. Pastikan QR code terlihat jelas.');
+      const fileErr = 'Gagal mendeteksi kode QR pada foto yang diunggah.';
+      setScanError(fileErr);
+      failMethodWithReason(scannerPurpose === 'dynamic_qr' ? 'dynamic_qr' : 'kta_scan', fileErr);
     } finally {
       try {
         scanner?.clear();
@@ -334,6 +486,13 @@ export default function PublicAttendance() {
   };
 
   const openScanner = (purpose: 'kta' | 'dynamic_qr', preferredMode: 'camera' | 'file' = 'camera') => {
+    const targetMethod: PublicAttendanceMethodId = purpose === 'dynamic_qr' ? 'dynamic_qr' : 'kta_scan';
+    const access = canAccessAttendanceMethod(lockState, targetMethod);
+    if (!access.allowed) {
+      setSubmitError(access.reason || 'Opsi ini sedang terkunci.');
+      return;
+    }
+    handleSelectPublicMethod(targetMethod);
     setScannerPurpose(purpose);
     setScanError(null);
     setScannerMode(preferredMode);
@@ -359,27 +518,58 @@ export default function PublicAttendance() {
         distanceMeters: 0
       };
 
-  const canSubmit = validation.isAllowed && dynamicVerification.isAcceptable;
+  const activeMethod: PublicAttendanceMethodId =
+    selectedMethod ||
+    lockState.lockedMethod ||
+    (dynamicVerification.isDynamic ? 'dynamic_qr' : detectedKTA ? 'kta_scan' : 'web_form');
+
+  const canSubmit = validation.isAllowed && dynamicVerification.isAcceptable && !lockState.completedMethod;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSubmitError(null);
     if (!formData.name.trim() || !agendaId) return;
 
+    if (lockState.completedMethod || successId) {
+      setSubmitError('Anda sudah melakukan absensi 1 kali untuk agenda ini.');
+      return;
+    }
+
+    const chosenMethod = activeMethod;
+    const access = canAccessAttendanceMethod(lockState, chosenMethod);
+    if (!access.allowed) {
+      setSubmitError(access.reason || 'Opsi absensi terkunci.');
+      return;
+    }
+
+    // Lock the selected method upon first submit if not already locked
+    if (!lockState.lockedMethod) {
+      handleSelectPublicMethod(chosenMethod);
+    }
+
     // Re-check dynamic QR freshness right on submission
     const latestDynamicCheck = verifyDynamicAgendaToken(agendaId, dynToken, dynSlot, dynInterval);
     if (!latestDynamicCheck.isAcceptable) {
       setNowMs(Date.now());
       setSubmitError(latestDynamicCheck.message);
+      failMethodWithReason(chosenMethod, latestDynamicCheck.message);
+      return;
+    }
+
+    if (chosenMethod === 'kta_scan' && !detectedKTA) {
+      const ktaMissing = 'Silakan pindai QR Code KTA Anda terlebih dahulu atau beralih ke Formulir Kehadiran jika pemindaian KTA gagal.';
+      setSubmitError(ktaMissing);
+      failMethodWithReason('kta_scan', ktaMissing);
       return;
     }
 
     if (!validation.isAllowed) {
-      setSubmitError(
+      const valReason =
         validation.timeStatus !== 'during'
           ? (validation.timeReason || 'Di luar waktu kegiatan.')
-          : (validation.locationReason || 'Lokasi belum berada dalam radius kegiatan.')
-      );
+          : (validation.locationReason || 'Lokasi belum berada dalam radius kegiatan.');
+      setSubmitError(valReason);
+      failMethodWithReason(chosenMethod, valReason);
       return;
     }
 
@@ -418,9 +608,14 @@ export default function PublicAttendance() {
 
       const docRef = await addDoc(collection(db, 'attendances'), record);
       setSuccessId(docRef.id);
+      updateLockState((prev) =>
+        markAttendanceCompleted(prev, chosenMethod, docRef.id, formData.name.trim())
+      );
     } catch (err) {
       console.error('Error submitting attendance:', err);
-      setSubmitError('Gagal mengirim presensi ke database. Silakan coba lagi.');
+      const errTxt = 'Gagal mengirim presensi ke database. Opsi lain dibuka jika Anda ingin mencoba metode alternatif.';
+      setSubmitError(errTxt);
+      failMethodWithReason(chosenMethod, errTxt);
     } finally {
       setSubmitting(false);
     }
@@ -616,7 +811,7 @@ export default function PublicAttendance() {
             )}
 
             <AnimatePresence mode="wait">
-              {!successId ? (
+              {!successId && !lockState.completedMethod ? (
                 <motion.form
                   key="form"
                   initial={{ opacity: 0 }}
@@ -625,27 +820,75 @@ export default function PublicAttendance() {
                   onSubmit={handleSubmit}
                   className="space-y-4"
                 >
-                  {/* Quick KTA QR Scanner Trigger */}
+                  {/* Pilihan Metode Absensi (1 Pilihan Aktif per Agenda) */}
                   <div className="p-4 rounded-3xl bg-zinc-950 border border-zinc-800/80 space-y-3">
                     <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <div className="p-1.5 rounded-xl bg-emerald-500/10 text-emerald-400">
-                          <QrCode size={16} />
-                        </div>
-                        <div>
-                          <p className="text-xs font-bold text-white">Punya KTA Digital Pelajar NU?</p>
-                          <p className="text-[10px] text-zinc-500">Pindai QR code KTA via kamera untuk isi otomatis</p>
-                        </div>
+                      <div>
+                        <p className="text-xs font-black text-white">Pilih 1 Metode Absensi</p>
+                        <p className="text-[10px] text-zinc-400">
+                          Hanya 1 opsi dapat dipilih (maks. 1x absen). Opsi lain terbuka otomatis jika opsi pilihan Anda gagal.
+                        </p>
                       </div>
-
-                      <button
-                        type="button"
-                        onClick={() => openScanner('kta', 'camera')}
-                        className="px-3 py-1.5 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/30 text-emerald-400 text-xs font-bold transition-all active:scale-95 flex items-center gap-1.5 shrink-0"
-                      >
-                        <ScanLine size={13} /> Pindai KTA
-                      </button>
+                      {lockState.lockedMethod && (
+                        <span className="px-2 py-0.5 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-[9px] font-black text-emerald-400 uppercase shrink-0">
+                          Terkunci: {PUBLIC_METHOD_LABELS[lockState.lockedMethod]}
+                        </span>
+                      )}
                     </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      {(
+                        [
+                          { id: 'kta_scan' as const, label: 'Pindai KTA', Icon: ScanLine },
+                          { id: 'dynamic_qr' as const, label: 'QR Dinamis', Icon: QrCode },
+                          { id: 'web_form' as const, label: 'Form Web', Icon: Users },
+                        ]
+                      ).map(({ id, label, Icon }) => {
+                        const access = canAccessAttendanceMethod(lockState, id);
+                        const isSelected = selectedMethod === id || lockState.lockedMethod === id;
+                        const isFailed = access.status === 'failed';
+                        return (
+                          <button
+                            key={id}
+                            type="button"
+                            disabled={!access.allowed}
+                            onClick={() => {
+                              if (id === 'kta_scan') {
+                                openScanner('kta', 'camera');
+                              } else if (id === 'dynamic_qr') {
+                                openScanner('dynamic_qr', 'camera');
+                              } else {
+                                handleSelectPublicMethod('web_form');
+                              }
+                            }}
+                            className={cn(
+                              'p-2.5 rounded-2xl border text-left transition-all flex items-center gap-2',
+                              isSelected
+                                ? 'bg-emerald-600/20 border-emerald-500 text-white shadow-sm'
+                                : isFailed
+                                  ? 'bg-rose-500/10 border-rose-500/30 text-rose-300 opacity-75 cursor-not-allowed'
+                                  : !access.allowed
+                                    ? 'bg-zinc-900/60 border-zinc-800 text-zinc-500 opacity-50 cursor-not-allowed'
+                                    : 'bg-zinc-900 hover:bg-zinc-800 border-zinc-700 text-zinc-200 cursor-pointer'
+                            )}
+                          >
+                            <Icon size={15} className={cn(isSelected ? 'text-emerald-400' : isFailed ? 'text-rose-400' : 'text-zinc-400')} />
+                            <div className="min-w-0">
+                              <p className="text-[11px] font-black truncate">{label}</p>
+                              <p className="text-[9px] opacity-80 truncate">
+                                {isFailed ? 'Gagal' : !access.allowed ? 'Terkunci' : isSelected ? 'Aktif' : 'Pilih'}
+                              </p>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {Object.keys(lockState.failedMethods).length > 0 && (
+                      <div className="p-2.5 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-200">
+                        Metode sebelumnya gagal diverifikasi. Silakan pilih salah satu opsi alternatif yang masih tersedia di atas.
+                      </div>
+                    )}
 
                     {detectedKTA && (
                       <div className="p-3 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-between text-xs">
@@ -656,16 +899,6 @@ export default function PublicAttendance() {
                             <p className="text-[10px] font-mono text-emerald-300">NIA: {detectedKTA.nia}</p>
                           </div>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setDetectedKTA(null);
-                            setFormData({ name: '', origin: '', phone: '' });
-                          }}
-                          className="text-[10px] text-zinc-400 hover:text-rose-400 transition-colors"
-                        >
-                          Hapus
-                        </button>
                       </div>
                     )}
                   </div>
@@ -730,26 +963,22 @@ export default function PublicAttendance() {
                     <CheckCircle2 size={40} />
                   </div>
                   <div>
-                    <h3 className="text-xl font-black">Presensi Berhasil!</h3>
-                    <p className="text-zinc-500 text-xs mt-1">Data kehadiran Anda telah tercatat resmi dalam sistem Caruban Core.</p>
+                    <h3 className="text-xl font-black">Presensi Berhasil (1x Per Agenda)!</h3>
+                    <p className="text-zinc-400 text-xs mt-1">
+                      Data kehadiran Anda telah tercatat resmi menggunakan{' '}
+                      <strong className="text-emerald-400">
+                        {PUBLIC_METHOD_LABELS[lockState.completedMethod || 'web_form']}
+                      </strong>
+                      . Setiap peserta hanya dapat melakukan absensi 1 kali untuk kegiatan ini.
+                    </p>
                   </div>
                   <div className="flex flex-col gap-3">
                     <Link
-                      to={`/event-summary/${agendaId}/${successId}`}
+                      to={`/event-summary/${agendaId}/${successId || lockState.completedRecordId || 'recorded'}`}
                       className="w-full py-4 rounded-2xl bg-zinc-800 hover:bg-zinc-700 text-white font-black text-xs uppercase tracking-widest transition-all"
                     >
                       Lihat Ringkasan Kegiatan
                     </Link>
-                    <button
-                      onClick={() => {
-                        setSuccessId(null);
-                        setDetectedKTA(null);
-                        setFormData({ name: '', origin: '', phone: '' });
-                      }}
-                      className="text-[10px] font-black uppercase tracking-widest text-zinc-600 hover:text-white transition-colors"
-                    >
-                      Isi untuk orang lain
-                    </button>
                   </div>
                 </motion.div>
               )}

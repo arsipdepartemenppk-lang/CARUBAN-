@@ -12,6 +12,7 @@ import {
   isPermanentAdminDeveloperEmail,
 } from '../utils/rbac';
 import { authFetch } from '../utils/authFetch';
+import { clearOfflineUserSummary, saveOfflineUserSummary } from '../utils/offlineAccess';
 
 interface FirebaseContextType {
   db: Firestore;
@@ -31,11 +32,12 @@ export const FirebaseProvider = ({ children }: { children: React.ReactNode }) =>
 
   useEffect(() => {
     let resolved = false;
+    const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
     const failsafeTimer = window.setTimeout(() => {
       if (!resolved) {
         setLoading(false);
       }
-    }, 5000);
+    }, isOffline ? 900 : 5000);
 
     let unsubUser: (() => void) | null = null;
     const unsubscribe = onAuthStateChanged(auth, (user) => {
@@ -86,7 +88,7 @@ export const FirebaseProvider = ({ children }: { children: React.ReactNode }) =>
               ).catch(console.error);
             }
 
-            setUserData({
+            const resolvedUserData: Record<string, any> = {
               ...data,
               role: finalRole,
               ...(isPermanentByData
@@ -96,8 +98,19 @@ export const FirebaseProvider = ({ children }: { children: React.ReactNode }) =>
                     permissions: FULL_ADMIN_PERMISSIONS,
                   }
                 : {}),
-            });
+            };
+            setUserData(resolvedUserData);
             setRole(finalRole);
+            saveOfflineUserSummary({
+              uid: user.uid,
+              email: user.email,
+              displayName: resolvedUserData.displayName || user.displayName,
+              role: finalRole,
+              banom: resolvedUserData.banom,
+              tingkatanPimpinan: resolvedUserData.tingkatanPimpinan,
+              poinSkill: resolvedUserData.poinSkill,
+              updatedAt: new Date().toISOString(),
+            });
           } else if (isUserPermanentAdmin) {
             setRole('admin');
             const adminDoc = {
@@ -112,6 +125,14 @@ export const FirebaseProvider = ({ children }: { children: React.ReactNode }) =>
               createdAt: new Date().toISOString()
             };
             setUserData(adminDoc);
+            saveOfflineUserSummary({
+              uid: user.uid,
+              email: user.email,
+              displayName: adminDoc.displayName,
+              role: 'admin',
+              poinSkill: 100,
+              updatedAt: new Date().toISOString(),
+            });
             setDoc(userDocRef, adminDoc, { merge: true }).catch(console.error);
           } else if (user.isAnonymous) {
             setRole('user');
@@ -149,6 +170,9 @@ export const FirebaseProvider = ({ children }: { children: React.ReactNode }) =>
       } else {
         setRole(null);
         setUserData(null);
+        if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+          clearOfflineUserSummary();
+        }
         setLoading(false);
       }
     });
@@ -165,6 +189,7 @@ export const FirebaseProvider = ({ children }: { children: React.ReactNode }) =>
       const statusRef = doc(db, 'user_status', user.uid);
       
       const setOnline = async () => {
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
         try {
           await setDoc(statusRef, {
             isOnline: true,
@@ -173,7 +198,7 @@ export const FirebaseProvider = ({ children }: { children: React.ReactNode }) =>
             displayName: user.displayName
           }, { merge: true });
         } catch (error) {
-          console.error('Error setting online status:', error);
+          console.warn('Offline/online status notice:', error);
         }
       };
 
@@ -212,10 +237,10 @@ export const FirebaseProvider = ({ children }: { children: React.ReactNode }) =>
     }
   }, [user]);
 
-  // FCM Token Registration (only when a valid VAPID key is configured)
+  // FCM Token Registration (only when online and valid VAPID key is configured)
   useEffect(() => {
     const vapidKey = import.meta.env.VITE_FIREBASE_VAPID_KEY;
-    if (user && messaging && vapidKey) {
+    if (user && messaging && vapidKey && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
       const registerFCM = async () => {
         try {
           if (typeof Notification === 'undefined') return;

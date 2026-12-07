@@ -49,6 +49,31 @@ import {
   verifyDynamicAgendaToken,
   stripUndefined
 } from '../utils/dynamicQrUtils';
+import {
+  buildParticipantLockKey,
+  canAccessAttendanceMethod,
+  loadAttendanceLockState,
+  markAttendanceCompleted,
+  markAttendanceMethodFailed,
+  saveAttendanceLockState,
+  selectAttendanceMethod,
+  type AgendaAttendanceLockState,
+  type AttendanceSystemMethodId,
+} from '../utils/attendanceLockUtils';
+
+const SYSTEM_ATTENDANCE_METHODS: readonly AttendanceSystemMethodId[] = [
+  'qr',
+  'face',
+  'dual',
+  'manual_guest',
+] as const;
+
+const SYSTEM_METHOD_LABELS: Record<AttendanceSystemMethodId, string> = {
+  qr: 'Pindai QR',
+  face: 'Deteksi Wajah (Biometrik)',
+  dual: 'Dual-Auth (QR + Wajah)',
+  manual_guest: 'Input NIA Manual / Tamu',
+};
 
 export interface AttendanceRecord {
   id?: string;
@@ -173,7 +198,85 @@ export const AttendanceSystem: React.FC = () => {
   const faceOverlayCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const faceDetectionAnimId = useRef<number | null>(null);
   const faceHoldCounterRef = useRef<number>(0);
+  const faceWatchdogStartedAtRef = useRef<number>(0);
   const isVerifyingFaceRef = useRef<boolean>(false);
+
+  const participantLockKey = useMemo(
+    () =>
+      buildParticipantLockKey(
+        user?.uid,
+        userData?.nomorIndukAnggota || userData?.nia,
+        'attendance-session'
+      ),
+    [user?.uid, userData?.nomorIndukAnggota, userData?.nia]
+  );
+
+  const [attendanceLockState, setAttendanceLockState] = useState<
+    AgendaAttendanceLockState<AttendanceSystemMethodId>
+  >(() =>
+    loadAttendanceLockState<AttendanceSystemMethodId>('system', selectedMeetingId, participantLockKey)
+  );
+  const scanModeRef = useRef<'qr' | 'face' | 'dual'>(scanMode);
+  scanModeRef.current = scanMode;
+
+  useEffect(() => {
+    const loaded = loadAttendanceLockState<AttendanceSystemMethodId>(
+      'system',
+      selectedMeetingId,
+      participantLockKey
+    );
+    setAttendanceLockState(loaded);
+    if (
+      loaded.lockedMethod === 'qr' ||
+      loaded.lockedMethod === 'face' ||
+      loaded.lockedMethod === 'dual'
+    ) {
+      setScanMode(loaded.lockedMethod);
+    }
+  }, [selectedMeetingId, participantLockKey]);
+
+  const updateSystemLock = (
+    updater: (
+      prev: AgendaAttendanceLockState<AttendanceSystemMethodId>
+    ) => AgendaAttendanceLockState<AttendanceSystemMethodId>
+  ) => {
+    setAttendanceLockState((prev) => {
+      const next = updater(prev);
+      saveAttendanceLockState('system', next);
+      return next;
+    });
+  };
+
+  const lockSystemMethod = (method: AttendanceSystemMethodId): boolean => {
+    const check = canAccessAttendanceMethod(attendanceLockState, method);
+    if (!check.allowed) {
+      showToast(check.reason || 'Opsi absensi ini sedang terkunci.', 'error');
+      return false;
+    }
+    if (attendanceLockState.lockedMethod === method) return true;
+    const { nextState, accepted, reason } = selectAttendanceMethod(attendanceLockState, method);
+    if (!accepted) {
+      showToast(reason || 'Opsi absensi terkunci.', 'error');
+      return false;
+    }
+    saveAttendanceLockState('system', nextState);
+    setAttendanceLockState(nextState);
+    return true;
+  };
+
+  const failSystemMethod = (method: AttendanceSystemMethodId, reason: string) => {
+    updateSystemLock((prev) =>
+      markAttendanceMethodFailed(prev, method, reason, SYSTEM_ATTENDANCE_METHODS)
+    );
+  };
+
+  const completeSystemAttendance = (
+    method: AttendanceSystemMethodId,
+    recordId?: string | null,
+    name?: string | null
+  ) => {
+    updateSystemLock((prev) => markAttendanceCompleted(prev, method, recordId, name));
+  };
 
   useEffect(() => {
     return () => {
@@ -324,13 +427,37 @@ export const AttendanceSystem: React.FC = () => {
         .sort((a, b) => toJSDate(b.scannedAt).getTime() - toJSDate(a.scannedAt).getTime());
       setAttendees(data);
       setLoadingAttendees(false);
+
+      // Sync 1x attendance completion from Firestore for currently signed-in user
+      const myUid = user?.uid;
+      const myNia = String(userData?.nomorIndukAnggota || userData?.nia || '').trim().toUpperCase();
+      const matched = data.find((a) => {
+        if (myUid && a.memberId && a.memberId === myUid) return true;
+        if (
+          myNia &&
+          myNia !== 'GUEST' &&
+          myNia !== 'KADER' &&
+          a.memberNia &&
+          String(a.memberNia).trim().toUpperCase() === myNia
+        ) {
+          return true;
+        }
+        return false;
+      });
+      if (matched) {
+        updateSystemLock((prev) =>
+          prev.completedMethod
+            ? prev
+            : markAttendanceCompleted(prev, prev.lockedMethod || 'qr', matched.id || 'recorded', matched.memberName)
+        );
+      }
     }, (err) => {
       console.error('Error fetching attendees:', err);
       setLoadingAttendees(false);
     });
 
     return () => unsub();
-  }, [selectedMeetingId, user, validAgendaIds]);
+  }, [selectedMeetingId, user, validAgendaIds, userData?.nomorIndukAnggota, userData?.nia]);
 
   // Sync Queue Logic (drop stale offline items targeting deleted/default agendas)
   useEffect(() => {
@@ -515,7 +642,17 @@ export const AttendanceSystem: React.FC = () => {
     scannerRef.current = null;
   };
 
-  const startCamera = async (overrideFacing?: 'environment' | 'user') => {
+  const startCamera = async (
+    overrideFacing?: 'environment' | 'user',
+    explicitMethod?: AttendanceSystemMethodId
+  ) => {
+    if (attendanceLockState.completedMethod) {
+      showToast('Anda sudah melakukan absensi 1 kali untuk agenda ini.', 'info');
+      return;
+    }
+    const targetMethod: AttendanceSystemMethodId = explicitMethod || scanModeRef.current;
+    if (!lockSystemMethod(targetMethod)) return;
+
     if (isCameraTransitioningRef.current) return;
     isCameraTransitioningRef.current = true;
     setIsStartingCamera(true);
@@ -626,16 +763,23 @@ export const AttendanceSystem: React.FC = () => {
       await cleanupScanner();
 
       const errStr = String(err?.message || err?.name || err);
+      let friendlyCamErr =
+        err?.message || 'Gagal mengakses kamera. Anda dapat mengunggah file foto QR atau memilih opsi absensi lain.';
       if (err?.name === 'AbortError' || errStr.includes('Timeout') || errStr.includes('AbortError')) {
-        setCameraError('Waktu inisialisasi kamera habis atau sensor sedang digunakan. Silakan klik coba lagi atau unggah foto QR code.');
+        friendlyCamErr =
+          'Waktu inisialisasi kamera habis atau sensor sedang digunakan. Anda sekarang dapat memilih opsi absensi lain.';
       } else if (errStr.includes('transition')) {
-        setCameraError('Kamera sedang memuat ulang. Silakan klik coba lagi sejenak.');
+        friendlyCamErr = 'Kamera sedang memuat ulang. Silakan klik coba lagi sejenak.';
       } else if (err?.name === 'NotAllowedError' || errStr.includes('Permission')) {
-        setCameraError('Izin akses kamera ditolak. Harap izinkan akses kamera pada pengaturan browser perangkat Anda.');
+        friendlyCamErr =
+          'Izin akses kamera ditolak. Anda sekarang dapat memilih opsi absensi lain atau mengunggah foto QR.';
       } else if (err?.name === 'NotFoundError' || errStr.includes('DevicesNotFoundError')) {
-        setCameraError('Kamera tidak terdeteksi pada perangkat ini.');
-      } else {
-        setCameraError(err?.message || 'Gagal mengakses kamera. Anda dapat mengunggah file foto QR code sebagai alternatif.');
+        friendlyCamErr =
+          'Kamera tidak terdeteksi pada perangkat ini. Anda sekarang dapat memilih opsi absensi lain.';
+      }
+      setCameraError(friendlyCamErr);
+      if (!errStr.includes('transition')) {
+        failSystemMethod(scanModeRef.current, friendlyCamErr);
       }
       setIsScanning(false);
     } finally {
@@ -671,8 +815,25 @@ export const AttendanceSystem: React.FC = () => {
     if (faceDetectionAnimId.current) {
       cancelAnimationFrame(faceDetectionAnimId.current);
     }
+    faceWatchdogStartedAtRef.current = Date.now();
 
     const checkFrame = async () => {
+      // Timeout after 22 seconds without successful biometric lock so participant can switch method
+      if (
+        (scanModeRef.current === 'face' || scanModeRef.current === 'dual') &&
+        faceWatchdogStartedAtRef.current > 0 &&
+        Date.now() - faceWatchdogStartedAtRef.current > 22000 &&
+        !isVerifyingFaceRef.current
+      ) {
+        const timeoutMsg =
+          'Deteksi wajah melewati batas waktu (22 detik). Opsi absensi lain kini dibuka agar Anda dapat memilih metode alternatif.';
+        setCameraError(timeoutMsg);
+        failSystemMethod(scanModeRef.current, timeoutMsg);
+        showToast(timeoutMsg, 'error');
+        await stopCamera();
+        return;
+      }
+
       const videoEl = document.querySelector(`#${scannerContainerId} video`) as HTMLVideoElement;
       const canvas = faceOverlayCanvasRef.current;
 
@@ -811,13 +972,27 @@ export const AttendanceSystem: React.FC = () => {
       faceDetectionAnimId.current = null;
     }
     faceHoldCounterRef.current = 0;
+    faceWatchdogStartedAtRef.current = 0;
     setFaceHoldProgress(0);
     setIsFaceDetected(false);
   };
 
   const handleFaceVerifiedSuccess = async (photoUrl: string | null, confidenceScore: number) => {
+    const activeFaceMethod: AttendanceSystemMethodId =
+      scanModeRef.current === 'dual' ? 'dual' : 'face';
+
+    if (attendanceLockState.completedMethod) {
+      showToast('Anda sudah melakukan absensi 1 kali pada agenda ini.', 'info');
+      isVerifyingFaceRef.current = false;
+      faceHoldCounterRef.current = 0;
+      await stopCamera();
+      return;
+    }
+
     if (!selectedMeetingId || !currentAgenda || !validAgendaIds.has(selectedMeetingId)) {
-      showToast('Belum ada agenda aktif di Menu Agenda.', 'error');
+      const noAgendaErr = 'Belum ada agenda aktif di Menu Agenda.';
+      showToast(noAgendaErr, 'error');
+      failSystemMethod(activeFaceMethod, noAgendaErr);
       isVerifyingFaceRef.current = false;
       faceHoldCounterRef.current = 0;
       return;
@@ -827,11 +1002,12 @@ export const AttendanceSystem: React.FC = () => {
 
     // Strict Location & Schedule Time Validation
     if (!attendanceValidation.isAllowed && !adminBypass) {
-      if (attendanceValidation.timeStatus !== 'during') {
-        showToast(`Presensi Wajah Ditolak: ${attendanceValidation.timeReason}`, 'error');
-      } else {
-        showToast(`Presensi Wajah Ditolak: ${attendanceValidation.locationReason}`, 'error');
-      }
+      const failMsg =
+        attendanceValidation.timeStatus !== 'during'
+          ? `Presensi Wajah Ditolak: ${attendanceValidation.timeReason}`
+          : `Presensi Wajah Ditolak: ${attendanceValidation.locationReason}`;
+      showToast(failMsg, 'error');
+      failSystemMethod(activeFaceMethod, failMsg);
       setTimeout(() => {
         isVerifyingFaceRef.current = false;
         faceHoldCounterRef.current = 0;
@@ -844,9 +1020,16 @@ export const AttendanceSystem: React.FC = () => {
     const currentUserSekolah = userData?.namaSekolah || userData?.komisariat || 'PC IPNU IPPNU Kab. Cirebon';
     const currentUserPimpinan = userData?.statusPimpinan || 'PC';
 
-    const alreadyAttended = attendees.some(a => (a.memberNia === currentUserNia || a.memberName === currentUserName) && a.memberNia !== '');
+    const alreadyAttended = attendees.some(
+      (a) =>
+        (user?.uid && a.memberId === user.uid) ||
+        (a.memberNia === currentUserNia && a.memberNia !== '') ||
+        a.memberName === currentUserName
+    );
     if (alreadyAttended) {
       showToast(`${currentUserName} sudah tercatat presensi sebelumnya!`, 'info');
+      completeSystemAttendance(activeFaceMethod, 'recorded', currentUserName);
+      await stopCamera();
       setTimeout(() => {
         isVerifyingFaceRef.current = false;
         faceHoldCounterRef.current = 0;
@@ -857,6 +1040,7 @@ export const AttendanceSystem: React.FC = () => {
     const record: AttendanceRecord = stripUndefined({
       meetingId: selectedMeetingId,
       meetingTitle: selectedMeetingTitle,
+      memberId: userData?.memberId || user?.uid,
       memberName: currentUserName,
       memberNia: currentUserNia,
       memberSekolah: currentUserSekolah,
@@ -864,7 +1048,7 @@ export const AttendanceSystem: React.FC = () => {
       isGuest: false,
       status: 'Hadir',
       scannedAt: new Date().toISOString(),
-      scannedBy: 'Face Biometric Auto-Check',
+      scannedBy: activeFaceMethod === 'dual' ? 'Dual-Auth (QR + Wajah)' : 'Face Biometric Auto-Check',
       attendeeCoords: userCoords || undefined,
       distanceMeters: attendanceValidation.distanceMeters,
       verifiedByFace: true,
@@ -873,18 +1057,24 @@ export const AttendanceSystem: React.FC = () => {
     });
 
     try {
+      let createdId = 'queued-face';
       if (!navigator.onLine) {
         await syncQueue.addToQueue(record, 'attendance');
         showToast(`Offline: Presensi wajah disimpan ke antrean lokal`, 'info');
       } else {
-        await addDoc(collection(db, 'attendances'), record);
+        const ref = await addDoc(collection(db, 'attendances'), record);
+        createdId = ref.id;
         showToast(`Presensi Wajah Berhasil: ${currentUserName}`, 'success');
       }
       setLastScannedResult(record);
+      completeSystemAttendance(activeFaceMethod, createdId, currentUserName);
+      await stopCamera();
     } catch {
       await syncQueue.addToQueue(record, 'attendance');
       setLastScannedResult(record);
+      completeSystemAttendance(activeFaceMethod, 'queued-face', currentUserName);
       showToast(`Presensi Wajah Disimpan ke Antrean`, 'info');
+      await stopCamera();
     } finally {
       setTimeout(() => {
         isVerifyingFaceRef.current = false;
@@ -952,6 +1142,19 @@ export const AttendanceSystem: React.FC = () => {
     const file = e.target.files?.[0];
     if (!file) return;
 
+    if (attendanceLockState.completedMethod) {
+      showToast('Anda sudah melakukan absensi 1 kali untuk agenda ini.', 'info');
+      if (e.target) e.target.value = '';
+      return;
+    }
+
+    const fileMethod: AttendanceSystemMethodId =
+      scanModeRef.current === 'dual' ? 'dual' : 'qr';
+    if (!lockSystemMethod(fileMethod)) {
+      if (e.target) e.target.value = '';
+      return;
+    }
+
     if (isScanning || scannerRef.current?.isScanning) {
       await stopCamera();
     }
@@ -964,10 +1167,12 @@ export const AttendanceSystem: React.FC = () => {
       try {
         fileScanner.clear();
       } catch {}
-      await onScanSuccess(result);
+      await processDecodedQR(result, fileMethod);
     } catch (err: any) {
       console.warn('File QR scan warning:', err);
-      showToast('QR code tidak terdeteksi pada gambar. Pastikan gambar jelas.', 'error');
+      const errMsg = 'QR code tidak terdeteksi pada gambar. Opsi absensi lain dibuka agar Anda dapat memilih metode alternatif.';
+      failSystemMethod(fileMethod, errMsg);
+      showToast(errMsg, 'error');
     } finally {
       if (e.target) e.target.value = '';
     }
@@ -1025,13 +1230,28 @@ export const AttendanceSystem: React.FC = () => {
 
   const onScanFailure = () => {};
 
-  const processDecodedQR = async (decoded: string) => {
+  const processDecodedQR = async (
+    decoded: string,
+    explicitMethod?: AttendanceSystemMethodId
+  ) => {
+    const currentMethod: AttendanceSystemMethodId =
+      explicitMethod || scanModeRef.current || 'qr';
+
+    if (attendanceLockState.completedMethod) {
+      showToast('Anda sudah melakukan absensi 1 kali untuk agenda ini.', 'info');
+      return;
+    }
+
+    if (!lockSystemMethod(currentMethod)) return;
+
     // 0. Check if scanned QR is a Dynamic or Static Agenda Presensi QR
     const agendaPayload = parseAgendaQRPayload(decoded);
     if (agendaPayload) {
       if (meetingsLoaded && !validAgendaIds.has(agendaPayload.agendaId)) {
         playBeep();
-        showToast('Agenda pada QR Code ini tidak ada atau sudah dihapus dari Menu Agenda.', 'error');
+        const msg = 'Agenda pada QR Code ini tidak ada atau sudah dihapus dari Menu Agenda.';
+        failSystemMethod(currentMethod, msg);
+        showToast(msg, 'error');
         return;
       }
 
@@ -1043,6 +1263,7 @@ export const AttendanceSystem: React.FC = () => {
       );
       if (!verification.isAcceptable) {
         playBeep();
+        failSystemMethod(currentMethod, verification.message);
         showToast(verification.message, 'error');
         return;
       }
@@ -1061,12 +1282,12 @@ export const AttendanceSystem: React.FC = () => {
       // Same active agenda: check in signed-in user directly
       if (!attendanceValidation.isAllowed && !adminBypass) {
         playBeep();
-        showToast(
+        const reasonMsg =
           attendanceValidation.timeStatus !== 'during'
             ? (attendanceValidation.timeReason || 'Di luar jam kegiatan')
-            : (attendanceValidation.locationReason || 'Lokasi belum sesuai radius acara'),
-          'error'
-        );
+            : (attendanceValidation.locationReason || 'Lokasi belum sesuai radius acara');
+        failSystemMethod(currentMethod, reasonMsg);
+        showToast(reasonMsg, 'error');
         return;
       }
 
@@ -1074,12 +1295,15 @@ export const AttendanceSystem: React.FC = () => {
       const currentUserNia = userData?.nomorIndukAnggota || userData?.nia || 'KADER';
       const alreadySelfChecked = attendees.some(
         (a) =>
+          (user?.uid && a.memberId === user.uid) ||
           (currentUserNia !== 'KADER' && a.memberNia === currentUserNia) ||
           (a.memberName || '').toLowerCase() === currentUserName.toLowerCase()
       );
       if (alreadySelfChecked) {
         playBeep();
+        completeSystemAttendance(currentMethod, 'recorded', currentUserName);
         showToast(`${currentUserName} sudah tercatat hadir pada agenda ini!`, 'info');
+        await stopCamera();
         return;
       }
 
@@ -1102,25 +1326,31 @@ export const AttendanceSystem: React.FC = () => {
       });
 
       try {
-        await addDoc(collection(db, 'attendances'), stripUndefined({
+        const ref = await addDoc(collection(db, 'attendances'), stripUndefined({
           ...selfRecord,
           checkInMethod: verification.isDynamic ? 'dynamic_qr_camera' : 'static_qr_camera',
           qrTokenSlot: verification.slot
         }));
         setLastScannedResult(selfRecord);
+        completeSystemAttendance(currentMethod, ref.id, currentUserName);
         playBeep();
         showToast(`Presensi QR Dinamis Berhasil: ${currentUserName}`, 'success');
+        await stopCamera();
       } catch {
         await syncQueue.addToQueue(selfRecord, 'attendance');
         setLastScannedResult(selfRecord);
+        completeSystemAttendance(currentMethod, 'queued-qr', currentUserName);
         playBeep();
         showToast('Offline: Presensi disimpan ke antrean sinkronisasi', 'info');
+        await stopCamera();
       }
       return;
     }
 
     if (!selectedMeetingId || !currentAgenda || !validAgendaIds.has(selectedMeetingId)) {
-      showToast('Belum ada agenda aktif di Menu Agenda. Silakan tambahkan agenda terlebih dahulu.', 'error');
+      const noAg = 'Belum ada agenda aktif di Menu Agenda. Silakan tambahkan agenda terlebih dahulu.';
+      failSystemMethod(currentMethod, noAg);
+      showToast(noAg, 'error');
       return;
     }
 
@@ -1144,7 +1374,9 @@ export const AttendanceSystem: React.FC = () => {
     }
 
     if (!parsedNia && !parsedName) {
-      showToast('QR Code tidak dikenali sebagai KTA IPNU / IPPNU', 'error');
+      const invalidQr = 'QR Code tidak dikenali sebagai KTA IPNU / IPPNU';
+      failSystemMethod(currentMethod, invalidQr);
+      showToast(invalidQr, 'error');
       return;
     }
 
@@ -1180,9 +1412,17 @@ export const AttendanceSystem: React.FC = () => {
     const finalSekolah = memberData?.namaSekolah || memberData?.alamatSekolah || 'Komisariat Pelajar';
     const finalPimpinan = memberData?.statusPimpinan || 'PK';
 
-    const alreadyAttended = attendees.some(a => a.memberNia === finalNia && a.memberNia !== '');
+    const normNia = String(finalNia || '').trim().toUpperCase();
+    const alreadyAttended =
+      attendees.some((a) => String(a.memberNia || '').trim().toUpperCase() === normNia && normNia !== '') ||
+      pendingSync.some(
+        (p) =>
+          p.data?.meetingId === selectedMeetingId &&
+          String(p.data?.memberNia || '').trim().toUpperCase() === normNia &&
+          normNia !== ''
+      );
     if (alreadyAttended) {
-      showToast(`${finalName} sudah tercatat presensi sebelumnya!`, 'info');
+      showToast(`${finalName} sudah tercatat presensi sebelumnya! (Maksimal 1x per agenda)`, 'info');
       playBeep();
       return;
     }
@@ -1190,11 +1430,12 @@ export const AttendanceSystem: React.FC = () => {
     // Strict Location & Schedule Time Validation
     if (!attendanceValidation.isAllowed && !adminBypass) {
       playBeep();
-      if (attendanceValidation.timeStatus !== 'during') {
-        showToast(`Presensi Ditolak: ${attendanceValidation.timeReason}`, 'error');
-      } else {
-        showToast(`Presensi Ditolak: ${attendanceValidation.locationReason}`, 'error');
-      }
+      const errReason =
+        attendanceValidation.timeStatus !== 'during'
+          ? `Presensi Ditolak: ${attendanceValidation.timeReason}`
+          : `Presensi Ditolak: ${attendanceValidation.locationReason}`;
+      failSystemMethod(currentMethod, errReason);
+      showToast(errReason, 'error');
       return;
     }
 
@@ -1202,7 +1443,7 @@ export const AttendanceSystem: React.FC = () => {
     const record: AttendanceRecord = stripUndefined({
       meetingId: selectedMeetingId,
       meetingTitle: selectedMeetingTitle,
-      memberId: memberData?.id || undefined,
+      memberId: memberData?.id || userData?.memberId || user?.uid || undefined,
       memberName: finalName,
       memberNia: finalNia,
       memberSekolah: finalSekolah,
@@ -1217,38 +1458,58 @@ export const AttendanceSystem: React.FC = () => {
     });
 
     try {
+      let createdId = 'queued-scan';
       if (!navigator.onLine) {
         await syncQueue.addToQueue(record, 'attendance');
         showToast(`Offline: Data ${finalName} disimpan di antrean`, 'info');
       } else {
-        await addDoc(collection(db, 'attendances'), record);
+        const ref = await addDoc(collection(db, 'attendances'), record);
+        createdId = ref.id;
         showToast(`Presensi Berhasil: ${finalName}`, 'success');
       }
       setLastScannedResult(record);
+      completeSystemAttendance(currentMethod, createdId, finalName);
+      await stopCamera();
       playBeep();
     } catch (err: any) {
       await syncQueue.addToQueue(record, 'attendance');
       setLastScannedResult(record);
+      completeSystemAttendance(currentMethod, 'queued-scan', finalName);
+      await stopCamera();
       playBeep();
-      showToast(`Gagal: Disimpan ke antrean sinkronisasi`, 'info');
+      showToast(`Gagal kirim online: Disimpan ke antrean sinkronisasi`, 'info');
     }
   };
 
   const handleManualCheckIn = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (attendanceLockState.completedMethod) {
+      showToast('Anda sudah melakukan absensi 1 kali untuk agenda ini.', 'info');
+      return;
+    }
+    if (!lockSystemMethod('manual_guest')) return;
     if (!selectedMeetingId || !currentAgenda) {
-      showToast('Belum ada agenda aktif di Menu Agenda.', 'error');
+      const noAg = 'Belum ada agenda aktif di Menu Agenda.';
+      failSystemMethod('manual_guest', noAg);
+      showToast(noAg, 'error');
       return;
     }
     if (!manualNiaInput.trim()) return;
-    await processDecodedQR(manualNiaInput.trim());
+    await processDecodedQR(manualNiaInput.trim(), 'manual_guest');
     setManualNiaInput('');
   };
 
   const handleGuestCheckIn = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (attendanceLockState.completedMethod) {
+      showToast('Anda sudah melakukan absensi 1 kali untuk agenda ini.', 'info');
+      return;
+    }
+    if (!lockSystemMethod('manual_guest')) return;
     if (!selectedMeetingId || !currentAgenda) {
-      showToast('Belum ada agenda aktif di Menu Agenda.', 'error');
+      const noAg = 'Belum ada agenda aktif di Menu Agenda.';
+      failSystemMethod('manual_guest', noAg);
+      showToast(noAg, 'error');
       return;
     }
     if (!guestData.name.trim()) return;
@@ -1256,11 +1517,12 @@ export const AttendanceSystem: React.FC = () => {
     // Strict Location & Schedule Time Validation for Guests
     if (!attendanceValidation.isAllowed && !adminBypass) {
       playBeep();
-      if (attendanceValidation.timeStatus !== 'during') {
-        showToast(`Presensi Tamu Ditolak: ${attendanceValidation.timeReason}`, 'error');
-      } else {
-        showToast(`Presensi Tamu Ditolak: ${attendanceValidation.locationReason}`, 'error');
-      }
+      const guestFailReason =
+        attendanceValidation.timeStatus !== 'during'
+          ? `Presensi Tamu Ditolak: ${attendanceValidation.timeReason}`
+          : `Presensi Tamu Ditolak: ${attendanceValidation.locationReason}`;
+      failSystemMethod('manual_guest', guestFailReason);
+      showToast(guestFailReason, 'error');
       return;
     }
 
@@ -1268,6 +1530,7 @@ export const AttendanceSystem: React.FC = () => {
     const record: AttendanceRecord = stripUndefined({
       meetingId: selectedMeetingId,
       meetingTitle: selectedMeetingTitle,
+      memberId: user?.uid || undefined,
       memberName: guestData.name,
       memberNia: 'GUEST',
       memberSekolah: guestData.origin || 'Umum / Tamu',
@@ -1284,20 +1547,25 @@ export const AttendanceSystem: React.FC = () => {
     });
 
     try {
+      let guestDocId = 'queued-guest';
       if (!navigator.onLine) {
         await syncQueue.addToQueue(record, 'attendance');
         showToast(`Offline: Data tamu ${guestData.name} disimpan`, 'info');
       } else {
         const docRef = await addDoc(collection(db, 'attendances'), record);
+        guestDocId = docRef.id;
         showToast(`Presensi Tamu Berhasil: ${guestData.name}`, 'success');
         setGuestSuccessId(docRef.id);
       }
       setLastScannedResult(record);
+      completeSystemAttendance('manual_guest', guestDocId, guestData.name);
       setIsGuestModalOpen(false);
       setGuestData({ name: '', origin: '', phone: '' });
       playBeep();
     } catch (err: any) {
-      showToast('Gagal mencatat presensi tamu', 'error');
+      const errMsg = 'Gagal mencatat presensi tamu. Opsi lain dibuka jika Anda ingin mencoba metode alternatif.';
+      failSystemMethod('manual_guest', errMsg);
+      showToast(errMsg, 'error');
     }
   };
 
@@ -1799,57 +2067,102 @@ export const AttendanceSystem: React.FC = () => {
                   }
                 `}</style>
 
-                {/* Mode Selector: QR Code vs Face Detection vs Dual-Auth */}
-                <div className="p-3 bg-[var(--bg-app)]/80 border-b border-[var(--border-main)] flex items-center justify-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setScanMode('qr')}
-                    className={cn(
-                      "px-3 py-1.5 rounded-xl text-xs font-black transition-all flex items-center gap-1.5",
-                      scanMode === 'qr'
-                        ? "bg-emerald-600 text-white shadow-sm"
-                        : "bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-muted)] hover:text-white"
-                    )}
-                  >
-                    <QrCode size={14} /> Pindai QR
-                  </button>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      setScanMode('face');
-                      if (facingMode !== 'user') {
-                        setFacingMode('user');
-                        if (isScanning) {
-                          await stopCamera();
-                          setTimeout(() => startCamera('user'), 350);
-                          return;
+                {/* Mode Selector: QR Code vs Face Detection vs Dual-Auth vs Manual/Guest (Single Active Choice) */}
+                <div className="p-3 bg-[var(--bg-app)]/80 border-b border-[var(--border-main)] space-y-2">
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    <button
+                      type="button"
+                      disabled={!canAccessAttendanceMethod(attendanceLockState, 'qr').allowed}
+                      onClick={() => {
+                        if (!lockSystemMethod('qr')) return;
+                        setScanMode('qr');
+                      }}
+                      className={cn(
+                        "px-3 py-1.5 rounded-xl text-xs font-black transition-all flex items-center gap-1.5",
+                        scanMode === 'qr' && attendanceLockState.lockedMethod === 'qr'
+                          ? "bg-emerald-600 text-white shadow-sm"
+                          : canAccessAttendanceMethod(attendanceLockState, 'qr').status === 'failed'
+                            ? "bg-rose-500/15 border border-rose-500/40 text-rose-400 opacity-75 cursor-not-allowed"
+                            : !canAccessAttendanceMethod(attendanceLockState, 'qr').allowed
+                              ? "bg-[var(--bg-card)] border border-[var(--border-main)] text-zinc-500 opacity-45 cursor-not-allowed"
+                              : scanMode === 'qr'
+                                ? "bg-emerald-600/80 text-white"
+                                : "bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-muted)] hover:text-white cursor-pointer"
+                      )}
+                    >
+                      <QrCode size={14} /> Pindai QR
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!canAccessAttendanceMethod(attendanceLockState, 'face').allowed}
+                      onClick={async () => {
+                        if (!lockSystemMethod('face')) return;
+                        setScanMode('face');
+                        if (facingMode !== 'user') {
+                          setFacingMode('user');
+                          if (isScanning) {
+                            await stopCamera();
+                            setTimeout(() => startCamera('user', 'face'), 350);
+                            return;
+                          }
                         }
-                      }
-                      if (!isScanning) {
-                        startCamera('user');
-                      }
-                    }}
-                    className={cn(
-                      "px-3 py-1.5 rounded-xl text-xs font-black transition-all flex items-center gap-1.5",
-                      scanMode === 'face'
-                        ? "bg-emerald-600 text-white shadow-sm"
-                        : "bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-muted)] hover:text-white"
-                    )}
-                  >
-                    <UserCheck size={14} /> Deteksi Wajah (Biometrik)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setScanMode('dual')}
-                    className={cn(
-                      "px-3 py-1.5 rounded-xl text-xs font-black transition-all flex items-center gap-1.5",
-                      scanMode === 'dual'
-                        ? "bg-emerald-600 text-white shadow-sm"
-                        : "bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-muted)] hover:text-white"
-                    )}
-                  >
-                    <ShieldCheck size={14} /> Dual-Auth (QR + Wajah)
-                  </button>
+                        if (!isScanning) {
+                          startCamera('user', 'face');
+                        }
+                      }}
+                      className={cn(
+                        "px-3 py-1.5 rounded-xl text-xs font-black transition-all flex items-center gap-1.5",
+                        scanMode === 'face' && attendanceLockState.lockedMethod === 'face'
+                          ? "bg-emerald-600 text-white shadow-sm"
+                          : canAccessAttendanceMethod(attendanceLockState, 'face').status === 'failed'
+                            ? "bg-rose-500/15 border border-rose-500/40 text-rose-400 opacity-75 cursor-not-allowed"
+                            : !canAccessAttendanceMethod(attendanceLockState, 'face').allowed
+                              ? "bg-[var(--bg-card)] border border-[var(--border-main)] text-zinc-500 opacity-45 cursor-not-allowed"
+                              : "bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-muted)] hover:text-white cursor-pointer"
+                      )}
+                    >
+                      <UserCheck size={14} /> Deteksi Wajah (Biometrik)
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!canAccessAttendanceMethod(attendanceLockState, 'dual').allowed}
+                      onClick={() => {
+                        if (!lockSystemMethod('dual')) return;
+                        setScanMode('dual');
+                      }}
+                      className={cn(
+                        "px-3 py-1.5 rounded-xl text-xs font-black transition-all flex items-center gap-1.5",
+                        scanMode === 'dual' && attendanceLockState.lockedMethod === 'dual'
+                          ? "bg-emerald-600 text-white shadow-sm"
+                          : canAccessAttendanceMethod(attendanceLockState, 'dual').status === 'failed'
+                            ? "bg-rose-500/15 border border-rose-500/40 text-rose-400 opacity-75 cursor-not-allowed"
+                            : !canAccessAttendanceMethod(attendanceLockState, 'dual').allowed
+                              ? "bg-[var(--bg-card)] border border-[var(--border-main)] text-zinc-500 opacity-45 cursor-not-allowed"
+                              : "bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-muted)] hover:text-white cursor-pointer"
+                      )}
+                    >
+                      <ShieldCheck size={14} /> Dual-Auth (QR + Wajah)
+                    </button>
+                  </div>
+
+                  {attendanceLockState.completedMethod ? (
+                    <div className="p-2.5 rounded-xl bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 text-[11px] font-bold text-center">
+                      Presensi Selesai (1x Per Agenda) menggunakan{' '}
+                      {SYSTEM_METHOD_LABELS[attendanceLockState.completedMethod]}. Absensi ulang tidak diizinkan.
+                    </div>
+                  ) : attendanceLockState.lockedMethod ? (
+                    <p className="text-[10px] text-center text-amber-300/90 font-semibold">
+                      Opsi terkunci ke <strong>{SYSTEM_METHOD_LABELS[attendanceLockState.lockedMethod]}</strong>. Opsi lain hanya terbuka jika metode ini gagal.
+                    </p>
+                  ) : Object.keys(attendanceLockState.failedMethods).length > 0 ? (
+                    <p className="text-[10px] text-center text-sky-300 font-semibold">
+                      Metode sebelumnya gagal — silakan pilih salah satu opsi alternatif yang tersedia.
+                    </p>
+                  ) : (
+                    <p className="text-[10px] text-center text-[var(--text-muted)]">
+                      Pilih 1 dari 4 metode absensi (Scan QR, Wajah, Dual-Auth, atau Manual/Tamu). Hanya 1 kali per agenda.
+                    </p>
+                  )}
                 </div>
 
                 <div className="p-4 flex flex-col items-center justify-center relative min-h-[340px] bg-black/40">
@@ -1908,117 +2221,145 @@ export const AttendanceSystem: React.FC = () => {
                       </div>
                     )}
 
-                    {/* Standby State Overlay (when not scanning) */}
-                    {!isScanning && !isStartingCamera && (
-                      <div className="absolute inset-0 bg-[var(--bg-card)] flex flex-col items-center justify-center p-6 space-y-4 text-center z-10">
-                        <div className="w-16 h-16 rounded-3xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 flex items-center justify-center mx-auto shadow-inner">
-                          {scanMode === 'face' ? <UserCheck size={36} /> : <QrCode size={36} />}
-                        </div>
-                        <div>
-                          <h4 className="font-black text-base text-[var(--text-main)]">
-                            {scanMode === 'face' ? 'Presensi Biometrik Wajah' : 'Pindai KTA Digital'}
-                          </h4>
-                          <p className="text-xs text-[var(--text-muted)] mt-1">
-                            {scanMode === 'face'
+                  {/* Standby State Overlay (when not scanning) */}
+                  {!isScanning && !isStartingCamera && (
+                    <div className="absolute inset-0 bg-[var(--bg-card)] flex flex-col items-center justify-center p-6 space-y-4 text-center z-10">
+                      <div className="w-16 h-16 rounded-3xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 flex items-center justify-center mx-auto shadow-inner">
+                        {attendanceLockState.completedMethod ? (
+                          <CheckCircle2 size={36} />
+                        ) : scanMode === 'face' ? (
+                          <UserCheck size={36} />
+                        ) : (
+                          <QrCode size={36} />
+                        )}
+                      </div>
+                      <div>
+                        <h4 className="font-black text-base text-[var(--text-main)]">
+                          {attendanceLockState.completedMethod
+                            ? 'Absensi Telah Tercatat (1x)'
+                            : scanMode === 'face'
+                              ? 'Presensi Biometrik Wajah'
+                              : 'Pindai KTA Digital'}
+                        </h4>
+                        <p className="text-xs text-[var(--text-muted)] mt-1">
+                          {attendanceLockState.completedMethod
+                            ? `Anda sudah melakukan absensi pada agenda ini lewat ${SYSTEM_METHOD_LABELS[attendanceLockState.completedMethod]}.`
+                            : scanMode === 'face'
                               ? 'Arahkan wajah Anda ke sensor kamera untuk verifikasi otomatis dan anti-spoofing.'
                               : 'Arahkan kamera ke QR Code KTA kader atau pilih foto tangkapan layar.'}
-                          </p>
-                        </div>
+                        </p>
+                      </div>
 
+                      {!attendanceLockState.completedMethod && (
                         <div className="flex flex-col sm:flex-row items-center gap-2 justify-center pt-1 w-full">
                           <button
                             type="button"
-                            onClick={() => startCamera(scanMode === 'face' ? 'user' : facingMode)}
-                            className="w-full sm:w-auto px-5 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs shadow-lg active:scale-95 transition-all inline-flex items-center justify-center gap-2"
+                            disabled={!canAccessAttendanceMethod(attendanceLockState, scanMode).allowed}
+                            onClick={() => startCamera(scanMode === 'face' ? 'user' : facingMode, scanMode)}
+                            className="w-full sm:w-auto px-5 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 disabled:cursor-not-allowed text-white font-black text-xs shadow-lg active:scale-95 transition-all inline-flex items-center justify-center gap-2"
                           >
                             <Camera size={15} /> Aktifkan Kamera
                           </button>
                           {scanMode !== 'face' && (
                             <button
                               type="button"
-                              onClick={() => qrFileInputRef.current?.click()}
-                              className="w-full sm:w-auto px-4 py-2.5 rounded-2xl bg-[var(--bg-app)] hover:bg-[var(--border-main)] border border-[var(--border-main)] text-[var(--text-main)] font-bold text-xs shadow transition-all inline-flex items-center justify-center gap-2"
+                              disabled={!canAccessAttendanceMethod(attendanceLockState, scanMode).allowed}
+                              onClick={() => {
+                                if (!lockSystemMethod(scanMode)) return;
+                                qrFileInputRef.current?.click();
+                              }}
+                              className="w-full sm:w-auto px-4 py-2.5 rounded-2xl bg-[var(--bg-app)] hover:bg-[var(--border-main)] disabled:opacity-45 disabled:cursor-not-allowed border border-[var(--border-main)] text-[var(--text-main)] font-bold text-xs shadow transition-all inline-flex items-center justify-center gap-2"
                               title="Pindai QR dari file foto / tangkapan layar"
                             >
                               <Upload size={14} className="text-emerald-400" /> Unggah Foto QR
                             </button>
                           )}
                         </div>
-                      </div>
-                    )}
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                <input
+                  type="file"
+                  ref={qrFileInputRef}
+                  accept="image/*"
+                  className="hidden"
+                  onChange={handleScanQRFile}
+                />
+
+                {/* Active Scanning Controls */}
+                {isScanning && (
+                  <div className="mt-4 flex items-center gap-2">
+                    <button
+                      onClick={stopCamera}
+                      className="px-5 py-2 rounded-xl bg-rose-600/80 hover:bg-rose-600 text-white font-bold text-xs shadow transition-all flex items-center gap-1.5 active:scale-95"
+                    >
+                      <X size={15} /> Tutup Scanner
+                    </button>
+                    <button
+                      onClick={() => qrFileInputRef.current?.click()}
+                      className="px-4 py-2 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-main)] hover:border-emerald-500/40 font-bold text-xs shadow transition-all flex items-center gap-1.5"
+                    >
+                      <Upload size={14} className="text-emerald-400" /> Unggah File QR
+                    </button>
                   </div>
+                )}
 
-                  <input
-                    type="file"
-                    ref={qrFileInputRef}
-                    accept="image/*"
-                    className="hidden"
-                    onChange={handleScanQRFile}
-                  />
-
-                  {/* Active Scanning Controls */}
-                  {isScanning && (
-                    <div className="mt-4 flex items-center gap-2">
+                {cameraError && (
+                  <div className="mt-4 p-3.5 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex flex-col items-center gap-2 max-w-sm text-center">
+                    <div className="flex items-center justify-center gap-1.5 text-rose-400 font-bold">
+                      <AlertCircle size={15} />
+                      <span>Status Kamera</span>
+                    </div>
+                    <p className="text-[11px] leading-relaxed text-zinc-300">{cameraError}</p>
+                    <div className="flex items-center justify-center gap-2 pt-1">
                       <button
-                        onClick={stopCamera}
-                        className="px-5 py-2 rounded-xl bg-rose-600/80 hover:bg-rose-600 text-white font-bold text-xs shadow transition-all flex items-center gap-1.5 active:scale-95"
+                        onClick={() => startCamera()}
+                        disabled={isStartingCamera || Boolean(attendanceLockState.completedMethod)}
+                        className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-bold text-[11px] transition-all flex items-center gap-1"
                       >
-                        <X size={15} /> Tutup Scanner
+                        <RotateCcw size={12} /> Coba Lagi
                       </button>
                       <button
                         onClick={() => qrFileInputRef.current?.click()}
-                        className="px-4 py-2 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-main)] hover:border-emerald-500/40 font-bold text-xs shadow transition-all flex items-center gap-1.5"
+                        disabled={Boolean(attendanceLockState.completedMethod)}
+                        className="px-3 py-1.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 text-zinc-200 font-bold text-[11px] transition-all flex items-center gap-1"
                       >
-                        <Upload size={14} className="text-emerald-400" /> Unggah File QR
+                        <Upload size={12} /> Unggah Foto QR
                       </button>
                     </div>
-                  )}
-
-                  {cameraError && (
-                    <div className="mt-4 p-3.5 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex flex-col items-center gap-2 max-w-sm text-center">
-                      <div className="flex items-center justify-center gap-1.5 text-rose-400 font-bold">
-                        <AlertCircle size={15} />
-                        <span>Status Kamera</span>
-                      </div>
-                      <p className="text-[11px] leading-relaxed text-zinc-300">{cameraError}</p>
-                      <div className="flex items-center justify-center gap-2 pt-1">
-                        <button
-                          onClick={() => startCamera()}
-                          disabled={isStartingCamera}
-                          className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[11px] transition-all flex items-center gap-1"
-                        >
-                          <RotateCcw size={12} /> Coba Lagi
-                        </button>
-                        <button
-                          onClick={() => qrFileInputRef.current?.click()}
-                          className="px-3 py-1.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 font-bold text-[11px] transition-all flex items-center gap-1"
-                        >
-                          <Upload size={12} /> Unggah Foto QR
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                <div className="p-4 border-t border-[var(--border-main)] bg-[var(--bg-app)]/30">
-                  <form onSubmit={handleManualCheckIn} className="flex gap-2">
-                    <input
-                      type="text"
-                      placeholder="Masukkan NIA Manual..."
-                      value={manualNiaInput}
-                      onChange={(e) => setManualNiaInput(e.target.value)}
-                      className="flex-1 bg-[var(--bg-card)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-xs text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-emerald-500"
-                    />
-                    <button
-                      type="submit"
-                      disabled={!manualNiaInput.trim()}
-                      className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-bold text-xs rounded-xl transition-all"
-                    >
-                      Absen
-                    </button>
-                  </form>
-                </div>
+                  </div>
+                )}
               </div>
+
+              <div className="p-4 border-t border-[var(--border-main)] bg-[var(--bg-app)]/30 space-y-1.5">
+                <form onSubmit={handleManualCheckIn} className="flex gap-2">
+                  <input
+                    type="text"
+                    placeholder={
+                      canAccessAttendanceMethod(attendanceLockState, 'manual_guest').allowed
+                        ? 'Masukkan NIA Manual...'
+                        : 'Input manual terkunci (sudah memilih/selesai absen)'
+                    }
+                    disabled={!canAccessAttendanceMethod(attendanceLockState, 'manual_guest').allowed}
+                    value={manualNiaInput}
+                    onChange={(e) => setManualNiaInput(e.target.value)}
+                    className="flex-1 bg-[var(--bg-card)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-xs text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-emerald-500 disabled:opacity-45"
+                  />
+                  <button
+                    type="submit"
+                    disabled={
+                      !manualNiaInput.trim() ||
+                      !canAccessAttendanceMethod(attendanceLockState, 'manual_guest').allowed
+                    }
+                    className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 text-white font-bold text-xs rounded-xl transition-all"
+                  >
+                    Absen
+                  </button>
+                </form>
+              </div>
+            </div>
 
               <AnimatePresence>
                 {lastScannedResult && (
@@ -2251,15 +2592,22 @@ export const AttendanceSystem: React.FC = () => {
                   </div>
 
               <form onSubmit={handleGuestCheckIn} className="space-y-4 pt-4 border-t border-[var(--border-main)]">
+                {!canAccessAttendanceMethod(attendanceLockState, 'manual_guest').allowed && (
+                  <div className="p-3 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs font-semibold">
+                    {canAccessAttendanceMethod(attendanceLockState, 'manual_guest').reason}
+                  </div>
+                )}
+
                 <div className="space-y-2">
                   <label className="text-[10px] font-black uppercase tracking-widest text-zinc-500 ml-1">Nama Lengkap</label>
                   <input
                     type="text"
                     required
+                    disabled={!canAccessAttendanceMethod(attendanceLockState, 'manual_guest').allowed}
                     value={guestData.name}
                     onChange={(e) => setGuestData({ ...guestData, name: e.target.value })}
                     placeholder="Masukkan nama lengkap tamu..."
-                    className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-2xl p-4 text-sm text-[var(--text-main)] focus:outline-none focus:ring-2 focus:ring-emerald-500/50 transition-all"
+                    className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-2xl p-4 text-sm text-[var(--text-main)] focus:outline-none focus:ring-2 focus:ring-emerald-500/50 transition-all disabled:opacity-50"
                   />
                 </div>
 
@@ -2268,10 +2616,11 @@ export const AttendanceSystem: React.FC = () => {
                   <input
                     type="text"
                     required
+                    disabled={!canAccessAttendanceMethod(attendanceLockState, 'manual_guest').allowed}
                     value={guestData.origin}
                     onChange={(e) => setGuestData({ ...guestData, origin: e.target.value })}
                     placeholder="Contoh: GP Ansor, Fatayat, atau Umum"
-                    className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-2xl p-4 text-sm text-[var(--text-main)] focus:outline-none focus:ring-2 focus:ring-emerald-500/50 transition-all"
+                    className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-2xl p-4 text-sm text-[var(--text-main)] focus:outline-none focus:ring-2 focus:ring-emerald-500/50 transition-all disabled:opacity-50"
                   />
                 </div>
 
@@ -2279,19 +2628,23 @@ export const AttendanceSystem: React.FC = () => {
                   <label className="text-[10px] font-black uppercase tracking-widest text-zinc-500 ml-1">Nomor WhatsApp (Opsional)</label>
                   <input
                     type="text"
+                    disabled={!canAccessAttendanceMethod(attendanceLockState, 'manual_guest').allowed}
                     value={guestData.phone}
                     onChange={(e) => setGuestData({ ...guestData, phone: e.target.value })}
                     placeholder="08xxxxxxxxxx"
-                    className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-2xl p-4 text-sm text-[var(--text-main)] focus:outline-none focus:ring-2 focus:ring-emerald-500/50 transition-all"
+                    className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-2xl p-4 text-sm text-[var(--text-main)] focus:outline-none focus:ring-2 focus:ring-emerald-500/50 transition-all disabled:opacity-50"
                   />
                 </div>
 
                 <button
                   type="submit"
-                  className="w-full bg-emerald-600 hover:bg-emerald-500 text-white font-black py-4 rounded-2xl shadow-lg shadow-emerald-900/20 active:scale-[0.98] transition-all flex items-center justify-center gap-2 mt-4"
+                  disabled={!canAccessAttendanceMethod(attendanceLockState, 'manual_guest').allowed}
+                  className="w-full bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 disabled:cursor-not-allowed text-white font-black py-4 rounded-2xl shadow-lg shadow-emerald-900/20 active:scale-[0.98] transition-all flex items-center justify-center gap-2 mt-4"
                 >
                   <CheckCircle2 size={18} />
-                  SIMPAN KEHADIRAN TAMU
+                  {attendanceLockState.completedMethod
+                    ? 'ABSENSI SELESAI (MAKS. 1x PER AGENDA)'
+                    : 'SIMPAN KEHADIRAN TAMU'}
                 </button>
               </form>
 

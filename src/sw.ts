@@ -115,7 +115,55 @@ registerRoute(
   })
 );
 
-// 3. Production static assets only (never cache Vite dev server deps/HMR modules)
+// 3. Cache Library catalogs (/data/*.json) & public PDF books + PDF.js assets for offline reading
+registerRoute(
+  ({ url }) => url.origin === self.location.origin && url.pathname.startsWith('/data/'),
+  new StaleWhileRevalidate({
+    cacheName: 'caruban-library-data-v1',
+    plugins: [
+      new ExpirationPlugin({
+        maxEntries: 20,
+        maxAgeSeconds: 30 * 24 * 60 * 60,
+      }),
+      new CacheableResponsePlugin({ statuses: [200] }),
+    ],
+  })
+);
+
+registerRoute(
+  ({ url }) =>
+    url.origin === self.location.origin &&
+    (url.pathname.startsWith('/books/') ||
+      url.pathname === '/pdf.worker.min.mjs' ||
+      url.pathname.startsWith('/cmaps/') ||
+      url.pathname.startsWith('/standard_fonts/')),
+  new CacheFirst({
+    cacheName: 'caruban-books-pdf-v1',
+    plugins: [
+      new ExpirationPlugin({
+        maxEntries: 120,
+        maxAgeSeconds: 90 * 24 * 60 * 60,
+      }),
+      new CacheableResponsePlugin({ statuses: [0, 200] }),
+    ],
+  })
+);
+
+registerRoute(
+  ({ url }) => url.hostname === 'api.quran.com' && url.pathname.startsWith('/api/v4/'),
+  new StaleWhileRevalidate({
+    cacheName: 'quran-cache-v1',
+    plugins: [
+      new ExpirationPlugin({
+        maxEntries: 350,
+        maxAgeSeconds: 90 * 24 * 60 * 60,
+      }),
+      new CacheableResponsePlugin({ statuses: [200] }),
+    ],
+  })
+);
+
+// 4. Production static assets only (never cache Vite dev server deps/HMR modules)
 registerRoute(
   ({ request, url }) =>
     (request.destination === 'style' || request.destination === 'script' || request.destination === 'worker') &&

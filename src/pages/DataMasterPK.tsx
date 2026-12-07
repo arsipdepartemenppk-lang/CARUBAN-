@@ -1050,6 +1050,9 @@ export const DataMasterPK: React.FC = () => {
                       lat={formData.lat}
                       lng={formData.lng}
                       heightClassName="h-48"
+                      contextKecamatan={formData.kecamatan}
+                      contextNamaLembaga={formData.namaPK}
+                      searchPlaceholder="Cari nama sekolah, madrasah, pondok, atau jalan..."
                       onChange={(newLat, newLng, resolvedAddr) => {
                         setHasManualPin(true);
                         setFormData((prev: any) => ({

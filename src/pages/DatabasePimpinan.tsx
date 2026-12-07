@@ -947,6 +947,9 @@ const DatabasePimpinan: React.FC = () => {
                     lat={formData.lat}
                     lng={formData.lng}
                     heightClassName="h-48"
+                    contextKecamatan={formData.kecamatan}
+                    contextNamaLembaga={formData.namaLembaga}
+                    searchPlaceholder="Cari jalan, desa, sekolah, atau alamat sekretariat..."
                     onChange={(newLat, newLng, resolvedAddr) => {
                       setHasManualPin(true);
                       setFormData((prev) => ({

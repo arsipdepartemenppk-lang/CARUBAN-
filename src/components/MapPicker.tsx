@@ -25,6 +25,9 @@ interface MapPickerProps {
   searchPlaceholder?: string;
   radiusMeters?: number;
   showRadiusCircle?: boolean;
+  contextKecamatan?: string;
+  contextNamaLembaga?: string;
+  initialQuery?: string;
 }
 
 function buildGeodesicCircleGeoJson(
@@ -194,9 +197,12 @@ const MapPicker: React.FC<MapPickerProps> = ({
   heightClassName = 'h-64',
   enableReverseGeocode = true,
   showSearchBar = true,
-  searchPlaceholder = 'Cari nama tempat, jalan, masjid, atau desa...',
+  searchPlaceholder = 'Cari nama jalan, desa, masjid, sekolah, atau alamat...',
   radiusMeters,
   showRadiusCircle = true,
+  contextKecamatan,
+  contextNamaLembaga,
+  initialQuery,
 }) => {
   const hasValid = isValidLatLng(lat, lng);
   const [position, setPosition] = useState<[number, number] | null>(
@@ -204,14 +210,17 @@ const MapPicker: React.FC<MapPickerProps> = ({
   );
   const [focusAction, setFocusAction] = useState<MapFocusAction | null>(null);
   const [isResolvingAddress, setIsResolvingAddress] = useState(false);
-  const [addressQuery, setAddressQuery] = useState('');
+  const [addressQuery, setAddressQuery] = useState(initialQuery || '');
   const [isSearchingAddress, setIsSearchingAddress] = useState(false);
   const [isLocatingGps, setIsLocatingGps] = useState(false);
   const [searchResults, setSearchResults] = useState<GeocodePlaceResult[]>([]);
   const [searchFeedback, setSearchFeedback] = useState<string | null>(null);
+  const [activePrecision, setActivePrecision] = useState<GeocodePrecision | null>(null);
 
   const lastClickedRef = useRef<[number, number] | null>(null);
   const isFirstRenderRef = useRef(true);
+  const suggestReqIdRef = useRef(0);
+  const suppressNextAutoSuggestRef = useRef(Boolean(initialQuery));
   const defaultCenter: [number, number] = [DEFAULT_CIREBON_LAT, DEFAULT_CIREBON_LNG];
 
   useEffect(() => {
@@ -245,11 +254,41 @@ const MapPicker: React.FC<MapPickerProps> = ({
     });
   }, [lat, lng, zoom]);
 
+  useEffect(() => {
+    const q = addressQuery.trim();
+    if (!showSearchBar) return;
+    if (suppressNextAutoSuggestRef.current) {
+      suppressNextAutoSuggestRef.current = false;
+      return;
+    }
+    if (q.length < 3) {
+      setSearchResults([]);
+      return;
+    }
+    const reqId = ++suggestReqIdRef.current;
+    const timer = window.setTimeout(async () => {
+      try {
+        const results = await searchLocationCandidates({
+          address: q,
+          kecamatan: contextKecamatan,
+          namaLembaga: contextNamaLembaga,
+        });
+        if (suggestReqIdRef.current !== reqId) return;
+        setSearchResults(results);
+      } catch {
+        // Silent autocomplete error; manual Search button still handles feedback
+      }
+    }, 520);
+
+    return () => window.clearTimeout(timer);
+  }, [addressQuery, contextKecamatan, contextNamaLembaga, showSearchBar]);
+
   const handlePickLocation = async (pickedLat: number, pickedLng: number) => {
     const roundedLat = Number(pickedLat.toFixed(6));
     const roundedLng = Number(pickedLng.toFixed(6));
     lastClickedRef.current = [roundedLat, roundedLng];
     setPosition([roundedLat, roundedLng]);
+    setActivePrecision('address');
 
     let resolvedAddr: string | undefined;
     if (enableReverseGeocode) {
@@ -271,16 +310,19 @@ const MapPicker: React.FC<MapPickerProps> = ({
     const roundedLat = Number(cand.lat.toFixed(6));
     const roundedLng = Number(cand.lng.toFixed(6));
     lastClickedRef.current = [roundedLat, roundedLng];
+    suppressNextAutoSuggestRef.current = true;
     setPosition([roundedLat, roundedLng]);
+    setActivePrecision(cand.precision);
     setFocusAction({
       center: [roundedLat, roundedLng],
-      zoom: cand.precision === 'kecamatan' ? 14 : cand.precision === 'village' ? 15 : 16,
+      zoom: cand.precision === 'kecamatan' ? 14 : cand.precision === 'village' ? 15 : 17,
       nonce: Date.now(),
     });
     const resolvedLabel =
       cand.shortName && !cand.displayName.toLowerCase().includes(cand.shortName.toLowerCase())
         ? `${cand.shortName}, ${cand.displayName}`
         : cand.displayName;
+    setAddressQuery(cand.shortName || cand.displayName.split(',')[0] || addressQuery);
     setSearchResults([]);
     setSearchFeedback(null);
     onChange(roundedLat, roundedLng, enableReverseGeocode ? resolvedLabel : undefined);
@@ -290,21 +332,26 @@ const MapPicker: React.FC<MapPickerProps> = ({
     if (e) e.preventDefault();
     const q = addressQuery.trim();
     if (!q) return;
+    suggestReqIdRef.current += 1;
     setIsSearchingAddress(true);
     setSearchFeedback(null);
     try {
-      const results = await searchLocationCandidates({ address: q });
+      const results = await searchLocationCandidates({
+        address: q,
+        kecamatan: contextKecamatan,
+        namaLembaga: contextNamaLembaga,
+      });
       if (results.length > 0) {
         setSearchResults(results);
-        // Auto-focus map to best match cleanly while keeping candidates selectable
         const best = results[0];
         const roundedLat = Number(best.lat.toFixed(6));
         const roundedLng = Number(best.lng.toFixed(6));
         lastClickedRef.current = [roundedLat, roundedLng];
         setPosition([roundedLat, roundedLng]);
+        setActivePrecision(best.precision);
         setFocusAction({
           center: [roundedLat, roundedLng],
-          zoom: best.precision === 'kecamatan' ? 14 : best.precision === 'village' ? 15 : 16,
+          zoom: best.precision === 'kecamatan' ? 14 : best.precision === 'village' ? 15 : 17,
           nonce: Date.now(),
         });
         const bestLabel =
@@ -317,7 +364,7 @@ const MapPicker: React.FC<MapPickerProps> = ({
         }
       } else {
         setSearchResults([]);
-        setSearchFeedback(`Lokasi "${q}" belum ditemukan. Coba tambah nama jalan/desa/kecamatan atau klik langsung pada peta.`);
+        setSearchFeedback(`Lokasi "${q}" belum ditemukan. Coba tulis nama jalan/desa/kecamatan (contoh: "Desa Cempaka, Talun") atau klik langsung pada peta.`);
       }
     } finally {
       setIsSearchingAddress(false);
@@ -473,6 +520,11 @@ const MapPicker: React.FC<MapPickerProps> = ({
               {isResolvingAddress && <Loader2 size={11} className="animate-spin" />}
               <span>{position[0].toFixed(5)}, {position[1].toFixed(5)}</span>
             </div>
+            {activePrecision && PRECISION_LABEL[activePrecision] && (
+              <div className={`px-2 py-1 rounded-lg border text-[10px] font-bold shadow-sm backdrop-blur-md ${PRECISION_LABEL[activePrecision].className}`}>
+                Presisi: {PRECISION_LABEL[activePrecision].text}
+              </div>
+            )}
             {showRadiusCircle && typeof radiusMeters === 'number' && radiusMeters > 0 && (
               <div className="px-2 py-1 rounded-lg bg-emerald-600/90 backdrop-blur-md text-[10px] font-bold text-white border border-emerald-400/40 shadow-sm">
                 Radius {radiusMeters >= 1000 ? `${(radiusMeters / 1000).toFixed(1)} km` : `${radiusMeters} m`}

@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { X, Printer, Download, Eye, CheckCircle2, ShieldCheck } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { cn } from '../lib/utils';
+import { resolveOfficialPaperSpec, type LetterPaperSpec } from '../utils/letterPaperRules';
 
 interface PDFPreviewModalProps {
   isOpen: boolean;
@@ -15,6 +16,7 @@ interface PDFPreviewModalProps {
   letterTitle?: string;
   letterNumber?: string;
   isAuthorityViolated?: boolean;
+  paperSpec?: LetterPaperSpec;
 }
 
 export const PDFPreviewModal: React.FC<PDFPreviewModalProps> = ({
@@ -27,9 +29,17 @@ export const PDFPreviewModal: React.FC<PDFPreviewModalProps> = ({
   letterContentRef,
   letterTitle = 'Surat Resmi',
   letterNumber = '',
-  isAuthorityViolated = false
+  isAuthorityViolated = false,
+  paperSpec,
 }) => {
   if (!isOpen) return null;
+
+  const activePaperSpec =
+    paperSpec ||
+    resolveOfficialPaperSpec({
+      organisasi,
+      templateName: letterTitle,
+    });
 
   const content = (
     <AnimatePresence>
@@ -38,7 +48,7 @@ export const PDFPreviewModal: React.FC<PDFPreviewModalProps> = ({
           initial={{ opacity: 0, scale: 0.96 }}
           animate={{ opacity: 1, scale: 1 }}
           exit={{ opacity: 0, scale: 0.96 }}
-          className="relative w-full max-w-4xl bg-[var(--bg-card)] border border-[var(--border-main)] rounded-3xl overflow-hidden shadow-2xl flex flex-col h-[92vh]"
+          className="relative w-full max-w-5xl bg-[var(--bg-card)] border border-[var(--border-main)] rounded-3xl overflow-hidden shadow-2xl flex flex-col h-[92vh]"
         >
           {/* Modal Header */}
           <div className="p-4 bg-[var(--bg-app)] border-b border-[var(--border-main)] flex flex-wrap items-center justify-between gap-2 shrink-0">
@@ -47,12 +57,12 @@ export const PDFPreviewModal: React.FC<PDFPreviewModalProps> = ({
                 <Eye size={20} />
               </div>
               <div className="min-w-0">
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 flex-wrap">
                   <h3 className="font-black text-sm text-[var(--text-main)] truncate">
-                    Pratinjau Cetak / PDF Resmi (A4)
+                    Pratinjau Cetak / PDF Resmi ({activePaperSpec.label})
                   </h3>
                   <span className="text-[9px] font-black uppercase px-2 py-0.5 rounded-md bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 shrink-0">
-                    Standar PP {organisasi}
+                    Standar PP {organisasi} · {activePaperSpec.dimensionText}
                   </span>
                 </div>
                 {letterNumber && (
@@ -106,7 +116,9 @@ export const PDFPreviewModal: React.FC<PDFPreviewModalProps> = ({
           <div className="flex-1 overflow-y-auto overflow-x-hidden p-3 sm:p-6 md:p-8 bg-zinc-950 custom-scrollbar">
             <div 
               className={cn(
-                "mx-auto w-full max-w-[760px] bg-white text-black p-5 sm:p-10 md:p-12 shadow-2xl rounded-lg min-h-[820px] sm:min-h-[960px] h-auto border border-gray-300 overflow-x-auto",
+                "mx-auto w-full bg-white text-black p-5 sm:p-10 md:p-12 shadow-2xl rounded-lg h-auto border border-gray-300 overflow-x-auto",
+                activePaperSpec.sheetWidthClass,
+                activePaperSpec.sheetAspectClass,
                 organisasi === 'IPPNU' ? "font-serif" : "font-sans"
               )}
               style={{
@@ -129,13 +141,13 @@ export const PDFPreviewModal: React.FC<PDFPreviewModalProps> = ({
           </div>
 
           {/* Modal Footer Info */}
-          <div className="p-3 bg-[var(--bg-app)] border-t border-[var(--border-main)] flex items-center justify-between text-[11px] text-zinc-400 shrink-0">
+          <div className="p-3 bg-[var(--bg-app)] border-t border-[var(--border-main)] flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-400 shrink-0">
             <span className="flex items-center gap-1.5">
-              <ShieldCheck size={14} className="text-emerald-400" />
-              Sesuai Pedoman Administrasi Hasil Konbes II IPNU 2024 & Konbes IPPNU 2024
+              <ShieldCheck size={14} className="text-emerald-400 shrink-0" />
+              {activePaperSpec.regulationNote}
             </span>
-            <span className="text-zinc-500 font-mono">
-              21 x 29.7 cm (Standar Kertas A4)
+            <span className="text-zinc-300 font-mono">
+              {activePaperSpec.dimensionText} ({activePaperSpec.label})
             </span>
           </div>
         </motion.div>

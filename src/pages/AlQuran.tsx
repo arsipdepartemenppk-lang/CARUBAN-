@@ -309,16 +309,40 @@ const AlQuran: React.FC = () => {
     }
   };
 
+  const QURAN_CHAPTERS_LS_KEY = 'caruban_quran_chapters_id_v1';
+
   const fetchSurahs = async () => {
     setLoading(true);
     try {
       const data = await retry(() => 
         fetchWithCache('https://api.quran.com/api/v4/chapters?language=id')
       );
-      setSurahs(data.chapters);
+      if (Array.isArray(data?.chapters) && data.chapters.length > 0) {
+        setSurahs(data.chapters);
+        try {
+          localStorage.setItem(QURAN_CHAPTERS_LS_KEY, JSON.stringify(data.chapters));
+        } catch {
+          // Ignore storage quota error
+        }
+      }
     } catch (err) {
-      console.error('Failed to fetch surahs:', err);
-      showToast('Gagal memuat daftar surah. Pastikan Anda terhubung ke internet.', 'error');
+      let restored = false;
+      try {
+        const cachedJson = localStorage.getItem(QURAN_CHAPTERS_LS_KEY);
+        if (cachedJson) {
+          const parsed = JSON.parse(cachedJson);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            setSurahs(parsed);
+            restored = true;
+          }
+        }
+      } catch {
+        // Ignore invalid cached JSON
+      }
+      if (!restored) {
+        console.error('Failed to fetch surahs:', err);
+        showToast('Mode Offline: Buka daftar surah saat online atau tekan "Unduh Semua" sekali agar tersedia penuh saat offline.', 'info');
+      }
     } finally {
       setLoading(false);
     }

@@ -437,16 +437,10 @@ const buildCatalogSummary = (
   extraDriveBooks: DigitalBook[] = [],
   totalArchiveCount = DIGITAL_BOOKS.length
 ) => {
-  const coreAndCurated = [...extraDriveBooks, ...DIGITAL_BOOKS.slice(0, 80)]
-    .map((b) =>
-      b.chapters.length > 0
-        ? `- [${b.shelf}] "${b.title}" (${b.category}, oleh ${b.author}) | Bab: ${b.chapters
-            .map((c) => c.title)
-            .join('; ')}`
-        : `- [${b.shelf}] "${b.title}" (${b.category}${b.subtitle ? `, ${b.subtitle}` : ''})`
-    )
+  const coreAndCurated = [...extraDriveBooks.slice(0, 15), ...DIGITAL_BOOKS.slice(0, 30)]
+    .map((b) => `- [${b.shelf}] "${b.title}" (${b.category})`)
     .join('\n');
-  return `${coreAndCurated}\n\n(Selain daftar utama di atas, perpustakaan juga memuat ${totalArchiveCount.toLocaleString('id-ID')} koleksi e-book akses bebas Domain Publik & Creative Commons yang dapat ditelusuri pengguna di tab Koleksi Literatur.)`;
+  return `${coreAndCurated}\n\n(Total katalog perpustakaan: ${totalArchiveCount.toLocaleString('id-ID')} koleksi buku & arsip digital.)`;
 };
 
 const retrieveRelevantChapters = (
@@ -570,13 +564,43 @@ const PerpustakaanAI: React.FC = () => {
     }
   }, [messages]);
 
+  const DRIVE_CATALOG_CACHE_KEY = 'caruban_drive_catalog_cache_v1';
+
   const loadPublicDriveBooks = async (forceRefresh = false) => {
     setDriveLoading(true);
     setDriveError(null);
     try {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        try {
+          const cached = localStorage.getItem(DRIVE_CATALOG_CACHE_KEY);
+          if (cached) {
+            setDriveData(JSON.parse(cached));
+          }
+        } catch {
+          // Ignore
+        }
+        return;
+      }
       const result = await fetchPublicDriveLibraryBooks(forceRefresh);
       setDriveData(result);
+      try {
+        localStorage.setItem(DRIVE_CATALOG_CACHE_KEY, JSON.stringify(result));
+      } catch {
+        // Ignore storage quota
+      }
     } catch (err: unknown) {
+      try {
+        const cached = localStorage.getItem(DRIVE_CATALOG_CACHE_KEY);
+        if (cached) {
+          setDriveData(JSON.parse(cached));
+          return;
+        }
+      } catch {
+        // Ignore
+      }
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        return;
+      }
       const msg = err instanceof Error ? err.message : '';
       setDriveError(msg || 'Gagal memuat koleksi ebook dari Google Drive.');
     } finally {
@@ -718,12 +742,113 @@ Tugas Utama:
 DAFTAR BUKU & RAK TERSEDIA DI MODUL KOLEKSI LITERATUR:
 ${catalogIndex}${contextStr}`;
 
-    const needsWebGrounding = internalSources.length === 0;
+    const needsWebGrounding =
+      internalSources.length === 0 &&
+      /\b(terbaru|berita|2025|2026|uu\b|undang-undang|peraturan pemerintah|kemendikbud|kemenag)\b/i.test(userMsg);
+
+    const buildLocalFallbackAnswer = (reason: 'offline' | 'quota' | 'timeout' | 'unavailable') => {
+      const prefixGreeting = isFirstTurn
+        ? `Assalamu'alaikum warahmatullahi wabarakatuh. Salam Belajar, Berjuang, Bertaqwa.\n\n`
+        : '';
+      if (relevantContext.length > 0) {
+        const notice =
+          reason === 'offline'
+            ? 'Mode Offline aktif.'
+            : reason === 'quota'
+            ? 'Kuota Gemini API sedang penuh sementara (429).'
+            : reason === 'timeout'
+            ? 'Koneksi server AI sedang lambat.'
+            : 'Layanan AI online sedang tidak dapat dijangkau.';
+        return `${prefixGreeting}Baik ${sapaanMode} (${notice}), berikut rangkuman cepat langsung dari **Koleksi Literatur Resmi** internal yang relevan:\n\n${relevantContext.join('\n\n---\n\n')}\n\n*(Buka tab **Koleksi Literatur** untuk membaca naskah lengkapnya.)*`;
+      }
+      if (reason === 'offline') {
+        return `${prefixGreeting}Saat ini perangkat sedang **Offline**, ${sapaanMode}. Tanya jawab AI online membutuhkan koneksi internet, namun seluruh koleksi buku lokal dan dokumen yang sudah diunduh di tab **Koleksi Literatur** tetap dapat dibaca langsung.`;
+      }
+      if (reason === 'quota') {
+        return `${prefixGreeting}Mohon maaf ${sapaanMode}, kuota layanan Gemini API sedang penuh sementara (429). Silakan telusuri referensi resmi pada tab **Koleksi Literatur** atau periksa konfigurasi API key.`;
+      }
+      return `${prefixGreeting}Maaf ${sapaanMode}, Rekan AI belum menerima respons cepat dari server. Silakan coba kirim ulang pertanyaan yang lebih singkat atau telusuri buku langsung di tab **Koleksi Literatur**.`;
+    };
+
+    const applyAiAnswer = (
+      text: string,
+      sourcesList: { title: string; uri: string; type?: 'official' | 'web' }[],
+      verified: boolean
+    ) => {
+      setMessages((prev) => {
+        const copy = [...prev];
+        const last = { ...copy[copy.length - 1] };
+        last.text = text;
+        if (sourcesList.length > 0) last.sources = sourcesList;
+        last.verified = verified;
+        copy[copy.length - 1] = last;
+        return copy;
+      });
+    };
+
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      applyAiAnswer(buildLocalFallbackAnswer('offline'), internalSources, relevantContext.length > 0);
+      setLoading(false);
+      return;
+    }
+
+    const requestNonStreamFallback = async (): Promise<boolean> => {
+      const chatController = new AbortController();
+      const chatTimer = window.setTimeout(() => chatController.abort(), 14000);
+      try {
+        const chatRes = await authFetch('/api/gemini/chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: chatController.signal,
+          body: JSON.stringify({
+            message: userMsg,
+            history: conversationHistory,
+            systemInstruction,
+            model: 'gemini-3.1-flash-lite',
+            useSearchGrounding: false,
+          }),
+        });
+        window.clearTimeout(chatTimer);
+
+        if (chatRes.status === 429) {
+          applyAiAnswer(buildLocalFallbackAnswer('quota'), internalSources, relevantContext.length > 0);
+          return true;
+        }
+        if (!chatRes.ok) return false;
+
+        const data = await chatRes.json();
+        const textResult = String(data.text || '').trim();
+        if (!textResult) return false;
+
+        const sources: { title: string; uri: string; type?: 'official' | 'web' }[] = [...internalSources];
+        if (Array.isArray(data.grounding)) {
+          data.grounding.forEach((c: any) => {
+            if (c.web?.uri && c.web?.title && !sources.find((s) => s.uri === c.web.uri)) {
+              sources.push({ title: c.web.title, uri: c.web.uri, type: 'web' });
+            }
+          });
+        }
+        applyAiAnswer(textResult, sources, internalSources.length > 0);
+        return true;
+      } catch {
+        window.clearTimeout(chatTimer);
+        return false;
+      }
+    };
+
+    const streamController = new AbortController();
+    let firstByteReceived = false;
+    const connectTimer = window.setTimeout(() => {
+      if (!firstByteReceived) {
+        streamController.abort();
+      }
+    }, 12500);
 
     try {
       const response = await authFetch('/api/gemini/stream', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: streamController.signal,
         body: JSON.stringify({
           message: userMsg,
           history: conversationHistory,
@@ -732,85 +857,18 @@ ${catalogIndex}${contextStr}`;
           useSearchGrounding: needsWebGrounding,
         }),
       });
+      window.clearTimeout(connectTimer);
 
       if (response.status === 429) {
-        const prefixGreeting = isFirstTurn
-          ? `Assalamu'alaikum warahmatullahi wabarakatuh. Salam Belajar, Berjuang, Bertaqwa.\n\n`
-          : '';
-        const localAnswer =
-          relevantContext.length > 0
-            ? `${prefixGreeting}Mohon maaf ${sapaanMode}, kuota layanan Gemini API sedang mencapai batas sementara (429). Namun berikut rangkuman langsung dari **Koleksi Literatur** resmi kami:\n\n${relevantContext.join('\n\n---\n\n')}\n\n*(${sapaanMode} juga dapat membaca naskah lengkapnya pada tab **Koleksi Literatur**, atau memperbarui/memilih API key berbayar di **Settings > Secrets** untuk kuota penuh.)*`
-            : `${prefixGreeting}Mohon maaf ${sapaanMode}, kuota layanan Gemini API sedang penuh untuk sementara waktu (429 RESOURCE_EXHAUSTED). Silakan baca langsung referensi resmi pada modul **Koleksi Literatur**, atau periksa paket API key pada panel **Settings > Secrets** untuk melanjutkan tanya jawab AI.`;
-
-        setMessages((prev) => {
-          const copy = [...prev];
-          const last = { ...copy[copy.length - 1] };
-          last.text = localAnswer;
-          if (internalSources.length > 0) last.sources = internalSources;
-          last.verified = relevantContext.length > 0;
-          copy[copy.length - 1] = last;
-          return copy;
-        });
+        applyAiAnswer(buildLocalFallbackAnswer('quota'), internalSources, relevantContext.length > 0);
         return;
       }
 
       if (!response.ok || !response.body) {
-        const fallbackRes = await authFetch('/api/gemini/generate', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            prompt: userMsg,
-            systemInstruction,
-            model: 'gemini-4-hydrogen',
-            useSearchGrounding: false,
-          }),
-        });
-
-        if (fallbackRes.status === 429) {
-          const prefixGreeting = isFirstTurn
-            ? `Assalamu'alaikum warahmatullahi wabarakatuh. Salam Belajar, Berjuang, Bertaqwa.\n\n`
-            : '';
-          const localAnswer =
-            relevantContext.length > 0
-              ? `${prefixGreeting}Mohon maaf ${sapaanMode}, kuota Gemini API sedang penuh sementara (429). Berikut referensi resmi dari **Koleksi Literatur**:\n\n${relevantContext.join('\n\n---\n\n')}`
-              : `${prefixGreeting}Mohon maaf ${sapaanMode}, kuota API Gemini sedang penuh (429). Silakan telusuri buku pedoman pada tab **Koleksi Literatur** atau periksa billing API key di **Settings > Secrets**.`;
-
-          setMessages((prev) => {
-            const copy = [...prev];
-            const last = { ...copy[copy.length - 1] };
-            last.text = localAnswer;
-            if (internalSources.length > 0) last.sources = internalSources;
-            last.verified = relevantContext.length > 0;
-            copy[copy.length - 1] = last;
-            return copy;
-          });
-          return;
+        const recovered = await requestNonStreamFallback();
+        if (!recovered) {
+          applyAiAnswer(buildLocalFallbackAnswer('unavailable'), internalSources, relevantContext.length > 0);
         }
-
-        if (!fallbackRes.ok) {
-          throw new Error(`Fallback returned status ${fallbackRes.status}`);
-        }
-
-        const fallbackData = await fallbackRes.json();
-        const textResult = fallbackData.text || 'Maaf, Rekan AI belum dapat memproses jawaban.';
-        const sources: { title: string; uri: string; type?: 'official' | 'web' }[] = [...internalSources];
-        if (Array.isArray(fallbackData.grounding)) {
-          fallbackData.grounding.forEach((c: any) => {
-            if (c.web?.uri && c.web?.title && !sources.find((s) => s.uri === c.web.uri)) {
-              sources.push({ title: c.web.title, uri: c.web.uri, type: 'web' });
-            }
-          });
-        }
-
-        setMessages((prev) => {
-          const copy = [...prev];
-          const last = { ...copy[copy.length - 1] };
-          last.text = textResult;
-          if (sources.length > 0) last.sources = sources;
-          last.verified = internalSources.length > 0;
-          copy[copy.length - 1] = last;
-          return copy;
-        });
         return;
       }
 
@@ -821,8 +879,19 @@ ${catalogIndex}${contextStr}`;
       let buffer = '';
 
       while (true) {
-        const { done, value } = await reader.read();
+        let idleTimer: number | undefined;
+        const readResult = await Promise.race([
+          reader.read(),
+          new Promise<{ done: true; value: undefined }>((_, reject) => {
+            idleTimer = window.setTimeout(() => reject(new Error('STREAM_IDLE_TIMEOUT')), 18000);
+          }),
+        ]).finally(() => {
+          if (idleTimer !== undefined) window.clearTimeout(idleTimer);
+        });
+
+        const { done, value } = readResult;
         if (done) break;
+        firstByteReceived = true;
 
         buffer += decoder.decode(value, { stream: true });
         const lines = buffer.split('\n');
@@ -847,35 +916,42 @@ ${catalogIndex}${contextStr}`;
               });
             }
 
-            setMessages((prev) => {
-              const copy = [...prev];
-              const last = { ...copy[copy.length - 1] };
-              last.text = fullText;
-              if (sources.length > 0) last.sources = [...sources];
-              last.verified =
-                internalSources.length > 0 || fullText.toLowerCase().includes('berdasarkan pedoman');
-              copy[copy.length - 1] = last;
-              return copy;
-            });
+            applyAiAnswer(
+              fullText,
+              [...sources],
+              internalSources.length > 0 || fullText.toLowerCase().includes('berdasarkan pedoman')
+            );
           } catch {
             // Ignore partial chunk JSON parse error
           }
         }
       }
-    } catch {
-      setMessages((prev) => {
-        const copy = [...prev];
-        const lastMsg = copy[copy.length - 1];
-        if (lastMsg && !lastMsg.text) {
-          const isOffline = typeof navigator !== 'undefined' && !navigator.onLine;
-          lastMsg.text = isOffline
-            ? 'Mode Offline: Saat ini perangkat tidak terhubung ke internet. Seluruh koleksi buku digital pada tab Koleksi Literatur tetap dapat dibaca secara penuh.'
-            : 'Pustakawan AI belum dapat tersambung saat ini. Anda dapat membuka buku pedoman langsung pada tab Koleksi Literatur atau mencoba mengirim ulang pertanyaan.';
-          lastMsg.verified = true;
+
+      if (!fullText.trim()) {
+        const recovered = await requestNonStreamFallback();
+        if (!recovered) {
+          applyAiAnswer(buildLocalFallbackAnswer('timeout'), internalSources, relevantContext.length > 0);
         }
-        return copy;
-      });
+      }
+    } catch (err: any) {
+      window.clearTimeout(connectTimer);
+      const isTimeout = err?.name === 'AbortError' || err?.message === 'STREAM_IDLE_TIMEOUT';
+      const recovered = await requestNonStreamFallback();
+      if (!recovered) {
+        setMessages((prev) => {
+          const copy = [...prev];
+          const lastMsg = copy[copy.length - 1];
+          if (lastMsg && !lastMsg.text) {
+            const isOffline = typeof navigator !== 'undefined' && !navigator.onLine;
+            lastMsg.text = buildLocalFallbackAnswer(isOffline ? 'offline' : isTimeout ? 'timeout' : 'unavailable');
+            if (internalSources.length > 0) lastMsg.sources = internalSources;
+            lastMsg.verified = relevantContext.length > 0;
+          }
+          return copy;
+        });
+      }
     } finally {
+      window.clearTimeout(connectTimer);
       setLoading(false);
     }
   };

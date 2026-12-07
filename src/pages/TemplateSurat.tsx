@@ -13,6 +13,13 @@ import { cn } from '../lib/utils';
 import { motion, AnimatePresence } from 'framer-motion';
 import { LOGO_IPNU, LOGO_IPPNU } from '../utils/pdfUtils';
 import { downloadOfficialLetterPdf } from '../utils/letterPdfExport';
+import { resolveOfficialPaperSpec } from '../utils/letterPaperRules';
+import {
+  isTemplateAuthorizedForRole,
+  isTemplateAllowedForTier,
+  filterLetterTemplates,
+  pickBestDefaultTemplate,
+} from '../utils/templateFilterUtils';
 import { processUploadedSignatureFile } from '../utils/signatureImageUtils';
 import { SignaturePadModal } from '../components/SignaturePadModal';
 import { PDFPreviewModal } from '../components/PDFPreviewModal';
@@ -211,6 +218,7 @@ Wassalamu'alaikum Warahmatullahi Wabarakatuh`,
     isUniversalOrg: true,
     category: 'Internal',
     indeks: '05',
+    tingkatWewenang: ['PC', 'PAC', 'PR', 'PK'],
     subject: 'SURAT EDARAN PENATAAN ADMINISTRASI & ANGGOTA',
     body: `Nomor: [NOMOR_LENGKAP]
 Lampiran: [LAMPIRAN]
@@ -240,6 +248,7 @@ Wassalamu'alaikum Warahmatullahi Wabarakatuh`,
     isUniversalOrg: true,
     category: 'Internal',
     indeks: '02',
+    tingkatWewenang: ['PC', 'PAC', 'PR', 'PK'],
     subject: 'SURAT TUGAS PENDAMPINGAN LAPANGAN',
     body: `SURAT TUGAS
 Nomor: [NOMOR_LENGKAP]
@@ -268,6 +277,7 @@ Wallahul muwaffiq ilaa aqwamith thariq`,
     organisasi: 'IPNU',
     category: 'Internal',
     indeks: '02',
+    tingkatWewenang: ['PC', 'PAC', 'PR', 'PK'],
     subject: 'SURAT MANDAT DELEGASI RESMI',
     body: `SURAT MANDAT
 Nomor: [NOMOR_LENGKAP]
@@ -297,6 +307,7 @@ Wallahul muwaffiq ilaa aqwamith thariq`,
     organisasi: 'IPPNU',
     category: 'Internal',
     indeks: '02',
+    tingkatWewenang: ['PC', 'PAC', 'PR', 'PK'],
     subject: 'SURAT MANDAT DELEGASI RESMI',
     body: `SURAT MANDAT
 Nomor: [NOMOR_LENGKAP]
@@ -327,6 +338,7 @@ Wallahul muwaffiq ilaa aqwamith thariq`,
     isUniversalOrg: true,
     category: 'Internal',
     indeks: '07',
+    tingkatWewenang: ['PC', 'PAC', 'PR', 'PK'],
     subject: 'SURAT KETERANGAN AKTIF ORGANISASI',
     body: `SURAT KETERANGAN AKTIF
 Nomor: [NOMOR_LENGKAP]
@@ -383,6 +395,8 @@ Wallahul muwaffiq ilaa aqwamith thariq`,
     isUniversalOrg: true,
     category: 'Internal',
     indeks: '07',
+    tingkatWewenang: ['PC', 'PAC', 'PR'],
+    keteranganWewenang: 'Diterbitkan oleh pengurus teritorial (PC, PAC, atau PR) yang memiliki sekretariat wilayah.',
     subject: 'SURAT KETERANGAN DOMISILI KESEKRETARIATAN',
     body: `SURAT KETERANGAN DOMISILI
 Nomor: [NOMOR_LENGKAP]
@@ -817,6 +831,8 @@ Wassalamu'alaikum Warahmatullahi Wabarakatuh`,
     organisasi: 'BERSAMA',
     category: 'Kepanitiaan',
     indeks: '03',
+    tingkatWewenang: ['PC', 'PAC'],
+    keteranganWewenang: 'Diterbitkan oleh PC atau PAC untuk mengundang delegasi peserta kaderisasi dari PK/PR.',
     subject: 'PERMOHONAN DELEGASI PESERTA MAKESTA / LAKMUD',
     body: `Nomor: [NOMOR_LENGKAP]
 Lampiran: 1 Berkas Formulir Pendaftaran
@@ -898,6 +914,8 @@ Wassalamu'alaikum Warahmatullahi Wabarakatuh`,
     isUniversalOrg: true,
     category: 'Kepanitiaan',
     indeks: '01',
+    tingkatWewenang: ['PC', 'PAC', 'PR', 'PK'],
+    keteranganWewenang: 'Diterbitkan oleh Panitia Pelaksana kegiatan di semua tingkatan (PC, PAC, PR, atau PK).',
     subject: 'SK PANITIA TENTANG KELULUSAN PESERTA KADERISASI',
     body: `SURAT KEPUTUSAN PANITIA PELAKSANA
 Nomor: [NOMOR_LENGKAP]
@@ -1601,6 +1619,93 @@ Pimpinan Sidang / Rapat,
 Ketua / Pimpinan Sidang             Sekretaris / Notulis Rapat
 
 ( .............................. )   ( .............................. )`,
+  },
+  {
+    name: 'Surat Rekomendasi Penerbitan SK PR/PK (PAC ke PC)',
+    type: 'Rekomendasi',
+    organisasi: 'IPNU',
+    isUniversalOrg: true,
+    category: 'Internal',
+    indeks: '06',
+    kodeIndeksKhusus: 'SRP',
+    tingkatWewenang: ['PAC'],
+    keteranganWewenang: 'Kewenangan khusus Pimpinan Anak Cabang (PAC) menerbitkan rekomendasi pengesahan PR/PK kepada Pimpinan Cabang (PC).',
+    subject: 'REKOMENDASI PENERBITAN SK PENGESAHAN PR / PK',
+    body: `Nomor: [NOMOR_LENGKAP]
+Lampiran: 1 Berkas Pengajuan Pengesahan
+Perihal: [PERIHAL]
+
+Yth. Pimpinan Cabang (PC) [ORG_SINGKAT] Kabupaten Cirebon
+di Tempat
+
+Assalamu'alaikum Warahmatullahi Wabarakatuh
+Bismillahirrahmanirrahim
+
+Salam silaturrahim kami sampaikan, semoga [SAPAAN_JAMAK] pengurus cabang senantiasa diberi kekuatan dan keberkahan dalam berkhidmat.
+
+Setelah meneliti serta memverifikasi kelengkapan berkas Berita Acara Rapat Anggota dan Susunan Pengurus [PENERIMA_TUJUAN] Masa Khidmat [MASA_KHIDMAT], maka dengan ini [TINGKAT_PIMPINAN] [ORG_SINGKAT] [NAMA_WILAYAH] memberikan REKOMENDASI untuk diterbitkannya Surat Keputusan (SK) Pengesahan Kepengurusan yang dimaksud.
+
+Demikian surat rekomendasi ini kami terbitkan untuk dipergunakan sebagaimana mestinya.
+
+Wallahul muwaffiq ilaa aqwamith thariq
+Wassalamu'alaikum Warahmatullahi Wabarakatuh`,
+  },
+  {
+    name: 'Surat Permohonan Izin Kegiatan & Dispensasi Siswa (PK Sekolah)',
+    type: 'Permohonan',
+    organisasi: 'IPNU',
+    isUniversalOrg: true,
+    category: 'Eksternal',
+    indeks: '04',
+    tingkatWewenang: ['PK'],
+    keteranganWewenang: 'Khusus Pimpinan Komisariat (PK) kepada Kepala Sekolah/Madrasah, Waka Kesiswaan, atau Pengasuh Pesantren.',
+    subject: 'PERMOHONAN IZIN KEGIATAN & DISPENSASI PELAJAR',
+    body: `Nomor: [NOMOR_LENGKAP]
+Lampiran: 1 Lembar Daftar Nama Peserta
+Perihal: [PERIHAL]
+
+Yth. [PENERIMA_TUJUAN]
+[ALAMAT_TUJUAN]
+
+Assalamu'alaikum Warahmatullahi Wabarakatuh
+Bismillahirrahmanirrahim
+
+Dengan hormat, dalam rangka pelaksanaan program kerja Pimpinan Komisariat [ORG_SINGKAT] [NAMA_WILAYAH] Masa Khidmat [MASA_KHIDMAT], kami bermaksud memohon izin pelaksanaan kegiatan sekaligus dispensasi jam belajar bagi pengurus/kader pelajar pada:
+
+Hari/Tanggal : [HARI_TANGGAL]
+Waktu        : [WAKTU] WIB s/d Selesai
+Tempat       : [TEMPAT]
+Agenda       : [AGENDA]
+
+Kami berkomitmen menjaga ketertiban, nama baik madrasah/sekolah, serta melaksanakan tugas akademik susulan sesuai ketentuan lembaga.
+
+Demikian surat permohonan ini kami sampaikan, atas perkenan dan dukungan Bapak/Ibu kami ucapkan terima kasih.
+
+Wallahul muwaffiq ilaa aqwamith thariq
+Wassalamu'alaikum Warahmatullahi Wabarakatuh`,
+  },
+  {
+    name: 'Sertifikat / Piagam Penghargaan Kaderisasi',
+    type: 'Sertifikat',
+    organisasi: 'IPNU',
+    isUniversalOrg: true,
+    category: 'Dokumen',
+    indeks: '07',
+    tingkatWewenang: ['PC', 'PAC', 'PR', 'PK'],
+    keteranganWewenang: 'Format piagam/sertifikat resmi kaderisasi (ukuran kertas standar A4 Landscape).',
+    subject: 'SERTIFIKAT PENGHARGAAN PESERTA KEGIATAN',
+    body: `SERTIFIKAT PENGHARGAAN
+Nomor: [NOMOR_LENGKAP]
+
+Diberikan kepada:
+
+Nama    : [PENERIMA_TUJUAN]
+NIA     : [NIA]
+Utusan  : [ALAMAT_TUJUAN]
+
+Atas partisipasi aktif dan dedikasinya sebagai [JABATAN] pada kegiatan [AGENDA] yang diselenggarakan oleh [TINGKAT_PIMPINAN] [ORG_PANJANG] [NAMA_WILAYAH] pada tanggal [HARI_TANGGAL] di [TEMPAT].
+
+Semoga ilmu dan pengalaman berorganisasi yang diperoleh menjadi amal jariyah serta bermanfaat bagi agama, bangsa, dan Nahdlatul Ulama.`,
   }
 ];
 
@@ -1645,7 +1750,9 @@ export const TemplateSurat: React.FC = () => {
 
   // Filter category & tier states
   const [categoryFilter, setCategoryFilter] = useState<'Semua' | 'Favorite' | 'Rapat' | 'Internal' | 'Eksternal' | 'NU_Banom' | 'Kepanitiaan' | 'Dokumen'>('Semua');
-  const [tierFilter, setTierFilter] = useState<'ALL' | 'PC' | 'PAC' | 'PR' | 'PK'>('ALL');
+  const [tierFilter, setTierFilter] = useState<'ALL' | 'PC' | 'PAC' | 'PR' | 'PK'>(() =>
+    isAdminOrDeveloper(userRole) ? 'ALL' : getDefaultOrgTier(userRole)
+  );
   const [strictHierarchyMode, setStrictHierarchyMode] = useState(true);
 
   // 1. Organisasi & Template
@@ -1799,6 +1906,7 @@ export const TemplateSurat: React.FC = () => {
 
   // Preset switch for tingkat kepengurusan (PC, PAC, PK, PR)
   const applyLevelPreset = (lvl: 'PC' | 'PAC' | 'PK' | 'PR') => {
+    setTierFilter(lvl);
     if (lvl === 'PC') {
       setTingkatPimpinan('PIMPINAN CABANG');
       setNamaWilayah('KABUPATEN CIREBON');
@@ -1836,15 +1944,51 @@ export const TemplateSurat: React.FC = () => {
       setKontakWebsite('');
       setNomorAgenda('048/AG-PR/2026');
     }
+
+    if (strictHierarchyMode && templates.length > 0 && selectedTemplate && !isTemplateAllowedForTier(selectedTemplate, lvl)) {
+      const replacement = pickBestDefaultTemplate(templates, {
+        userLevel,
+        allowedPresets,
+        activeKodeTingkat: lvl,
+        selectedOrgChoice,
+      });
+      if (replacement) {
+        handleSelectTemplate(replacement);
+      }
+    }
   };
 
-  // Auto-align Preset on initial load or role update matching logged-in account
+  // Auto-align Preset and tierFilter on initial load or role update matching logged-in account
   useEffect(() => {
-    if (userLevel !== 'ADMIN' && !allowedPresets.includes(kodeTingkat)) {
-      const defaultLvl = allowedPresets[0] || 'PR';
-      applyLevelPreset(defaultLvl);
+    const defaultLvl = allowedPresets[0] || 'PR';
+    if (userLevel !== 'ADMIN') {
+      if (!allowedPresets.includes(kodeTingkat)) {
+        applyLevelPreset(defaultLvl);
+      } else {
+        setTierFilter((prev) => (prev === 'ALL' || !allowedPresets.includes(prev) ? defaultLvl : prev));
+      }
     }
   }, [userLevel, allowedPresets]);
+
+  // Keep selectedTemplate aligned with user tier & authority under strict hierarchy
+  useEffect(() => {
+    if (templates.length === 0 || !strictHierarchyMode || userLevel === 'READONLY') return;
+    const currentValid =
+      selectedTemplate &&
+      isTemplateAuthorizedForRole(selectedTemplate, userLevel, allowedPresets) &&
+      isTemplateAllowedForTier(selectedTemplate, kodeTingkat);
+    if (!currentValid) {
+      const best = pickBestDefaultTemplate(templates, {
+        userLevel,
+        allowedPresets,
+        activeKodeTingkat: kodeTingkat,
+        selectedOrgChoice,
+      });
+      if (best && best.id !== selectedTemplate?.id) {
+        handleSelectTemplate(best);
+      }
+    }
+  }, [templates, userLevel, allowedPresets, kodeTingkat, strictHierarchyMode]);
 
   useEffect(() => {
     const q = query(collection(db, 'letterTemplates'), orderBy('name', 'asc'));
@@ -1856,14 +2000,26 @@ export const TemplateSurat: React.FC = () => {
       ];
       setTemplates(combined);
       if (!selectedTemplate && combined.length > 0) {
-        handleSelectTemplate(combined[0]);
+        const best = pickBestDefaultTemplate(combined, {
+          userLevel,
+          allowedPresets,
+          activeKodeTingkat: kodeTingkat,
+          selectedOrgChoice,
+        });
+        if (best) handleSelectTemplate(best);
       }
     }, (err) => {
       console.warn('Load letter templates notice:', err);
       const defaults = DEFAULT_TEMPLATES.map((t, idx) => ({ id: `default-${idx}`, ...t }));
       setTemplates(defaults);
-      if (!selectedTemplate) {
-        handleSelectTemplate(defaults[0]);
+      if (!selectedTemplate && defaults.length > 0) {
+        const best = pickBestDefaultTemplate(defaults, {
+          userLevel,
+          allowedPresets,
+          activeKodeTingkat: kodeTingkat,
+          selectedOrgChoice,
+        });
+        if (best) handleSelectTemplate(best);
       }
     });
 
@@ -2025,7 +2181,24 @@ export const TemplateSurat: React.FC = () => {
     selectedTemplate && (selectedTemplate.type === 'Keputusan' || selectedTemplate.indeks === '01' || selectedTemplate.category === 'SK')
   );
   const isDokumenTemplate = Boolean(selectedTemplate && selectedTemplate.category === 'Dokumen');
-  const rapatTemplatesCount = templates.filter(t => t.isRapat).length;
+  const activePaperSpec = resolveOfficialPaperSpec({
+    organisasi: selectedOrgChoice,
+    templateName: selectedTemplate?.name,
+    templateType: selectedTemplate?.type,
+    templateCategory: selectedTemplate?.category,
+    templateIndeks: selectedTemplate?.indeks,
+    kodeIndeksKhusus: selectedTemplate?.kodeIndeksKhusus || (kodeMode === 'KHUSUS' ? kodeKhusus : undefined),
+    isKeputusanTemplate,
+    bodyText: editableBodyText || selectedTemplate?.body,
+  });
+  const rapatTemplatesCount = templates.filter(
+    (t) =>
+      Boolean(t.isRapat) &&
+      (!strictHierarchyMode ||
+        userLevel === 'READONLY' ||
+        (isTemplateAuthorizedForRole(t, userLevel, allowedPresets) &&
+          (tierFilter === 'ALL' ? userLevel === 'ADMIN' || isTemplateAllowedForTier(t, kodeTingkat) : isTemplateAllowedForTier(t, tierFilter))))
+  ).length;
 
   // Render text with typographical formatting aligned with Pedoman Administrasi
   const renderFormattedBody = (rawText: string) => {
@@ -2350,19 +2523,7 @@ export const TemplateSurat: React.FC = () => {
 
   // Check if a template is authorized for the logged-in user role
   const isTemplateAllowedForRole = (t: LetterTemplate | null) => {
-    if (!t) return true;
-    if (userLevel === 'ADMIN') return true;
-
-    // SK Pengesahan requires PC / Admin authority
-    if (t.requiresSKAuthority && userLevel !== 'PC') return false;
-
-    // If template has specific tingkatWewenang (e.g. ['PC'], ['PAC'], ['PR'])
-    if (t.tingkatWewenang && t.tingkatWewenang.length > 0) {
-      const isRoleAllowed = t.tingkatWewenang.some(w => allowedPresets.includes(w));
-      if (!isRoleAllowed) return false;
-    }
-
-    return true;
+    return isTemplateAuthorizedForRole(t, userLevel, allowedPresets);
   };
 
   // Logic Gate for Template Selection
@@ -2370,6 +2531,9 @@ export const TemplateSurat: React.FC = () => {
     const isAllowed = isTemplateAllowedForRole(t);
     if (!isAllowed) {
       showToast(`Akses Dibatasi: Templat "${t.name}" memerlukan hak akses Pimpinan ${t.tingkatWewenang?.join('/') || 'PC'}. Akun Anda login sebagai ${userLevel}.`, 'error');
+      if (strictHierarchyMode && userLevel !== 'READONLY') {
+        return;
+      }
     }
 
     // Preserve active org tab if selecting a universal template; switch only for org-locked templates
@@ -2743,6 +2907,11 @@ export const TemplateSurat: React.FC = () => {
         sigSekretarisPanitia,
         stempelUrl,
         letterTitle: selectedTemplate?.name || 'Surat_Resmi',
+        templateName: selectedTemplate?.name,
+        templateType: selectedTemplate?.type,
+        templateCategory: selectedTemplate?.category,
+        templateIndeks: selectedTemplate?.indeks,
+        kodeIndeksKhusus: selectedTemplate?.kodeIndeksKhusus || (kodeMode === 'KHUSUS' ? kodeKhusus : undefined),
       });
 
       addLetterAuditLog({
@@ -2765,36 +2934,18 @@ export const TemplateSurat: React.FC = () => {
     }
   };
 
-  // Filter templates based on Search, Org, Category, Tier, and Strict Hierarchy
-  const filteredTemplates = templates.filter(t => {
-    const matchSearch = t.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-                        t.type.toLowerCase().includes(searchTerm.toLowerCase()) ||
-                        (t.subject && t.subject.toLowerCase().includes(searchTerm.toLowerCase()));
-
-    if (categoryFilter === 'Favorite') {
-      return matchSearch && isFavorite('template_surat', t.id);
-    }
-
-    const matchOrg = Boolean(t.isUniversalOrg) || t.organisasi === selectedOrgChoice || t.organisasi === 'BERSAMA';
-
-    const matchCategory =
-      categoryFilter === 'Semua' ? true :
-      categoryFilter === 'Rapat' ? Boolean(t.isRapat) :
-      categoryFilter === 'Internal' ? (t.category === 'Internal' || t.category === 'SK' || t.category === 'Mandat') :
-      categoryFilter === 'Eksternal' ? t.category === 'Eksternal' :
-      categoryFilter === 'NU_Banom' ? t.category === 'NU_Banom' :
-      categoryFilter === 'Kepanitiaan' ? t.category === 'Kepanitiaan' :
-      t.category === 'Dokumen';
-
-    const matchTier = tierFilter === 'ALL' ? true : (t.tingkatWewenang ? t.tingkatWewenang.includes(tierFilter) : true);
-
-    // Strict Role-based logic gate: Hide SK / unauthorized templates when in 'Semua' if strict mode is active
-    const isRestrictedForTier = strictHierarchyMode && (
-      !isTemplateAllowedForRole(t) ||
-      (t.tingkatWewenang && !t.tingkatWewenang.includes(kodeTingkat))
-    );
-
-    return matchSearch && matchOrg && matchCategory && matchTier && (!isRestrictedForTier || categoryFilter !== 'Semua' || tierFilter !== 'ALL');
+  // Filter templates based on Search, Org, Category, Tier, and Strict Hierarchy (no bypass)
+  const filteredTemplates = filterLetterTemplates({
+    templates,
+    searchTerm,
+    selectedOrgChoice,
+    categoryFilter,
+    tierFilter,
+    activeKodeTingkat: kodeTingkat,
+    userLevel,
+    allowedPresets,
+    strictHierarchyMode,
+    isFavoriteFn: (id) => isFavorite('template_surat', id),
   });
 
   return (
@@ -3117,26 +3268,47 @@ export const TemplateSurat: React.FC = () => {
                   </div>
                   <div className="grid grid-cols-5 gap-1">
                     {[
-                      { id: 'ALL', label: 'Semua' },
-                      { id: 'PC', label: 'PC' },
-                      { id: 'PAC', label: 'PAC' },
-                      { id: 'PR', label: 'PR' },
-                      { id: 'PK', label: 'PK' },
-                    ].map(tier => (
-                      <button
-                        key={tier.id}
-                        type="button"
-                        onClick={() => setTierFilter(tier.id as any)}
-                        className={cn(
-                          "py-1.5 rounded-lg border text-[11px] font-bold text-center transition-colors",
-                          tierFilter === tier.id
-                            ? "bg-emerald-600 text-white border-emerald-500"
-                            : "bg-[var(--bg-app)] border-[var(--border-main)] text-[var(--text-muted)] hover:text-[var(--text-main)]"
-                        )}
-                      >
-                        {tier.label}
-                      </button>
-                    ))}
+                      { id: 'ALL' as const, label: 'Semua' },
+                      { id: 'PC' as const, label: 'PC' },
+                      { id: 'PAC' as const, label: 'PAC' },
+                      { id: 'PR' as const, label: 'PR' },
+                      { id: 'PK' as const, label: 'PK' },
+                    ].map(tier => {
+                      const tierAllowedForAccount =
+                        tier.id === 'ALL' ||
+                        userLevel === 'ADMIN' ||
+                        userLevel === 'READONLY' ||
+                        allowedPresets.includes(tier.id);
+                      return (
+                        <button
+                          key={tier.id}
+                          type="button"
+                          disabled={!tierAllowedForAccount}
+                          onClick={() => {
+                            if (!tierAllowedForAccount) {
+                              showToast(`Hak akses ${userLevel} hanya berwenang untuk tingkat ${allowedPresets.join(', ')}.`, 'error');
+                              return;
+                            }
+                            if (tier.id !== 'ALL' && allowedPresets.includes(tier.id)) {
+                              applyLevelPreset(tier.id);
+                            } else {
+                              setTierFilter(tier.id);
+                            }
+                          }}
+                          className={cn(
+                            "py-1.5 rounded-lg border text-[11px] font-bold text-center transition-colors flex items-center justify-center gap-1",
+                            !tierAllowedForAccount
+                              ? "bg-zinc-900/60 border-zinc-800 text-zinc-600 cursor-not-allowed opacity-50"
+                              : tierFilter === tier.id
+                              ? "bg-emerald-600 text-white border-emerald-500"
+                              : "bg-[var(--bg-app)] border-[var(--border-main)] text-[var(--text-muted)] hover:text-[var(--text-main)]"
+                          )}
+                        >
+                          {!tierAllowedForAccount && <Lock size={10} className="text-amber-500 shrink-0" />}
+                          <span>{tier.label}</span>
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
 
@@ -4385,12 +4557,14 @@ export const TemplateSurat: React.FC = () => {
               <div className="min-w-0">
                 <h4 className="font-bold text-xs text-[var(--text-main)] flex items-center gap-2 truncate">
                   <FileCheck size={15} className="text-emerald-400 shrink-0" />
-                  <span className="truncate">Pratinjau A4 · {selectedOrgChoice === 'BERSAMA' ? 'IPNU-IPPNU' : selectedOrgChoice}{isPanitiaMode ? ' (Panitia)' : ''}</span>
+                  <span className="truncate">
+                    Pratinjau {activePaperSpec.label} ({activePaperSpec.dimensionText}) · {selectedOrgChoice === 'BERSAMA' ? 'IPNU-IPPNU' : selectedOrgChoice}{isPanitiaMode ? ' (Panitia)' : ''}
+                  </span>
                 </h4>
                 <p className="text-[11px] text-[var(--text-muted)] mt-0.5 truncate">
-                  {selectedOrgChoice === 'IPNU' && 'Arial 11/12pt · Pedoman Konbes II IPNU 2024'}
-                  {selectedOrgChoice === 'IPPNU' && 'Times New Roman 12pt · Pedoman Konbes IPPNU 2024'}
-                  {selectedOrgChoice === 'BERSAMA' && 'Standar Gabungan IPNU & IPPNU · 21 x 29.7 cm'}
+                  {selectedOrgChoice === 'IPNU' && `Arial 11/12pt · ${activePaperSpec.regulationNote}`}
+                  {selectedOrgChoice === 'IPPNU' && `Times New Roman 12pt · ${activePaperSpec.regulationNote}`}
+                  {selectedOrgChoice === 'BERSAMA' && `Standar Gabungan IPNU & IPPNU · ${activePaperSpec.regulationNote}`}
                 </p>
               </div>
 
@@ -4419,7 +4593,8 @@ export const TemplateSurat: React.FC = () => {
             {/* Printable White Sheet Container */}
             <div 
               className={cn(
-                "p-6 md:p-10 bg-white text-black overflow-x-auto min-h-[820px] relative transition-all",
+                "p-6 md:p-10 bg-white text-black overflow-x-auto relative transition-all",
+                activePaperSpec.sheetAspectClass,
                 selectedOrgChoice === 'IPNU' ? "font-sans" : selectedOrgChoice === 'IPPNU' ? "font-serif" : "font-sans"
               )} 
               style={{
@@ -5003,6 +5178,7 @@ export const TemplateSurat: React.FC = () => {
         letterTitle={selectedTemplate?.name || 'Surat Resmi'}
         letterNumber={currentLetterNumber}
         isAuthorityViolated={isAuthorityViolated}
+        paperSpec={activePaperSpec}
       />
 
       {/* Audit Trail Activity Log Modal */}
@@ -5080,14 +5256,14 @@ export const TemplateSurat: React.FC = () => {
                     </div>
 
                     <div className="space-y-2">
-                      <h5 className="font-bold text-[var(--text-main)]">2. Kode Indeks Khusus &amp; Tipografi Resmi IPNU:</h5>
+                      <h5 className="font-bold text-[var(--text-main)]">2. Kode Indeks Khusus, Tipografi &amp; Ukuran Kertas Resmi IPNU:</h5>
                       <ul className="grid grid-cols-2 gap-2 text-zinc-300">
                         <li className="bg-[var(--bg-app)] p-2 rounded-xl border border-[var(--border-main)]"><strong>SK / SP / SPk / SPh</strong>: Keputusan, Pengesahan, Pengangkatan, Pemberhentian</li>
                         <li className="bg-[var(--bg-app)] p-2 rounded-xl border border-[var(--border-main)]"><strong>SRP / SR</strong>: Rekomendasi Pengesahan &amp; Rekomendasi Umum</li>
                         <li className="bg-[var(--bg-app)] p-2 rounded-xl border border-[var(--border-main)]"><strong>SM / ST / SKu</strong>: Mandat, Tugas, Surat Kuasa</li>
                         <li className="bg-[var(--bg-app)] p-2 rounded-xl border border-[var(--border-main)]"><strong>SPt / SI / SE</strong>: Pengantar, Instruksi, Edaran</li>
                         <li className="bg-[var(--bg-app)] p-2 rounded-xl border border-[var(--border-main)]"><strong>SKt / SPi / SPy</strong>: Keterangan, Peringatan, Pernyataan</li>
-                        <li className="bg-[var(--bg-app)] p-2 rounded-xl border border-[var(--border-main)]"><strong>Tipografi</strong>: Kop Trajan Pro 14/16 + Averta 9; Isi <strong>Arial Narrow</strong>; Semboyan <em>Belajar, Berjuang, Bertakwa</em></li>
+                        <li className="bg-[var(--bg-app)] p-2 rounded-xl border border-[var(--border-main)]"><strong>Ukuran Kertas (Bab III Ps. 7)</strong>: <strong>F4 (21,5 × 33 cm)</strong> untuk surat berkonsideran (SK/Keputusan); <strong>A4 Landscape</strong> untuk Sertifikat; <strong>A4 Portrait (21 × 29,7 cm)</strong> untuk surat lainnya</li>
                       </ul>
                     </div>
                   </div>
@@ -5120,9 +5296,9 @@ export const TemplateSurat: React.FC = () => {
                     </div>
 
                     <div className="space-y-2">
-                      <h5 className="font-bold text-[var(--text-main)]">2. Tipografi Resmi IPPNU:</h5>
+                      <h5 className="font-bold text-[var(--text-main)]">2. Tipografi &amp; Ukuran Kertas Resmi IPPNU (Bab V Pasal 20):</h5>
                       <p className="text-zinc-300">
-                        Seluruh naskah surat resmi PP/PW/PC/PAC/PK/PR IPPNU menggunakan font resmi <strong>Times New Roman ukuran 12pt spasi 1,15</strong> dengan tahun 4 digit di akhir nomor surat serta semboyan penutup <em>Belajar, Berjuang, Bertakwa</em>.
+                        Naskah surat resmi IPPNU menggunakan font <strong>Times New Roman ukuran 12pt spasi 1,15</strong> dengan semboyan <em>Belajar, Berjuang, Bertakwa</em>. Ukuran kertas resmi menggunakan <strong>A4 (21 × 29,7 cm)</strong> untuk Surat Pengesahan dan <strong>A4 Landscape</strong> untuk Sertifikat/Piagam, serta <strong>F4 (22 × 33 cm)</strong> untuk semua jenis surat lainnya.
                       </p>
                     </div>
                   </div>

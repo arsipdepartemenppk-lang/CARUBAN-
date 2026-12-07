@@ -27,6 +27,7 @@ import MapPicker from '../components/MapPicker';
 import {
   DEFAULT_CIREBON_LAT,
   DEFAULT_CIREBON_LNG,
+  extractKecamatanFromText,
   geocodeAddress,
   isValidLatLng,
 } from '../utils/coordinateSync';
@@ -1288,7 +1289,14 @@ export const Agenda: React.FC = () => {
                             setIsGeocodingVenue(true);
                             setShowVenueMap(true);
                             try {
-                              const res = await geocodeAddress({ address: formData.location });
+                              const res = await geocodeAddress({
+                                address: formData.location,
+                                kecamatan:
+                                  extractKecamatanFromText(formData.location) ||
+                                  extractKecamatanFromText(formData.organizer) ||
+                                  undefined,
+                                namaLembaga: formData.organizer || undefined,
+                              });
                               setFormData((prev) => ({
                                 ...prev,
                                 latitude: res.lat,
@@ -1297,7 +1305,7 @@ export const Agenda: React.FC = () => {
                               if (res.precision === 'address' || res.precision === 'village') {
                                 showToast(`Titik venue ditemukan: ${res.shortName || res.displayName}`, 'success');
                               } else {
-                                showToast('Lokasi detail belum ditemukan, arahkan pin langsung di peta', 'info');
+                                showToast('Lokasi detail belum ditemukan, gunakan kolom pencarian di peta atau geser pin', 'info');
                               }
                             } finally {
                               setIsGeocodingVenue(false);
@@ -1374,7 +1382,12 @@ export const Agenda: React.FC = () => {
                         lng={formData.longitude}
                         heightClassName="h-48"
                         radiusMeters={formData.enforceLocation ? clampRadiusMeters(formData.radiusMeters, 100) : undefined}
-                        searchPlaceholder="Cari gedung, sekolah, masjid, atau jalan venue..."
+                        contextKecamatan={
+                          extractKecamatanFromText(formData.location) ||
+                          extractKecamatanFromText(formData.organizer) ||
+                          undefined
+                        }
+                        searchPlaceholder="Cari gedung, sekolah, masjid, desa, atau jalan venue..."
                         onChange={(newLat, newLng, resolvedAddr) => {
                           setFormData((prev) => ({
                             ...prev,

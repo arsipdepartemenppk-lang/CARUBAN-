@@ -26,6 +26,7 @@ import { useNotifications } from '../NotificationProvider';
 import { isWithinQuietHours } from '../../utils/adminNotificationService';
 import { isPermanentAdminDeveloperEmail } from '../../utils/rbac';
 import { AppHeritageBackdrop } from '../AppHeritageBackdrop';
+import { isOfflineGeneralRoute, loadOfflineUserSummary } from '../../utils/offlineAccess';
 
 interface NavSubItem {
   name: string;
@@ -106,11 +107,16 @@ export default function AppLayout() {
     };
   }, []);
 
+  const canAccessWithoutAuth = isOfflineGeneralRoute(location.pathname);
+  const offlineSummary = React.useMemo(() => (!user ? loadOfflineUserSummary() : null), [user]);
+  const effectiveRole = role || offlineSummary?.role || null;
+  const effectiveUserData = userData || offlineSummary;
+
   useEffect(() => {
-    if (!loading && !user) {
+    if (!loading && !user && isOnline && !canAccessWithoutAuth) {
       navigate('/login');
     }
-  }, [user, loading, navigate]);
+  }, [user, loading, navigate, isOnline, canAccessWithoutAuth]);
 
   useEffect(() => {
     const handleNotifNavigate = (event: Event) => {
@@ -270,10 +276,10 @@ export default function AppLayout() {
         { name: 'Admin & Hak Akses', icon: ShieldCheck, path: '/admin/users', roles: ADMIN_ROLES },
       ] as NavSubItem[]
     },
-  ].filter(item => !item.roles || item.roles.includes(role || 'user'))
+  ].filter(item => !item.roles || item.roles.includes(effectiveRole || 'user'))
    .map(item => ({
      ...item,
-     subItems: item.subItems?.filter(sub => !sub.roles || sub.roles.includes(role || 'user'))
+     subItems: item.subItems?.filter(sub => !sub.roles || sub.roles.includes(effectiveRole || 'user'))
    }))
    .filter(item => !item.subItems || item.subItems.length > 0);
 
@@ -284,7 +290,7 @@ export default function AppLayout() {
     { name: 'Visitasi', icon: Compass, path: '/visitasi', roles: MANAGEMENT_ROLES },
     { name: 'Peta', icon: MapIcon, path: '/maps', roles: ALL_ROLES },
     { name: 'Laporan', icon: LayoutDashboard, path: '/laporan', roles: MANAGEMENT_ROLES },
-  ].filter(item => !item.roles || item.roles.includes(role || 'user'));
+  ].filter(item => !item.roles || item.roles.includes(effectiveRole || 'user'));
 
   useEffect(() => {
     const mainContent = document.getElementById('main-content');
@@ -304,7 +310,57 @@ export default function AppLayout() {
     </div>
   );
 
-  if (!user) return <Navigate to="/login" replace state={{ from: location }} />;
+  if (!user && !canAccessWithoutAuth) {
+    if (!isOnline) {
+      return (
+        <div className="min-h-screen bg-[var(--bg-app)] text-[var(--text-main)] flex items-center justify-center p-4">
+          <div className="w-full max-w-lg rounded-2xl border border-[var(--border-main)] bg-[var(--bg-card)] p-6 space-y-4 shadow-xl">
+            <div className="space-y-1">
+              <p className="text-xs font-bold uppercase tracking-wider text-amber-500">Mode Offline</p>
+              <h1 className="text-xl font-bold">Menu Umum Tetap Dapat Diakses Offline</h1>
+              <p className="text-xs text-[var(--text-muted)]">
+                Perangkat sedang tidak terhubung ke internet sehingga halaman login dan sinkronisasi akun belum tersedia. Anda tetap dapat membuka menu umum berikut secara offline:
+              </p>
+            </div>
+            <div className="grid grid-cols-2 gap-2.5">
+              {[
+                { label: 'Al-Qur\'an Digital', to: '/alquran' },
+                { label: 'Amaliah & Tahlil', to: '/amaliah' },
+                { label: 'Perpustakaan', to: '/perpustakaan' },
+                { label: 'Tata Aturan CORE', to: '/core-rules' },
+                { label: 'Kaderisasi', to: '/kaderisasi' },
+                { label: 'Panduan Aplikasi', to: '/panduan' },
+              ].map((item) => (
+                <Link
+                  key={item.to}
+                  to={item.to}
+                  className="px-3.5 py-2.5 rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] hover:border-emerald-500/50 text-xs font-semibold text-[var(--text-main)] transition-colors"
+                >
+                  {item.label}
+                </Link>
+              ))}
+            </div>
+            <div className="pt-2 flex items-center justify-between gap-3">
+              <Link
+                to="/login"
+                className="text-xs font-semibold text-emerald-500 hover:underline"
+              >
+                Coba Masuk Akun
+              </Link>
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold"
+              >
+                Muat Ulang
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+    return <Navigate to="/login" replace state={{ from: location }} />;
+  }
 
   const getBreadcrumbs = () => {
     const paths = location.pathname.split('/').filter(Boolean);
@@ -342,17 +398,18 @@ export default function AppLayout() {
     }
   };
 
-  const roleLabel =
-    isPermanentAdminDeveloperEmail(user?.email) ? 'Admin & Developer Tetap' :
-    role === 'admin' ? 'Admin' :
-    role === 'developer' ? 'Developer' :
-    role === 'PC' ? 'Pimpinan Cabang' :
-    role === 'PAC' ? 'Pimpinan Anak Cabang' :
-    role === 'PK' ? 'Pimpinan Komisariat' :
-    role === 'PR' ? 'Pimpinan Ranting' :
-    role === 'Pengurus' ? 'Pengurus' :
-    role === 'Anggota' ? 'Anggota' :
-    'User';
+  const roleLabel = !user
+    ? (effectiveRole ? `${effectiveRole} (Offline)` : 'Akses Umum Offline')
+    : isPermanentAdminDeveloperEmail(user?.email) ? 'Admin & Developer Tetap' :
+      effectiveRole === 'admin' ? 'Admin' :
+      effectiveRole === 'developer' ? 'Developer' :
+      effectiveRole === 'PC' ? 'Pimpinan Cabang' :
+      effectiveRole === 'PAC' ? 'Pimpinan Anak Cabang' :
+      effectiveRole === 'PK' ? 'Pimpinan Komisariat' :
+      effectiveRole === 'PR' ? 'Pimpinan Ranting' :
+      effectiveRole === 'Pengurus' ? 'Pengurus' :
+      effectiveRole === 'Anggota' ? 'Anggota' :
+      'User';
 
   const renderSidebarNavigation = (isMobile = false) => (
     <>
@@ -545,15 +602,15 @@ export default function AppLayout() {
         >
           <div className="min-w-0">
             <span className="font-medium text-[var(--text-main)] truncate block">{roleLabel}</span>
-            {(userData?.banom || userData?.tingkatanPimpinan) && (
+            {(effectiveUserData?.banom || effectiveUserData?.tingkatanPimpinan) && (
               <span className="text-[11px] text-[var(--text-muted)] truncate block">
-                {[userData.banom, userData.tingkatanPimpinan].filter(Boolean).join(' · ')}
+                {[effectiveUserData.banom, effectiveUserData.tingkatanPimpinan].filter(Boolean).join(' · ')}
               </span>
             )}
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
             <span className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
-              {userData?.poinSkill || 0} Poin
+              {effectiveUserData?.poinSkill || 0} Poin
             </span>
             <ChevronDown
               size={14}
@@ -609,14 +666,25 @@ export default function AppLayout() {
                   <span>Pengaturan</span>
                 </button>
 
-                <button
-                  type="button"
-                  onClick={() => auth.signOut()}
-                  className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[13px] font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer"
-                >
-                  <LogOut size={16} className="shrink-0" />
-                  <span>Keluar</span>
-                </button>
+                {user ? (
+                  <button
+                    type="button"
+                    onClick={() => auth.signOut()}
+                    className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[13px] font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer"
+                  >
+                    <LogOut size={16} className="shrink-0" />
+                    <span>Keluar</span>
+                  </button>
+                ) : (
+                  <Link
+                    to="/login"
+                    onClick={() => { if (isMobile) setIsSideNavOpen(false); }}
+                    className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[13px] font-medium text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/10 transition-colors"
+                  >
+                    <ShieldCheck size={16} className="shrink-0" />
+                    <span>Masuk Akun</span>
+                  </Link>
+                )}
               </div>
             </motion.div>
           )}
@@ -695,15 +763,24 @@ export default function AppLayout() {
               )}
             </button>
 
-            <Link to="/profile" id="tour-profile" className="rounded-lg overflow-hidden border border-[var(--border-main)]">
-              {user?.photoURL ? (
-                <img src={user.photoURL} alt="User" className="w-8 h-8 object-cover" referrerPolicy="no-referrer" />
-              ) : (
-                <div className="w-8 h-8 bg-[var(--bg-card)] flex items-center justify-center text-xs font-semibold text-[var(--text-main)]">
-                  {user?.email?.charAt(0).toUpperCase() || '?'}
-                </div>
-              )}
-            </Link>
+            {user ? (
+              <Link to="/profile" id="tour-profile" className="rounded-lg overflow-hidden border border-[var(--border-main)]">
+                {user?.photoURL ? (
+                  <img src={user.photoURL} alt="User" className="w-8 h-8 object-cover" referrerPolicy="no-referrer" />
+                ) : (
+                  <div className="w-8 h-8 bg-[var(--bg-card)] flex items-center justify-center text-xs font-semibold text-[var(--text-main)]">
+                    {user?.email?.charAt(0).toUpperCase() || '?'}
+                  </div>
+                )}
+              </Link>
+            ) : (
+              <Link
+                to="/login"
+                className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold whitespace-nowrap shrink-0"
+              >
+                Masuk
+              </Link>
+            )}
           </div>
         </header>
 

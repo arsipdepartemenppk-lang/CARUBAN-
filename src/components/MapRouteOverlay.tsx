@@ -30,7 +30,8 @@ interface MapRouteOverlayProps {
 
 const ROUTE_SOURCE_ID = 'caruban-route-source';
 const ROUTE_CASING_LAYER_ID = 'caruban-route-casing';
-const ROUTE_LINE_LAYER_ID = 'caruban-route-line';
+const ROUTE_LINE_SOLID_LAYER_ID = 'caruban-route-line-solid';
+const ROUTE_LINE_DASHED_LAYER_ID = 'caruban-route-line-dashed';
 
 function createPulsePinElement(letter: string, bgHex: string, ringHex: string, title: string): HTMLElement {
   const wrapper = document.createElement('div');
@@ -76,7 +77,7 @@ const MapRouteOverlay: React.FC<MapRouteOverlayProps> = ({
         ? [
             {
               type: 'Feature' as const,
-              properties: { fallback },
+              properties: { fallback: Boolean(fallback) },
               geometry: {
                 type: 'LineString' as const,
                 coordinates: coordinates.map(([lat, lng]) => [lng, lat]),
@@ -87,7 +88,6 @@ const MapRouteOverlay: React.FC<MapRouteOverlayProps> = ({
     };
 
     const casingColor = fallback ? '#d97706' : '#1d4ed8';
-    const lineColor = fallback ? '#f59e0b' : '#38bdf8';
 
     try {
       const existing = map.getSource(ROUTE_SOURCE_ID) as maplibregl.GeoJSONSource | undefined;
@@ -95,14 +95,6 @@ const MapRouteOverlay: React.FC<MapRouteOverlayProps> = ({
         existing.setData(geojson);
         if (map.getLayer(ROUTE_CASING_LAYER_ID)) {
           map.setPaintProperty(ROUTE_CASING_LAYER_ID, 'line-color', casingColor);
-        }
-        if (map.getLayer(ROUTE_LINE_LAYER_ID)) {
-          map.setPaintProperty(ROUTE_LINE_LAYER_ID, 'line-color', lineColor);
-          map.setPaintProperty(
-            ROUTE_LINE_LAYER_ID,
-            'line-dasharray',
-            fallback ? [2.2, 2.2] : [1, 0]
-          );
         }
       } else {
         map.addSource(ROUTE_SOURCE_ID, {
@@ -126,18 +118,35 @@ const MapRouteOverlay: React.FC<MapRouteOverlayProps> = ({
         });
 
         map.addLayer({
-          id: ROUTE_LINE_LAYER_ID,
+          id: ROUTE_LINE_SOLID_LAYER_ID,
           type: 'line',
           source: ROUTE_SOURCE_ID,
+          filter: ['!=', ['get', 'fallback'], true],
           layout: {
             'line-cap': 'round',
             'line-join': 'round',
           },
           paint: {
-            'line-color': lineColor,
+            'line-color': '#38bdf8',
             'line-width': 4.5,
             'line-opacity': 0.96,
-            ...(fallback ? { 'line-dasharray': [2.2, 2.2] } : {}),
+          },
+        });
+
+        map.addLayer({
+          id: ROUTE_LINE_DASHED_LAYER_ID,
+          type: 'line',
+          source: ROUTE_SOURCE_ID,
+          filter: ['==', ['get', 'fallback'], true],
+          layout: {
+            'line-cap': 'round',
+            'line-join': 'round',
+          },
+          paint: {
+            'line-color': '#f59e0b',
+            'line-width': 4.5,
+            'line-opacity': 0.96,
+            'line-dasharray': [2.2, 2.2],
           },
         });
       }
