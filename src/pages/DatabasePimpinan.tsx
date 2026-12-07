@@ -893,7 +893,7 @@ const DatabasePimpinan: React.FC = () => {
                   <textarea
                     rows={2}
                     required
-                    placeholder="Contoh: Jl. Raya Palimanan No. 10, Kec. Palimanan, Kab. Cirebon"
+                    placeholder="Contoh: Jl. Raya Palimanan No. 10, Blok Pon, RT 02 RW 01, Desa Kepuh, Kec. Palimanan, Patokan Sebelah Masjid"
                     value={formData.alamatDomisili}
                     onChange={(e) => setFormData({...formData, alamatDomisili: e.target.value})}
                     className={cn(
@@ -947,16 +947,17 @@ const DatabasePimpinan: React.FC = () => {
                     lat={formData.lat}
                     lng={formData.lng}
                     heightClassName="h-48"
+                    initialQuery={formData.alamatDomisili || ''}
                     contextKecamatan={formData.kecamatan}
                     contextNamaLembaga={formData.namaLembaga}
-                    searchPlaceholder="Cari jalan, desa, sekolah, atau alamat sekretariat..."
+                    searchPlaceholder="Cari alamat lengkap (Jl/Gg, No, Blok, RT/RW, Desa, Kec, atau Patokan)..."
                     onChange={(newLat, newLng, resolvedAddr) => {
                       setHasManualPin(true);
                       setFormData((prev) => ({
                         ...prev,
                         lat: newLat,
                         lng: newLng,
-                        ...(resolvedAddr ? { alamatDomisili: resolvedAddr } : {}),
+                        ...(!prev.alamatDomisili?.trim() && resolvedAddr ? { alamatDomisili: resolvedAddr } : {}),
                       }));
                       setGeocodeHint(null);
                     }}

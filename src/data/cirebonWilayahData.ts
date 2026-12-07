@@ -188,7 +188,7 @@ export const DESA_PER_KECAMATAN: Record<string, string[]> = {
   'SUMBER': [
     'Babakan', 'Gegunung', 'Kaliwadas', 'Kemantren', 'Kenanga',
     'Matangaji', 'Pasalakan', 'Pejambon', 'Perbutulan', 'Sendang',
-    'Sidawangi', 'Sumber', 'Tukmudal', 'Watuwelah'
+    'Sidawangi', 'Sumber', 'Tukmudal', 'Watubelah', 'Watuwelah'
   ],
   'SURANENGGALA': [
     'Karangreja', 'Keraton', 'Kertasura', 'Muara', 'Purwawinangun',
@@ -203,7 +203,7 @@ export const DESA_PER_KECAMATAN: Record<string, string[]> = {
     'Kaligawe Kulon', 'Karangmangu', 'Pasawahan', 'Sampih', 'Susukanagung', 'Susukanlebak'
   ],
   'TALUN': [
-    'Ciperna', 'Cirebon Girang', 'Kepongpongan', 'Kerandon',
+    'Cempaka', 'Ciperna', 'Cirebon Girang', 'Kecomberan', 'Kepongpongan', 'Kerandon',
     'Kubang', 'Sampiran', 'Sarwadadi', 'Wanasaba Kidul', 'Wanasaba Lor'
   ],
   'TENGAHTANI': [
@@ -216,7 +216,7 @@ export const DESA_PER_KECAMATAN: Record<string, string[]> = {
   ],
   'WERU': [
     'Karangsari', 'Kertawinangun', 'Megugede', 'Megucilik',
-    'Setu Kulon', 'Setu Patok', 'Tegalwangi', 'Weru Kidul', 'Weru Lor'
+    'Setu Kulon', 'Setu Patok', 'Setu Wetan', 'Tegalwangi', 'Weru Kidul', 'Weru Lor'
   ]
 };
 

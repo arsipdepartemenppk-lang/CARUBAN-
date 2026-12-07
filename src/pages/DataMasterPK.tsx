@@ -1007,7 +1007,7 @@ export const DataMasterPK: React.FC = () => {
                       type="text"
                       value={formData.alamat}
                       onChange={(e) => setFormData({ ...formData, alamat: e.target.value })}
-                      placeholder="Contoh: Jl. Raya Weru No. 12, Kec. Weru, Kab. Cirebon"
+                      placeholder="Contoh: Jl. Raya Weru No. 12, Blok Manis, RT 01 RW 02, Desa Weru Kidul, Kec. Weru, Patokan Depan MAN 1"
                       className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-xs text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-teal-500"
                     />
                   </div>
@@ -1050,16 +1050,17 @@ export const DataMasterPK: React.FC = () => {
                       lat={formData.lat}
                       lng={formData.lng}
                       heightClassName="h-48"
+                      initialQuery={formData.alamat || ''}
                       contextKecamatan={formData.kecamatan}
                       contextNamaLembaga={formData.namaPK}
-                      searchPlaceholder="Cari nama sekolah, madrasah, pondok, atau jalan..."
+                      searchPlaceholder="Cari alamat lengkap (Jl/Gg, No, Blok, RT/RW, Desa, Kec, atau Patokan)..."
                       onChange={(newLat, newLng, resolvedAddr) => {
                         setHasManualPin(true);
                         setFormData((prev: any) => ({
                           ...prev,
                           lat: newLat,
                           lng: newLng,
-                          ...(resolvedAddr ? { alamat: resolvedAddr } : {}),
+                          ...(!prev.alamat?.trim() && resolvedAddr ? { alamat: resolvedAddr } : {}),
                         }));
                         setGeocodeHint(null);
                       }}

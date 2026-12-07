@@ -26,12 +26,15 @@ describe('coordinateSync utilities', () => {
     expect(isDefaultCirebonPlaceholder(-6.7068, 108.5005)).toBe(false);
   });
 
-  it('extracts primary address segment before middot or newline separators', () => {
+  it('extracts primary address segment before middot/pipe while preserving multi-line address details', () => {
     expect(extractPrimaryAddressSegment(SHARED_PC_SECRETARIAT_ADDRESS)).toContain('Weru Kidul');
     expect(extractPrimaryAddressSegment(SHARED_PC_SECRETARIAT_ADDRESS)).not.toContain('Sumber');
     expect(
       extractPrimaryAddressSegment('Jl. Pengayoman No. 09 (Depan MAN 1 Cirebon), Desa Weru Kidul, Kec. Weru, Kab. Cirebon 45154')
     ).toBe('Jl. Pengayoman No. 09 (Depan MAN 1 Cirebon), Desa Weru Kidul, Kec. Weru, Kab. Cirebon 45154');
+    expect(
+      extractPrimaryAddressSegment('Jl. Merdeka No. 14 RT 02 RW 01\nDesa Sende, Kec. Arjawinangun\nPatokan Depan Masjid')
+    ).toBe('Jl. Merdeka No. 14 RT 02 RW 01, Desa Sende, Kec. Arjawinangun, Patokan Depan Masjid');
   });
 
   it('extracts kecamatan names cleanly without Susukan/Susukan Lebak or multi-address collision', () => {

@@ -2772,7 +2772,7 @@ const Maps: React.FC = () => {
                       setIsSearchDropdownOpen(false);
                     }
                   }}
-                  placeholder="Cari pimpinan, anggota, alamat, jalan, atau nama tempat..."
+                  placeholder="Cari pimpinan, anggota, atau alamat (Jl, No, Blok, RT/RW, Desa, Kec, Patokan)..."
                   className="w-full h-10 bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl pl-9 pr-8 text-xs text-[var(--text-main)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent-primary)]"
                 />
                 {searchTerm && (
@@ -4118,8 +4118,8 @@ const Maps: React.FC = () => {
                                 }}
                                 placeholder={
                                   routeSearchTarget === 'origin'
-                                    ? 'Cari alamat / jalan titik awal...'
-                                    : 'Cari alamat / jalan / tempat tujuan...'
+                                    ? 'Cari alamat awal (Jl, Blok, RT/RW, Desa, Kec, Patokan)...'
+                                    : 'Cari alamat tujuan (Jl, Blok, RT/RW, Desa, Kec, Patokan)...'
                                 }
                                 className="flex-1 min-w-0 h-8 bg-zinc-900 border border-zinc-700 rounded-lg px-2.5 text-[11px] text-white placeholder:text-zinc-500 focus:outline-none focus:border-sky-500"
                               />
@@ -4702,6 +4702,10 @@ const Maps: React.FC = () => {
                             lat={itemPinDraft.lat}
                             lng={itemPinDraft.lng}
                             heightClassName="h-44"
+                            initialQuery={selectedItem.alamat || ''}
+                            contextKecamatan={selectedItem.kecamatan}
+                            contextNamaLembaga={selectedItem.nama}
+                            searchPlaceholder="Cari alamat lengkap (Jl/Gg, No, Blok, RT/RW, Desa, Kec, atau Patokan)..."
                             onChange={(newLat, newLng) => setItemPinDraft({ lat: newLat, lng: newLng })}
                           />
                         )}
@@ -5196,6 +5200,10 @@ const Maps: React.FC = () => {
                     lat={editForm.lat}
                     lng={editForm.lng}
                     heightClassName="h-44"
+                    initialQuery={editForm.alamatKantor || ''}
+                    contextKecamatan={extractKecamatanFromText(editForm.alamatKantor) || 'Weru'}
+                    contextNamaLembaga={editForm.namaLembaga}
+                    searchPlaceholder="Cari alamat lengkap (Jl/Gg, No, Blok, RT/RW, Desa, Kec, atau Patokan)..."
                     onChange={(newLat, newLng) => {
                       setHasManualConfigPin(true);
                       setEditForm((prev) => prev && { ...prev, lat: newLat, lng: newLng });

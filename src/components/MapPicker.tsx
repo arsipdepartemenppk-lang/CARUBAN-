@@ -197,7 +197,7 @@ const MapPicker: React.FC<MapPickerProps> = ({
   heightClassName = 'h-64',
   enableReverseGeocode = true,
   showSearchBar = true,
-  searchPlaceholder = 'Cari nama jalan, desa, masjid, sekolah, atau alamat...',
+  searchPlaceholder = 'Cari alamat lengkap (Jl/Gg, No, Blok, RT/RW, Desa, Kec, atau Patokan)...',
   radiusMeters,
   showRadiusCircle = true,
   contextKecamatan,
@@ -221,7 +221,17 @@ const MapPicker: React.FC<MapPickerProps> = ({
   const isFirstRenderRef = useRef(true);
   const suggestReqIdRef = useRef(0);
   const suppressNextAutoSuggestRef = useRef(Boolean(initialQuery));
+  const lastSyncedInitialQueryRef = useRef(initialQuery || '');
   const defaultCenter: [number, number] = [DEFAULT_CIREBON_LAT, DEFAULT_CIREBON_LNG];
+
+  useEffect(() => {
+    const nextInitial = initialQuery || '';
+    if (nextInitial !== lastSyncedInitialQueryRef.current) {
+      lastSyncedInitialQueryRef.current = nextInitial;
+      suppressNextAutoSuggestRef.current = true;
+      setAddressQuery(nextInitial);
+    }
+  }, [initialQuery]);
 
   useEffect(() => {
     if (!isValidLatLng(lat, lng)) return;
@@ -364,7 +374,9 @@ const MapPicker: React.FC<MapPickerProps> = ({
         }
       } else {
         setSearchResults([]);
-        setSearchFeedback(`Lokasi "${q}" belum ditemukan. Coba tulis nama jalan/desa/kecamatan (contoh: "Desa Cempaka, Talun") atau klik langsung pada peta.`);
+        setSearchFeedback(
+          `Lokasi "${q}" belum ditemukan. Sertakan nama jalan/patokan dan desa/kecamatan (contoh: "Patokan Masjid Agung, Sumber"), atau klik langsung pada peta.`
+        );
       }
     } finally {
       setIsSearchingAddress(false);

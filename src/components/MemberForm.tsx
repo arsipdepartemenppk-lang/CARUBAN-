@@ -1115,7 +1115,7 @@ export const MemberForm: React.FC<MemberFormProps> = ({
               rows={2}
               value={formData.alamatLengkap || ''}
               onChange={(e) => setFormData({ ...formData, alamatLengkap: e.target.value })}
-              placeholder="Desa/Kelurahan, RT/RW, Kecamatan, Kabupaten Cirebon"
+              placeholder="Contoh: Jl. Merdeka No. 14, Blok Pahing, RT 02 RW 01, Desa Sende, Kec. Arjawinangun, Patokan Depan Masjid"
               className={cn(
                 "w-full bg-[var(--bg-card)] border rounded-xl px-4 py-2.5 text-xs text-[var(--text-main)] focus:outline-none focus:ring-2 focus:ring-emerald-500/50",
                 errors.alamatLengkap ? "border-rose-500" : "border-[var(--border-main)]"
@@ -1163,16 +1163,17 @@ export const MemberForm: React.FC<MemberFormProps> = ({
                   lat={formData.lat}
                   lng={formData.lng}
                   heightClassName="h-48"
+                  initialQuery={formData.alamatLengkap || ''}
                   contextKecamatan={formData.kecamatan}
                   contextNamaLembaga={formData.namaSekolah}
-                  searchPlaceholder="Cari jalan, desa, perumahan, atau blok rumah..."
+                  searchPlaceholder="Cari alamat lengkap (Jl/Gg, No, Blok, RT/RW, Desa, Kec, atau Patokan)..."
                   onChange={(newLat, newLng, resolvedAddr) => {
                     onManualPinChange?.();
                     setFormData((prev: any) => ({
                       ...prev,
                       lat: newLat,
                       lng: newLng,
-                      ...(resolvedAddr ? { alamatLengkap: resolvedAddr } : {}),
+                      ...(!prev.alamatLengkap?.trim() && resolvedAddr ? { alamatLengkap: resolvedAddr } : {}),
                     }));
                   }}
                 />

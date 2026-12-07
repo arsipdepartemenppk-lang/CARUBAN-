@@ -34,6 +34,7 @@ import {
 import { PRESET_VENUES, clampRadiusMeters, hasValidVenueCoords } from '../utils/geoUtils';
 import { buildAgendaShareData } from '../utils/agendaShareUtils';
 import { getAgendaScheduleStatus, isAgendaExpired } from '../utils/agendaScheduleUtils';
+import { hasDetailedAddressTokens } from '../utils/geocodeHelpers';
 
 export interface AgendaItem {
   id: string;
@@ -1378,7 +1379,7 @@ export const Agenda: React.FC = () => {
                       required
                       value={formData.location}
                       onChange={(e) => setFormData({ ...formData, location: e.target.value })}
-                      placeholder="Contoh: Gedung PCNU Kab. Cirebon / Masjid Agung Sumber"
+                      placeholder="Contoh: Gedung PCNU / Jl. Pengayoman No. 9, Blok, RT/RW, Desa, Kec. Weru, Patokan..."
                       className="w-full bg-[var(--bg-card)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-xs text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-orange-500"
                     />
 
@@ -1427,19 +1428,22 @@ export const Agenda: React.FC = () => {
                         lat={formData.latitude}
                         lng={formData.longitude}
                         heightClassName="h-48"
+                        initialQuery={formData.location || ''}
                         radiusMeters={formData.enforceLocation ? clampRadiusMeters(formData.radiusMeters, 100) : undefined}
                         contextKecamatan={
                           extractKecamatanFromText(formData.location) ||
                           extractKecamatanFromText(formData.organizer) ||
                           undefined
                         }
-                        searchPlaceholder="Cari gedung, sekolah, masjid, desa, atau jalan venue..."
+                        searchPlaceholder="Cari alamat lengkap venue (Jl, No, Blok, RT/RW, Desa, Kec, atau Patokan)..."
                         onChange={(newLat, newLng, resolvedAddr) => {
                           setFormData((prev) => ({
                             ...prev,
                             latitude: newLat,
                             longitude: newLng,
-                            ...(resolvedAddr ? { location: resolvedAddr } : {}),
+                            ...(resolvedAddr && !hasDetailedAddressTokens(prev.location)
+                              ? { location: resolvedAddr }
+                              : {}),
                           }));
                         }}
                       />
@@ -1981,7 +1985,10 @@ export const Agenda: React.FC = () => {
                             setIsGeocodingAIVenue(true);
                             setShowAIVenueMap(true);
                             try {
-                              const res = await geocodeAddress({ address: aiForm.lokasi });
+                              const res = await geocodeAddress({
+                                address: aiForm.lokasi,
+                                kecamatan: extractKecamatanFromText(aiForm.lokasi) || undefined,
+                              });
                               setAiForm((prev) => ({
                                 ...prev,
                                 lokasiLat: res.lat,
@@ -2010,7 +2017,7 @@ export const Agenda: React.FC = () => {
                       type="text"
                       value={aiForm.lokasi}
                       onChange={(e) => setAiForm({ ...aiForm, lokasi: e.target.value })}
-                      placeholder="Gedung MWC NU / Balai Desa / Pondok Pesantren"
+                      placeholder="Contoh: Gedung MWC NU / Jl, No, Blok, RT/RW, Desa, Kec, Patokan..."
                       className="w-full bg-[var(--bg-card)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-xs text-[var(--text-main)] focus:outline-none focus:border-orange-500"
                     />
                     {showAIVenueMap && (
@@ -2019,14 +2026,18 @@ export const Agenda: React.FC = () => {
                           lat={aiForm.lokasiLat}
                           lng={aiForm.lokasiLng}
                           heightClassName="h-44"
+                          initialQuery={aiForm.lokasi || ''}
+                          contextKecamatan={extractKecamatanFromText(aiForm.lokasi) || undefined}
                           radiusMeters={aiForm.enforceLocation ? clampRadiusMeters(aiForm.radiusMeters, 100) : undefined}
-                          searchPlaceholder="Cari lokasi venue kegiatan di peta..."
+                          searchPlaceholder="Cari alamat lengkap venue (Jl, No, Blok, RT/RW, Desa, Kec, atau Patokan)..."
                           onChange={(newLat, newLng, resolvedAddr) => {
                             setAiForm((prev) => ({
                               ...prev,
                               lokasiLat: newLat,
                               lokasiLng: newLng,
-                              ...(resolvedAddr ? { lokasi: resolvedAddr } : {}),
+                              ...(resolvedAddr && !hasDetailedAddressTokens(prev.lokasi)
+                                ? { lokasi: resolvedAddr }
+                                : {}),
                             }));
                           }}
                         />
