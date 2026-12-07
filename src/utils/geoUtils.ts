@@ -3,6 +3,8 @@
  * Validates participant distance to event venue and operational check-in hours.
  */
 
+import { getAgendaScheduleStatus } from './agendaScheduleUtils';
+
 export interface EventVenue {
   id: string;
   name: string;
@@ -164,30 +166,11 @@ export function hasValidVenueCoords(lat?: number | null, lng?: number | null): b
   );
 }
 
-function parseAgendaDateLocal(dateStr: string): Date | null {
-  const trimmed = String(dateStr || '').trim().slice(0, 10);
-  const match = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  if (!match) return null;
-  const year = Number(match[1]);
-  const month = Number(match[2]);
-  const day = Number(match[3]);
-  const d = new Date(year, month - 1, day, 0, 0, 0, 0);
-  return Number.isNaN(d.getTime()) ? null : d;
-}
 
-function parseTimePair(raw?: string): [number, number] | null {
-  const match = String(raw || '')
-    .trim()
-    .replace(/\./g, ':')
-    .match(/(\d{1,2}):(\d{2})/);
-  if (!match) return null;
-  const h = Math.min(23, Math.max(0, parseInt(match[1], 10)));
-  const m = Math.min(59, Math.max(0, parseInt(match[2], 10)));
-  return [h, m];
-}
 
 export interface AttendanceValidationResult {
   isAllowed: boolean;
+  isExpired: boolean;
   canBypass?: boolean;
   enforceLocation: boolean;
   enforceTime: boolean;
@@ -210,6 +193,7 @@ export function validateAttendanceEligibility(
     time?: string;
     startTime?: string;
     endTime?: string;
+    status?: string;
     location?: string;
     latitude?: number;
     longitude?: number;
@@ -226,65 +210,27 @@ export function validateAttendanceEligibility(
   const venueCoordsValid = hasValidVenueCoords(agenda.latitude, agenda.longitude);
 
   const now = new Date();
+  const schedule = getAgendaScheduleStatus(agenda, now);
   let timeStatus: 'before' | 'during' | 'after' = 'during';
   let timeReason: string | undefined = undefined;
 
-  // 1. Time / Schedule Validation (local calendar date, supports "HH:MM - HH:MM" fallback)
-  if (enforceTime && agenda.date) {
-    const agendaDateStr = agenda.date.slice(0, 10);
-    const timeRangeParts = String(agenda.time || '')
-      .split(/\s*[-–—]\s*/)
-      .map((p) => p.trim())
-      .filter(Boolean);
-
-    const startTimeStr = (agenda.startTime || timeRangeParts[0] || '08:00').trim();
-    const endTimeStr = (agenda.endTime || timeRangeParts[1] || '23:59').trim();
-
-    const [startH, startM] = parseTimePair(startTimeStr) || [8, 0];
-    const [endH, endM] = parseTimePair(endTimeStr) || [23, 59];
-
-    const baseDate = parseAgendaDateLocal(agendaDateStr);
-    if (baseDate) {
-      const eventStartDate = new Date(
-        baseDate.getFullYear(),
-        baseDate.getMonth(),
-        baseDate.getDate(),
-        startH,
-        startM,
-        0,
-        0
-      );
-
-      // 45 minutes early check-in buffer before official start
-      const earlyCheckinBufferMs = 45 * 60 * 1000;
-      const allowedCheckinStart = new Date(eventStartDate.getTime() - earlyCheckinBufferMs);
-
-      const eventEndDate = new Date(
-        baseDate.getFullYear(),
-        baseDate.getMonth(),
-        baseDate.getDate(),
-        endH,
-        endM,
-        59,
-        999
-      );
-
-      if (endH * 60 + endM < startH * 60 + startM) {
-        eventEndDate.setDate(eventEndDate.getDate() + 1);
-      }
-
-      if (now.getTime() < allowedCheckinStart.getTime()) {
-        timeStatus = 'before';
-        timeReason = `Presensi belum dibuka. Sesi dibuka 45 menit sebelum jadwal (${startTimeStr} WIB).`;
-      } else if (now.getTime() > eventEndDate.getTime()) {
-        timeStatus = 'after';
-        timeReason = `Presensi kegiatan telah ditutup (Berakhir pukul ${endTimeStr} WIB pada ${agendaDateStr}).`;
-      } else {
-        timeStatus = 'during';
-      }
+  // 1. Strict automatic expiration check + Time Window Validation
+  if (schedule.isExpired) {
+    timeStatus = 'after';
+    timeReason =
+      schedule.lockReason ||
+      `Presensi kegiatan telah ditutup (Berakhir pukul ${schedule.endTime} WIB pada ${schedule.dateStr}).`;
+  } else if (enforceTime && agenda.date) {
+    if (schedule.isBeforeCheckinWindow) {
+      timeStatus = 'before';
+      timeReason =
+        schedule.lockReason ||
+        `Presensi belum dibuka. Sesi dibuka 45 menit sebelum jadwal (${schedule.startTime} WIB).`;
+    } else {
+      timeStatus = 'during';
     }
   } else if (!enforceTime) {
-    timeReason = 'Waktu presensi fleksibel (tanpa batas jam)';
+    timeReason = 'Waktu presensi fleksibel (selama jadwal agenda belum berakhir)';
   }
 
   // 2. Geofence Location Validation
@@ -327,11 +273,12 @@ export function validateAttendanceEligibility(
     }
   }
 
-  const isTimeValid = !enforceTime || timeStatus === 'during';
+  const isTimeValid = !schedule.isExpired && (!enforceTime || timeStatus === 'during');
   const isLocationValid = !enforceLocation || locationStatus === 'inside';
 
   return {
     isAllowed: isTimeValid && isLocationValid,
+    isExpired: schedule.isExpired,
     enforceLocation,
     enforceTime,
     hasVenueCoords: venueCoordsValid,

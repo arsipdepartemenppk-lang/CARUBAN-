@@ -35,6 +35,7 @@ import {
   AttendanceValidationResult,
   EventVenue 
 } from '../utils/geoUtils';
+import { getAgendaScheduleStatus, isAgendaExpired } from '../utils/agendaScheduleUtils';
 import {
   isAdminOrDeveloper,
   canCreateAgenda,
@@ -102,6 +103,12 @@ export const AttendanceSystem: React.FC = () => {
   const { user, userData, role } = useFirebase();
   const { showToast } = useToast();
   const [qrTickMs, setQrTickMs] = useState(() => Date.now());
+  const [clockNowMs, setClockNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    const timer = setInterval(() => setClockNowMs(Date.now()), 15000);
+    return () => clearInterval(timer);
+  }, []);
 
   // Meeting / Event selection (strictly mirrored from Menu Agenda)
   const [meetings, setMeetings] = useState<any[]>([]);
@@ -356,9 +363,14 @@ export const AttendanceSystem: React.FC = () => {
       setCurrentAgenda(found);
       setSelectedMeetingTitle(found.title || 'Agenda Tanpa Judul');
     } else {
-      setSelectedMeetingId(meetings[0].id);
-      setSelectedMeetingTitle(meetings[0].title || 'Agenda Tanpa Judul');
-      setCurrentAgenda(meetings[0]);
+      const nowDate = new Date();
+      const preferred =
+        meetings.find(m => getAgendaScheduleStatus(m, nowDate).effectiveStatus === 'Berlangsung') ||
+        meetings.find(m => !isAgendaExpired(m, nowDate)) ||
+        meetings[0];
+      setSelectedMeetingId(preferred.id);
+      setSelectedMeetingTitle(preferred.title || 'Agenda Tanpa Judul');
+      setCurrentAgenda(preferred);
       setLastScannedResult(null);
       setGuestSuccessId(null);
     }
@@ -404,9 +416,16 @@ export const AttendanceSystem: React.FC = () => {
     cleanOrphanAttendances(true);
   }, [user, isAdminOrPC, agendasSyncedFromServer, validAgendaIds]);
 
+  const selectedAgendaSchedule = useMemo(
+    () => (currentAgenda ? getAgendaScheduleStatus(currentAgenda, new Date(clockNowMs)) : null),
+    [currentAgenda, clockNowMs]
+  );
+  const isSelectedAgendaExpired = Boolean(selectedAgendaSchedule?.isExpired);
+  const effectiveAdminBypass = adminBypass && !isSelectedAgendaExpired;
+
   const attendanceValidation: AttendanceValidationResult = useMemo(() => {
     return validateAttendanceEligibility(currentAgenda || {}, userCoords);
-  }, [currentAgenda, userCoords]);
+  }, [currentAgenda, userCoords, clockNowMs]);
 
   useEffect(() => {
     if (!user || !selectedMeetingId || !validAgendaIds.has(selectedMeetingId)) {
@@ -646,6 +665,13 @@ export const AttendanceSystem: React.FC = () => {
     overrideFacing?: 'environment' | 'user',
     explicitMethod?: AttendanceSystemMethodId
   ) => {
+    if (isSelectedAgendaExpired) {
+      showToast(
+        selectedAgendaSchedule?.lockReason || 'Agenda sudah melewati jadwal. Presensi otomatis ditutup.',
+        'error'
+      );
+      return;
+    }
     if (attendanceLockState.completedMethod) {
       showToast('Anda sudah melakukan absensi 1 kali untuk agenda ini.', 'info');
       return;
@@ -989,6 +1015,16 @@ export const AttendanceSystem: React.FC = () => {
       return;
     }
 
+    if (isSelectedAgendaExpired) {
+      const expErr =
+        selectedAgendaSchedule?.lockReason || 'Agenda sudah melewati jadwal. Presensi otomatis ditutup.';
+      showToast(expErr, 'error');
+      isVerifyingFaceRef.current = false;
+      faceHoldCounterRef.current = 0;
+      await stopCamera();
+      return;
+    }
+
     if (!selectedMeetingId || !currentAgenda || !validAgendaIds.has(selectedMeetingId)) {
       const noAgendaErr = 'Belum ada agenda aktif di Menu Agenda.';
       showToast(noAgendaErr, 'error');
@@ -1001,7 +1037,7 @@ export const AttendanceSystem: React.FC = () => {
     showToast(`Wajah Terverifikasi (${confidenceScore}%)! Mencatat kehadiran...`, 'success');
 
     // Strict Location & Schedule Time Validation
-    if (!attendanceValidation.isAllowed && !adminBypass) {
+    if (!attendanceValidation.isAllowed && !effectiveAdminBypass) {
       const failMsg =
         attendanceValidation.timeStatus !== 'during'
           ? `Presensi Wajah Ditolak: ${attendanceValidation.timeReason}`
@@ -1138,9 +1174,32 @@ export const AttendanceSystem: React.FC = () => {
     return buildDynamicAgendaQrUrl(selectedMeetingId, { nowMs: qrTickMs });
   }, [selectedMeetingId, qrTickMs]);
 
+  // Auto-stop camera & close QR modal whenever selected agenda becomes expired
+  useEffect(() => {
+    if (!isSelectedAgendaExpired) return;
+    if (isScanning || scannerRef.current) {
+      void stopCamera();
+    }
+    if (showEventQRModal) {
+      setShowEventQRModal(false);
+    }
+    if (adminBypass) {
+      setAdminBypass(false);
+    }
+  }, [isSelectedAgendaExpired]);
+
   const handleScanQRFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+
+    if (isSelectedAgendaExpired) {
+      showToast(
+        selectedAgendaSchedule?.lockReason || 'Agenda sudah melewati jadwal. Presensi otomatis ditutup.',
+        'error'
+      );
+      if (e.target) e.target.value = '';
+      return;
+    }
 
     if (attendanceLockState.completedMethod) {
       showToast('Anda sudah melakukan absensi 1 kali untuk agenda ini.', 'info');
@@ -1268,6 +1327,18 @@ export const AttendanceSystem: React.FC = () => {
         return;
       }
 
+      const scannedAgenda = meetings.find(m => m.id === agendaPayload.agendaId);
+      const scannedSchedule = scannedAgenda ? getAgendaScheduleStatus(scannedAgenda) : null;
+      if (scannedSchedule?.isExpired) {
+        playBeep();
+        const expMsg =
+          scannedSchedule.lockReason ||
+          'Agenda pada QR Code ini sudah melewati jadwal sehingga presensi otomatis ditutup.';
+        failSystemMethod(currentMethod, expMsg);
+        showToast(expMsg, 'error');
+        return;
+      }
+
       const queryStr = agendaPayload.isDynamic && agendaPayload.token && agendaPayload.slot
         ? `?dyn=${encodeURIComponent(agendaPayload.token)}&slot=${agendaPayload.slot}&iv=${agendaPayload.intervalSeconds}`
         : '';
@@ -1280,10 +1351,11 @@ export const AttendanceSystem: React.FC = () => {
       }
 
       // Same active agenda: check in signed-in user directly
-      if (!attendanceValidation.isAllowed && !adminBypass) {
+      if (isSelectedAgendaExpired || (!attendanceValidation.isAllowed && !effectiveAdminBypass)) {
         playBeep();
-        const reasonMsg =
-          attendanceValidation.timeStatus !== 'during'
+        const reasonMsg = isSelectedAgendaExpired
+          ? (selectedAgendaSchedule?.lockReason || 'Agenda sudah melewati jadwal dan ditutup otomatis.')
+          : attendanceValidation.timeStatus !== 'during'
             ? (attendanceValidation.timeReason || 'Di luar jam kegiatan')
             : (attendanceValidation.locationReason || 'Lokasi belum sesuai radius acara');
         failSystemMethod(currentMethod, reasonMsg);
@@ -1428,10 +1500,11 @@ export const AttendanceSystem: React.FC = () => {
     }
 
     // Strict Location & Schedule Time Validation
-    if (!attendanceValidation.isAllowed && !adminBypass) {
+    if (isSelectedAgendaExpired || (!attendanceValidation.isAllowed && !effectiveAdminBypass)) {
       playBeep();
-      const errReason =
-        attendanceValidation.timeStatus !== 'during'
+      const errReason = isSelectedAgendaExpired
+        ? (selectedAgendaSchedule?.lockReason || 'Presensi Ditolak: Agenda sudah melewati jadwal.')
+        : attendanceValidation.timeStatus !== 'during'
           ? `Presensi Ditolak: ${attendanceValidation.timeReason}`
           : `Presensi Ditolak: ${attendanceValidation.locationReason}`;
       failSystemMethod(currentMethod, errReason);
@@ -1483,6 +1556,13 @@ export const AttendanceSystem: React.FC = () => {
 
   const handleManualCheckIn = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSelectedAgendaExpired) {
+      showToast(
+        selectedAgendaSchedule?.lockReason || 'Agenda sudah melewati jadwal. Presensi otomatis ditutup.',
+        'error'
+      );
+      return;
+    }
     if (attendanceLockState.completedMethod) {
       showToast('Anda sudah melakukan absensi 1 kali untuk agenda ini.', 'info');
       return;
@@ -1501,6 +1581,13 @@ export const AttendanceSystem: React.FC = () => {
 
   const handleGuestCheckIn = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSelectedAgendaExpired) {
+      showToast(
+        selectedAgendaSchedule?.lockReason || 'Agenda sudah melewati jadwal. Presensi otomatis ditutup.',
+        'error'
+      );
+      return;
+    }
     if (attendanceLockState.completedMethod) {
       showToast('Anda sudah melakukan absensi 1 kali untuk agenda ini.', 'info');
       return;
@@ -1515,10 +1602,11 @@ export const AttendanceSystem: React.FC = () => {
     if (!guestData.name.trim()) return;
 
     // Strict Location & Schedule Time Validation for Guests
-    if (!attendanceValidation.isAllowed && !adminBypass) {
+    if (isSelectedAgendaExpired || (!attendanceValidation.isAllowed && !effectiveAdminBypass)) {
       playBeep();
-      const guestFailReason =
-        attendanceValidation.timeStatus !== 'during'
+      const guestFailReason = isSelectedAgendaExpired
+        ? (selectedAgendaSchedule?.lockReason || 'Presensi Tamu Ditolak: Agenda sudah melewati jadwal.')
+        : attendanceValidation.timeStatus !== 'during'
           ? `Presensi Tamu Ditolak: ${attendanceValidation.timeReason}`
           : `Presensi Tamu Ditolak: ${attendanceValidation.locationReason}`;
       failSystemMethod('manual_guest', guestFailReason);
@@ -1789,11 +1877,14 @@ export const AttendanceSystem: React.FC = () => {
                     }}
                     className="bg-transparent font-black text-base md:text-lg text-[var(--text-main)] focus:outline-none cursor-pointer pr-4 max-w-full truncate"
                   >
-                    {meetings.map(m => (
-                      <option key={m.id} value={m.id} className="bg-zinc-900 text-white font-sans text-sm">
-                        {m.title} {m.date ? `(${m.date})` : ''}
-                      </option>
-                    ))}
+                    {meetings.map(m => {
+                      const expiredOpt = isAgendaExpired(m, new Date(clockNowMs));
+                      return (
+                        <option key={m.id} value={m.id} className="bg-zinc-900 text-white font-sans text-sm">
+                          {m.title} {m.date ? `(${m.date})` : ''} {expiredOpt ? '— [Terlewat / Ditutup]' : ''}
+                        </option>
+                      );
+                    })}
                   </select>
                 )}
               </div>
@@ -1802,11 +1893,32 @@ export const AttendanceSystem: React.FC = () => {
             <div className="flex items-center gap-2 flex-wrap">
               {currentAgenda && selectedMeetingId && (
                 <button
-                  onClick={() => setShowEventQRModal(true)}
-                  className="px-4 py-2 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/30 text-xs font-bold text-emerald-600 dark:text-emerald-400 flex items-center gap-1.5 transition-all shadow-sm active:scale-95 whitespace-nowrap shrink-0"
-                  title="Tampilkan QR Code dinamis acara untuk scan langsung oleh peserta"
+                  type="button"
+                  disabled={isSelectedAgendaExpired}
+                  onClick={() => {
+                    if (isSelectedAgendaExpired) {
+                      showToast(
+                        selectedAgendaSchedule?.lockReason || 'Agenda sudah melewati jadwal. Presensi ditutup.',
+                        'error'
+                      );
+                      return;
+                    }
+                    setShowEventQRModal(true);
+                  }}
+                  className={cn(
+                    "px-4 py-2 rounded-xl border text-xs font-bold flex items-center gap-1.5 transition-all shadow-sm whitespace-nowrap shrink-0",
+                    isSelectedAgendaExpired
+                      ? "bg-rose-500/10 border-rose-500/30 text-rose-400 opacity-75 cursor-not-allowed"
+                      : "bg-emerald-500/10 hover:bg-emerald-500/20 border-emerald-500/30 text-emerald-600 dark:text-emerald-400 active:scale-95"
+                  )}
+                  title={
+                    isSelectedAgendaExpired
+                      ? 'Agenda sudah melewati jadwal sehingga QR presensi ditutup otomatis'
+                      : 'Tampilkan QR Code dinamis acara untuk scan langsung oleh peserta'
+                  }
                 >
-                  <QrCode size={14} /> QR Dinamis Acara
+                  {isSelectedAgendaExpired ? <Lock size={14} /> : <QrCode size={14} />}
+                  <span>{isSelectedAgendaExpired ? 'QR Ditutup (Terlewat)' : 'QR Dinamis Acara'}</span>
                 </button>
               )}
 
@@ -1873,7 +1985,7 @@ export const AttendanceSystem: React.FC = () => {
               {/* GEOFENCING & SCHEDULE VALIDATION CARD */}
               <div className={cn(
                 "p-5 rounded-3xl border transition-all shadow-md relative overflow-hidden space-y-4",
-                attendanceValidation.isAllowed || adminBypass
+                !isSelectedAgendaExpired && (attendanceValidation.isAllowed || effectiveAdminBypass)
                   ? "bg-gradient-to-r from-emerald-950/30 via-emerald-900/10 to-[var(--bg-card)] border-emerald-500/30"
                   : "bg-gradient-to-r from-rose-950/30 via-rose-900/10 to-[var(--bg-card)] border-rose-500/30"
               )}>
@@ -1882,11 +1994,15 @@ export const AttendanceSystem: React.FC = () => {
                 <div className="flex items-center gap-2">
                   <span className={cn(
                     "px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider border flex items-center gap-1",
-                    attendanceValidation.isAllowed || adminBypass
+                    !isSelectedAgendaExpired && (attendanceValidation.isAllowed || effectiveAdminBypass)
                       ? "bg-emerald-500/20 text-emerald-400 border-emerald-500/30"
                       : "bg-rose-500/20 text-rose-400 border-rose-500/30"
                   )}>
-                    {attendanceValidation.isAllowed || adminBypass ? (
+                    {isSelectedAgendaExpired ? (
+                      <>
+                        <Lock size={12} /> Agenda Terlewat · Tidak Dapat Dibuka
+                      </>
+                    ) : attendanceValidation.isAllowed || effectiveAdminBypass ? (
                       <>
                         <CheckCircle2 size={12} /> Presensi Terverifikasi di Lokasi & Waktu
                       </>
@@ -1896,7 +2012,7 @@ export const AttendanceSystem: React.FC = () => {
                       </>
                     )}
                   </span>
-                  {adminBypass && (
+                  {effectiveAdminBypass && (
                     <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30">
                       Bypass Admin Aktif
                     </span>
@@ -1924,15 +2040,15 @@ export const AttendanceSystem: React.FC = () => {
                 <button
                   type="button"
                   onClick={refreshLocation}
-                  disabled={isLocating}
-                  className="px-3.5 py-2 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] hover:border-emerald-500/40 text-xs font-bold text-zinc-300 flex items-center gap-1.5 transition-all"
+                  disabled={isLocating || isSelectedAgendaExpired}
+                  className="px-3.5 py-2 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] hover:border-emerald-500/40 disabled:opacity-45 text-xs font-bold text-zinc-300 flex items-center gap-1.5 transition-all"
                   title="Deteksi Ulang Lokasi GPS"
                 >
                   <Navigation size={14} className={cn("text-emerald-400", isLocating && "animate-spin")} />
                   {isLocating ? 'Mencari GPS...' : 'Cek Posisi GPS'}
                 </button>
 
-                {isAdminOrPC && (
+                {isAdminOrPC && !isSelectedAgendaExpired && (
                   <button
                     type="button"
                     onClick={() => {
@@ -2005,14 +2121,16 @@ export const AttendanceSystem: React.FC = () => {
               </div>
             </div>
 
-            {!attendanceValidation.isAllowed && !adminBypass && (
+            {(isSelectedAgendaExpired || (!attendanceValidation.isAllowed && !effectiveAdminBypass)) && (
               <div className="p-3 rounded-2xl bg-rose-500/10 border border-rose-500/20 text-rose-300 text-xs flex items-center gap-2">
                 <AlertCircle size={16} className="shrink-0 text-rose-400" />
                 <span>
                   <strong>Akses Presensi Dikunci:</strong>{' '}
-                  {attendanceValidation.timeStatus !== 'during' && attendanceValidation.enforceTime
-                    ? attendanceValidation.timeReason
-                    : attendanceValidation.locationReason || 'Presensi hanya dapat dilakukan saat kegiatan berlangsung dan berada di dalam radius lokasi.'}
+                  {isSelectedAgendaExpired
+                    ? (selectedAgendaSchedule?.lockReason || 'Agenda sudah melewati jadwal sehingga otomatis tidak dapat dibuka untuk presensi.')
+                    : attendanceValidation.timeStatus !== 'during' && attendanceValidation.enforceTime
+                      ? attendanceValidation.timeReason
+                      : attendanceValidation.locationReason || 'Presensi hanya dapat dilakukan saat kegiatan berlangsung dan berada di dalam radius lokasi.'}
                 </span>
               </div>
             )}
@@ -2020,6 +2138,28 @@ export const AttendanceSystem: React.FC = () => {
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
             <div className="lg:col-span-5 space-y-4 lg:sticky lg:top-4 self-start">
+              {isSelectedAgendaExpired ? (
+                <div className="bg-[var(--bg-card)] rounded-3xl border border-rose-500/30 p-7 text-center space-y-4 shadow-lg">
+                  <div className="w-16 h-16 rounded-3xl bg-rose-500/15 border border-rose-500/30 text-rose-400 flex items-center justify-center mx-auto">
+                    <Lock size={30} />
+                  </div>
+                  <div className="space-y-1.5">
+                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-rose-500/15 border border-rose-500/30 text-rose-400 text-[10px] font-black uppercase tracking-wider">
+                      Presensi Otomatis Ditutup
+                    </span>
+                    <h3 className="font-black text-base text-[var(--text-main)]">
+                      Agenda Sudah Melewati Jadwal
+                    </h3>
+                    <p className="text-xs text-[var(--text-muted)] leading-relaxed">
+                      {selectedAgendaSchedule?.lockReason ||
+                        'Agenda ini sudah melewati batas jadwal sehingga pemindai QR, deteksi wajah, dan input absensi tidak dapat dibuka.'}
+                    </p>
+                  </div>
+                  <p className="text-[11px] text-zinc-400">
+                    Pilih agenda lain yang masih aktif pada daftar di atas atau lihat rekaman log kehadiran di sebelah kanan.
+                  </p>
+                </div>
+              ) : (
               <div className="bg-[var(--bg-card)] rounded-3xl border border-[var(--border-main)] overflow-hidden shadow-lg">
                 <div className="p-4 bg-[var(--bg-app)]/50 border-b border-[var(--border-main)] flex items-center justify-between">
                   <div className="flex items-center gap-2">
@@ -2360,6 +2500,7 @@ export const AttendanceSystem: React.FC = () => {
                 </form>
               </div>
             </div>
+              )}
 
               <AnimatePresence>
                 {lastScannedResult && (
@@ -2529,15 +2670,35 @@ export const AttendanceSystem: React.FC = () => {
                         }}
                         className="bg-transparent font-black text-sm text-[var(--text-main)] focus:outline-none cursor-pointer max-w-full truncate"
                       >
-                        {meetings.map(m => (
-                          <option key={m.id} value={m.id} className="bg-zinc-900 text-white font-sans text-sm">
-                            {m.title} {m.date ? `(${m.date})` : ''}
-                          </option>
-                        ))}
+                        {meetings.map(m => {
+                          const expiredOpt = isAgendaExpired(m, new Date(clockNowMs));
+                          return (
+                            <option key={m.id} value={m.id} className="bg-zinc-900 text-white font-sans text-sm">
+                              {m.title} {m.date ? `(${m.date})` : ''} {expiredOpt ? '— [Terlewat / Ditutup]' : ''}
+                            </option>
+                          );
+                        })}
                       </select>
                     </div>
                   </div>
 
+                  {isSelectedAgendaExpired ? (
+                    <div className="p-6 rounded-3xl bg-rose-500/10 border border-rose-500/30 text-center space-y-3">
+                      <div className="w-14 h-14 rounded-2xl bg-rose-500/15 border border-rose-500/30 text-rose-400 flex items-center justify-center mx-auto">
+                        <Lock size={26} />
+                      </div>
+                      <div className="space-y-1">
+                        <h4 className="font-black text-base text-[var(--text-main)]">
+                          Agenda Sudah Melewati Jadwal
+                        </h4>
+                        <p className="text-xs text-[var(--text-muted)] max-w-md mx-auto leading-relaxed">
+                          {selectedAgendaSchedule?.lockReason ||
+                            'Form presensi tamu dan QR dinamis otomatis ditutup karena kegiatan sudah melewati jadwal.'}
+                        </p>
+                      </div>
+                    </div>
+                  ) : (
+                  <>
                   <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
                     <div>
                       <h3 className="text-xl font-black text-[var(--text-main)] flex items-center gap-2">
@@ -2677,6 +2838,8 @@ export const AttendanceSystem: React.FC = () => {
                   </motion.div>
                 )}
               </AnimatePresence>
+                  </>
+                  )}
                 </div>
               </div>
 
@@ -3130,6 +3293,7 @@ export const AttendanceSystem: React.FC = () => {
             ? `${currentAgenda.startTime || currentAgenda.time?.split(' - ')[0] || ''} - ${currentAgenda.endTime || currentAgenda.time?.split(' - ')[1] || ''}`.replace(/^\s*-\s*|\s*-\s*$/g, '')
             : undefined
         }
+        agendaStatus={currentAgenda?.status}
         agendaOrganizer={currentAgenda?.organizer}
         agendaCategory={currentAgenda?.category}
         agendaRadiusMeters={currentAgenda?.radiusMeters}

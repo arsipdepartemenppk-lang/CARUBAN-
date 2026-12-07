@@ -11,6 +11,7 @@ import {
 import { motion, AnimatePresence } from 'framer-motion';
 import { cn } from '../lib/utils';
 import { getDeviceCoordinates, validateAttendanceEligibility, formatDistance, AttendanceValidationResult } from '../utils/geoUtils';
+import { getAgendaScheduleStatus } from '../utils/agendaScheduleUtils';
 import QRCode from 'react-qr-code';
 import { Html5Qrcode, Html5QrcodeSupportedFormats } from 'html5-qrcode';
 import {
@@ -156,8 +157,8 @@ export default function PublicAttendance() {
   };
 
   useEffect(() => {
-    if (!dynToken && !dynSlot) return;
-    const timer = setInterval(() => setNowMs(Date.now()), 5000);
+    const intervalMs = dynToken || dynSlot ? 5000 : 15000;
+    const timer = setInterval(() => setNowMs(Date.now()), intervalMs);
     return () => clearInterval(timer);
   }, [dynToken, dynSlot]);
 
@@ -324,6 +325,12 @@ export default function PublicAttendance() {
   };
 
   const handleApplyDecodedText = (decodedText: string) => {
+    if (isAgendaExpiredLocked) {
+      setScanError(scheduleStatus?.lockReason || 'Agenda sudah melewati jadwal. Presensi otomatis ditutup.');
+      stopCameraScanner();
+      setShowScannerModal(false);
+      return;
+    }
     // Check if scanned QR is an Agenda Dynamic QR (for refreshing expired QR or camera scan)
     const agendaPayload = parseAgendaQRPayload(decodedText);
     if (agendaPayload) {
@@ -486,6 +493,10 @@ export default function PublicAttendance() {
   };
 
   const openScanner = (purpose: 'kta' | 'dynamic_qr', preferredMode: 'camera' | 'file' = 'camera') => {
+    if (isAgendaExpiredLocked) {
+      setSubmitError(scheduleStatus?.lockReason || 'Agenda sudah melewati jadwal dan otomatis ditutup.');
+      return;
+    }
     const targetMethod: PublicAttendanceMethodId = purpose === 'dynamic_qr' ? 'dynamic_qr' : 'kta_scan';
     const access = canAccessAttendanceMethod(lockState, targetMethod);
     if (!access.allowed) {
@@ -502,10 +513,24 @@ export default function PublicAttendance() {
     }
   };
 
+  const scheduleStatus = useMemo(
+    () => (agenda ? getAgendaScheduleStatus(agenda, new Date(nowMs)) : null),
+    [agenda, nowMs]
+  );
+  const isAgendaExpiredLocked = Boolean(agenda && scheduleStatus?.isExpired);
+
+  useEffect(() => {
+    if (!isAgendaExpiredLocked) return;
+    stopCameraScanner();
+    setShowScannerModal(false);
+    setShowPageQRModal(false);
+  }, [isAgendaExpiredLocked]);
+
   const validation: AttendanceValidationResult = agenda
     ? validateAttendanceEligibility(agenda, userCoords)
     : {
         isAllowed: false,
+        isExpired: false,
         enforceLocation: true,
         enforceTime: true,
         hasVenueCoords: false,
@@ -523,11 +548,15 @@ export default function PublicAttendance() {
     lockState.lockedMethod ||
     (dynamicVerification.isDynamic ? 'dynamic_qr' : detectedKTA ? 'kta_scan' : 'web_form');
 
-  const canSubmit = validation.isAllowed && dynamicVerification.isAcceptable && !lockState.completedMethod;
+  const canSubmit = !isAgendaExpiredLocked && validation.isAllowed && dynamicVerification.isAcceptable && !lockState.completedMethod;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSubmitError(null);
+    if (isAgendaExpiredLocked) {
+      setSubmitError(scheduleStatus?.lockReason || 'Agenda sudah melewati jadwal. Presensi otomatis ditutup.');
+      return;
+    }
     if (!formData.name.trim() || !agendaId) return;
 
     if (lockState.completedMethod || successId) {
@@ -636,6 +665,61 @@ export default function PublicAttendance() {
         <h1 className="text-xl font-black text-white">Agenda Tidak Ditemukan</h1>
         <p className="text-sm text-zinc-500 mt-2">Link presensi ini tidak valid atau sudah dihapus.</p>
         <Link to="/" className="mt-6 px-6 py-2 bg-emerald-600 text-white rounded-xl font-bold text-xs">Kembali</Link>
+      </div>
+    );
+  }
+
+  if (isAgendaExpiredLocked) {
+    return (
+      <div className="min-h-screen bg-zinc-950 text-white flex flex-col items-center justify-center p-6 text-center">
+        <div className="max-w-md w-full bg-zinc-900 border border-rose-500/35 rounded-[36px] p-7 space-y-5 shadow-2xl">
+          <div className="w-16 h-16 rounded-3xl bg-rose-500/15 border border-rose-500/30 text-rose-400 flex items-center justify-center mx-auto">
+            <Lock size={32} />
+          </div>
+
+          <div className="space-y-2">
+            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-rose-500/15 border border-rose-500/30 text-rose-400 text-[10px] font-black uppercase tracking-widest">
+              <Lock size={11} /> Agenda Terlewat · Ditutup Otomatis
+            </span>
+            <h1 className="text-xl font-black text-white leading-snug">{agenda.title}</h1>
+            <p className="text-xs text-zinc-400 leading-relaxed">
+              {scheduleStatus?.lockReason ||
+                'Agenda ini sudah melewati jadwal yang ditentukan sehingga otomatis tidak dapat dibuka dan tidak bisa melakukan absensi.'}
+            </p>
+          </div>
+
+          <div className="p-4 rounded-2xl bg-zinc-950 border border-zinc-800 space-y-2 text-xs text-zinc-400 text-left">
+            <div className="flex items-center gap-2">
+              <Calendar size={14} className="text-rose-400 shrink-0" />
+              <span>{formatDisplayDate(agenda.date, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}</span>
+            </div>
+            <div className="flex items-center gap-2">
+              <Clock size={14} className="text-rose-400 shrink-0" />
+              <span>{scheduleStatus?.startTime || agenda.startTime || '08:00'} - {scheduleStatus?.endTime || agenda.endTime || '23:59'} WIB</span>
+            </div>
+            {agenda.location && (
+              <div className="flex items-center gap-2">
+                <MapPin size={14} className="text-rose-400 shrink-0" />
+                <span className="truncate">{agenda.location}</span>
+              </div>
+            )}
+          </div>
+
+          <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
+            <Link
+              to={`/event-summary/${agendaId}`}
+              className="flex-1 py-3 px-4 rounded-2xl bg-zinc-800 hover:bg-zinc-700 text-white font-black text-xs transition-all text-center"
+            >
+              Lihat Ringkasan
+            </Link>
+            <Link
+              to="/"
+              className="flex-1 py-3 px-4 rounded-2xl bg-rose-600 hover:bg-rose-500 text-white font-black text-xs transition-all text-center"
+            >
+              Kembali ke Beranda
+            </Link>
+          </div>
+        </div>
       </div>
     );
   }

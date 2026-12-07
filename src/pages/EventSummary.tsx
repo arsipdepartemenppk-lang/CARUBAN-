@@ -4,12 +4,13 @@ import { doc, getDoc } from 'firebase/firestore';
 import { db } from '../firebase';
 import {
   Calendar, MapPin, Clock, CheckCircle2, ChevronLeft,
-  Share2, Info, Check, Navigation, ShieldCheck, QrCode, MessageCircle
+  Share2, Info, Check, Navigation, ShieldCheck, QrCode, MessageCircle, Lock
 } from 'lucide-react';
 import { motion } from 'framer-motion';
 import { toJSDate, formatDisplayDate } from '../utils/dateUtils';
 import { copyToClipboard } from '../utils/clipboardUtils';
 import { buildAgendaShareData } from '../utils/agendaShareUtils';
+import { getAgendaScheduleStatus } from '../utils/agendaScheduleUtils';
 
 export const EventSummary: React.FC = () => {
   const { agendaId, attendanceId } = useParams<{ agendaId: string; attendanceId: string }>();
@@ -17,6 +18,12 @@ export const EventSummary: React.FC = () => {
   const [attendance, setAttendance] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [copiedShare, setCopiedShare] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    const timer = setInterval(() => setNowMs(Date.now()), 15000);
+    return () => clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     const fetchData = async () => {
@@ -180,26 +187,36 @@ export const EventSummary: React.FC = () => {
             </div>
 
             {/* Action links: Presensi & Bagikan WhatsApp */}
-            {agendaId && (
-              <div className="pt-4 border-t border-[var(--border-main)] grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <Link
-                  to={`/presensi/public/${agendaId}`}
-                  className="flex items-center justify-center gap-2 py-3 px-4 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs shadow-lg shadow-emerald-600/20 transition-all"
-                >
-                  <QrCode size={16} />
-                  <span>Buka Form Presensi</span>
-                </Link>
-                <a
-                  href={shareData.whatsappUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="flex items-center justify-center gap-2 py-3 px-4 rounded-2xl bg-[var(--bg-app)] hover:bg-emerald-500/10 border border-[var(--border-main)] text-[var(--text-main)] font-bold text-xs transition-all"
-                >
-                  <MessageCircle size={16} className="text-emerald-500" />
-                  <span>Bagikan ke WhatsApp</span>
-                </a>
-              </div>
-            )}
+            {agendaId && (() => {
+              const scheduleStatus = getAgendaScheduleStatus(agenda, new Date(nowMs));
+              return (
+                <div className="pt-4 border-t border-[var(--border-main)] grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {scheduleStatus.isExpired ? (
+                    <div className="flex items-center justify-center gap-2 py-3 px-4 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-rose-500 font-black text-xs text-center">
+                      <Lock size={15} className="shrink-0" />
+                      <span>Presensi Ditutup (Agenda Terlewat)</span>
+                    </div>
+                  ) : (
+                    <Link
+                      to={`/presensi/public/${agendaId}`}
+                      className="flex items-center justify-center gap-2 py-3 px-4 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs shadow-lg shadow-emerald-600/20 transition-all"
+                    >
+                      <QrCode size={16} />
+                      <span>Buka Form Presensi</span>
+                    </Link>
+                  )}
+                  <a
+                    href={shareData.whatsappUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="flex items-center justify-center gap-2 py-3 px-4 rounded-2xl bg-[var(--bg-app)] hover:bg-emerald-500/10 border border-[var(--border-main)] text-[var(--text-main)] font-bold text-xs transition-all"
+                  >
+                    <MessageCircle size={16} className="text-emerald-500" />
+                    <span>Bagikan ke WhatsApp</span>
+                  </a>
+                </div>
+              );
+            })()}
 
             {attendance && (
               <div className="pt-6 border-t border-[var(--border-main)]">

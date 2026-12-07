@@ -26,6 +26,7 @@ import {
   formatDistance,
   AttendanceValidationResult
 } from '../utils/geoUtils';
+import { getAgendaScheduleStatus } from '../utils/agendaScheduleUtils';
 import { copyToClipboard } from '../utils/clipboardUtils';
 
 interface GlobalQRScannerModalProps {
@@ -132,17 +133,20 @@ export const GlobalQRScannerModal: React.FC<GlobalQRScannerModalProps> = ({ isOp
 
       if (agendaSnap.exists()) {
         const data: Record<string, any> = { id: agendaSnap.id, ...agendaSnap.data() };
+        const schedule = getAgendaScheduleStatus(data);
         setAgendaDocData(data);
         setScanResult((prev) =>
           prev && prev.type === 'attendance'
             ? {
                 ...prev,
                 title: data.title || prev.title,
-                description: verification.isAcceptable
-                  ? verification.isDynamic
-                    ? 'Kode QR Dinamis terverifikasi aktif. Anda dapat konfirmasi kehadiran dalam 1 ketukan.'
-                    : 'Kode QR Presensi kegiatan ditemukan. Konfirmasi kehadiran atau buka formulir lengkap.'
-                  : verification.message
+                description: schedule.isExpired
+                  ? (schedule.lockReason || 'Agenda ini sudah melewati jadwal sehingga tidak dapat dibuka untuk presensi.')
+                  : verification.isAcceptable
+                    ? verification.isDynamic
+                      ? 'Kode QR Dinamis terverifikasi aktif. Anda dapat konfirmasi kehadiran dalam 1 ketukan.'
+                      : 'Kode QR Presensi kegiatan ditemukan. Konfirmasi kehadiran atau buka formulir lengkap.'
+                    : verification.message
               }
             : prev
         );
@@ -439,6 +443,10 @@ export const GlobalQRScannerModal: React.FC<GlobalQRScannerModalProps> = ({ isOp
 
   const handleExecuteAction = () => {
     if (!scanResult?.actionPath) return;
+    if (scanResult.type === 'attendance' && isAgendaExpiredLocked) {
+      showToast(agendaSchedule?.lockReason || 'Agenda sudah melewati jadwal dan tidak dapat dibuka.', 'error');
+      return;
+    }
     onClose();
     navigate(scanResult.actionPath);
   };
@@ -464,12 +472,19 @@ export const GlobalQRScannerModal: React.FC<GlobalQRScannerModalProps> = ({ isOp
     }
   };
 
+  const agendaSchedule = agendaDocData ? getAgendaScheduleStatus(agendaDocData) : null;
+  const isAgendaExpiredLocked = Boolean(agendaSchedule?.isExpired);
+
   const eligibility: AttendanceValidationResult | null = agendaDocData
     ? validateAttendanceEligibility(agendaDocData, userCoords)
     : null;
 
   const handleInstantCheckIn = async () => {
     if (!user || !scanResult?.agendaPayload || !agendaDocData) return;
+    if (isAgendaExpiredLocked) {
+      showToast(agendaSchedule?.lockReason || 'Agenda sudah melewati jadwal. Presensi otomatis ditutup.', 'error');
+      return;
+    }
     const verification = scanResult.dynamicVerification;
     if (!verification || !verification.isAcceptable) {
       showToast(verification?.message || 'Kode QR tidak valid atau kedaluwarsa.', 'error');
@@ -769,7 +784,17 @@ export const GlobalQRScannerModal: React.FC<GlobalQRScannerModalProps> = ({ isOp
                           )}
 
                           {/* Instant Check-in Success / Duplicate / 1-Tap Action */}
-                          {instantSuccessId || alreadyCheckedInId ? (
+                          {isAgendaExpiredLocked ? (
+                            <div className="p-3.5 rounded-2xl bg-rose-500/15 border border-rose-500/35 text-center space-y-1.5">
+                              <div className="flex items-center justify-center gap-2 text-rose-400 font-black text-xs">
+                                <Lock size={15} />
+                                <span>Agenda Terlewat · Presensi Ditutup</span>
+                              </div>
+                              <p className="text-[11px] text-rose-200/90 leading-relaxed">
+                                {agendaSchedule?.lockReason || 'Agenda sudah melewati jadwal sehingga tidak dapat dibuka untuk absensi.'}
+                              </p>
+                            </div>
+                          ) : instantSuccessId || alreadyCheckedInId ? (
                             <div className="p-3.5 rounded-2xl bg-emerald-500/15 border border-emerald-500/35 text-center space-y-2.5">
                               <div className="flex items-center justify-center gap-2 text-emerald-300 font-black text-xs">
                                 <CheckCircle2 size={16} />
@@ -829,7 +854,8 @@ export const GlobalQRScannerModal: React.FC<GlobalQRScannerModalProps> = ({ isOp
                 </div>
 
                 {/* Primary / Fallback Action Button */}
-                {scanResult.actionLabel && !(scanResult.type === 'attendance' && !loadingAgendaCheckIn && !agendaDocData) && (
+                {scanResult.actionLabel &&
+                  !(scanResult.type === 'attendance' && ((!loadingAgendaCheckIn && !agendaDocData) || isAgendaExpiredLocked)) && (
                   scanResult.externalUrl && !scanResult.actionPath ? (
                     <a
                       href={scanResult.externalUrl}

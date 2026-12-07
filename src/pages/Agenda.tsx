@@ -4,7 +4,7 @@ import {
   Trash2, Edit2, Users, CheckCircle, X, Share2, QrCode, 
   Bell, BellOff, ExternalLink, CalendarPlus, ClipboardList, Download, RefreshCw, Check,
   ArrowUp, ArrowDown, Copy, AlertTriangle, Navigation, Loader2,
-  ShieldCheck, MessageCircle, Link2
+  ShieldCheck, MessageCircle, Link2, Lock
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { collection, onSnapshot, query, orderBy, addDoc, updateDoc, deleteDoc, doc, where, getDocs } from 'firebase/firestore';
@@ -33,6 +33,7 @@ import {
 } from '../utils/coordinateSync';
 import { PRESET_VENUES, clampRadiusMeters, hasValidVenueCoords } from '../utils/geoUtils';
 import { buildAgendaShareData } from '../utils/agendaShareUtils';
+import { getAgendaScheduleStatus, isAgendaExpired } from '../utils/agendaScheduleUtils';
 
 export interface AgendaItem {
   id: string;
@@ -140,6 +141,24 @@ export const Agenda: React.FC = () => {
     }
   });
   const [selectedQRItem, setSelectedQRItem] = useState<AgendaItem | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    const timer = setInterval(() => setNowMs(Date.now()), 15000);
+    return () => clearInterval(timer);
+  }, []);
+
+  const handleOpenQR = (item: AgendaItem) => {
+    const schedule = getAgendaScheduleStatus(item, new Date(nowMs));
+    if (schedule.isExpired) {
+      showToast(
+        schedule.lockReason || 'Agenda sudah melewati jadwal sehingga otomatis tidak dapat dibuka untuk presensi.',
+        'error'
+      );
+      return;
+    }
+    setSelectedQRItem(item);
+  };
 
   useEffect(() => {
     safeLocalStorage.setItem('agenda_reminders', JSON.stringify(reminders));
@@ -1041,10 +1060,18 @@ export const Agenda: React.FC = () => {
             Tidak ada agenda kegiatan yang ditemukan.
           </div>
         ) : (
-          filteredAgendas.map((item) => (
+          filteredAgendas.map((item) => {
+            const schedule = getAgendaScheduleStatus(item, new Date(nowMs));
+            const isExpired = schedule.isExpired;
+            return (
             <div
               key={item.id}
-              className="bg-[var(--bg-card)] p-6 rounded-3xl border border-[var(--border-main)] hover:border-orange-500/30 transition-all shadow-md space-y-4"
+              className={cn(
+                "bg-[var(--bg-card)] p-6 rounded-3xl border transition-all shadow-md space-y-4",
+                isExpired
+                  ? "border-rose-500/20 opacity-85"
+                  : "border-[var(--border-main)] hover:border-orange-500/30"
+              )}
             >
               <div className="flex items-start justify-between gap-2">
                 <span className="text-[10px] font-black uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-orange-500/10 text-orange-400 border border-orange-500/20">
@@ -1052,12 +1079,15 @@ export const Agenda: React.FC = () => {
                 </span>
 
                 <span className={cn(
-                  "text-[10px] font-bold px-2 py-0.5 rounded-md",
-                  item.status === 'Berlangsung' ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/25" :
-                  item.status === 'Selesai' ? "bg-zinc-500/10 text-zinc-400" :
-                  "bg-orange-500/10 text-orange-400"
+                  "text-[10px] font-bold px-2 py-0.5 rounded-md inline-flex items-center gap-1",
+                  schedule.effectiveStatus === 'Berlangsung'
+                    ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/25"
+                    : isExpired
+                      ? "bg-rose-500/15 text-rose-500 border border-rose-500/25"
+                      : "bg-orange-500/10 text-orange-400"
                 )}>
-                  {item.status}
+                  {isExpired && <Lock size={10} />}
+                  {isExpired && item.status !== 'Selesai' ? 'Selesai (Terlewat)' : schedule.effectiveStatus}
                 </span>
               </div>
 
@@ -1114,6 +1144,12 @@ export const Agenda: React.FC = () => {
                     {item.description}
                   </p>
                 )}
+                {isExpired && (
+                  <div className="px-3 py-2 rounded-xl bg-rose-500/10 border border-rose-500/25 text-rose-500 text-[11px] font-bold flex items-center gap-1.5 mt-2">
+                    <Lock size={12} className="shrink-0" />
+                    <span>Jadwal terlewat · Presensi otomatis ditutup</span>
+                  </div>
+                )}
               </div>
 
               <div className="flex items-center justify-between pt-2 border-t border-[var(--border-main)]">
@@ -1144,25 +1180,34 @@ export const Agenda: React.FC = () => {
                 <div className="flex items-center gap-2">
                   <button
                     onClick={() => toggleReminder(item.id)}
+                    disabled={isExpired}
                     className={cn(
-                      "p-2 rounded-xl transition-all flex items-center gap-1.5 text-[10px] font-bold",
+                      "p-2 rounded-xl transition-all flex items-center gap-1.5 text-[10px] font-bold disabled:opacity-40 disabled:cursor-not-allowed",
                       reminders.includes(item.id) 
                         ? "bg-amber-500/20 text-amber-500 border border-amber-500/30" 
                         : "bg-[var(--bg-app)] text-[var(--text-muted)] hover:text-amber-400"
                     )}
-                    title="Ingatkan saya 30 menit sebelum"
+                    title={isExpired ? 'Agenda sudah terlewat' : 'Ingatkan saya 30 menit sebelum'}
                   >
                     {reminders.includes(item.id) ? <Bell size={14} /> : <BellOff size={14} />}
                     {reminders.includes(item.id) ? 'Aktif' : 'Ingatkan'}
                   </button>
 
                   <button
-                    onClick={() => setSelectedQRItem(item)}
-                    className="p-2 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 border border-emerald-500/25 transition-all active:scale-95 flex items-center gap-1"
-                    title="Tampilkan Kode QR Dinamis Presensi Agenda"
+                    type="button"
+                    onClick={() => handleOpenQR(item)}
+                    className={cn(
+                      "p-2 rounded-xl border transition-all flex items-center gap-1",
+                      isExpired
+                        ? "bg-rose-500/10 border-rose-500/25 text-rose-500/80 cursor-not-allowed opacity-75"
+                        : "bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 border-emerald-500/25 active:scale-95"
+                    )}
+                    title={isExpired ? 'Agenda sudah melewati jadwal — tidak dapat dibuka untuk presensi' : 'Tampilkan Kode QR Dinamis Presensi Agenda'}
                   >
-                    <QrCode size={14} />
-                    <span className="text-[10px] font-bold hidden sm:inline">QR Dinamis</span>
+                    {isExpired ? <Lock size={14} /> : <QrCode size={14} />}
+                    <span className="text-[10px] font-bold hidden sm:inline">
+                      {isExpired ? 'Ditutup' : 'QR Dinamis'}
+                    </span>
                   </button>
 
                   <button
@@ -1232,7 +1277,8 @@ export const Agenda: React.FC = () => {
                 </div>
               )}
             </div>
-          ))
+            );
+          })
         )}
       </div>
 
@@ -1627,6 +1673,7 @@ export const Agenda: React.FC = () => {
             ? `${selectedQRItem.startTime || selectedQRItem.time?.split(' - ')[0] || ''} - ${selectedQRItem.endTime || selectedQRItem.time?.split(' - ')[1] || ''}`.replace(/^\s*-\s*|\s*-\s*$/g, '')
             : undefined
         }
+        agendaStatus={selectedQRItem?.status}
         agendaOrganizer={selectedQRItem?.organizer}
         agendaCategory={selectedQRItem?.category}
         agendaRadiusMeters={selectedQRItem?.radiusMeters}
@@ -1639,6 +1686,7 @@ export const Agenda: React.FC = () => {
       <AnimatePresence>
         {shareAgendaTarget && (() => {
           const shareData = buildAgendaShareData(shareAgendaTarget);
+          const shareExpired = isAgendaExpired(shareAgendaTarget, new Date(nowMs));
           return (
             <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/80 backdrop-blur-md">
               <motion.div
@@ -1671,6 +1719,12 @@ export const Agenda: React.FC = () => {
                 </div>
 
                 <div className="p-5 space-y-4">
+                  {shareExpired && (
+                    <div className="p-3 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-rose-500 text-[11px] font-bold flex items-center gap-2">
+                      <Lock size={14} className="shrink-0" />
+                      <span>Agenda sudah melewati jadwal sehingga tautan presensi otomatis tertutup dan tidak dapat digunakan.</span>
+                    </div>
+                  )}
                   <div className="p-3.5 rounded-2xl bg-[var(--bg-app)] border border-[var(--border-main)] space-y-1.5 text-xs">
                     <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-[var(--text-main)]">
                       <span>{shareData.dateLabel}</span>
@@ -1717,6 +1771,7 @@ export const Agenda: React.FC = () => {
 
                     <button
                       type="button"
+                      disabled={shareExpired}
                       onClick={() =>
                         void handleCopyShareItem(
                           'presensi',
@@ -1724,10 +1779,22 @@ export const Agenda: React.FC = () => {
                           'Tautan form presensi publik disalin'
                         )
                       }
-                      className="flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-2xl bg-[var(--bg-app)] hover:bg-emerald-500/10 border border-[var(--border-main)] text-[var(--text-main)] text-xs font-bold transition-all cursor-pointer"
+                      className="flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-2xl bg-[var(--bg-app)] hover:bg-emerald-500/10 disabled:opacity-45 disabled:cursor-not-allowed border border-[var(--border-main)] text-[var(--text-main)] text-xs font-bold transition-all cursor-pointer"
                     >
-                      {shareCopiedKey === 'presensi' ? <Check size={14} className="text-emerald-500" /> : <QrCode size={14} className="text-emerald-500" />}
-                      <span>{shareCopiedKey === 'presensi' ? 'Link Presensi Disalin' : 'Salin Link Presensi'}</span>
+                      {shareExpired ? (
+                        <Lock size={14} className="text-rose-500" />
+                      ) : shareCopiedKey === 'presensi' ? (
+                        <Check size={14} className="text-emerald-500" />
+                      ) : (
+                        <QrCode size={14} className="text-emerald-500" />
+                      )}
+                      <span>
+                        {shareExpired
+                          ? 'Presensi Ditutup'
+                          : shareCopiedKey === 'presensi'
+                            ? 'Link Presensi Disalin'
+                            : 'Salin Link Presensi'}
+                      </span>
                     </button>
 
                     <button

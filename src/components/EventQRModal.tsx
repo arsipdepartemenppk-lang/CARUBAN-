@@ -18,6 +18,7 @@ import {
 import { copyToClipboard } from '../utils/clipboardUtils';
 import { buildAgendaShareData } from '../utils/agendaShareUtils';
 import { clampRadiusMeters, hasValidVenueCoords } from '../utils/geoUtils';
+import { getAgendaScheduleStatus } from '../utils/agendaScheduleUtils';
 
 interface EventQRModalProps {
   isOpen: boolean;
@@ -27,6 +28,7 @@ interface EventQRModalProps {
   agendaDate?: string;
   agendaLocation?: string;
   agendaTime?: string;
+  agendaStatus?: string;
   agendaOrganizer?: string;
   agendaCategory?: string;
   agendaRadiusMeters?: number;
@@ -43,6 +45,7 @@ export const EventQRModal: React.FC<EventQRModalProps> = ({
   agendaDate,
   agendaLocation,
   agendaTime,
+  agendaStatus,
   agendaOrganizer,
   agendaCategory,
   agendaRadiusMeters,
@@ -60,15 +63,29 @@ export const EventQRModal: React.FC<EventQRModalProps> = ({
   const [attendeeCount, setAttendeeCount] = useState<number | null>(null);
   const qrContainerRef = useRef<HTMLDivElement | null>(null);
 
-  // Tick every 1 second while modal is open in dynamic mode
+  // Tick every 1 second in dynamic mode (or 15 seconds in static mode) so expiration locks automatically
   useEffect(() => {
-    if (!isOpen || !agendaId || qrMode !== 'dynamic') return;
+    if (!isOpen || !agendaId) return;
     setNowMs(Date.now());
+    const tickMs = qrMode === 'dynamic' ? 1000 : 15000;
     const timer = setInterval(() => {
       setNowMs(Date.now());
-    }, 1000);
+    }, tickMs);
     return () => clearInterval(timer);
   }, [isOpen, agendaId, qrMode]);
+
+  const scheduleStatus = useMemo(
+    () =>
+      getAgendaScheduleStatus(
+        {
+          date: agendaDate,
+          time: agendaTime,
+          status: agendaStatus,
+        },
+        new Date(nowMs)
+      ),
+    [agendaDate, agendaTime, agendaStatus, nowMs]
+  );
 
   // Reset projector mode & slot offset when opening a new agenda
   useEffect(() => {
@@ -124,6 +141,82 @@ export const EventQRModal: React.FC<EventQRModalProps> = ({
   }, [agendaId, intervalSeconds, qrMode, slotOffset, nowMs]);
 
   if (!isOpen || !agendaId || agendaId === 'default-meeting') return null;
+
+  if (scheduleStatus.isExpired) {
+    return (
+      <AnimatePresence>
+        <div className="fixed inset-0 bg-black/80 backdrop-blur-md z-50 flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
+          <motion.div
+            initial={{ opacity: 0, scale: 0.95 }}
+            animate={{ opacity: 1, scale: 1 }}
+            exit={{ opacity: 0, scale: 0.95 }}
+            className="bg-[var(--bg-card)] border border-rose-500/35 shadow-2xl w-full max-w-md rounded-[32px] overflow-hidden my-auto"
+          >
+            <div className="flex items-center justify-between px-5 py-4 border-b border-[var(--border-main)] bg-rose-500/10">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-2xl bg-rose-500/15 border border-rose-500/30 text-rose-500 flex items-center justify-center shrink-0">
+                  <Lock size={18} />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-sm font-black text-[var(--text-main)] uppercase tracking-wider">
+                    Presensi Ditutup
+                  </h3>
+                  <p className="text-[11px] text-rose-500 font-semibold truncate">
+                    Agenda telah melewati jadwal
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={onClose}
+                className="p-2 rounded-xl bg-[var(--bg-card)] hover:bg-rose-500/10 border border-[var(--border-main)] text-[var(--text-muted)] hover:text-rose-500 transition-colors"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="p-6 text-center space-y-4">
+              <div className="w-16 h-16 rounded-3xl bg-rose-500/15 border border-rose-500/30 text-rose-500 flex items-center justify-center mx-auto">
+                <Lock size={30} />
+              </div>
+              <div className="space-y-1.5">
+                <h2 className="font-black text-base text-[var(--text-main)]">{agendaTitle}</h2>
+                <p className="text-xs text-[var(--text-muted)] leading-relaxed">
+                  {scheduleStatus.lockReason ||
+                    'Agenda ini sudah melewati jadwal yang ditentukan sehingga QR presensi dan tautan absensi otomatis ditutup.'}
+                </p>
+              </div>
+              {(agendaDate || agendaLocation) && (
+                <div className="p-3 rounded-2xl bg-[var(--bg-app)] border border-[var(--border-main)] text-xs text-[var(--text-muted)] space-y-1 text-left">
+                  {agendaDate && (
+                    <div className="flex items-center gap-2">
+                      <Calendar size={13} className="text-rose-500 shrink-0" />
+                      <span>
+                        {agendaDate} {agendaTime ? `• ${agendaTime} WIB` : ''}
+                      </span>
+                    </div>
+                  )}
+                  {agendaLocation && (
+                    <div className="flex items-center gap-2">
+                      <MapPin size={13} className="text-rose-500 shrink-0" />
+                      <span className="truncate">{agendaLocation}</span>
+                    </div>
+                  )}
+                </div>
+              )}
+              <button
+                type="button"
+                onClick={onClose}
+                className="w-full py-3 rounded-2xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-black transition-all"
+              >
+                Tutup
+              </button>
+            </div>
+          </motion.div>
+        </div>
+      </AnimatePresence>
+    );
+  }
 
   const progressPercent = qrMode === 'dynamic'
     ? Math.max(0, Math.min(100, (qrPayload.remainingSeconds / qrPayload.intervalSeconds) * 100))
