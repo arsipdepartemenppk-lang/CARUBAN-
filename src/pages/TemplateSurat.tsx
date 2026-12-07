@@ -36,14 +36,26 @@ import {
   SchoolEntry 
 } from '../data/cirebonWilayahData';
 
+import {
+  OFFICIAL_LETTER_CLASSIFICATIONS,
+  CLASSIFICATION_D_OFFICIAL_NOTE,
+  OFFICIAL_SPECIAL_INDEX_CODES,
+  resolveSpecialCodeForOrg,
+  inferSpecialCodeFromTemplate,
+  buildOfficialLetterNumber,
+  type LetterClassificationCode,
+  type LetterCodeMode,
+} from '../utils/letterNumbering';
+
 export interface LetterTemplate {
   id: string;
   name: string;
   type: string;
   organisasi: 'IPNU' | 'IPPNU' | 'BERSAMA';
   isUniversalOrg?: boolean; // True if template adapts dynamically to IPNU / IPPNU / BERSAMA selection
-  category: 'Internal' | 'Eksternal' | 'Kepanitiaan' | 'Dokumen' | 'SK' | 'Mandat';
+  category: 'Internal' | 'Eksternal' | 'NU_Banom' | 'Kepanitiaan' | 'Dokumen' | 'SK' | 'Mandat';
   indeks: '01' | '02' | '03' | '04' | '05' | '06' | '07' | '08';
+  kodeIndeksKhusus?: string;
   subject?: string;
   body: string;
   requiresSKAuthority?: boolean; // True if template is SK issuing (only PC/Admin)
@@ -658,6 +670,111 @@ Lokasi       : [TEMPAT]
 
 Demikian surat permohonan ini kami sampaikan, atas kerjasama dan pengawalannya dihaturkan terima kasih.
 
+Wassalamu'alaikum Warahmatullahi Wabarakatuh`,
+  },
+
+  // ==========================================
+  // KATEGORI 2B: SURAT LINGKUNGAN NU, BANOM & LEMBAGA NU (KODE INDEKS: C)
+  // ==========================================
+  {
+    name: 'Permohonan Rekomendasi & Restu Pelantikan (PCNU / MWCNU / PRNU)',
+    type: 'Permohonan',
+    organisasi: 'IPNU',
+    isUniversalOrg: true,
+    category: 'NU_Banom',
+    indeks: '04',
+    tingkatWewenang: ['PC', 'PAC', 'PR'],
+    keteranganWewenang: 'Klasifikasi C ditujukan kepada pengurus NU (PCNU/MWCNU/PRNU) atau Lembaga/Banom NU.',
+    subject: 'PERMOHONAN DOA RESTU & REKOMENDASI PELANTIKAN',
+    body: `Nomor: [NOMOR_LENGKAP]
+Lampiran: 1 Berkas Susunan Pengurus
+Perihal: [PERIHAL]
+
+Kepada Yth.
+[PENERIMA_TUJUAN]
+[ALAMAT_TUJUAN]
+
+Assalamu'alaikum Warahmatullahi Wabarakatuh
+Bismillahirrahmanirrahim
+
+Salam silaturahmi kami sampaikan, semoga Bapak/Ibu senantiasa dalam lindungan Allah SWT dan sukses dalam mengemban amanah Jam'iyyah Nahdlatul Ulama.
+
+Sehubungan dengan telah selesainya Konferensi/Rapat Anggota dan tersusunnya kepengurusan [TINGKAT_PIMPINAN] [ORG_SINGKAT] [NAMA_WILAYAH] Masa Khidmat [MASA_KHIDMAT], maka dengan ini kami memohon doa restu, arahan, serta surat rekomendasi/pengantar pelantikan yang akan dilaksanakan pada:
+
+Hari/Tanggal : [HARI_TANGGAL]
+Waktu        : [WAKTU] WIB s/d Selesai
+Tempat       : [TEMPAT]
+Agenda       : [AGENDA]
+
+Demikian permohonan ini kami sampaikan. Atas perhatian, bimbingan, dan dukungan Bapak/Ibu kami ucapkan terima kasih.
+
+Wallahul Muwaffiq Ila Aqwamith Thariq
+Wassalamu'alaikum Warahmatullahi Wabarakatuh`,
+  },
+  {
+    name: 'Undangan Koordinasi & Silaturahmi Banom / Lembaga NU',
+    type: 'Undangan',
+    organisasi: 'IPNU',
+    isUniversalOrg: true,
+    category: 'NU_Banom',
+    indeks: '03',
+    isRapat: true,
+    keteranganWewenang: 'Klasifikasi C untuk undangan lintas Banom NU (GP Ansor, Fatayat, Muslimat, PMII, Pagar Nusa) & Lembaga NU.',
+    subject: 'UNDANGAN KOORDINASI & SILATURAHMI BANOM NU',
+    body: `Nomor: [NOMOR_LENGKAP]
+Lampiran: [LAMPIRAN]
+Perihal: [PERIHAL]
+
+Kepada Yth.
+[PENERIMA_TUJUAN]
+[ALAMAT_TUJUAN]
+
+Assalamu'alaikum Warahmatullahi Wabarakatuh
+Bismillahirrahmanirrahim
+
+Teriring doa semoga segenap pimpinan dan kader senantiasa diberikan kesehatan serta keberkahan dalam berkhidmat di Jam'iyyah Nahdlatul Ulama.
+
+Dalam rangka memperkuat sinergi gerakan pelajar dan kaderisasi di lingkungan Nahdlatul Ulama, [TINGKAT_PIMPINAN] [ORG_SINGKAT] [NAMA_WILAYAH] bermaksud mengundang Bapak/Ibu/Sahabat/Rekan untuk menghadiri rapat koordinasi yang insyaAllah dilaksanakan pada:
+
+Hari/Tanggal : [HARI_TANGGAL]
+Waktu        : [WAKTU] WIB s/d Selesai
+Tempat       : [TEMPAT]
+Agenda       : [AGENDA]
+
+Demikian undangan ini kami sampaikan. Besar harapan kami atas kehadiran dan partisipasi aktifnya. Atas perhatiannya diucapkan terima kasih.
+
+Wallahul Muwaffiq Ila Aqwamith Thariq
+Wassalamu'alaikum Warahmatullahi Wabarakatuh`,
+  },
+  {
+    name: 'Permohonan Pembina & Pengarahan (Syuriyah / Tanfidziyah NU)',
+    type: 'Permohonan',
+    organisasi: 'IPNU',
+    isUniversalOrg: true,
+    category: 'NU_Banom',
+    indeks: '04',
+    keteranganWewenang: 'Klasifikasi C ditujukan kepada jajaran Syuriyah/Tanfidziyah NU atau LP Ma\'arif NU.',
+    subject: 'PERMOHONAN PENGARAHAN & SAMBUTAN KEGIATAN KADERISASI',
+    body: `Nomor: [NOMOR_LENGKAP]
+Lampiran: [LAMPIRAN]
+Perihal: [PERIHAL]
+
+Kepada Yth.
+[PENERIMA_TUJUAN]
+[ALAMAT_TUJUAN]
+
+Assalamu'alaikum Warahmatullahi Wabarakatuh
+Bismillahirrahmanirrahim
+
+Dengan memohon ridho Allah SWT, [TINGKAT_PIMPINAN] [ORG_SINGKAT] [NAMA_WILAYAH] akan menyelenggarakan kegiatan [AGENDA]. Guna meneguhkan khidmah ke-NU-an para pelajar dan kader, kami memohon kesediaan Bapak/Kiai untuk memberikan pengarahan/sambutan pada:
+
+Hari/Tanggal : [HARI_TANGGAL]
+Waktu        : [WAKTU] WIB s/d Selesai
+Tempat       : [TEMPAT]
+
+Demikian surat permohonan ini kami haturkan. Atas perkenan dan bimbingan Bapak/Kiai kami ucapkan jazakumullah ahsanal jaza.
+
+Wallahul Muwaffiq Ila Aqwamith Thariq
 Wassalamu'alaikum Warahmatullahi Wabarakatuh`,
   },
 
@@ -1527,7 +1644,7 @@ export const TemplateSurat: React.FC = () => {
   const [selectedJenjangPk, setSelectedJenjangPk] = useState<'Semua' | 'SLTP' | 'SLTA'>('Semua');
 
   // Filter category & tier states
-  const [categoryFilter, setCategoryFilter] = useState<'Semua' | 'Favorite' | 'Rapat' | 'Internal' | 'Eksternal' | 'Kepanitiaan' | 'Dokumen'>('Semua');
+  const [categoryFilter, setCategoryFilter] = useState<'Semua' | 'Favorite' | 'Rapat' | 'Internal' | 'Eksternal' | 'NU_Banom' | 'Kepanitiaan' | 'Dokumen'>('Semua');
   const [tierFilter, setTierFilter] = useState<'ALL' | 'PC' | 'PAC' | 'PR' | 'PK'>('ALL');
   const [strictHierarchyMode, setStrictHierarchyMode] = useState(true);
 
@@ -1578,6 +1695,7 @@ export const TemplateSurat: React.FC = () => {
   const [kodeTingkat, setKodeTingkat] = useState<'PC' | 'PAC' | 'PK' | 'PR'>('PC');
   const [kodeWilayah, setKodeWilayah] = useState('10.20');
   const [masaKhidmat, setMasaKhidmat] = useState('2024-2026');
+  const [periodisasi, setPeriodisasi] = useState('XX');
 
   // 2. Penomoran & Tanggal
   const [tanggalPenerbitan, setTanggalPenerbitan] = useState(new Date().toISOString().slice(0, 10));
@@ -1586,8 +1704,10 @@ export const TemplateSurat: React.FC = () => {
   const [hijriManuallyEdited, setHijriManuallyEdited] = useState(false);
   const [nomorUrut, setNomorUrut] = useState('048');
   const [nomorAgenda, setNomorAgenda] = useState('048/AG-PC/2026');
-  const [klasifikasi, setKlasifikasi] = useState<'A' | 'B'>('A');
+  const [klasifikasi, setKlasifikasi] = useState<LetterClassificationCode>('A');
   const [indeksSurat, setIndeksSurat] = useState('03');
+  const [kodeMode, setKodeMode] = useState<LetterCodeMode>('UMUM');
+  const [kodeKhusus, setKodeKhusus] = useState('SK');
   const [manualNomorSurat, setManualNomorSurat] = useState('');
 
   // Panitia Mode Toggle & Fields
@@ -1652,7 +1772,7 @@ export const TemplateSurat: React.FC = () => {
     name: string;
     type: string;
     organisasi: 'IPNU' | 'IPPNU' | 'BERSAMA';
-    category: 'Internal' | 'Eksternal' | 'Kepanitiaan' | 'Dokumen' | 'SK' | 'Mandat';
+    category: 'Internal' | 'Eksternal' | 'NU_Banom' | 'Kepanitiaan' | 'Dokumen' | 'SK' | 'Mandat';
     indeks: '01' | '02' | '03' | '04' | '05' | '06' | '07' | '08';
     tingkat: OrgTier;
     subject: string;
@@ -1750,17 +1870,6 @@ export const TemplateSurat: React.FC = () => {
     return () => unsub();
   }, []);
 
-  // Compute Standard Roman Month & Year using local calendar date
-  const getRomanMonth = (dateStr?: string) => {
-    const d = parseLocalDate(dateStr);
-    const romanMonths = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X', 'XI', 'XII'];
-    return romanMonths[d.getMonth()] || 'I';
-  };
-  const getYearStr = (dateStr?: string) => {
-    const d = parseLocalDate(dateStr);
-    return d.getFullYear().toString();
-  };
-
   const formatMasehiDate = (dateStr: string) => {
     try {
       const d = parseLocalDate(dateStr);
@@ -1770,31 +1879,33 @@ export const TemplateSurat: React.FC = () => {
     }
   };
 
-  // Generate Official Pedoman Persuratan Konbes 2024 Numbers:
-  // IPNU    : [No]/[Pan-ACARA/][Tingkat]/[Klasifikasi]/[Indeks]/[KodeWilayah]/[Bulan Romawi]/[Tahun]
-  // IPPNU   : [No]/[Pan-ACARA/][Tingkat]/Adm/[Klasifikasi]/[KodeWilayah]/[Bulan Romawi]/[Tahun]
-  // BERSAMA : [No]/[Pan-ACARA/][Tingkat]/IPNU-IPPNU/[Klasifikasi]/[Indeks]/[KodeWilayah]/[Bulan Romawi]/[Tahun]
+  // Generate Official Pedoman Persuratan Konbes 2024 Numbers via shared helper
   const buildLetterNumber = (
     org: 'IPNU' | 'IPPNU' | 'BERSAMA',
     panitia: boolean,
     acara: string,
     noUrutVal: string,
     tingkatVal: string,
-    klasVal: string,
+    klasVal: LetterClassificationCode,
     indeksVal: string,
-    wilayahVal: string,
+    modeVal: LetterCodeMode,
+    khususVal: string,
+    periodisasiVal: string,
     tglVal: string
   ) => {
-    const prefix = panitia ? `Pan-${acara || 'EVENT'}/` : '';
-    const bln = getRomanMonth(tglVal);
-    const thn = getYearStr(tglVal);
-    if (org === 'IPPNU') {
-      return `${noUrutVal}/${prefix}${tingkatVal}/Adm/${klasVal}/${wilayahVal}/${bln}/${thn}`;
-    }
-    if (org === 'BERSAMA') {
-      return `${noUrutVal}/${prefix}${tingkatVal}/IPNU-IPPNU/${klasVal}/${indeksVal}/${wilayahVal}/${bln}/${thn}`;
-    }
-    return `${noUrutVal}/${prefix}${tingkatVal}/${klasVal}/${indeksVal}/${wilayahVal}/${bln}/${thn}`;
+    return buildOfficialLetterNumber({
+      organisasi: org,
+      isPanitiaMode: panitia,
+      namaAcaraPanitia: acara,
+      nomorUrut: noUrutVal,
+      kodeTingkat: tingkatVal,
+      klasifikasi: klasVal,
+      indeksSurat: indeksVal,
+      codeMode: modeVal,
+      kodeKhusus: khususVal,
+      periodisasi: periodisasiVal,
+      tanggalPenerbitan: tglVal,
+    });
   };
 
   const currentComputedNumber = buildLetterNumber(
@@ -1805,7 +1916,9 @@ export const TemplateSurat: React.FC = () => {
     kodeTingkat,
     klasifikasi,
     indeksSurat,
-    kodeWilayah,
+    kodeMode,
+    kodeKhusus,
+    periodisasi,
     tanggalPenerbitan
   );
 
@@ -2262,8 +2375,18 @@ export const TemplateSurat: React.FC = () => {
     // Preserve active org tab if selecting a universal template; switch only for org-locked templates
     const nextOrg: 'IPNU' | 'IPPNU' | 'BERSAMA' = t.isUniversalOrg ? selectedOrgChoice : t.organisasi;
     const nextIndeks = t.indeks || '03';
-    const nextKlasifikasi: 'A' | 'B' = t.category === 'Eksternal' ? 'B' : 'A';
+    const nextKlasifikasi: LetterClassificationCode =
+      t.category === 'Eksternal' ? 'B' : t.category === 'NU_Banom' ? 'C' : 'A';
     const nextPanitia = t.category === 'Kepanitiaan';
+    const inferred = inferSpecialCodeFromTemplate({
+      name: t.name,
+      type: t.type,
+      category: t.category,
+      indeks: nextIndeks,
+      kodeIndeksKhusus: t.kodeIndeksKhusus,
+      organisasi: nextOrg,
+    });
+    const nextSpecialCode = resolveSpecialCodeForOrg(inferred.specialCode, nextIndeks, nextOrg);
     const nextNumber = buildLetterNumber(
       nextOrg,
       nextPanitia,
@@ -2272,7 +2395,9 @@ export const TemplateSurat: React.FC = () => {
       kodeTingkat,
       nextKlasifikasi,
       nextIndeks,
-      kodeWilayah,
+      inferred.codeMode,
+      nextSpecialCode,
+      periodisasi,
       tanggalPenerbitan
     );
 
@@ -2283,6 +2408,8 @@ export const TemplateSurat: React.FC = () => {
     }
     setIndeksSurat(nextIndeks);
     setKlasifikasi(nextKlasifikasi);
+    setKodeMode(inferred.codeMode);
+    setKodeKhusus(nextSpecialCode);
     setIsPanitiaMode(nextPanitia);
 
     if (t.subject) setPerihal(t.subject);
@@ -2655,6 +2782,7 @@ export const TemplateSurat: React.FC = () => {
       categoryFilter === 'Rapat' ? Boolean(t.isRapat) :
       categoryFilter === 'Internal' ? (t.category === 'Internal' || t.category === 'SK' || t.category === 'Mandat') :
       categoryFilter === 'Eksternal' ? t.category === 'Eksternal' :
+      categoryFilter === 'NU_Banom' ? t.category === 'NU_Banom' :
       categoryFilter === 'Kepanitiaan' ? t.category === 'Kepanitiaan' :
       t.category === 'Dokumen';
 
@@ -2910,7 +3038,12 @@ export const TemplateSurat: React.FC = () => {
                     <button
                       key={org}
                       type="button"
-                      onClick={() => setSelectedOrgChoice(org)}
+                      onClick={() => {
+                        setSelectedOrgChoice(org);
+                        if (kodeMode === 'KHUSUS') {
+                          setKodeKhusus(resolveSpecialCodeForOrg(kodeKhusus, indeksSurat, org));
+                        }
+                      }}
                       className={cn(
                         "py-1.5 px-2 text-xs font-bold rounded-lg transition-colors text-center",
                         selectedOrgChoice === org
@@ -2942,6 +3075,7 @@ export const TemplateSurat: React.FC = () => {
                     { id: 'Rapat', label: `Rapat (${rapatTemplatesCount})` },
                     { id: 'Internal', label: 'Internal (A)' },
                     { id: 'Eksternal', label: 'Eksternal (B)' },
+                    { id: 'NU_Banom', label: 'NU & Banom (C)' },
                     { id: 'Kepanitiaan', label: 'Panitia' },
                     { id: 'Dokumen', label: 'Berita Acara' },
                     { id: 'Favorite', label: `Favorit (${templateFavoriteCount})` },
@@ -3025,7 +3159,25 @@ export const TemplateSurat: React.FC = () => {
                       ? 'Internal (A)'
                       : t.category === 'Eksternal'
                       ? 'Eksternal (B)'
+                      : t.category === 'NU_Banom'
+                      ? 'NU & Banom (C)'
                       : t.category;
+                    const tplCodePreview = inferSpecialCodeFromTemplate({
+                      name: t.name,
+                      type: t.type,
+                      category: t.category,
+                      indeks: t.indeks,
+                      kodeIndeksKhusus: t.kodeIndeksKhusus,
+                      organisasi: selectedOrgChoice,
+                    });
+                    const officialBadgeCode =
+                      tplCodePreview.codeMode === 'KHUSUS'
+                        ? resolveSpecialCodeForOrg(tplCodePreview.specialCode, t.indeks, selectedOrgChoice)
+                        : t.category === 'Eksternal'
+                        ? 'B'
+                        : t.category === 'NU_Banom'
+                        ? 'C'
+                        : 'A';
 
                     return (
                       <div
@@ -3050,7 +3202,7 @@ export const TemplateSurat: React.FC = () => {
                           <div className="flex items-center flex-wrap gap-1.5 text-[10.5px] text-[var(--text-muted)]">
                             <span>{catLabel}</span>
                             <span aria-hidden="true">·</span>
-                            <span className="font-mono">Indeks {t.indeks || '03'}</span>
+                            <span className="font-mono text-emerald-400 font-semibold">Kode {officialBadgeCode}</span>
                             {t.tingkatWewenang && (
                               <>
                                 <span aria-hidden="true">·</span>
@@ -3449,17 +3601,88 @@ export const TemplateSurat: React.FC = () => {
                       />
                     </div>
                     <div>
-                      <label className="text-[11px] font-semibold text-[var(--text-muted)] block mb-1">Klasifikasi (A / B)</label>
-                      <select
-                        value={klasifikasi}
-                        onChange={(e) => setKlasifikasi(e.target.value as 'A' | 'B')}
-                        className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-xs text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-emerald-500"
-                      >
-                        <option value="A">A - Internal</option>
-                        <option value="B">B - Eksternal</option>
-                      </select>
+                      <label className="text-[11px] font-semibold text-[var(--text-muted)] block mb-1">
+                        Jenis Penomoran Surat
+                      </label>
+                      <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)]">
+                        <button
+                          type="button"
+                          onClick={() => setKodeMode('UMUM')}
+                          className={cn(
+                            "py-1.5 rounded-lg text-[11px] font-bold transition-colors",
+                            kodeMode === 'UMUM'
+                              ? "bg-emerald-600 text-white"
+                              : "text-[var(--text-muted)] hover:text-[var(--text-main)]"
+                          )}
+                        >
+                          Umum (A / B / C)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setKodeMode('KHUSUS')}
+                          className={cn(
+                            "py-1.5 rounded-lg text-[11px] font-bold transition-colors",
+                            kodeMode === 'KHUSUS'
+                              ? "bg-emerald-600 text-white"
+                              : "text-[var(--text-muted)] hover:text-[var(--text-main)]"
+                          )}
+                        >
+                          Khusus (SK, SM, SE)
+                        </button>
+                      </div>
                     </div>
                   </div>
+
+                  {kodeMode === 'UMUM' ? (
+                    <div className="space-y-1.5">
+                      <label className="text-[11px] font-semibold text-[var(--text-muted)] block">
+                        Klasifikasi Surat Resmi (A / B / C)
+                      </label>
+                      <select
+                        value={klasifikasi}
+                        onChange={(e) => setKlasifikasi(e.target.value as LetterClassificationCode)}
+                        className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-xs font-semibold text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                      >
+                        {OFFICIAL_LETTER_CLASSIFICATIONS.map((item) => (
+                          <option key={item.code} value={item.code}>
+                            {item.label}
+                          </option>
+                        ))}
+                      </select>
+                      <p className="text-[10.5px] text-[var(--text-muted)] leading-snug">
+                        {OFFICIAL_LETTER_CLASSIFICATIONS.find((c) => c.code === klasifikasi)?.description}
+                      </p>
+                      <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/25 text-[10.5px] text-amber-200/90 leading-snug">
+                        <strong className="text-amber-300">Catatan Kategori D:</strong> {CLASSIFICATION_D_OFFICIAL_NOTE}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="space-y-1.5">
+                      <label className="text-[11px] font-semibold text-[var(--text-muted)] block">
+                        Kode Indeks Khusus (Pedoman Konbes 2024)
+                      </label>
+                      <select
+                        value={resolveSpecialCodeForOrg(kodeKhusus, indeksSurat, selectedOrgChoice)}
+                        onChange={(e) => {
+                          const nextCode = e.target.value;
+                          setKodeKhusus(nextCode);
+                          const matched = OFFICIAL_SPECIAL_INDEX_CODES.find((opt) => opt.code === nextCode);
+                          if (matched) {
+                            setIndeksSurat(matched.legacyNumericIndeks);
+                          }
+                        }}
+                        className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-xs font-mono font-bold text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                      >
+                        {OFFICIAL_SPECIAL_INDEX_CODES.filter((opt) =>
+                          opt.orgs.includes(selectedOrgChoice)
+                        ).map((opt) => (
+                          <option key={opt.code} value={opt.code}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
 
                   <div className="grid grid-cols-2 gap-2.5">
                     <div>
@@ -3472,28 +3695,23 @@ export const TemplateSurat: React.FC = () => {
                       />
                     </div>
                     <div>
-                      <label className="text-[11px] font-semibold text-[var(--text-muted)] block mb-1">Kode Indeks</label>
-                      <select
-                        value={indeksSurat}
-                        onChange={(e) => setIndeksSurat(e.target.value)}
-                        className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-xs font-mono text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-emerald-500"
-                      >
-                        <option value="01">01 - Keputusan (SK)</option>
-                        <option value="02">02 - Mandat / Tugas</option>
-                        <option value="03">03 - Undangan</option>
-                        <option value="04">04 - Permohonan</option>
-                        <option value="05">05 - Instruksi / Edaran</option>
-                        <option value="06">06 - Rekomendasi</option>
-                        <option value="07">07 - Keterangan / BA</option>
-                        <option value="08">08 - Lainnya</option>
-                      </select>
+                      <label className="text-[11px] font-semibold text-[var(--text-muted)] block mb-1">Periodisasi (Romawi)</label>
+                      <input
+                        type="text"
+                        value={periodisasi}
+                        onChange={(e) => setPeriodisasi(e.target.value.toUpperCase())}
+                        placeholder="XX / XVI / XII"
+                        className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-xs font-mono font-bold text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                      />
                     </div>
                   </div>
-                  {selectedOrgChoice === 'IPPNU' && (
-                    <p className="text-[10.5px] text-teal-400">
-                      Konbes IPPNU 2024 memakai format <span className="font-mono">/Adm/{klasifikasi}/</span> tanpa kode indeks angka.
-                    </p>
-                  )}
+                  <p className="text-[10.5px] text-teal-400 leading-snug">
+                    {selectedOrgChoice === 'IPPNU'
+                      ? 'Rumus PP IPPNU Konbes 2024: [No]/[Tingkat]/[Kode]/7455/[Periodisasi]/[Bulan]/[4-Digit Tahun].'
+                      : selectedOrgChoice === 'BERSAMA'
+                      ? 'Rumus Surat Bersama: Panitia memakai Pan-[ACARA]/IPNU-IPPNU, SKB memakai SKB/IPNU-IPPNU, umum memakai IPNU-IPPNU/[Periodisasi]/7354-7455.'
+                      : 'Rumus PP IPNU Konbes II 2024: [No]/[Tingkat]/[Kode]/[Periodisasi]/7354/[Bulan]/[2-Digit Tahun].'}
+                  </p>
 
                   {/* Mode Panitia */}
                   <label className="flex items-center justify-between py-2 px-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] cursor-pointer">
@@ -4837,38 +5055,39 @@ export const TemplateSurat: React.FC = () => {
                   <div className="space-y-4">
                     <div className="p-4 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 space-y-2">
                       <h4 className="font-bold text-emerald-300 text-xs uppercase">
-                        Rumus Baku Penomoran Surat IPNU (Konbes II 2024)
+                        Rumus Baku Penomoran Surat IPNU (SK Konbes II No. 11/Konbes/IPNU/XI/2024 · Pasal 12)
                       </h4>
                       <code className="text-emerald-400 font-mono text-xs block bg-black/40 p-2 rounded-xl">
-                        [No]/[Tingkat]/[Klasifikasi]/[Indeks]/[KodeWilayah]/[Bulan Romawi]/[Tahun]
+                        [No]/[Tingkat]/[Kode Indeks]/[Periodisasi]/7354/[Bulan Romawi]/[2-Digit Tahun]
                       </code>
                       <p className="text-[11px] text-zinc-300">
-                        Kepanitiaan: <span className="font-mono text-emerald-300">[No]/Pan-[ACARA]/[Tingkat]/[Klasifikasi]/[Indeks]/[KodeWilayah]/[Bulan]/[Tahun]</span>
+                        Kepanitiaan: <span className="font-mono text-emerald-300">[No]/[Tingkat]/Pan-[ACARA]/[Kode]/[Periodisasi]/7354/[Bulan]/[2-Digit Tahun]</span>
                         <br />
-                        Surat Bersama: <span className="font-mono text-emerald-300">[No]/[Tingkat]/IPNU-IPPNU/[Klasifikasi]/[Indeks]/[KodeWilayah]/[Bulan]/[Tahun]</span>
+                        Contoh resmi: <span className="font-mono text-emerald-300">048/PC/A/XX/7354/XII/26</span> · Surat Khusus: <span className="font-mono text-emerald-300">005/PC/SK/XX/7354/XII/26</span>
                       </p>
                     </div>
 
                     <div className="space-y-2">
-                      <h5 className="font-bold text-[var(--text-main)]">1. Klasifikasi &amp; Tipografi Resmi IPNU:</h5>
-                      <ul className="list-disc list-inside space-y-1 text-zinc-400 pl-2">
-                        <li><strong>A</strong>: Surat Internal (ditujukan ke struktur internal NU/IPNU: PW, PC, PAC, PK, PR).</li>
-                        <li><strong>B</strong>: Surat Eksternal (ditujukan ke pihak luar: Instansi Pemerintah, Sekolah, Ormas lain).</li>
-                        <li><strong>Font Resmi</strong>: Arial 11/12pt dengan semboyan penutup <em>Belajar, Berjuang, Bertakwa</em>.</li>
+                      <h5 className="font-bold text-[var(--text-main)]">1. Klasifikasi Surat Resmi IPNU (Hanya A, B, dan C):</h5>
+                      <ul className="list-disc list-inside space-y-1 text-zinc-300 pl-2">
+                        <li><strong>A</strong>: Surat Internal (antar pengurus/kader IPNU dan IPPNU di semua tingkatan PP, PW, PC, PCI, PAC, PK, PR).</li>
+                        <li><strong>B</strong>: Surat Eksternal (pemerintah, dinas, sekolah/kampus umum, OKP/ormas luar NU, mitra).</li>
+                        <li><strong>C</strong>: Lingkungan NU (PBNU, PWNU, PCNU, MWCNU, PRNU, Lembaga NU, dan Banom NU seperti Ansor, Fatayat, Muslimat, PMII, Pagar Nusa).</li>
                       </ul>
+                      <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/25 text-amber-200 text-[11px]">
+                        <strong>Mengenai Kategori D:</strong> Dalam Pedoman Administrasi PP IPNU Konbes II 2024 Pasal 12 <strong>tidak terdapat klasifikasi D</strong>. Surat dengan tujuan/sifat khusus tidak memakai huruf D, melainkan memakai <strong>Kode Indeks Khusus</strong> (SK, SP, SRP, SR, SM, ST, SPt, SI, SE, SKt, SPi, SPy, SKu).
+                      </div>
                     </div>
 
                     <div className="space-y-2">
-                      <h5 className="font-bold text-[var(--text-main)]">2. Kode Indeks Surat:</h5>
-                      <ul className="grid grid-cols-2 gap-2 text-zinc-400">
-                        <li className="bg-[var(--bg-app)] p-2 rounded-xl border border-[var(--border-main)]"><strong>01</strong>: Surat Keputusan (SK)</li>
-                        <li className="bg-[var(--bg-app)] p-2 rounded-xl border border-[var(--border-main)]"><strong>02</strong>: Surat Mandat / Tugas</li>
-                        <li className="bg-[var(--bg-app)] p-2 rounded-xl border border-[var(--border-main)]"><strong>03</strong>: Surat Undangan</li>
-                        <li className="bg-[var(--bg-app)] p-2 rounded-xl border border-[var(--border-main)]"><strong>04</strong>: Permohonan / Kerjasama</li>
-                        <li className="bg-[var(--bg-app)] p-2 rounded-xl border border-[var(--border-main)]"><strong>05</strong>: Instruksi / Edaran / Pengantar</li>
-                        <li className="bg-[var(--bg-app)] p-2 rounded-xl border border-[var(--border-main)]"><strong>06</strong>: Rekomendasi Pengesahan</li>
-                        <li className="bg-[var(--bg-app)] p-2 rounded-xl border border-[var(--border-main)]"><strong>07</strong>: Surat Keterangan / Berita Acara</li>
-                        <li className="bg-[var(--bg-app)] p-2 rounded-xl border border-[var(--border-main)]"><strong>08</strong>: Lainnya / Khusus</li>
+                      <h5 className="font-bold text-[var(--text-main)]">2. Kode Indeks Khusus &amp; Tipografi Resmi IPNU:</h5>
+                      <ul className="grid grid-cols-2 gap-2 text-zinc-300">
+                        <li className="bg-[var(--bg-app)] p-2 rounded-xl border border-[var(--border-main)]"><strong>SK / SP / SPk / SPh</strong>: Keputusan, Pengesahan, Pengangkatan, Pemberhentian</li>
+                        <li className="bg-[var(--bg-app)] p-2 rounded-xl border border-[var(--border-main)]"><strong>SRP / SR</strong>: Rekomendasi Pengesahan &amp; Rekomendasi Umum</li>
+                        <li className="bg-[var(--bg-app)] p-2 rounded-xl border border-[var(--border-main)]"><strong>SM / ST / SKu</strong>: Mandat, Tugas, Surat Kuasa</li>
+                        <li className="bg-[var(--bg-app)] p-2 rounded-xl border border-[var(--border-main)]"><strong>SPt / SI / SE</strong>: Pengantar, Instruksi, Edaran</li>
+                        <li className="bg-[var(--bg-app)] p-2 rounded-xl border border-[var(--border-main)]"><strong>SKt / SPi / SPy</strong>: Keterangan, Peringatan, Pernyataan</li>
+                        <li className="bg-[var(--bg-app)] p-2 rounded-xl border border-[var(--border-main)]"><strong>Tipografi</strong>: Kop Trajan Pro 14/16 + Averta 9; Isi <strong>Arial Narrow</strong>; Semboyan <em>Belajar, Berjuang, Bertakwa</em></li>
                       </ul>
                     </div>
                   </div>
@@ -4876,29 +5095,35 @@ export const TemplateSurat: React.FC = () => {
                   <div className="space-y-4">
                     <div className="p-4 rounded-2xl bg-teal-500/10 border border-teal-500/20 space-y-2">
                       <h4 className="font-bold text-teal-300 text-xs uppercase">
-                        Rumus Baku Penomoran Surat IPPNU (Konbes 2024)
+                        Rumus Baku Penomoran Surat IPPNU (Konbes IPPNU 2024 · Pasal 19, 22, 23)
                       </h4>
                       <code className="text-teal-400 font-mono text-xs block bg-black/40 p-2 rounded-xl">
-                        [No]/[Tingkat]/Adm/[Klasifikasi]/[KodeWilayah]/[Bulan Romawi]/[Tahun]
+                        [No]/[Tingkat]/[Kode Indeks]/7455/[Periodisasi]/[Bulan Romawi]/[4-Digit Tahun]
                       </code>
                       <p className="text-[11px] text-zinc-300">
-                        Kepanitiaan: <span className="font-mono text-teal-300">[No]/Pan-[ACARA]/[Tingkat]/Adm/[Klasifikasi]/[KodeWilayah]/[Bulan]/[Tahun]</span>
+                        Contoh resmi: <span className="font-mono text-teal-300">005/PP/SK/7455/XVI/III/2020</span> (surat khusus) · <span className="font-mono text-teal-300">048/PC/A/7455/XX/XII/2026</span> (umum)
+                        <br />
+                        Panitia Bersama (Pasal 23): <span className="font-mono text-teal-300">[No]/[Tingkat]/Pan-[ACARA]/IPNU-IPPNU/[Bulan]/[4-Digit Tahun]</span> · SKB: <span className="font-mono text-teal-300">[No]/[Tingkat]/SKB/IPNU-IPPNU/[Bulan]/[Tahun]</span>
                       </p>
                     </div>
 
                     <div className="space-y-2">
-                      <h5 className="font-bold text-[var(--text-main)]">1. Karakter Khusus IPPNU (Konbes 2024):</h5>
-                      <p className="text-zinc-400">
-                        Seluruh surat keluar IPPNU menyertakan kode administrasi <span className="text-teal-400 font-mono font-bold">Adm</span> setelah singkatan tingkatan (<span className="text-teal-400 font-mono">/PC/Adm/A/</span>) tanpa kode indeks angka, dan menggunakan font resmi <strong>Times New Roman 12pt</strong>.
-                      </p>
-                    </div>
-
-                    <div className="space-y-2">
-                      <h5 className="font-bold text-[var(--text-main)]">2. Klasifikasi Surat IPPNU:</h5>
-                      <ul className="list-disc list-inside space-y-1 text-zinc-400 pl-2">
-                        <li><strong>A</strong>: Surat Internal (kepada seluruh jajaran pengurus IPPNU dan Banom NU).</li>
-                        <li><strong>B</strong>: Surat Eksternal (kepada dinas pemerintahan, kepala sekolah, sponsor, yayasan).</li>
+                      <h5 className="font-bold text-[var(--text-main)]">1. Klasifikasi Resmi IPPNU (Pasal 19 &amp; 22 · Hanya A, B, dan C):</h5>
+                      <ul className="list-disc list-inside space-y-1 text-zinc-300 pl-2">
+                        <li><strong>A</strong>: Surat Internal (lingkungan organisasi IPPNU dan IPNU).</li>
+                        <li><strong>B</strong>: Surat Eksternal (di luar lingkungan NU: pemerintah, sekolah, ormas lain, mitra).</li>
+                        <li><strong>C</strong>: Lingkungan NU (pengurus NU, Lembaga NU, dan Banom NU lainnya).</li>
                       </ul>
+                      <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/25 text-amber-200 text-[11px]">
+                        <strong>Mengenai Kategori D:</strong> PP IPPNU Konbes 2024 hanya menetapkan <strong>A, B, dan C</strong>. Tidak ada kode D; surat khusus memakai <strong>Kode Indeks Khusus</strong> seperti <code>SK, SP, SPk, SPh, SRP, SR, SM, ST, SPt, S.Ket, S.Ins, SE, SPi, SPy, Sk</code> dan kode tahun pendirian <strong>7455</strong> sebelum periodisasi.
+                      </div>
+                    </div>
+
+                    <div className="space-y-2">
+                      <h5 className="font-bold text-[var(--text-main)]">2. Tipografi Resmi IPPNU:</h5>
+                      <p className="text-zinc-300">
+                        Seluruh naskah surat resmi PP/PW/PC/PAC/PK/PR IPPNU menggunakan font resmi <strong>Times New Roman ukuran 12pt spasi 1,15</strong> dengan tahun 4 digit di akhir nomor surat serta semboyan penutup <em>Belajar, Berjuang, Bertakwa</em>.
+                      </p>
                     </div>
                   </div>
                 )}
@@ -4999,6 +5224,7 @@ export const TemplateSurat: React.FC = () => {
                     >
                       <option value="Internal">Internal (Indeks A)</option>
                       <option value="Eksternal">Eksternal (Indeks B)</option>
+                      <option value="NU_Banom">NU &amp; Banom (Indeks C)</option>
                       <option value="Kepanitiaan">Kepanitiaan</option>
                       <option value="Dokumen">Berita Acara / Dokumen</option>
                       <option value="Mandat">Mandat</option>

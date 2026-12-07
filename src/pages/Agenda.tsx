@@ -3,7 +3,8 @@ import {
   Calendar as CalendarIcon, Plus, Search, MapPin, Clock, 
   Trash2, Edit2, Users, CheckCircle, X, Share2, QrCode, 
   Bell, BellOff, ExternalLink, CalendarPlus, ClipboardList, Download, RefreshCw, Check,
-  ArrowUp, ArrowDown, Copy, AlertTriangle, Navigation, Loader2
+  ArrowUp, ArrowDown, Copy, AlertTriangle, Navigation, Loader2,
+  ShieldCheck, MessageCircle, Link2
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { collection, onSnapshot, query, orderBy, addDoc, updateDoc, deleteDoc, doc, where, getDocs } from 'firebase/firestore';
@@ -29,7 +30,8 @@ import {
   geocodeAddress,
   isValidLatLng,
 } from '../utils/coordinateSync';
-import { PRESET_VENUES } from '../utils/geoUtils';
+import { PRESET_VENUES, clampRadiusMeters, hasValidVenueCoords } from '../utils/geoUtils';
+import { buildAgendaShareData } from '../utils/agendaShareUtils';
 
 export interface AgendaItem {
   id: string;
@@ -43,6 +45,9 @@ export interface AgendaItem {
   location: string;
   latitude?: number;
   longitude?: number;
+  radiusMeters?: number;
+  enforceLocation?: boolean;
+  enforceTime?: boolean;
   description?: string;
   organizer: string;
   targetParticipants?: string;
@@ -198,26 +203,45 @@ export const Agenda: React.FC = () => {
     });
   };
 
-  const handleShare = async (item: AgendaItem) => {
-    const shareText = `*AGENDA KEGIATAN*\n\n📌 *${item.title}*\n🗓️ ${formatDisplayDate(item.date, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}\n⏰ ${item.startTime || item.time} WIB\n📍 ${item.location}\n\n_${item.description || 'Tidak ada deskripsi rinci.'}_\n\nPresensi Kehadiran: ${window.location.origin}/presensi/public/${item.id}`;
+  const [shareAgendaTarget, setShareAgendaTarget] = useState<AgendaItem | null>(null);
+  const [shareCopiedKey, setShareCopiedKey] = useState<string | null>(null);
 
+  const handleShare = (item: AgendaItem) => {
+    setShareCopiedKey(null);
+    setShareAgendaTarget(item);
+  };
+
+  const handleNativeShare = async (item: AgendaItem) => {
+    const sharePayload = buildAgendaShareData(item);
     if (navigator.share) {
       try {
         await navigator.share({
-          title: item.title,
-          text: shareText,
-          url: `${window.location.origin}/event-summary/${item.id}`
+          title: sharePayload.title,
+          text: sharePayload.shareText,
         });
         return;
-      } catch {
-        // Fallback to copy
+      } catch (err: any) {
+        if (err?.name === 'AbortError') return;
       }
     }
-    const ok = await copyToClipboard(shareText);
+    const ok = await copyToClipboard(sharePayload.shareText);
     if (ok) {
-      showToast('Ringkasan agenda disalin ke papan klip', 'success');
+      setShareCopiedKey('full');
+      showToast('Ringkasan agenda, peta & link presensi disalin ke clipboard', 'success');
+      setTimeout(() => setShareCopiedKey(null), 2000);
     } else {
       showToast('Gagal menyalin ringkasan agenda', 'error');
+    }
+  };
+
+  const handleCopyShareItem = async (key: string, value: string, successMessage: string) => {
+    const ok = await copyToClipboard(value);
+    if (ok) {
+      setShareCopiedKey(key);
+      showToast(successMessage, 'success');
+      setTimeout(() => setShareCopiedKey(null), 2000);
+    } else {
+      showToast('Gagal menyalin ke clipboard', 'error');
     }
   };
 
@@ -239,6 +263,9 @@ export const Agenda: React.FC = () => {
     location: string;
     latitude: number;
     longitude: number;
+    radiusMeters: number;
+    enforceLocation: boolean;
+    enforceTime: boolean;
     description: string;
     organizer: string;
     targetParticipants: string;
@@ -253,6 +280,9 @@ export const Agenda: React.FC = () => {
     location: PRESET_VENUES[0].name,
     latitude: PRESET_VENUES[0].lat,
     longitude: PRESET_VENUES[0].lng,
+    radiusMeters: 100,
+    enforceLocation: true,
+    enforceTime: true,
     description: '',
     organizer: `${defaultTier} IPNU Kab. Cirebon`,
     targetParticipants: 'Pengurus Harian & Lembaga',
@@ -332,8 +362,12 @@ export const Agenda: React.FC = () => {
     const opPath = editingId ? `agendas/${editingId}` : 'agendas';
     try {
       const hasValidCoords = isValidLatLng(formData.latitude, formData.longitude);
+      const safeRadius = clampRadiusMeters(formData.radiusMeters, 100);
       const submissionData: Record<string, any> = {
         ...formData,
+        radiusMeters: safeRadius,
+        enforceLocation: Boolean(formData.enforceLocation),
+        enforceTime: Boolean(formData.enforceTime),
         ...(hasValidCoords
           ? {
               latitude: Number(Number(formData.latitude).toFixed(6)),
@@ -447,6 +481,9 @@ export const Agenda: React.FC = () => {
     lokasi: 'Gedung MWC NU Palimanan',
     lokasiLat: -6.7045,
     lokasiLng: 108.4255,
+    radiusMeters: 100,
+    enforceLocation: true,
+    enforceTime: true,
     targetPeserta: 'Calon Anggota Pelajar & Santri',
     catatanKhusus: 'Mencakup materi Ke-Aswaja-an, Ke-NU-an, Ke-IPNU-IPPNU-an, Pembaiatan, dan RTL'
   });
@@ -820,6 +857,9 @@ export const Agenda: React.FC = () => {
                 longitude: Number(Number(aiForm.lokasiLng).toFixed(6)),
               }
             : {}),
+          radiusMeters: clampRadiusMeters(aiForm.radiusMeters, 100),
+          enforceLocation: Boolean(aiForm.enforceLocation),
+          enforceTime: Boolean(aiForm.enforceTime),
           description: item.description || '',
           organizer: item.organizer || `${aiForm.tingkat} ${aiForm.organisasi} ${aiForm.wilayah}`,
           targetParticipants: item.targetParticipants || aiForm.targetPeserta,
@@ -930,6 +970,9 @@ export const Agenda: React.FC = () => {
                   location: PRESET_VENUES[0].name,
                   latitude: PRESET_VENUES[0].lat,
                   longitude: PRESET_VENUES[0].lng,
+                  radiusMeters: 100,
+                  enforceLocation: true,
+                  enforceTime: true,
                   description: '',
                   organizer: `${defaultTier} IPNU Kab. Cirebon`,
                   targetParticipants: 'Pengurus Harian & Lembaga',
@@ -1049,6 +1092,22 @@ export const Agenda: React.FC = () => {
                     </a>
                   )}
                 </div>
+                <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                  {item.enforceLocation === false ? (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-sky-500/10 text-sky-600 dark:text-sky-400 border border-sky-500/20 text-[10px] font-bold">
+                      <ShieldCheck size={10} /> Bebas Lokasi
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 text-[10px] font-bold">
+                      <ShieldCheck size={10} /> Radius {clampRadiusMeters(item.radiusMeters, 100)}m
+                    </span>
+                  )}
+                  {item.enforceLocation !== false && !hasValidVenueCoords(item.latitude, item.longitude) && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/25 text-[10px] font-bold">
+                      Titik Peta Belum Diset
+                    </span>
+                  )}
+                </div>
                 {item.description && (
                   <p className="text-[11px] bg-zinc-950/50 p-2.5 rounded-xl border border-zinc-800/50 mt-2 italic line-clamp-3">
                     {item.description}
@@ -1145,6 +1204,9 @@ export const Agenda: React.FC = () => {
                           longitude: isValidLatLng(item.latitude, item.longitude)
                             ? Number(item.longitude)
                             : PRESET_VENUES[0].lng,
+                          radiusMeters: clampRadiusMeters(item.radiusMeters, 100),
+                          enforceLocation: item.enforceLocation !== false,
+                          enforceTime: item.enforceTime !== false,
                           description: item.description || '',
                           organizer: item.organizer || `${defaultTier} IPNU`,
                           targetParticipants: item.targetParticipants || '',
@@ -1311,6 +1373,7 @@ export const Agenda: React.FC = () => {
                         lat={formData.latitude}
                         lng={formData.longitude}
                         heightClassName="h-48"
+                        radiusMeters={formData.enforceLocation ? clampRadiusMeters(formData.radiusMeters, 100) : undefined}
                         searchPlaceholder="Cari gedung, sekolah, masjid, atau jalan venue..."
                         onChange={(newLat, newLng, resolvedAddr) => {
                           setFormData((prev) => ({
@@ -1322,6 +1385,75 @@ export const Agenda: React.FC = () => {
                         }}
                       />
                     )}
+
+                    {/* Pengaturan Radius Geofence & Ketentuan Presensi */}
+                    <div className="pt-2.5 border-t border-[var(--border-main)] space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <label className="flex items-center gap-2 text-[11px] font-bold text-[var(--text-main)] cursor-pointer select-none">
+                          <input
+                            type="checkbox"
+                            checked={formData.enforceLocation}
+                            onChange={(e) => setFormData((prev) => ({ ...prev, enforceLocation: e.target.checked }))}
+                            className="accent-emerald-500 w-3.5 h-3.5 rounded"
+                          />
+                          <span>Batasi Radius Lokasi Presensi (Geofence)</span>
+                        </label>
+                        <label className="flex items-center gap-2 text-[11px] font-semibold text-[var(--text-muted)] cursor-pointer select-none">
+                          <input
+                            type="checkbox"
+                            checked={formData.enforceTime}
+                            onChange={(e) => setFormData((prev) => ({ ...prev, enforceTime: e.target.checked }))}
+                            className="accent-orange-500 w-3.5 h-3.5 rounded"
+                          />
+                          <span>Batasi Jam Jadwal</span>
+                        </label>
+                      </div>
+
+                      {formData.enforceLocation ? (
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-1">
+                            <span className="text-[10px] font-semibold text-[var(--text-muted)] mr-1">Radius:</span>
+                            {[50, 100, 200, 500, 1000].map((r) => (
+                              <button
+                                key={r}
+                                type="button"
+                                onClick={() => setFormData((prev) => ({ ...prev, radiusMeters: r }))}
+                                className={cn(
+                                  'px-2 py-1 rounded-lg text-[10px] font-bold border transition-all cursor-pointer',
+                                  formData.radiusMeters === r
+                                    ? 'bg-emerald-600 text-white border-emerald-500'
+                                    : 'bg-[var(--bg-card)] text-[var(--text-muted)] border-[var(--border-main)] hover:text-[var(--text-main)]'
+                                )}
+                              >
+                                {r >= 1000 ? `${r / 1000} km` : `${r} m`}
+                              </button>
+                            ))}
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-[10px] text-[var(--text-muted)]">Kustom:</span>
+                            <input
+                              type="number"
+                              min={10}
+                              max={50000}
+                              step={10}
+                              value={formData.radiusMeters}
+                              onChange={(e) =>
+                                setFormData((prev) => ({
+                                  ...prev,
+                                  radiusMeters: Math.max(10, Math.min(50000, Number(e.target.value) || 100)),
+                                }))
+                              }
+                              className="w-20 bg-[var(--bg-card)] border border-[var(--border-main)] rounded-lg px-2 py-1 text-[11px] font-mono font-bold text-[var(--text-main)] text-right focus:outline-none focus:border-emerald-500"
+                            />
+                            <span className="text-[10px] font-semibold text-[var(--text-muted)]">meter</span>
+                          </div>
+                        </div>
+                      ) : (
+                        <p className="text-[10.5px] text-sky-600 dark:text-sky-400 font-medium">
+                          Mode Bebas Lokasi aktif: peserta dapat mengisi presensi dari lokasi mana saja (cocok untuk rapat daring / hybrid).
+                        </p>
+                      )}
+                    </div>
                   </div>
                 </div>
 
@@ -1484,7 +1616,128 @@ export const Agenda: React.FC = () => {
         }
         agendaOrganizer={selectedQRItem?.organizer}
         agendaCategory={selectedQRItem?.category}
+        agendaRadiusMeters={selectedQRItem?.radiusMeters}
+        agendaEnforceLocation={selectedQRItem?.enforceLocation}
+        agendaLatitude={selectedQRItem?.latitude}
+        agendaLongitude={selectedQRItem?.longitude}
       />
+
+      {/* Modal Bagikan Agenda */}
+      <AnimatePresence>
+        {shareAgendaTarget && (() => {
+          const shareData = buildAgendaShareData(shareAgendaTarget);
+          return (
+            <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/80 backdrop-blur-md">
+              <motion.div
+                initial={{ opacity: 0, scale: 0.95 }}
+                animate={{ opacity: 1, scale: 1 }}
+                exit={{ opacity: 0, scale: 0.95 }}
+                className="w-full max-w-lg bg-[var(--bg-card)] border border-[var(--border-main)] rounded-3xl shadow-2xl overflow-hidden"
+              >
+                <div className="px-5 py-4 border-b border-[var(--border-main)] bg-[var(--bg-app)]/50 flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="w-9 h-9 rounded-2xl bg-emerald-500/15 text-emerald-500 border border-emerald-500/25 flex items-center justify-center shrink-0">
+                      <Share2 size={17} />
+                    </div>
+                    <div className="min-w-0">
+                      <h3 className="text-sm font-black text-[var(--text-main)] truncate">
+                        Bagikan Informasi Agenda
+                      </h3>
+                      <p className="text-[11px] text-[var(--text-muted)] truncate">
+                        {shareAgendaTarget.title}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShareAgendaTarget(null)}
+                    className="p-2 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-muted)] hover:text-[var(--text-main)] cursor-pointer"
+                  >
+                    <X size={15} />
+                  </button>
+                </div>
+
+                <div className="p-5 space-y-4">
+                  <div className="p-3.5 rounded-2xl bg-[var(--bg-app)] border border-[var(--border-main)] space-y-1.5 text-xs">
+                    <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-[var(--text-main)]">
+                      <span>{shareData.dateLabel}</span>
+                      <span className="font-mono text-emerald-500">{shareData.timeLabel}</span>
+                    </div>
+                    <p className="text-[11px] text-[var(--text-muted)] flex items-center gap-1.5">
+                      <MapPin size={12} className="text-orange-500 shrink-0" />
+                      <span className="truncate">{shareData.venueLabel}</span>
+                    </p>
+                    <p className="text-[11px] text-emerald-600 dark:text-emerald-400 font-semibold flex items-center gap-1.5">
+                      <ShieldCheck size={12} className="shrink-0" />
+                      <span>{shareData.radiusLabel}</span>
+                    </p>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="text-[10px] font-black uppercase tracking-wider text-[var(--text-muted)]">
+                      Pratinjau Pesan Undangan / Share
+                    </label>
+                    <pre className="p-3 rounded-2xl bg-zinc-950 text-zinc-200 border border-zinc-800 text-[11px] font-sans whitespace-pre-wrap leading-relaxed max-h-44 overflow-y-auto custom-scrollbar">
+                      {shareData.shareText}
+                    </pre>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <a
+                      href={shareData.whatsappUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="flex items-center justify-center gap-2 py-2.5 px-4 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black shadow-md transition-all"
+                    >
+                      <MessageCircle size={15} />
+                      <span>Bagikan ke WhatsApp</span>
+                    </a>
+
+                    <button
+                      type="button"
+                      onClick={() => void handleNativeShare(shareAgendaTarget)}
+                      className="flex items-center justify-center gap-2 py-2.5 px-4 rounded-2xl bg-orange-600 hover:bg-orange-500 text-white text-xs font-black shadow-md transition-all cursor-pointer"
+                    >
+                      <Share2 size={15} />
+                      <span>Bagikan / Salin Teks</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleCopyShareItem(
+                          'presensi',
+                          shareData.attendanceUrl,
+                          'Tautan form presensi publik disalin'
+                        )
+                      }
+                      className="flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-2xl bg-[var(--bg-app)] hover:bg-emerald-500/10 border border-[var(--border-main)] text-[var(--text-main)] text-xs font-bold transition-all cursor-pointer"
+                    >
+                      {shareCopiedKey === 'presensi' ? <Check size={14} className="text-emerald-500" /> : <QrCode size={14} className="text-emerald-500" />}
+                      <span>{shareCopiedKey === 'presensi' ? 'Link Presensi Disalin' : 'Salin Link Presensi'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleCopyShareItem(
+                          'summary',
+                          shareData.summaryUrl,
+                          'Tautan ringkasan kegiatan disalin'
+                        )
+                      }
+                      className="flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-2xl bg-[var(--bg-app)] hover:bg-emerald-500/10 border border-[var(--border-main)] text-[var(--text-main)] text-xs font-bold transition-all cursor-pointer"
+                    >
+                      {shareCopiedKey === 'summary' ? <Check size={14} className="text-emerald-500" /> : <Link2 size={14} className="text-sky-500" />}
+                      <span>{shareCopiedKey === 'summary' ? 'Link Ringkasan Disalin' : 'Salin Link Ringkasan'}</span>
+                    </button>
+                  </div>
+                </div>
+              </motion.div>
+            </div>
+          );
+        })()}
+      </AnimatePresence>
 
       {/* Modal Otomatisasi AI Jadwal Kegiatan Organisasi */}
       <AnimatePresence>
@@ -1686,6 +1939,7 @@ export const Agenda: React.FC = () => {
                           lat={aiForm.lokasiLat}
                           lng={aiForm.lokasiLng}
                           heightClassName="h-44"
+                          radiusMeters={aiForm.enforceLocation ? clampRadiusMeters(aiForm.radiusMeters, 100) : undefined}
                           searchPlaceholder="Cari lokasi venue kegiatan di peta..."
                           onChange={(newLat, newLng, resolvedAddr) => {
                             setAiForm((prev) => ({
@@ -1698,6 +1952,38 @@ export const Agenda: React.FC = () => {
                         />
                       </div>
                     )}
+                    <div className="pt-1 flex flex-wrap items-center justify-between gap-2 text-[10px]">
+                      <label className="flex items-center gap-1.5 font-bold text-[var(--text-main)] cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={aiForm.enforceLocation}
+                          onChange={(e) => setAiForm((prev) => ({ ...prev, enforceLocation: e.target.checked }))}
+                          className="accent-emerald-500 w-3.5 h-3.5 rounded"
+                        />
+                        <span>Geofence Radius</span>
+                      </label>
+                      {aiForm.enforceLocation ? (
+                        <div className="flex flex-wrap items-center gap-1">
+                          {[50, 100, 200, 500, 1000].map((r) => (
+                            <button
+                              key={r}
+                              type="button"
+                              onClick={() => setAiForm((prev) => ({ ...prev, radiusMeters: r }))}
+                              className={cn(
+                                'px-1.5 py-0.5 rounded border font-bold cursor-pointer',
+                                aiForm.radiusMeters === r
+                                  ? 'bg-emerald-600 text-white border-emerald-500'
+                                  : 'bg-[var(--bg-card)] text-[var(--text-muted)] border-[var(--border-main)]'
+                              )}
+                            >
+                              {r >= 1000 ? `${r / 1000}km` : `${r}m`}
+                            </button>
+                          ))}
+                        </div>
+                      ) : (
+                        <span className="text-sky-500 font-semibold">Bebas Lokasi</span>
+                      )}
+                    </div>
                   </div>
 
                   <div>

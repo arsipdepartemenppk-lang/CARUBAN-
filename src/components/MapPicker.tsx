@@ -23,7 +23,117 @@ interface MapPickerProps {
   enableReverseGeocode?: boolean;
   showSearchBar?: boolean;
   searchPlaceholder?: string;
+  radiusMeters?: number;
+  showRadiusCircle?: boolean;
 }
+
+function buildGeodesicCircleGeoJson(
+  lat: number,
+  lng: number,
+  radiusMeters: number,
+  steps = 64
+): Parameters<maplibregl.GeoJSONSource['setData']>[0] {
+  const earthRadius = 6371000;
+  const latRad = (lat * Math.PI) / 180;
+  const lngRad = (lng * Math.PI) / 180;
+  const angularDistance = radiusMeters / earthRadius;
+  const coords: [number, number][] = [];
+
+  for (let i = 0; i <= steps; i++) {
+    const bearing = (i * 2 * Math.PI) / steps;
+    const pLatRad = Math.asin(
+      Math.sin(latRad) * Math.cos(angularDistance) +
+        Math.cos(latRad) * Math.sin(angularDistance) * Math.cos(bearing)
+    );
+    const pLngRad =
+      lngRad +
+      Math.atan2(
+        Math.sin(bearing) * Math.sin(angularDistance) * Math.cos(latRad),
+        Math.cos(angularDistance) - Math.sin(latRad) * Math.sin(pLatRad)
+      );
+    coords.push([(pLngRad * 180) / Math.PI, (pLatRad * 180) / Math.PI]);
+  }
+
+  return {
+    type: 'FeatureCollection',
+    features: [
+      {
+        type: 'Feature',
+        properties: { radiusMeters },
+        geometry: {
+          type: 'Polygon',
+          coordinates: [coords],
+        },
+      },
+    ],
+  };
+}
+
+const RADIUS_SOURCE_ID = 'map-picker-geofence-source';
+const RADIUS_FILL_LAYER_ID = 'map-picker-geofence-fill';
+const RADIUS_LINE_LAYER_ID = 'map-picker-geofence-outline';
+
+const RadiusCircleLayer: React.FC<{
+  position: [number, number] | null;
+  radiusMeters?: number;
+}> = ({ position, radiusMeters }) => {
+  const { map, mapReady, styleVersion } = useMapLibre();
+
+  useEffect(() => {
+    if (!map || !mapReady) return;
+
+    const cleanup = () => {
+      try {
+        if (map.getLayer(RADIUS_LINE_LAYER_ID)) map.removeLayer(RADIUS_LINE_LAYER_ID);
+        if (map.getLayer(RADIUS_FILL_LAYER_ID)) map.removeLayer(RADIUS_FILL_LAYER_ID);
+        if (map.getSource(RADIUS_SOURCE_ID)) map.removeSource(RADIUS_SOURCE_ID);
+      } catch {
+        // Ignore cleanup errors if map is already destroyed
+      }
+    };
+
+    if (!position || typeof radiusMeters !== 'number' || !Number.isFinite(radiusMeters) || radiusMeters <= 0) {
+      cleanup();
+      return;
+    }
+
+    const data = buildGeodesicCircleGeoJson(position[0], position[1], radiusMeters);
+    const existingSource = map.getSource(RADIUS_SOURCE_ID) as maplibregl.GeoJSONSource | undefined;
+
+    if (existingSource && typeof existingSource.setData === 'function') {
+      existingSource.setData(data);
+    } else {
+      cleanup();
+      map.addSource(RADIUS_SOURCE_ID, {
+        type: 'geojson',
+        data,
+      });
+      map.addLayer({
+        id: RADIUS_FILL_LAYER_ID,
+        type: 'fill',
+        source: RADIUS_SOURCE_ID,
+        paint: {
+          'fill-color': '#10b981',
+          'fill-opacity': 0.16,
+        },
+      });
+      map.addLayer({
+        id: RADIUS_LINE_LAYER_ID,
+        type: 'line',
+        source: RADIUS_SOURCE_ID,
+        paint: {
+          'line-color': '#059669',
+          'line-width': 2,
+          'line-dasharray': [2, 2],
+        },
+      });
+    }
+
+    return cleanup;
+  }, [map, mapReady, styleVersion, position?.[0], position?.[1], radiusMeters]);
+
+  return null;
+};
 
 const PickerPinLayer: React.FC<{ position: [number, number] | null }> = ({ position }) => {
   const { map, mapReady } = useMapLibre();
@@ -85,6 +195,8 @@ const MapPicker: React.FC<MapPickerProps> = ({
   enableReverseGeocode = true,
   showSearchBar = true,
   searchPlaceholder = 'Cari nama tempat, jalan, masjid, atau desa...',
+  radiusMeters,
+  showRadiusCircle = true,
 }) => {
   const hasValid = isValidLatLng(lat, lng);
   const [position, setPosition] = useState<[number, number] | null>(
@@ -349,13 +461,23 @@ const MapPicker: React.FC<MapPickerProps> = ({
             handlePickLocation(clickedLat, clickedLng);
           }}
         >
+          {showRadiusCircle && (
+            <RadiusCircleLayer position={position} radiusMeters={radiusMeters} />
+          )}
           <PickerPinLayer position={position} />
         </MapComponent>
 
         {position && (
-          <div className="pointer-events-none absolute top-2 left-2 px-2.5 py-1 rounded-lg bg-white/90 dark:bg-zinc-950/90 backdrop-blur-md text-[10px] font-mono font-bold text-emerald-700 dark:text-emerald-300 border border-slate-200/80 dark:border-white/15 shadow-sm z-[450] flex items-center gap-1.5">
-            {isResolvingAddress && <Loader2 size={11} className="animate-spin" />}
-            <span>{position[0].toFixed(5)}, {position[1].toFixed(5)}</span>
+          <div className="pointer-events-none absolute top-2 left-2 flex flex-wrap items-center gap-1.5 z-[450]">
+            <div className="px-2.5 py-1 rounded-lg bg-white/90 dark:bg-zinc-950/90 backdrop-blur-md text-[10px] font-mono font-bold text-emerald-700 dark:text-emerald-300 border border-slate-200/80 dark:border-white/15 shadow-sm flex items-center gap-1.5">
+              {isResolvingAddress && <Loader2 size={11} className="animate-spin" />}
+              <span>{position[0].toFixed(5)}, {position[1].toFixed(5)}</span>
+            </div>
+            {showRadiusCircle && typeof radiusMeters === 'number' && radiusMeters > 0 && (
+              <div className="px-2 py-1 rounded-lg bg-emerald-600/90 backdrop-blur-md text-[10px] font-bold text-white border border-emerald-400/40 shadow-sm">
+                Radius {radiusMeters >= 1000 ? `${(radiusMeters / 1000).toFixed(1)} km` : `${radiusMeters} m`}
+              </div>
+            )}
           </div>
         )}
 

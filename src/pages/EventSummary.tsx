@@ -2,17 +2,21 @@ import React, { useState, useEffect } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { doc, getDoc } from 'firebase/firestore';
 import { db } from '../firebase';
-import { Calendar, MapPin, Clock, CheckCircle2, ChevronLeft, Share2, Info } from 'lucide-react';
+import {
+  Calendar, MapPin, Clock, CheckCircle2, ChevronLeft,
+  Share2, Info, Check, Navigation, ShieldCheck, QrCode, MessageCircle
+} from 'lucide-react';
 import { motion } from 'framer-motion';
-import { cn } from '../lib/utils';
 import { toJSDate, formatDisplayDate } from '../utils/dateUtils';
 import { copyToClipboard } from '../utils/clipboardUtils';
+import { buildAgendaShareData } from '../utils/agendaShareUtils';
 
 export const EventSummary: React.FC = () => {
   const { agendaId, attendanceId } = useParams<{ agendaId: string; attendanceId: string }>();
   const [agenda, setAgenda] = useState<any>(null);
   const [attendance, setAttendance] = useState<any>(null);
   const [loading, setLoading] = useState(true);
+  const [copiedShare, setCopiedShare] = useState(false);
 
   useEffect(() => {
     const fetchData = async () => {
@@ -57,47 +61,63 @@ export const EventSummary: React.FC = () => {
     );
   }
 
+  const shareData = buildAgendaShareData({
+    id: agendaId || '',
+    ...agenda,
+  });
+
+  const handleShareClick = async () => {
+    if (navigator.share) {
+      try {
+        await navigator.share({
+          title: shareData.title,
+          text: shareData.shareText,
+        });
+        return;
+      } catch (err: any) {
+        if (err?.name === 'AbortError') return;
+      }
+    }
+    const ok = await copyToClipboard(shareData.shareText);
+    if (ok) {
+      setCopiedShare(true);
+      setTimeout(() => setCopiedShare(false), 2200);
+    }
+  };
+
   return (
     <div className="min-h-screen text-[var(--text-main)] p-4 md:p-8">
       <div className="max-w-2xl mx-auto space-y-8">
-        <header className="flex items-center justify-between">
+        <header className="flex items-center justify-between gap-2">
           <Link to="/" className="p-2 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-muted)] hover:text-[var(--text-main)] transition-all">
             <ChevronLeft size={20} />
           </Link>
           <h1 className="text-sm font-black uppercase tracking-widest text-emerald-400">Ringkasan Kegiatan</h1>
-          <button 
-            onClick={async () => {
-              const url = window.location.href;
-              if (navigator.share) {
-                try {
-                  await navigator.share({
-                    title: agenda.title,
-                    text: `Ayo hadiri ${agenda.title} di ${agenda.location}!`,
-                    url
-                  });
-                  return;
-                } catch {
-                  // Ignore cancel or fall back
-                }
-              }
-              await copyToClipboard(url);
-            }}
-            className="p-2 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-muted)] hover:text-[var(--text-main)] transition-all"
+          <button
+            type="button"
+            onClick={() => void handleShareClick()}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-muted)] hover:text-[var(--text-main)] transition-all text-xs font-bold cursor-pointer"
           >
-            <Share2 size={18} />
+            {copiedShare ? <Check size={16} className="text-emerald-500" /> : <Share2 size={16} />}
+            <span>{copiedShare ? 'Disalin' : 'Bagikan'}</span>
           </button>
         </header>
 
-        <motion.div 
+        <motion.div
           initial={{ opacity: 0, y: 20 }}
           animate={{ opacity: 1, y: 0 }}
           className="bg-[var(--bg-card)] rounded-[40px] border border-[var(--border-main)] overflow-hidden shadow-2xl"
         >
           <div className="bg-emerald-600 p-8 text-white">
-            <div className="flex items-center gap-2 mb-2">
+            <div className="flex flex-wrap items-center gap-2 mb-2">
               <span className="px-3 py-1 rounded-full bg-white/20 text-[10px] font-black uppercase tracking-widest backdrop-blur-md">
                 {agenda.category}
               </span>
+              {agenda.organizer && (
+                <span className="px-3 py-1 rounded-full bg-black/20 text-[10px] font-bold tracking-wide">
+                  {agenda.organizer}
+                </span>
+              )}
             </div>
             <h2 className="text-2xl md:text-3xl font-black tracking-tight leading-tight">{agenda.title}</h2>
           </div>
@@ -120,7 +140,7 @@ export const EventSummary: React.FC = () => {
                 </div>
                 <div>
                   <p className="text-[10px] font-black uppercase tracking-widest text-zinc-500">Waktu</p>
-                  <p className="text-sm font-bold mt-0.5">{agenda.startTime || agenda.time} WIB</p>
+                  <p className="text-sm font-bold mt-0.5">{shareData.timeLabel}</p>
                 </div>
               </div>
 
@@ -128,9 +148,26 @@ export const EventSummary: React.FC = () => {
                 <div className="w-10 h-10 rounded-2xl bg-emerald-500/10 text-emerald-500 flex items-center justify-center shrink-0 border border-emerald-500/20">
                   <MapPin size={20} />
                 </div>
-                <div>
+                <div className="min-w-0 flex-1 space-y-1.5">
                   <p className="text-[10px] font-black uppercase tracking-widest text-zinc-500">Lokasi / Venue</p>
-                  <p className="text-sm font-bold mt-0.5">{agenda.location}</p>
+                  <p className="text-sm font-bold">{agenda.location}</p>
+                  <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-[11px] font-bold text-emerald-600 dark:text-emerald-400">
+                      <ShieldCheck size={12} />
+                      {shareData.radiusLabel}
+                    </span>
+                    {shareData.mapsUrl && (
+                      <a
+                        href={shareData.mapsUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-500/10 hover:bg-sky-500/20 border border-sky-500/25 text-[11px] font-bold text-sky-600 dark:text-sky-400 transition-colors"
+                      >
+                        <Navigation size={12} />
+                        Buka Google Maps
+                      </a>
+                    )}
+                  </div>
                 </div>
               </div>
             </div>
@@ -141,6 +178,28 @@ export const EventSummary: React.FC = () => {
                 {agenda.description || 'Tidak ada deskripsi rincian untuk kegiatan ini.'}
               </p>
             </div>
+
+            {/* Action links: Presensi & Bagikan WhatsApp */}
+            {agendaId && (
+              <div className="pt-4 border-t border-[var(--border-main)] grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <Link
+                  to={`/presensi/public/${agendaId}`}
+                  className="flex items-center justify-center gap-2 py-3 px-4 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs shadow-lg shadow-emerald-600/20 transition-all"
+                >
+                  <QrCode size={16} />
+                  <span>Buka Form Presensi</span>
+                </Link>
+                <a
+                  href={shareData.whatsappUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex items-center justify-center gap-2 py-3 px-4 rounded-2xl bg-[var(--bg-app)] hover:bg-emerald-500/10 border border-[var(--border-main)] text-[var(--text-main)] font-bold text-xs transition-all"
+                >
+                  <MessageCircle size={16} className="text-emerald-500" />
+                  <span>Bagikan ke WhatsApp</span>
+                </a>
+              </div>
+            )}
 
             {attendance && (
               <div className="pt-6 border-t border-[var(--border-main)]">
@@ -167,7 +226,7 @@ export const EventSummary: React.FC = () => {
 
         <footer className="text-center pb-8">
           <p className="text-[10px] font-black uppercase tracking-[0.2em] text-zinc-600">
-            Caruban Core &copy; 2024 • PC IPNU IPPNU Kabupaten Cirebon
+            Caruban Core &copy; {new Date().getFullYear()} • PC IPNU IPPNU Kabupaten Cirebon
           </p>
         </footer>
       </div>

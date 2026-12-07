@@ -3,7 +3,7 @@ import QRCode from 'react-qr-code';
 import {
   X, Download, Copy, Check, ExternalLink, QrCode,
   Calendar, MapPin, ShieldCheck, RefreshCw, Clock,
-  Maximize2, Minimize2, Users, Lock
+  Maximize2, Minimize2, Users, Lock, Navigation, Share2
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { collection, onSnapshot, query, where } from 'firebase/firestore';
@@ -16,6 +16,8 @@ import {
   DynamicQrInterval
 } from '../utils/dynamicQrUtils';
 import { copyToClipboard } from '../utils/clipboardUtils';
+import { buildAgendaShareData } from '../utils/agendaShareUtils';
+import { clampRadiusMeters, hasValidVenueCoords } from '../utils/geoUtils';
 
 interface EventQRModalProps {
   isOpen: boolean;
@@ -27,6 +29,10 @@ interface EventQRModalProps {
   agendaTime?: string;
   agendaOrganizer?: string;
   agendaCategory?: string;
+  agendaRadiusMeters?: number;
+  agendaEnforceLocation?: boolean;
+  agendaLatitude?: number;
+  agendaLongitude?: number;
 }
 
 export const EventQRModal: React.FC<EventQRModalProps> = ({
@@ -38,7 +44,11 @@ export const EventQRModal: React.FC<EventQRModalProps> = ({
   agendaLocation,
   agendaTime,
   agendaOrganizer,
-  agendaCategory
+  agendaCategory,
+  agendaRadiusMeters,
+  agendaEnforceLocation,
+  agendaLatitude,
+  agendaLongitude,
 }) => {
   const { showToast } = useToast();
   const [copied, setCopied] = useState(false);
@@ -138,6 +148,43 @@ export const EventQRModal: React.FC<EventQRModalProps> = ({
       setTimeout(() => setCopied(false), 2000);
     } else {
       showToast('Gagal menyalin tautan presensi', 'error');
+    }
+  };
+
+  const resolvedRadius = clampRadiusMeters(agendaRadiusMeters, 100);
+  const enforceLocation = agendaEnforceLocation !== false;
+  const hasVenueCoords = hasValidVenueCoords(agendaLatitude, agendaLongitude);
+
+  const handleShareAgenda = async () => {
+    const sharePayload = buildAgendaShareData({
+      id: agendaId,
+      title: agendaTitle,
+      category: agendaCategory,
+      date: agendaDate,
+      time: agendaTime,
+      location: agendaLocation,
+      latitude: agendaLatitude,
+      longitude: agendaLongitude,
+      radiusMeters: resolvedRadius,
+      enforceLocation,
+      organizer: agendaOrganizer,
+    });
+    if (navigator.share) {
+      try {
+        await navigator.share({
+          title: sharePayload.title,
+          text: sharePayload.shareText,
+        });
+        return;
+      } catch (err: any) {
+        if (err?.name === 'AbortError') return;
+      }
+    }
+    const ok = await copyToClipboard(sharePayload.shareText);
+    if (ok) {
+      showToast('Info agenda, peta & tautan presensi berhasil disalin', 'success');
+    } else {
+      showToast('Gagal membagikan info agenda', 'error');
     }
   };
 
@@ -440,7 +487,7 @@ export const EventQRModal: React.FC<EventQRModalProps> = ({
                 )}
               </div>
 
-              {(agendaDate || agendaLocation || agendaTime) && (
+              {(agendaDate || agendaLocation || agendaTime || agendaRadiusMeters !== undefined || agendaEnforceLocation !== undefined) && (
                 <div className={cn(
                   "p-3 rounded-2xl bg-[var(--bg-app)] border border-[var(--border-main)] space-y-1.5 text-xs text-[var(--text-muted)]",
                   !isProjectorMode && "text-left"
@@ -455,11 +502,31 @@ export const EventQRModal: React.FC<EventQRModalProps> = ({
                     </div>
                   )}
                   {agendaLocation && (
-                    <div className="flex items-center gap-2 font-medium">
-                      <MapPin size={13} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
-                      <span className="truncate">{agendaLocation}</span>
+                    <div className="flex items-center justify-between gap-2 font-medium">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <MapPin size={13} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
+                        <span className="truncate">{agendaLocation}</span>
+                      </div>
+                      {hasVenueCoords && (
+                        <a
+                          href={`https://www.google.com/maps?q=${agendaLatitude},${agendaLongitude}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-600 dark:text-emerald-400 hover:underline shrink-0"
+                        >
+                          <Navigation size={10} /> Maps
+                        </a>
+                      )}
                     </div>
                   )}
+                  <div className="flex items-center gap-2 text-[11px] font-semibold">
+                    <ShieldCheck size={13} className={enforceLocation ? "text-emerald-600 dark:text-emerald-400 shrink-0" : "text-sky-500 shrink-0"} />
+                    <span className={enforceLocation ? "text-[var(--text-main)]" : "text-sky-600 dark:text-sky-400"}>
+                      {enforceLocation
+                        ? `Geofence aktif · Radius presensi ${resolvedRadius} meter`
+                        : 'Bebas Lokasi (tanpa pembatasan radius)'}
+                    </span>
+                  </div>
                 </div>
               )}
 
@@ -478,11 +545,11 @@ export const EventQRModal: React.FC<EventQRModalProps> = ({
           </div>
 
           {/* Action Buttons Footer */}
-          <div className="px-5 py-4 border-t border-[var(--border-main)] bg-[var(--bg-app)]/40 grid grid-cols-3 gap-2.5">
+          <div className="px-5 py-4 border-t border-[var(--border-main)] bg-[var(--bg-app)]/40 grid grid-cols-2 sm:grid-cols-4 gap-2">
             <button
               type="button"
               onClick={handleCopyLink}
-              className="flex flex-col items-center justify-center gap-1 py-2.5 px-2 rounded-2xl bg-[var(--bg-card)] hover:bg-emerald-500/10 border border-[var(--border-main)] text-[var(--text-main)] text-[11px] font-bold transition-all"
+              className="flex flex-col items-center justify-center gap-1 py-2.5 px-2 rounded-2xl bg-[var(--bg-card)] hover:bg-emerald-500/10 border border-[var(--border-main)] text-[var(--text-main)] text-[11px] font-bold transition-all cursor-pointer"
             >
               {copied ? <Check size={15} className="text-emerald-500" /> : <Copy size={15} />}
               <span>{copied ? 'Tersalin' : 'Salin Link'}</span>
@@ -490,8 +557,17 @@ export const EventQRModal: React.FC<EventQRModalProps> = ({
 
             <button
               type="button"
+              onClick={handleShareAgenda}
+              className="flex flex-col items-center justify-center gap-1 py-2.5 px-2 rounded-2xl bg-[var(--bg-card)] hover:bg-emerald-500/10 border border-[var(--border-main)] text-[var(--text-main)] text-[11px] font-bold transition-all cursor-pointer"
+            >
+              <Share2 size={15} className="text-emerald-500" />
+              <span>Bagikan Info</span>
+            </button>
+
+            <button
+              type="button"
               onClick={handleDownloadPNG}
-              className="flex flex-col items-center justify-center gap-1 py-2.5 px-2 rounded-2xl bg-[var(--bg-card)] hover:bg-emerald-500/10 border border-[var(--border-main)] text-[var(--text-main)] text-[11px] font-bold transition-all"
+              className="flex flex-col items-center justify-center gap-1 py-2.5 px-2 rounded-2xl bg-[var(--bg-card)] hover:bg-emerald-500/10 border border-[var(--border-main)] text-[var(--text-main)] text-[11px] font-bold transition-all cursor-pointer"
             >
               <Download size={15} className="text-teal-600 dark:text-teal-400" />
               <span>Unduh PNG</span>

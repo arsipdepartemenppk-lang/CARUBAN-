@@ -1644,7 +1644,11 @@ export const AttendanceSystem: React.FC = () => {
                     Jadwal: {currentAgenda?.date || 'Hari ini'} ({currentAgenda?.startTime || currentAgenda?.time || '08:00'} - {currentAgenda?.endTime || '17:00'} WIB)
                   </span>
                   <span>•</span>
-                  <span>Radius Presensi: {attendanceValidation.allowedRadiusMeters} meter</span>
+                  <span>
+                    {attendanceValidation.enforceLocation
+                      ? `Radius Presensi: ${attendanceValidation.allowedRadiusMeters} meter`
+                      : 'Presensi: Bebas Lokasi (Tanpa Batas Radius)'}
+                  </span>
                 </p>
               </div>
 
@@ -1717,10 +1721,14 @@ export const AttendanceSystem: React.FC = () => {
                     "text-[11px]",
                     attendanceValidation.locationStatus === 'inside' ? "text-emerald-400" : "text-rose-400"
                   )}>
-                    {userCoords ? (
+                    {!attendanceValidation.enforceLocation ? (
+                      `Bebas Lokasi · Tanpa Batas Radius${userCoords && attendanceValidation.distanceMeters !== undefined ? ` (Jarak: ${formatDistance(attendanceValidation.distanceMeters)})` : ''}`
+                    ) : attendanceValidation.locationStatus === 'loc_error' ? (
+                      'Koordinat lokasi venue belum diatur pada agenda ini.'
+                    ) : userCoords ? (
                       attendanceValidation.locationStatus === 'inside'
-                        ? `Dalam Radius Acara (Jarak: ${formatDistance(attendanceValidation.distanceMeters || 0)})`
-                        : `Di Luar Radius (Jarak: ${formatDistance(attendanceValidation.distanceMeters || 0)}, Max: ${attendanceValidation.allowedRadiusMeters}m)`
+                        ? `Dalam Radius Acara (Jarak: ${formatDistance(attendanceValidation.distanceMeters || 0)} / Max ${attendanceValidation.allowedRadiusMeters}m)`
+                        : `Di Luar Radius (Jarak: ${formatDistance(attendanceValidation.distanceMeters || 0)}, Max ${attendanceValidation.allowedRadiusMeters}m)`
                     ) : (
                       'Sensor GPS belum aktif. Klik "Cek Posisi GPS" di atas.'
                     )}
@@ -1733,7 +1741,10 @@ export const AttendanceSystem: React.FC = () => {
               <div className="p-3 rounded-2xl bg-rose-500/10 border border-rose-500/20 text-rose-300 text-xs flex items-center gap-2">
                 <AlertCircle size={16} className="shrink-0 text-rose-400" />
                 <span>
-                  <strong>Akses Presensi Dikunci:</strong> Sesuai aturan, presensi kehadiran hanya dapat dilakukan saat kegiatan telah dimulai dan peserta berada di lokasi acara.
+                  <strong>Akses Presensi Dikunci:</strong>{' '}
+                  {attendanceValidation.timeStatus !== 'during' && attendanceValidation.enforceTime
+                    ? attendanceValidation.timeReason
+                    : attendanceValidation.locationReason || 'Presensi hanya dapat dilakukan saat kegiatan berlangsung dan berada di dalam radius lokasi.'}
                 </span>
               </div>
             )}
@@ -2722,6 +2733,7 @@ export const AttendanceSystem: React.FC = () => {
                       <option value="100">100 meter (Standar Komplek Gedung)</option>
                       <option value="200">200 meter (Area Kampus / Pesantren)</option>
                       <option value="500">500 meter (Kawasan Lingkungan)</option>
+                      <option value="1000">1000 meter / 1 km (Area Terbuka)</option>
                     </select>
                   </div>
                 </div>
@@ -2767,6 +2779,10 @@ export const AttendanceSystem: React.FC = () => {
         }
         agendaOrganizer={currentAgenda?.organizer}
         agendaCategory={currentAgenda?.category}
+        agendaRadiusMeters={currentAgenda?.radiusMeters}
+        agendaEnforceLocation={currentAgenda?.enforceLocation}
+        agendaLatitude={currentAgenda?.latitude}
+        agendaLongitude={currentAgenda?.longitude}
       />
     </div>
   );

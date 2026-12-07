@@ -347,6 +347,9 @@ export default function PublicAttendance() {
     ? validateAttendanceEligibility(agenda, userCoords)
     : {
         isAllowed: false,
+        enforceLocation: true,
+        enforceTime: true,
+        hasVenueCoords: false,
         timeStatus: 'during',
         locationStatus: 'no_coords',
         allowedRadiusMeters: 100,
@@ -570,26 +573,36 @@ export default function PublicAttendance() {
                 <div className="flex items-center justify-between gap-2">
                   <span>Waktu Kegiatan:</span>
                   <span className={validation.timeStatus === 'during' ? "text-emerald-400 font-bold text-right" : "text-rose-400 font-bold text-right"}>
-                    {validation.timeStatus === 'during' ? 'Sesi Dibuka' : (validation.timeReason || 'Di Luar Jam')}
+                    {!validation.enforceTime
+                      ? 'Bebas Waktu'
+                      : validation.timeStatus === 'during'
+                        ? 'Sesi Dibuka'
+                        : (validation.timeReason || 'Di Luar Jam')}
                   </span>
                 </div>
                 <div className="flex items-center justify-between gap-2">
-                  <span>Posisi Anda ke Acara:</span>
+                  <span>Status Lokasi / Radius:</span>
                   <span className={validation.locationStatus === 'inside' ? "text-emerald-400 font-bold text-right" : "text-rose-400 font-bold text-right"}>
-                    {userCoords
-                      ? validation.locationStatus === 'inside'
-                        ? `Dalam Radius (${formatDistance(validation.distanceMeters || 0)})`
-                        : `Di Luar Radius (${formatDistance(validation.distanceMeters || 0)}, Max ${validation.allowedRadiusMeters}m)`
-                      : (locationError || 'GPS Belum Terdeteksi')}
+                    {!validation.enforceLocation
+                      ? `Bebas Lokasi${validation.distanceMeters !== undefined ? ` (${formatDistance(validation.distanceMeters)})` : ''}`
+                      : validation.locationStatus === 'loc_error'
+                        ? 'Titik Lokasi Acara Belum Diatur'
+                        : userCoords
+                          ? validation.locationStatus === 'inside'
+                            ? `Dalam Radius (${formatDistance(validation.distanceMeters || 0)} / Max ${validation.allowedRadiusMeters}m)`
+                            : `Di Luar Radius (${formatDistance(validation.distanceMeters || 0)}, Max ${validation.allowedRadiusMeters}m)`
+                          : (locationError || 'GPS Belum Terdeteksi')}
                   </span>
                 </div>
               </div>
 
               {!validation.isAllowed && (
-                <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-300 text-[11px] flex items-center gap-2">
-                  <AlertCircle size={15} className="shrink-0 text-rose-400" />
+                <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-300 text-[11px] flex items-start gap-2">
+                  <AlertCircle size={15} className="shrink-0 text-rose-400 mt-0.5" />
                   <span>
-                    Presensi hanya dapat dikirim saat Anda sudah berada di lokasi acara dan waktu kegiatan telah dimulai.
+                    {validation.timeStatus !== 'during' && validation.enforceTime
+                      ? validation.timeReason
+                      : validation.locationReason || 'Presensi hanya dapat dikirim saat Anda berada dalam radius lokasi acara.'}
                   </span>
                 </div>
               )}
