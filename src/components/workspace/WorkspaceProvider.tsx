@@ -2,7 +2,7 @@ import React, { createContext, useContext, useEffect, useMemo, useState } from '
 import { collection, onSnapshot, query, where } from 'firebase/firestore';
 import { db } from '../../firebase';
 import { useFirebase } from '../FirebaseProvider';
-import { isAdminOrDeveloper } from '../../utils/rbac';
+import { canPublishWorkspaceSk, isAdminOrDeveloper } from '../../utils/rbac';
 import {
   logWorkspaceAudit,
   resolveWorkspaceCapability,
@@ -25,6 +25,7 @@ interface WorkspaceContextValue {
   activeWorkspace: Workspace | null;
   activeMembership: WorkspaceMember | null;
   capability: WorkspaceCapability;
+  canPublishSk: boolean;
   loading: boolean;
   switchWorkspace: (workspaceId: 'personal' | string) => Promise<void>;
   recordWorkspaceAudit: (
@@ -231,18 +232,45 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     userData,
   ]);
 
+  const activeWorkspacesById = useMemo(() => {
+    const map = new Map<string, Workspace>();
+    workspaces.forEach((w) => map.set(w.id, w));
+    return map;
+  }, [workspaces]);
+
+  const canPublishSk = useMemo(
+    () =>
+      canPublishWorkspaceSk({
+        role,
+        userData,
+        activeMemberships: Array.from(personalMemberships.values()),
+        activeWorkspacesById,
+      }),
+    [role, userData, personalMemberships, activeWorkspacesById]
+  );
+
   const pendingWorkspaces = useMemo(
     () =>
-      workspaces.filter(
-        (w) => w.status_sk === 'pending' && (!user?.uid || w.created_by === user.uid || isGlobalAdmin)
-      ),
-    [workspaces, user?.uid, isGlobalAdmin]
+      isGlobalAdmin || canPublishSk
+        ? workspaces.filter(
+            (w) => w.status_sk === 'pending' && (!user?.uid || w.created_by === user.uid || isGlobalAdmin)
+          )
+        : [],
+    [workspaces, user?.uid, isGlobalAdmin, canPublishSk]
   );
 
   // Reset to personal mode if previously selected workspace is no longer active/authorized
   useEffect(() => {
     if (loading || activeWorkspaceId === 'personal') return;
-    if (availableWorkspaces.length === 0) return;
+    if (availableWorkspaces.length === 0) {
+      setActiveWorkspaceId('personal');
+      try {
+        localStorage.setItem(storageKey, 'personal');
+      } catch {
+        // ignore storage error
+      }
+      return;
+    }
     const stillValid = availableWorkspaces.some((item) => item.workspace.id === activeWorkspaceId);
     if (!stillValid) {
       setActiveWorkspaceId('personal');
@@ -334,6 +362,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         activeWorkspace,
         activeMembership,
         capability,
+        canPublishSk,
         loading,
         switchWorkspace,
         recordWorkspaceAudit,

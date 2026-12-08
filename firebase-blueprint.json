@@ -169,6 +169,8 @@
         "banom": { "type": "string", "enum": ["IPNU", "IPPNU"], "description": "Badan Otonom organisasi pengguna (IPNU atau IPPNU)" },
         "tingkatanPimpinan": { "type": "string", "enum": ["PC", "PAC", "PK", "PR"], "description": "Tingkatan kepengurusan asal pengguna (PC, PAC, PK, atau PR)" },
         "asalPimpinan": { "type": "string", "maxLength": 160, "description": "Nama wilayah, kecamatan, sekolah/komisariat, atau ranting asal pengguna" },
+        "jabatan": { "type": "string", "maxLength": 120, "description": "Jabatan struktural pengguna (misal Sekretaris / Sekjen PC)" },
+        "isPcSekretaris": { "type": "boolean", "description": "Penanda wewenang Sekjen / Sekretaris PC untuk menerbitkan dan mengunggah SK Kepengurusan" },
         "nomorIndukAnggota": { "type": "string" },
         "memberId": { "type": "string" },
         "namaSekolah": { "type": "string" },

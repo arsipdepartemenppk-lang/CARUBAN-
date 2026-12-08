@@ -14,10 +14,11 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { doc, updateDoc } from 'firebase/firestore';
+import { doc, collection, onSnapshot, updateDoc } from 'firebase/firestore';
 import { db } from '../../firebase';
 import { cn } from '../../lib/utils';
 import { useFirebase } from '../FirebaseProvider';
+import { useWorkspace } from './WorkspaceProvider';
 import { useToast } from '../Toast';
 import {
   extractPdfText,
@@ -30,7 +31,9 @@ import {
   getWorkspaceRoleLabel,
   logWorkspaceAudit,
   reshuffleWorkspaceMembers,
+  resolveSkEntriesToAccounts,
   saveWorkspaceMemberDirect,
+  type UserAccountCandidate,
 } from '../../services/workspaceService';
 import { safeRenderText, toReadableDateString } from '../../utils/timestampUtils';
 import type {
@@ -54,8 +57,10 @@ export const WorkspaceStructureReshuffle: React.FC<WorkspaceStructureReshufflePr
   capability,
 }) => {
   const { user, userData } = useFirebase();
+  const { canPublishSk } = useWorkspace();
   const { showToast } = useToast();
 
+  const [knownUsers, setKnownUsers] = useState<UserAccountCandidate[]>([]);
   const [searchTerm, setSearchTerm] = useState('');
   const [viewMode, setViewMode] = useState<'active' | 'history'>('active');
   const [editingTupoksiId, setEditingTupoksiId] = useState<string | null>(null);
@@ -95,6 +100,35 @@ export const WorkspaceStructureReshuffle: React.FC<WorkspaceStructureReshufflePr
     access_valid_from: workspace.tgl_mulai_sk || '',
     access_valid_until: workspace.tgl_berakhir_sk || '',
   });
+
+  React.useEffect(() => {
+    if (!canPublishSk || !user?.uid) {
+      setKnownUsers([]);
+      return;
+    }
+    const unsub = onSnapshot(
+      collection(db, 'users'),
+      (snap) => {
+        setKnownUsers(
+          snap.docs.map((d) => {
+            const data = d.data() || {};
+            return {
+              id: d.id,
+              uid: data.uid || d.id,
+              email: data.email || '',
+              displayName: data.displayName || data.nama || '',
+              nama: data.nama || '',
+              nomorIndukAnggota: data.nomorIndukAnggota || '',
+              memberId: data.memberId || '',
+              role: data.role || '',
+            };
+          })
+        );
+      },
+      () => {}
+    );
+    return () => unsub();
+  }, [canPublishSk, user?.uid]);
 
   const activeMembers = useMemo(
     () => members.filter((m) => m.is_active !== false),
@@ -279,13 +313,18 @@ export const WorkspaceStructureReshuffle: React.FC<WorkspaceStructureReshufflePr
         banomHint: workspace.banom,
         decryptedMembers,
       });
-      setParsedEntries(result.entries);
+      const resolved = resolveSkEntriesToAccounts(
+        result.entries,
+        knownUsers,
+        decryptedMembers
+      );
+      setParsedEntries(resolved.entries);
       setParseWarnings(result.warnings);
       if (result.metadata.nomor_sk) setNomorSkBaru(result.metadata.nomor_sk);
       if (result.metadata.tgl_mulai_sk) setTglMulaiBaru(result.metadata.tgl_mulai_sk);
       if (result.metadata.tgl_berakhir_sk) setTglBerakhirBaru(result.metadata.tgl_berakhir_sk);
       showToast(
-        `Berhasil membaca ${result.entries.length} baris pengurus dari PDF SK tanpa AI.`,
+        `Berhasil membaca ${resolved.entries.length} baris pengurus (${resolved.matchedUsersCount} akun tertaut).`,
         'success'
       );
     } catch (err: any) {
@@ -304,7 +343,12 @@ export const WorkspaceStructureReshuffle: React.FC<WorkspaceStructureReshufflePr
       banomHint: workspace.banom,
       decryptedMembers,
     });
-    setParsedEntries(result.entries);
+    const resolved = resolveSkEntriesToAccounts(
+      result.entries,
+      knownUsers,
+      decryptedMembers
+    );
+    setParsedEntries(resolved.entries);
     setParseWarnings(result.warnings);
     if (result.metadata.nomor_sk && !nomorSkBaru) setNomorSkBaru(result.metadata.nomor_sk);
     if (result.metadata.tgl_mulai_sk && !tglMulaiBaru) setTglMulaiBaru(result.metadata.tgl_mulai_sk);
@@ -442,7 +486,7 @@ export const WorkspaceStructureReshuffle: React.FC<WorkspaceStructureReshufflePr
             </button>
           )}
 
-          {capability.canManageStructure && (
+          {canPublishSk && (
             <button
               type="button"
               onClick={() => {

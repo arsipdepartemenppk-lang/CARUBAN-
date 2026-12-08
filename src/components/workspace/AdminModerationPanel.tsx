@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Clock,
   FileDiff,
+  FilePlus2,
   Link2,
   ShieldCheck,
   XCircle,
@@ -35,6 +36,8 @@ import {
   toReadableDateString,
   toReadableDateTimeString,
 } from '../../utils/timestampUtils';
+import { normalizeNameLookupKey } from '../../utils/skParser';
+import { SkPublisherPanel } from './SkPublisherPanel';
 import type {
   PendingUpdate,
   Workspace,
@@ -58,7 +61,7 @@ export const AdminModerationPanel: React.FC<AdminModerationPanelProps> = ({ user
   const { user, userData } = useFirebase();
   const { showToast } = useToast();
 
-  const [subTab, setSubTab] = useState<'sk' | 'updates' | 'audit'>('sk');
+  const [subTab, setSubTab] = useState<'publish' | 'sk' | 'updates' | 'audit'>('sk');
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [allMembers, setAllMembers] = useState<WorkspaceMember[]>([]);
   const [pendingUpdates, setPendingUpdates] = useState<PendingUpdate[]>([]);
@@ -130,10 +133,12 @@ export const AdminModerationPanel: React.FC<AdminModerationPanelProps> = ({ user
       .forEach((m) => {
         let matchedUid = m.uid || '';
         if (!matchedUid) {
+          const memberNameKey = normalizeNameLookupKey(m.nama || '');
           const matchedUser = users.find(
             (u) =>
               (m.nia && u.nomorIndukAnggota && u.nomorIndukAnggota.trim() === m.nia.trim()) ||
-              (m.email && u.email && u.email.trim().toLowerCase() === m.email.trim().toLowerCase())
+              (m.email && u.email && u.email.trim().toLowerCase() === m.email.trim().toLowerCase()) ||
+              (memberNameKey && normalizeNameLookupKey(u.displayName || '') === memberNameKey)
           );
           if (matchedUser) matchedUid = matchedUser.id;
         }
@@ -308,6 +313,20 @@ export const AdminModerationPanel: React.FC<AdminModerationPanelProps> = ({ user
       <div className="flex flex-wrap items-center gap-2">
         <button
           type="button"
+          onClick={() => setSubTab('publish')}
+          className={cn(
+            'px-4 py-2 rounded-xl text-xs font-bold inline-flex items-center gap-2 cursor-pointer',
+            subTab === 'publish'
+              ? 'bg-emerald-600 text-white'
+              : 'bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-muted)]'
+          )}
+        >
+          <FilePlus2 size={14} />
+          <span>Terbitkan &amp; Unggah SK</span>
+        </button>
+
+        <button
+          type="button"
           onClick={() => setSubTab('sk')}
           className={cn(
             'px-4 py-2 rounded-xl text-xs font-bold inline-flex items-center gap-2 cursor-pointer',
@@ -358,6 +377,16 @@ export const AdminModerationPanel: React.FC<AdminModerationPanelProps> = ({ user
           <span>Audit Log Ruang Kerja ({auditLogs.length})</span>
         </button>
       </div>
+
+      {/* Sub-panel 0: Exclusive Centralized SK Publisher */}
+      {subTab === 'publish' && (
+        <div className="rounded-2xl border border-[var(--border-main)] bg-[var(--bg-card)] p-5">
+          <SkPublisherPanel
+            users={users}
+            onPublished={() => setSubTab('sk')}
+          />
+        </div>
+      )}
 
       {/* Sub-panel A: SK Approval & Wakil Admin Window */}
       {subTab === 'sk' && (

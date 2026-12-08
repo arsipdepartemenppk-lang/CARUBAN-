@@ -1,6 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
-  Award,
   Building2,
   ClipboardList,
   Clock,
@@ -8,34 +7,21 @@ import {
   FileSpreadsheet,
   FileText,
   FolderKanban,
+  Lock,
   Plus,
   ShieldCheck,
-  Sparkles,
-  Trash2,
-  Upload,
   Users,
   Wallet,
-  X,
 } from 'lucide-react';
 import { collection, onSnapshot, query, where } from 'firebase/firestore';
 import { db } from '../../firebase';
 import { cn } from '../../lib/utils';
 import { useFirebase } from '../FirebaseProvider';
-import { useToast } from '../Toast';
 import { useWorkspace } from './WorkspaceProvider';
 import { isAdminOrDeveloper } from '../../utils/rbac';
 import { decryptMemberRecord } from '../../utils/memberUserSync';
-import {
-  createWorkspaceWithMembers,
-  getWorkspaceRoleLabel,
-} from '../../services/workspaceService';
-import {
-  extractPdfText,
-  parseSkText,
-  type LookupMemberCandidate,
-  type ParsedSkEntry,
-} from '../../utils/skParser';
-import { IPNU_ZONES, IPPNU_ZONES, SHARED_PC_COORDS } from '../../constants/zones';
+import { getWorkspaceRoleLabel } from '../../services/workspaceService';
+import type { LookupMemberCandidate } from '../../utils/skParser';
 import { WorkspaceProfileLegality } from './WorkspaceProfileLegality';
 import { WorkspaceStructureReshuffle } from './WorkspaceStructureReshuffle';
 import { WorkspacePolicyLog } from './WorkspacePolicyLog';
@@ -46,14 +32,12 @@ import {
   type WorkspaceKasTransaction,
 } from './WorkspaceSecretariatFinance';
 import { WorkspaceLpjCompiler } from './WorkspaceLpjCompiler';
+import { SkPublisherPanel } from './SkPublisherPanel';
 import type {
-  WorkspaceBanom,
   WorkspaceMember,
   WorkspaceMenuKey,
   WorkspacePolicy,
   WorkspaceProgram,
-  WorkspaceRole,
-  WorkspaceTingkatan,
 } from '../../types/workspace';
 import { toReadableDateString } from '../../utils/timestampUtils';
 
@@ -74,13 +58,13 @@ const WORKSPACE_TABS: Array<{
 
 export const WorkspaceShell: React.FC = () => {
   const { user, userData, role } = useFirebase();
-  const { showToast } = useToast();
   const {
     availableWorkspaces,
     pendingWorkspaces,
     activeWorkspace,
     activeMembership,
     capability,
+    canPublishSk,
     switchWorkspace,
   } = useWorkspace();
 
@@ -95,26 +79,8 @@ export const WorkspaceShell: React.FC = () => {
   const [transactions, setTransactions] = useState<WorkspaceKasTransaction[]>([]);
   const [decryptedMembers, setDecryptedMembers] = useState<LookupMemberCandidate[]>([]);
 
-  // New Workspace Creation Modal (with AI-free SK Parser)
-  const [isNewWsOpen, setIsNewWsOpen] = useState(false);
-  const [wsForm, setWsForm] = useState({
-    banom: ((userData?.banom as WorkspaceBanom) || 'IPNU') as WorkspaceBanom,
-    tingkatan: ((userData?.tingkatanPimpinan as WorkspaceTingkatan) || 'PAC') as WorkspaceTingkatan,
-    nama_lembaga: userData?.asalPimpinan || '',
-    zona_koorzon: 'Zona 1',
-    nomor_sk: '',
-    tgl_mulai_sk: new Date().toISOString().slice(0, 10),
-    tgl_berakhir_sk: new Date(Date.now() + 730 * 86400000).toISOString().slice(0, 10),
-    alamat: '',
-    lat: String(SHARED_PC_COORDS.lat),
-    lng: String(SHARED_PC_COORDS.lng),
-    autoActivate: isAdminOrDeveloper(role),
-  });
-  const [rawSkText, setRawSkText] = useState('');
-  const [parsingPdf, setParsingPdf] = useState(false);
-  const [parsedEntries, setParsedEntries] = useState<ParsedSkEntry[]>([]);
-  const [parseWarnings, setParseWarnings] = useState<string[]>([]);
-  const [submittingNewWs, setSubmittingNewWs] = useState(false);
+  // Exclusive SK Publisher Modal (only Admin, Developer, Sekjen / Sekretaris PC)
+  const [isPublishSkOpen, setIsPublishSkOpen] = useState(false);
 
   const isGlobalAdmin = isAdminOrDeveloper(role);
   const isDeveloper = role === 'developer';
@@ -233,144 +199,19 @@ export const WorkspaceShell: React.FC = () => {
     [wsMembers]
   );
 
-  const handleNewSkPdfUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setParsingPdf(true);
-    try {
-      const text = await extractPdfText(file);
-      setRawSkText(text);
-      const parsed = parseSkText(text, {
-        banomHint: wsForm.banom,
-        decryptedMembers,
-      });
-      setParsedEntries(parsed.entries);
-      setParseWarnings(parsed.warnings);
-      setWsForm((prev) => ({
-        ...prev,
-        banom: parsed.metadata.banom || prev.banom,
-        tingkatan: parsed.metadata.tingkatan || prev.tingkatan,
-        nama_lembaga: parsed.metadata.nama_lembaga || prev.nama_lembaga,
-        nomor_sk: parsed.metadata.nomor_sk || prev.nomor_sk,
-        tgl_mulai_sk: parsed.metadata.tgl_mulai_sk || prev.tgl_mulai_sk,
-        tgl_berakhir_sk: parsed.metadata.tgl_berakhir_sk || prev.tgl_berakhir_sk,
-      }));
-      showToast(`Terekstrak ${parsed.entries.length} pengurus dari PDF SK tanpa AI.`, 'success');
-    } catch (err: any) {
-      showToast('Gagal membaca file PDF SK: ' + (err?.message || 'error'), 'error');
-    } finally {
-      setParsingPdf(false);
-    }
-  };
-
-  const handleParseNewSkText = () => {
-    if (!rawSkText.trim()) {
-      showToast('Tempel isi teks lampiran SK terlebih dahulu.', 'error');
-      return;
-    }
-    const parsed = parseSkText(rawSkText, {
-      banomHint: wsForm.banom,
-      decryptedMembers,
-    });
-    setParsedEntries(parsed.entries);
-    setParseWarnings(parsed.warnings);
-    setWsForm((prev) => ({
-      ...prev,
-      banom: parsed.metadata.banom || prev.banom,
-      tingkatan: parsed.metadata.tingkatan || prev.tingkatan,
-      nama_lembaga: parsed.metadata.nama_lembaga || prev.nama_lembaga,
-      nomor_sk: parsed.metadata.nomor_sk || prev.nomor_sk,
-      tgl_mulai_sk: parsed.metadata.tgl_mulai_sk || prev.tgl_mulai_sk,
-      tgl_berakhir_sk: parsed.metadata.tgl_berakhir_sk || prev.tgl_berakhir_sk,
-    }));
-  };
-
-  const handleCreateWorkspace = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!user?.uid) return;
-    if (!wsForm.nama_lembaga.trim() || !wsForm.nomor_sk.trim()) {
-      showToast('Nama lembaga dan Nomor SK wajib diisi.', 'error');
-      return;
-    }
-
-    const zones = wsForm.banom === 'IPPNU' ? IPPNU_ZONES : IPNU_ZONES;
-    const matchedZone = zones.find((z) => z.zona === wsForm.zona_koorzon);
-
-    const membersPayload =
-      parsedEntries.length > 0
-        ? parsedEntries.map((entry) => ({
-            member_id: entry.member_id,
-            uid: entry.uid,
-            nia: entry.nia,
-            nama: entry.nama.trim(),
-            email: entry.email,
-            unit_bidang: entry.unit_bidang || 'Pengurus Harian',
-            jabatan: entry.jabatan.trim(),
-            role_workspace: entry.role_workspace,
-            tupoksi: entry.tupoksi,
-            is_koorzon: entry.is_koorzon,
-            assigned_zona: entry.assigned_zona,
-            covered_kecamatan: entry.covered_kecamatan,
-          }))
-        : [
-            {
-              member_id: userData?.memberId || '',
-              uid: user.uid,
-              nia: userData?.nomorIndukAnggota || '',
-              nama: userData?.displayName || user.displayName || user.email || 'Pengaju SK',
-              email: user.email || '',
-              unit_bidang: 'Pengurus Harian',
-              jabatan: 'Sekretaris',
-              role_workspace: 'WAKIL_ADMIN' as WorkspaceRole,
-              tupoksi:
-                'Penanggung jawab administrasi & kesekretariatan induk serta pengajuan pembaruan data melalui moderasi.',
-              is_koorzon: false,
-              assigned_zona: '',
-              covered_kecamatan: [],
-            },
-          ];
-
-    setSubmittingNewWs(true);
-    try {
-      const wsId = await createWorkspaceWithMembers({
-        banom: wsForm.banom,
-        tingkatan: wsForm.tingkatan,
-        nama_lembaga: wsForm.nama_lembaga.trim(),
-        zona_koorzon: wsForm.zona_koorzon,
-        covered_kecamatan: matchedZone ? matchedZone.kecamatan : [],
-        nomor_sk: wsForm.nomor_sk.trim(),
-        tgl_mulai_sk: wsForm.tgl_mulai_sk,
-        tgl_berakhir_sk: wsForm.tgl_berakhir_sk,
-        koordinat_gps: {
-          lat: Number(wsForm.lat) || SHARED_PC_COORDS.lat,
-          lng: Number(wsForm.lng) || SHARED_PC_COORDS.lng,
-          alamat: wsForm.alamat.trim(),
-        },
-        autoActivate: isGlobalAdmin && wsForm.autoActivate,
-        actor: {
-          uid: user.uid,
-          actorName: userData?.displayName || user.displayName || user.email || 'Pengguna',
-          actorEmail: user.email,
-        },
-        members: membersPayload,
-      });
-
-      setIsNewWsOpen(false);
-      if (isGlobalAdmin && wsForm.autoActivate) {
-        showToast('Ruang Kerja Pimpinan baru dibuat & langsung diaktifkan.', 'success');
-        setTimeout(() => switchWorkspace(wsId), 400);
-      } else {
-        showToast(
-          'Pengajuan SK Ruang Kerja Pimpinan berhasil dikirim dan menunggu persetujuan Admin Utama.',
-          'success'
-        );
-      }
-    } catch (err: any) {
-      showToast(err?.message || 'Gagal mengajukan Ruang Kerja Pimpinan.', 'error');
-    } finally {
-      setSubmittingNewWs(false);
-    }
-  };
+  if (!isGlobalAdmin && !canPublishSk && availableWorkspaces.length === 0) {
+    return (
+      <div className="rounded-2xl border border-[var(--border-main)] bg-[var(--bg-card)] p-8 text-center space-y-3 text-[var(--text-main)]">
+        <div className="w-11 h-11 rounded-2xl bg-[var(--bg-app)] border border-[var(--border-main)] flex items-center justify-center mx-auto text-[var(--text-muted)]">
+          <Lock size={20} />
+        </div>
+        <h2 className="text-base font-black">Ruang Kerja Kepengurusan Belum Tersedia</h2>
+        <p className="text-xs text-[var(--text-muted)] max-w-md mx-auto">
+          Akun Anda belum tercantum dalam SK kepengurusan aktif. Menu Ruang Kerja Kepengurusan akan otomatis aktif pada akun Anda setelah Sekretaris PC / Admin Utama menerbitkan dan mengesahkan SK kepengurusan.
+        </p>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-5 text-[var(--text-main)]">
@@ -380,7 +221,7 @@ export const WorkspaceShell: React.FC = () => {
           <div className="flex flex-wrap items-center gap-2">
             <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[10px] font-bold uppercase tracking-wider">
               <FolderKanban size={12} />
-              {activeWorkspace ? 'Ruang Kerja Pimpinan Aktif' : 'Mode Akun Personal'}
+              {activeWorkspace ? 'Ruang Kerja Kepengurusan Aktif' : 'Mode Akun Personal'}
             </span>
             {capability.isDeveloperFullControl && (
               <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-sky-500/15 text-sky-600 dark:text-sky-400 border border-sky-500/30 text-[10px] font-bold uppercase tracking-wider">
@@ -413,12 +254,14 @@ export const WorkspaceShell: React.FC = () => {
           <h1 className="text-xl sm:text-2xl font-black tracking-tight">
             {activeWorkspace
               ? activeWorkspace.nama_lembaga
-              : 'Ruang Kerja Pimpinan (Switch Workspace)'}
+              : 'Ruang Kerja Kepengurusan'}
           </h1>
           <p className="text-xs text-[var(--text-muted)]">
             {activeWorkspace && (activeMembership || capability.isDeveloperFullControl)
               ? `Anda masuk menggunakan akun personal (${userData?.displayName || user?.email}) sebagai ${capability.isDeveloperFullControl ? 'Developer (Kendali Penuh)' : `${activeMembership?.jabatan} (${activeMembership?.unit_bidang})`}. Setiap aksi tercatat di audit log.`
-              : 'Pilih Ruang Kerja Pimpinan aktif Anda atau ajukan aktivasi SK baru tanpa membuat akun email/password terpisah.'}
+              : canPublishSk
+                ? 'Pilih Ruang Kerja Kepengurusan atau terbitkan & unggah SK Kepengurusan baru untuk mengaktifkan ruang kerja pengurus secara otomatis.'
+                : 'Pilih Ruang Kerja Kepengurusan aktif yang tertaut dengan SK Anda tanpa akun email/password terpisah.'}
           </p>
         </div>
 
@@ -432,14 +275,16 @@ export const WorkspaceShell: React.FC = () => {
               Kembali ke Akun Personal
             </button>
           )}
-          <button
-            type="button"
-            onClick={() => setIsNewWsOpen(true)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer"
-          >
-            <Plus size={14} />
-            <span>Ajukan SK Ruang Kerja Baru</span>
-          </button>
+          {canPublishSk && (
+            <button
+              type="button"
+              onClick={() => setIsPublishSkOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer"
+            >
+              <Plus size={14} />
+              <span>Terbitkan &amp; Unggah SK Kepengurusan</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -450,14 +295,26 @@ export const WorkspaceShell: React.FC = () => {
             <h2 className="text-sm font-black">
               {isDeveloper
                 ? `Semua Ruang Kerja Pimpinan (${availableWorkspaces.length})`
-                : `Daftar Ruang Kerja Pimpinan Tersedia (${availableWorkspaces.length})`}
+                : `Ruang Kerja Kepengurusan Tersedia (${availableWorkspaces.length})`}
             </h2>
             {availableWorkspaces.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-[var(--border-main)] p-6 text-center space-y-2">
-                <p className="text-sm font-bold">Belum Ada Ruang Kerja Pimpinan Aktif</p>
+              <div className="rounded-xl border border-dashed border-[var(--border-main)] p-6 text-center space-y-3">
+                <p className="text-sm font-bold">Belum Ada Ruang Kerja Kepengurusan Aktif</p>
                 <p className="text-xs text-[var(--text-muted)] max-w-lg mx-auto">
-                  Klik tombol &quot;Ajukan SK Ruang Kerja Baru&quot; untuk mengunggah PDF lampiran SK Anda. Setelah disetujui Admin Utama, ruang kerja akan muncul di dropdown Beralih Ruang Kerja.
+                  {canPublishSk
+                    ? 'Klik tombol "Terbitkan & Unggah SK Kepengurusan" untuk mengesahkan SK PC/PAC/PK/PR/PAR dan mengaktifkan ruang kerja pengurus secara otomatis.'
+                    : 'Ruang kerja akan otomatis muncul setelah SK kepengurusan Anda diterbitkan oleh Sekretaris PC atau Admin Utama.'}
                 </p>
+                {canPublishSk && (
+                  <button
+                    type="button"
+                    onClick={() => setIsPublishSkOpen(true)}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer"
+                  >
+                    <Plus size={14} />
+                    <span>Terbitkan &amp; Unggah SK Kepengurusan</span>
+                  </button>
+                )}
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
@@ -622,301 +479,21 @@ export const WorkspaceShell: React.FC = () => {
         </div>
       )}
 
-      {/* Modal: Register New Workspace + AI-Free SK Parser */}
-      {isNewWsOpen && (
+      {/* Exclusive Modal: Centralized SK Publisher (Admin, Developer, Sekjen/Sekretaris PC) */}
+      {canPublishSk && isPublishSkOpen && (
         <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4">
-          <form
-            onSubmit={handleCreateWorkspace}
-            className="w-full max-w-4xl rounded-2xl border border-[var(--border-main)] bg-[var(--bg-card)] p-5 space-y-4 max-h-[92dvh] overflow-y-auto shadow-2xl"
-          >
-            <div className="flex items-center justify-between border-b border-[var(--border-main)] pb-3">
-              <div>
-                <h3 className="text-base font-black text-[var(--text-main)]">
-                  Pengajuan Ruang Kerja Pimpinan &amp; Parser SK Otomatis (Tanpa AI)
-                </h3>
-                <p className="text-xs text-[var(--text-muted)]">
-                  Unggah file PDF SK atau tempel teks lampiran SK format &quot;Jabatan : Nama&quot;.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setIsNewWsOpen(false)}
-                className="p-1 text-[var(--text-muted)]"
-              >
-                <X size={18} />
-              </button>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div>
-                <label className="text-[11px] font-semibold text-[var(--text-muted)] block mb-1">
-                  Banom
-                </label>
-                <select
-                  value={wsForm.banom}
-                  onChange={(e) =>
-                    setWsForm((p) => ({ ...p, banom: e.target.value as WorkspaceBanom }))
-                  }
-                  className="w-full rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] px-3 py-2 text-xs"
-                >
-                  <option value="IPNU">IPNU</option>
-                  <option value="IPPNU">IPPNU</option>
-                </select>
-              </div>
-              <div>
-                <label className="text-[11px] font-semibold text-[var(--text-muted)] block mb-1">
-                  Tingkatan
-                </label>
-                <select
-                  value={wsForm.tingkatan}
-                  onChange={(e) =>
-                    setWsForm((p) => ({
-                      ...p,
-                      tingkatan: e.target.value as WorkspaceTingkatan,
-                    }))
-                  }
-                  className="w-full rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] px-3 py-2 text-xs"
-                >
-                  <option value="PC">PC (Pimpinan Cabang)</option>
-                  <option value="PAC">PAC (Pimpinan Anak Cabang)</option>
-                  <option value="PK">PK (Pimpinan Komisariat)</option>
-                  <option value="PR">PR (Pimpinan Ranting)</option>
-                  <option value="PAR">PAR (Pimpinan Anak Ranting)</option>
-                </select>
-              </div>
-              <div>
-                <label className="text-[11px] font-semibold text-[var(--text-muted)] block mb-1">
-                  Zona Koorzon / Wilayah
-                </label>
-                <select
-                  value={wsForm.zona_koorzon}
-                  onChange={(e) => setWsForm((p) => ({ ...p, zona_koorzon: e.target.value }))}
-                  className="w-full rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] px-3 py-2 text-xs"
-                >
-                  {(wsForm.banom === 'IPPNU' ? IPPNU_ZONES : IPNU_ZONES).map((z) => (
-                    <option key={z.zona} value={z.zona}>
-                      {z.zona} ({z.wilayah})
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="text-[11px] font-semibold text-[var(--text-muted)] block mb-1">
-                  Nama Lembaga Pimpinan *
-                </label>
-                <input
-                  type="text"
-                  required
-                  placeholder="Misal: PAC IPNU Kecamatan Weru"
-                  value={wsForm.nama_lembaga}
-                  onChange={(e) => setWsForm((p) => ({ ...p, nama_lembaga: e.target.value }))}
-                  className="w-full rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] px-3 py-2 text-xs"
-                />
-              </div>
-              <div>
-                <label className="text-[11px] font-semibold text-[var(--text-muted)] block mb-1">
-                  Nomor SK Pengesahan *
-                </label>
-                <input
-                  type="text"
-                  required
-                  placeholder="Misal: 018/PC/SK/7354/XX/2025"
-                  value={wsForm.nomor_sk}
-                  onChange={(e) => setWsForm((p) => ({ ...p, nomor_sk: e.target.value }))}
-                  className="w-full rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] px-3 py-2 text-xs"
-                />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-              <div>
-                <label className="text-[11px] font-semibold text-[var(--text-muted)] block mb-1">
-                  Tgl Mulai SK
-                </label>
-                <input
-                  type="date"
-                  value={wsForm.tgl_mulai_sk}
-                  onChange={(e) => setWsForm((p) => ({ ...p, tgl_mulai_sk: e.target.value }))}
-                  className="w-full rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] px-2.5 py-2 text-xs"
-                />
-              </div>
-              <div>
-                <label className="text-[11px] font-semibold text-[var(--text-muted)] block mb-1">
-                  Tgl Berakhir SK
-                </label>
-                <input
-                  type="date"
-                  value={wsForm.tgl_berakhir_sk}
-                  onChange={(e) => setWsForm((p) => ({ ...p, tgl_berakhir_sk: e.target.value }))}
-                  className="w-full rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] px-2.5 py-2 text-xs"
-                />
-              </div>
-              <div>
-                <label className="text-[11px] font-semibold text-[var(--text-muted)] block mb-1">
-                  Latitude GPS
-                </label>
-                <input
-                  type="text"
-                  value={wsForm.lat}
-                  onChange={(e) => setWsForm((p) => ({ ...p, lat: e.target.value }))}
-                  className="w-full rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] px-2.5 py-2 text-xs font-mono"
-                />
-              </div>
-              <div>
-                <label className="text-[11px] font-semibold text-[var(--text-muted)] block mb-1">
-                  Longitude GPS
-                </label>
-                <input
-                  type="text"
-                  value={wsForm.lng}
-                  onChange={(e) => setWsForm((p) => ({ ...p, lng: e.target.value }))}
-                  className="w-full rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] px-2.5 py-2 text-xs font-mono"
-                />
-              </div>
-            </div>
-
-            <div>
-              <label className="text-[11px] font-semibold text-[var(--text-muted)] block mb-1">
-                Alamat Sekretariat
-              </label>
-              <input
-                type="text"
-                placeholder="Jl. ... Desa ... Kec. ..."
-                value={wsForm.alamat}
-                onChange={(e) => setWsForm((p) => ({ ...p, alamat: e.target.value }))}
-                className="w-full rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] px-3 py-2 text-xs"
-              />
-            </div>
-
-            {/* AI-Free PDF & Text SK Parser */}
-            <div className="rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] p-3.5 space-y-2.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer">
-                  <Upload size={13} />
-                  <span>{parsingPdf ? 'Mengekstrak PDF...' : 'Unggah PDF Lampiran SK'}</span>
-                  <input
-                    type="file"
-                    accept=".pdf,application/pdf"
-                    onChange={handleNewSkPdfUpload}
-                    className="hidden"
-                  />
-                </label>
-
-                <button
-                  type="button"
-                  onClick={handleParseNewSkText}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-xs font-bold cursor-pointer"
-                >
-                  <Sparkles size={13} />
-                  <span>Parse Teks SK (Regex Tanpa AI)</span>
-                </button>
-              </div>
-
-              <textarea
-                rows={4}
-                value={rawSkText}
-                onChange={(e) => setRawSkText(e.target.value)}
-                placeholder={`Tempel teks susunan pengurus SK di sini (format Jabatan : Nama)...`}
-                className="w-full rounded-xl border border-[var(--border-main)] bg-[var(--bg-card)] p-2.5 text-xs font-mono"
-              />
-
-              {parseWarnings.length > 0 && (
-                <div className="rounded-lg bg-amber-500/10 border border-amber-500/25 p-2 text-[11px] text-amber-500">
-                  {parseWarnings.map((w, i) => (
-                    <p key={i}>• {w}</p>
-                  ))}
-                </div>
-              )}
-
-              {parsedEntries.length > 0 && (
-                <div className="max-h-48 overflow-y-auto rounded-lg border border-[var(--border-main)] bg-[var(--bg-card)]">
-                  <table className="w-full text-left text-[11px]">
-                    <thead className="bg-[var(--bg-app)] text-[10px] uppercase text-[var(--text-muted)]">
-                      <tr>
-                        <th className="p-2">Bidang</th>
-                        <th className="p-2">Jabatan</th>
-                        <th className="p-2">Nama</th>
-                        <th className="p-2">NIA</th>
-                        <th className="p-2">Role</th>
-                        <th className="p-2"></th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[var(--border-main)]">
-                      {parsedEntries.map((entry, idx) => (
-                        <tr key={idx}>
-                          <td className="p-1.5">{entry.unit_bidang}</td>
-                          <td className="p-1.5">{entry.jabatan}</td>
-                          <td className="p-1.5 font-semibold">{entry.nama}</td>
-                          <td className="p-1.5">
-                            <input
-                              type="text"
-                              value={entry.nia}
-                              onChange={(e) => {
-                                const val = e.target.value;
-                                setParsedEntries((prev) =>
-                                  prev.map((it, i) => (i === idx ? { ...it, nia: val } : it))
-                                );
-                              }}
-                              placeholder="NIA"
-                              className="w-24 rounded border border-[var(--border-main)] bg-[var(--bg-app)] px-1.5 py-0.5 font-mono"
-                            />
-                          </td>
-                          <td className="p-1.5">
-                            <span className="px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-500 font-bold">
-                              {entry.role_workspace}
-                            </span>
-                          </td>
-                          <td className="p-1.5">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setParsedEntries((prev) => prev.filter((_, i) => i !== idx))
-                              }
-                              className="text-rose-500"
-                            >
-                              <Trash2 size={12} />
-                            </button>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </div>
-
-            {isGlobalAdmin && (
-              <label className="flex items-center gap-2 text-xs font-semibold cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={wsForm.autoActivate}
-                  onChange={(e) => setWsForm((p) => ({ ...p, autoActivate: e.target.checked }))}
-                />
-                <span>Langsung aktifkan Ruang Kerja SK ini (Admin Utama)</span>
-              </label>
-            )}
-
-            <div className="flex justify-end gap-2 pt-2 border-t border-[var(--border-main)]">
-              <button
-                type="button"
-                onClick={() => setIsNewWsOpen(false)}
-                className="px-4 py-2 rounded-xl border border-[var(--border-main)] text-xs font-semibold text-[var(--text-muted)]"
-              >
-                Batal
-              </button>
-              <button
-                type="submit"
-                disabled={submittingNewWs}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold disabled:opacity-50"
-              >
-                <ShieldCheck size={14} />
-                <span>{submittingNewWs ? 'Menyimpan...' : 'Ajukan Ruang Kerja SK'}</span>
-              </button>
-            </div>
-          </form>
+          <div className="w-full max-w-5xl rounded-2xl border border-[var(--border-main)] bg-[var(--bg-card)] p-5 max-h-[92dvh] overflow-y-auto shadow-2xl">
+            <SkPublisherPanel
+              decryptedMembers={decryptedMembers}
+              onPublished={(wsId) => {
+                setIsPublishSkOpen(false);
+                if (isGlobalAdmin) {
+                  setTimeout(() => switchWorkspace(wsId), 350);
+                }
+              }}
+              onCancel={() => setIsPublishSkOpen(false)}
+            />
+          </div>
         </div>
       )}
     </div>

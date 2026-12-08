@@ -13,6 +13,7 @@ import {
 import { cn } from '../../lib/utils';
 import { useFirebase } from '../FirebaseProvider';
 import { useWorkspace } from './WorkspaceProvider';
+import { isAdminOrDeveloper } from '../../utils/rbac';
 import { getWorkspaceRoleLabel } from '../../services/workspaceService';
 import { toReadableDateString } from '../../utils/timestampUtils';
 
@@ -26,6 +27,7 @@ export const WorkspaceSwitcher: React.FC<{ compact?: boolean }> = ({ compact = f
     activeWorkspace,
     activeMembership,
     capability,
+    canPublishSk,
     switchWorkspace,
   } = useWorkspace();
 
@@ -42,7 +44,10 @@ export const WorkspaceSwitcher: React.FC<{ compact?: boolean }> = ({ compact = f
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
+  const isGlobalAdmin = isAdminOrDeveloper(role);
+
   if (!user) return null;
+  if (!isGlobalAdmin && availableWorkspaces.length === 0) return null;
 
   const personalName = userData?.displayName || user.displayName || user.email?.split('@')[0] || 'Akun Personal';
   const isWorkspaceActive = Boolean(activeWorkspace && activeMembership);
@@ -263,7 +268,13 @@ export const WorkspaceSwitcher: React.FC<{ compact?: boolean }> = ({ compact = f
               className="w-full flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition-colors cursor-pointer"
             >
               <FolderKanban size={14} />
-              <span>{isWorkspaceActive ? 'Buka Ruang Kerja Pimpinan' : 'Kelola / Ajukan Ruang Kerja'}</span>
+              <span>
+                {isWorkspaceActive
+                  ? 'Buka Ruang Kerja Pimpinan'
+                  : canPublishSk
+                    ? 'Kelola & Terbitkan SK'
+                    : 'Buka Ruang Kerja Kepengurusan'}
+              </span>
             </button>
           </div>
         </div>

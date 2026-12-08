@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { resolveWorkspaceCapability } from '../../services/workspaceService';
+import {
+  resolveSkEntriesToAccounts,
+  resolveWorkspaceCapability,
+} from '../../services/workspaceService';
+import { canPublishWorkspaceSk } from '../rbac';
+import { parseSkText } from '../skParser';
 import type { Workspace, WorkspaceMember } from '../../types/workspace';
 
 const baseWorkspace: Workspace = {
@@ -138,6 +143,90 @@ describe('Workspace Role Matrix & Authorization', () => {
     expect(cap.canSignLetters).toBe(true);
     expect(cap.canManageFinance).toBe(true);
     expect(cap.canManageLettersLockedTier).toBe(true);
+  });
+
+  it('restricts SK publishing strictly to Admin, Developer, and Sekretaris/Sekjen PC', () => {
+    const wsMap = new Map<string, Workspace>([['ws-1', baseWorkspace]]);
+
+    expect(canPublishWorkspaceSk({ role: 'admin' })).toBe(true);
+    expect(canPublishWorkspaceSk({ role: 'developer' })).toBe(true);
+    expect(
+      canPublishWorkspaceSk({
+        role: 'PC',
+        userData: { jabatan: 'Sekjen PC', isPcSekretaris: true },
+      })
+    ).toBe(true);
+    expect(
+      canPublishWorkspaceSk({
+        role: 'PC',
+        activeMemberships: [makeMember({ workspace_id: 'ws-1', role_workspace: 'WAKIL_ADMIN', jabatan: 'Sekretaris' })],
+        activeWorkspacesById: wsMap,
+      })
+    ).toBe(true);
+
+    // Non-Sekretaris PC, PAC/PK/PR, and ordinary users are strictly denied
+    expect(
+      canPublishWorkspaceSk({
+        role: 'PC',
+        userData: { jabatan: 'Ketua PC', isPcSekretaris: false },
+      })
+    ).toBe(false);
+    expect(
+      canPublishWorkspaceSk({
+        role: 'PC',
+        userData: { jabatan: 'Wakil Sekretaris PC', isPcSekretaris: false },
+      })
+    ).toBe(false);
+    expect(canPublishWorkspaceSk({ role: 'PAC', userData: { jabatan: 'Sekretaris PAC' } })).toBe(false);
+    expect(canPublishWorkspaceSk({ role: 'PK', userData: { jabatan: 'Sekretaris PK' } })).toBe(false);
+    expect(canPublishWorkspaceSk({ role: 'user' })).toBe(false);
+    expect(canPublishWorkspaceSk({ role: 'Anggota' })).toBe(false);
+  });
+
+  it('auto-matches parsed SK officers to users & members by NIA and normalized name', () => {
+    const skText = `
+PENGURUS HARIAN
+Ketua : Rekan Ahmad Fauzi
+Sekretaris : Rekanita Siti Aminah
+DEPARTEMEN KADERISASI
+Koordinator : Rekan Budi Santoso
+    `;
+    const parsed = parseSkText(skText);
+    const resolved = resolveSkEntriesToAccounts(
+      parsed.entries,
+      [
+        {
+          id: 'uid-ketua',
+          displayName: 'Ahmad Fauzi',
+          email: 'ketua@example.com',
+          nomorIndukAnggota: '3209.01.100',
+        },
+        {
+          id: 'uid-sekretaris',
+          displayName: 'Siti Aminah, S.Pd',
+          email: 'sek@example.com',
+          nomorIndukAnggota: '3209.01.101',
+        },
+      ],
+      [
+        {
+          id: 'mem-budi',
+          namaLengkap: 'Budi Santoso',
+          nomorIndukAnggota: '3209.01.102',
+          userId: 'uid-budi',
+          email: 'budi@example.com',
+        },
+      ]
+    );
+
+    expect(resolved.entries).toHaveLength(3);
+    expect(resolved.entries[0].uid).toBe('uid-ketua');
+    expect(resolved.entries[0].role_workspace).toBe('VALIDATOR_KETUA');
+    expect(resolved.entries[1].uid).toBe('uid-sekretaris');
+    expect(resolved.entries[1].role_workspace).toBe('WAKIL_ADMIN');
+    expect(resolved.entries[2].member_id).toBe('mem-budi');
+    expect(resolved.entries[2].nia).toBe('3209.01.102');
+    expect(resolved.entries[2].role_workspace).toBe('BPH_BIDANG');
   });
 });
 

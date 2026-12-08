@@ -50,6 +50,23 @@ service cloud.firestore {
       );
     }
 
+    // Tier 2B: Sekretaris / Sekjen PC (Eksklusif berwenang menerbitkan & mengunggah SK Kepengurusan)
+    function isSekretarisPC() {
+      return isAdmin() || (
+        isSignedIn() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'PC' &&
+        (
+          ('isPcSekretaris' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data &&
+           get(/databases/$(database)/documents/users/$(request.auth.uid)).data.isPcSekretaris == true) ||
+          ('jabatan' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data &&
+           get(/databases/$(database)/documents/users/$(request.auth.uid)).data.jabatan is string &&
+           get(/databases/$(database)/documents/users/$(request.auth.uid)).data.jabatan.lower().matches('.*(sekretaris|sekjen).*') &&
+           !get(/databases/$(database)/documents/users/$(request.auth.uid)).data.jabatan.lower().matches('.*wakil\\s+sekretaris.*'))
+        )
+      );
+    }
+
     // Tier 3: Pimpinan Anak Cabang (PAC - Kecamatan)
     function isPAC() {
       return isPC() || (
@@ -193,8 +210,8 @@ service cloud.firestore {
 
     // User Profiles: Strict Anti-Privilege Escalation; origin & membership fields lock after initial setup (Admin-only changes afterwards)
     match /users/{userId} {
-      allow get: if isSignedIn() && (request.auth.uid == userId || isAdmin());
-      allow list: if isAdmin();
+      allow get: if isSignedIn() && (request.auth.uid == userId || isSekretarisPC());
+      allow list: if isSekretarisPC();
 
       // Prevent Self-Assigned Role: Users cannot assign themselves admin/developer/PC on creation
       allow create: if isSignedIn() && request.auth.uid == userId &&
@@ -824,25 +841,10 @@ service cloud.firestore {
 
     match /workspaces/{workspaceId} {
       allow get: if isSignedIn();
-      allow list: if isAdmin() || (isSignedIn() && (resource.data.status_sk == 'active' || resource.data.created_by == request.auth.uid));
-      allow create: if isValidId(workspaceId) && isValidWorkspaceData(request.resource.data) && (
-        isAdmin() ||
-        (
-          isSignedIn() &&
-          request.resource.data.status_sk == 'pending' &&
-          request.resource.data.created_by == request.auth.uid
-        )
-      );
-      allow update: if isValidId(workspaceId) && isValidWorkspaceData(request.resource.data) && (
-        isAdmin() ||
-        (
-          isWorkspaceRole(workspaceId, ['WAKIL_ADMIN', 'VALIDATOR_KETUA']) &&
-          request.resource.data.status_sk == resource.data.status_sk &&
-          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-            'nomor_sk', 'tgl_mulai_sk', 'tgl_berakhir_sk', 'sk_version', 'sk_history', 'updated_at'
-          ])
-        )
-      );
+      allow list: if isSekretarisPC() || (isSignedIn() && (resource.data.status_sk == 'active' || resource.data.created_by == request.auth.uid));
+      // Eksklusif hanya Admin, Developer, dan Sekretaris / Sekjen PC yang dapat menerbitkan SK Ruang Kerja
+      allow create: if isValidId(workspaceId) && isValidWorkspaceData(request.resource.data) && isSekretarisPC();
+      allow update: if isValidId(workspaceId) && isValidWorkspaceData(request.resource.data) && isSekretarisPC();
       allow delete: if isAdmin();
     }
 
@@ -861,14 +863,14 @@ service cloud.firestore {
     }
 
     match /workspace_members/{memberDocId} {
-      allow get: if isAdmin() || (
+      allow get: if isSekretarisPC() || (
         isSignedIn() && (
           resource.data.uid == request.auth.uid ||
           isWorkspaceActiveMember(resource.data.workspace_id) ||
           (isWorkspaceExists(resource.data.workspace_id) && getWorkspaceData(resource.data.workspace_id).created_by == request.auth.uid)
         )
       );
-      allow list: if isAdmin() || (
+      allow list: if isSekretarisPC() || (
         isSignedIn() && (
           resource.data.uid == request.auth.uid ||
           isWorkspaceActiveMember(resource.data.workspace_id) ||
@@ -877,28 +879,9 @@ service cloud.firestore {
            resource.data.nia == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.nomorIndukAnggota)
         )
       );
-      allow create: if isValidId(memberDocId) && isValidWorkspaceMemberData(request.resource.data) && (
-        isAdmin() ||
-        (
-          isSignedIn() &&
-          !('access_valid_from_ts' in request.resource.data) &&
-          !('access_valid_until_ts' in request.resource.data) &&
-          isWorkspaceExists(request.resource.data.workspace_id) &&
-          (
-            getWorkspaceData(request.resource.data.workspace_id).created_by == request.auth.uid ||
-            isWorkspaceRole(request.resource.data.workspace_id, ['WAKIL_ADMIN', 'VALIDATOR_KETUA'])
-          )
-        )
-      );
+      allow create: if isValidId(memberDocId) && isValidWorkspaceMemberData(request.resource.data) && isSekretarisPC();
       allow update: if isValidId(memberDocId) && isValidWorkspaceMemberData(request.resource.data) && (
-        isAdmin() ||
-        (
-          isWorkspaceRole(resource.data.workspace_id, ['WAKIL_ADMIN', 'VALIDATOR_KETUA']) &&
-          !('access_valid_from' in request.resource.data.diff(resource.data).affectedKeys()) &&
-          !('access_valid_until' in request.resource.data.diff(resource.data).affectedKeys()) &&
-          !('access_valid_from_ts' in request.resource.data.diff(resource.data).affectedKeys()) &&
-          !('access_valid_until_ts' in request.resource.data.diff(resource.data).affectedKeys())
-        ) ||
+        isSekretarisPC() ||
         (
           isSignedIn() &&
           resource.data.uid == null &&

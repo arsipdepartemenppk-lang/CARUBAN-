@@ -18,6 +18,7 @@ import {
   FULL_ADMIN_PERMISSIONS,
   PERMANENT_ADMIN_DEVELOPER_EMAILS,
   isAdminOrDeveloper,
+  isPcSekretarisJabatan,
   isPermanentAdminDeveloperEmail,
 } from '../utils/rbac';
 import { UserOriginSelector } from '../components/UserOriginSelector';
@@ -57,6 +58,8 @@ export interface AppUser {
   banom?: 'IPNU' | 'IPPNU';
   tingkatanPimpinan?: 'PC' | 'PAC' | 'PK' | 'PR';
   asalPimpinan?: string;
+  jabatan?: string;
+  isPcSekretaris?: boolean;
   namaSekolah?: string;
   photoURL?: string;
   poinSkill?: number;
@@ -97,6 +100,8 @@ export const AdminUserManagement: React.FC = () => {
   const [editTingkatan, setEditTingkatan] = useState<TingkatanPimpinan>('PK');
   const [editKecamatan, setEditKecamatan] = useState('');
   const [editAsalDetail, setEditAsalDetail] = useState('');
+  const [editJabatan, setEditJabatan] = useState('');
+  const [editIsPcSekretaris, setEditIsPcSekretaris] = useState(false);
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
 
   // Quick Promote Ahmad Syifaudin State
@@ -288,6 +293,8 @@ export const AdminUserManagement: React.FC = () => {
     setEditTingkatan(effectiveTingkatan);
     setEditKecamatan(inferred.kecamatan);
     setEditAsalDetail(inferred.detail);
+    setEditJabatan(u.jabatan || '');
+    setEditIsPcSekretaris(Boolean(u.isPcSekretaris) || (u.role === 'PC' && isPcSekretarisJabatan(u.jabatan)));
 
     const targetIsAdmin = isAdminOrDeveloper(u.role);
     setPermissions(u.permissions || {
@@ -315,11 +322,16 @@ export const AdminUserManagement: React.FC = () => {
         editKecamatan
       ).slice(0, 160);
 
+      const effectivePcSekretaris =
+        newRole === 'PC' && (editIsPcSekretaris || isPcSekretarisJabatan(editJabatan));
+
       await updateDoc(doc(db, 'users', selectedUser.id), {
         role: newRole,
         banom: editBanom,
         tingkatanPimpinan: editTingkatan,
         asalPimpinan: formattedAsal,
+        jabatan: editJabatan.trim().slice(0, 120),
+        isPcSekretaris: effectivePcSekretaris,
         statusPimpinan: editTingkatan,
         namaSekolah: formattedAsal,
         permissions: isAdminOrDeveloper(newRole)
@@ -950,6 +962,44 @@ export const AdminUserManagement: React.FC = () => {
                   onDetailChange={setEditAsalDetail}
                 />
               </div>
+
+              {newRole === 'PC' && (
+                <div className="p-3 rounded-xl border border-emerald-500/30 bg-emerald-500/5 space-y-2">
+                  <label className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 block">
+                    Jabatan Struktural PC &amp; Wewenang Terbitkan SK
+                  </label>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-center">
+                    <input
+                      type="text"
+                      value={editJabatan}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setEditJabatan(val);
+                        if (isPcSekretarisJabatan(val)) {
+                          setEditIsPcSekretaris(true);
+                        }
+                      }}
+                      placeholder="Misal: Sekretaris PC atau Sekjen PC"
+                      className="w-full rounded-xl border border-[var(--border-main)] bg-[var(--bg-card)] px-3 py-2 text-xs text-[var(--text-main)]"
+                    />
+                    <label className="flex items-center gap-2 text-xs font-semibold text-[var(--text-main)] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={editIsPcSekretaris}
+                        onChange={(e) => {
+                          const checked = e.target.checked;
+                          setEditIsPcSekretaris(checked);
+                          if (checked && !editJabatan.trim()) {
+                            setEditJabatan('Sekretaris PC');
+                          }
+                        }}
+                        className="rounded accent-emerald-600"
+                      />
+                      <span>Wewenang Terbitkan &amp; Unggah SK (Sekjen / Sekretaris PC)</span>
+                    </label>
+                  </div>
+                </div>
+              )}
 
               {/* Granular Permissions Matrix */}
               <div className="space-y-2">

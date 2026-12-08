@@ -82,7 +82,11 @@ export default function AppLayout() {
   const [isFooterMenuOpen, setIsFooterMenuOpen] = useState(false);
   const [isOnline, setIsOnline] = useState(navigator.onLine);
   const [pendingSyncCount, setPendingSyncCount] = useState(0);
-  const { capability: workspaceCapability } = useWorkspace();
+  const {
+    capability: workspaceCapability,
+    availableWorkspaces: workspaceAvailableWorkspaces,
+    canPublishSk,
+  } = useWorkspace();
 
   useEffect(() => {
     const checkSync = async () => {
@@ -281,12 +285,25 @@ export default function AppLayout() {
       ] as NavSubItem[]
     },
   ].filter(item => {
-    if (item.path === '/manajemen' && workspaceCapability.isWorkspaceMode) return true;
+    const canSeeRuangKerja =
+      ADMIN_ROLES.includes(effectiveRole || '') ||
+      canPublishSk ||
+      workspaceAvailableWorkspaces.length > 0;
+    if (item.path === '/manajemen' && (workspaceCapability.isWorkspaceMode || canSeeRuangKerja)) {
+      return true;
+    }
     return !item.roles || item.roles.includes(effectiveRole || 'user');
   })
    .map(item => ({
      ...item,
      subItems: item.subItems?.filter(sub => {
+       if (sub.path === '/ruang-kerja') {
+         return (
+           ADMIN_ROLES.includes(effectiveRole || '') ||
+           canPublishSk ||
+           workspaceAvailableWorkspaces.length > 0
+         );
+       }
        if (workspaceCapability.isWorkspaceMode) {
          if (sub.path === '/templates' && workspaceCapability.canManageLettersLockedTier) return true;
          if ((sub.path === '/surat-masuk' || sub.path === '/surat-keluar') && workspaceCapability.isWorkspaceMode) return true;

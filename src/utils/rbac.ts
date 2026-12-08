@@ -120,6 +120,64 @@ export function canEditOrDeleteDatabase(role?: string | null): boolean {
   return isAdminOrDeveloper(role);
 }
 
+export function isPcSekretarisJabatan(jabatan?: string | null): boolean {
+  const text = String(jabatan || '').trim();
+  if (!text) return false;
+  if (/\bwakil\s+sekretaris\b/i.test(text)) return false;
+  return /\b(?:sekretaris|sekjen)\b/i.test(text);
+}
+
+export interface PublishWorkspaceSkCheckInput {
+  role?: string | null;
+  userData?: {
+    tingkatanPimpinan?: string | null;
+    statusPimpinan?: string | null;
+    jabatan?: string | null;
+    isPcSekretaris?: boolean | null;
+  } | null;
+  activeMemberships?: Array<{
+    workspace_id: string;
+    role_workspace?: string | null;
+    jabatan?: string | null;
+    is_active?: boolean;
+  }>;
+  activeWorkspacesById?: Map<string, { tingkatan?: string | null; status_sk?: string | null }>;
+}
+
+/**
+ * Hanya Admin Utama, Developer, atau Pengurus PC dengan jabatan Sekretaris / Sekjen PC
+ * yang berwenang menerbitkan dan mengunggah SK Kepengurusan.
+ */
+export function canPublishWorkspaceSk({
+  role,
+  userData,
+  activeMemberships = [],
+  activeWorkspacesById,
+}: PublishWorkspaceSkCheckInput): boolean {
+  if (isAdminOrDeveloper(role)) return true;
+
+  const isPcAccount =
+    role === 'PC' ||
+    userData?.tingkatanPimpinan === 'PC' ||
+    userData?.statusPimpinan === 'PC';
+
+  if (isPcAccount) {
+    if (userData?.isPcSekretaris === true) return true;
+    if (isPcSekretarisJabatan(userData?.jabatan)) return true;
+  }
+
+  for (const m of activeMemberships) {
+    if (m.is_active === false) continue;
+    const ws = activeWorkspacesById?.get(m.workspace_id);
+    if (!ws || ws.status_sk !== 'active' || ws.tingkatan !== 'PC') continue;
+    if (m.role_workspace === 'WAKIL_ADMIN' || isPcSekretarisJabatan(m.jabatan)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 export function getRoleDisplayName(role?: string | null): string {
   switch (role) {
     case 'admin':
