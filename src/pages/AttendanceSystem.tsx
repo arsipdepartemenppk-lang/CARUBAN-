@@ -61,6 +61,7 @@ import {
   type AgendaAttendanceLockState,
   type AttendanceSystemMethodId,
 } from '../utils/attendanceLockUtils';
+import { useWorkspace } from '../components/workspace/WorkspaceProvider';
 
 const SYSTEM_ATTENDANCE_METHODS: readonly AttendanceSystemMethodId[] = [
   'qr',
@@ -138,22 +139,32 @@ export const AttendanceSystem: React.FC = () => {
   const [locationError, setLocationError] = useState<string | null>(null);
   const [adminBypass, setAdminBypass] = useState(false);
 
+  const { activeWorkspace, capability, recordWorkspaceAudit } = useWorkspace();
+  const workspaceTier: OrgTier | null = activeWorkspace
+    ? (activeWorkspace.tingkatan === 'PAR' ? 'PR' : activeWorkspace.tingkatan)
+    : null;
   const isAdminOrPC = isAdminOrDeveloper(role);
-  const canCreateSession = canCreateAgenda(role);
-  const allowedTiers = getAllowedOrgTiers(role);
-  const defaultTier = getDefaultOrgTier(role);
+  const canCreateSession = canCreateAgenda(role) || capability.canCreateAgendaOrProgram;
+  const allowedTiers = !isAdminOrPC && capability.isWorkspaceMode && workspaceTier
+    ? [workspaceTier]
+    : getAllowedOrgTiers(role);
+  const defaultTier = workspaceTier || getDefaultOrgTier(role);
   const selectableTiers: OrgTier[] = isAdminOrPC
     ? ['PC', 'PAC', 'PK', 'PR']
-    : allowedTiers.length > 0
-      ? allowedTiers
-      : ['PR'];
+    : capability.isWorkspaceMode && workspaceTier
+      ? [workspaceTier]
+      : allowedTiers.length > 0
+        ? allowedTiers
+        : ['PR'];
   const [newMeetingTingkat, setNewMeetingTingkat] = useState<OrgTier>(defaultTier);
 
   useEffect(() => {
-    if (!isAdminOrPC && allowedTiers.length > 0 && !allowedTiers.includes(newMeetingTingkat)) {
+    if (capability.isWorkspaceMode && workspaceTier) {
+      setNewMeetingTingkat(workspaceTier);
+    } else if (!isAdminOrPC && allowedTiers.length > 0 && !allowedTiers.includes(newMeetingTingkat)) {
       setNewMeetingTingkat(defaultTier);
     }
-  }, [role, defaultTier, isAdminOrPC]);
+  }, [role, defaultTier, isAdminOrPC, capability.isWorkspaceMode, workspaceTier]);
 
   const ACTIVITY_TYPES = [
     { label: 'Rapat / Pleno', value: 'Rapat', icon: Users, color: 'text-blue-400' },
@@ -590,17 +601,29 @@ export const AttendanceSystem: React.FC = () => {
       showToast('Akses ditolak: Akun Anda hanya memiliki mode baca untuk pembuatan sesi agenda.', 'error');
       return;
     }
-    if (!isAdminOrPC && !allowedTiers.includes(newMeetingTingkat)) {
+    if (!isAdminOrPC && capability.isWorkspaceMode && workspaceTier && newMeetingTingkat !== workspaceTier) {
+      showToast(`Di Ruang Kerja ${activeWorkspace?.nama_lembaga}, tingkatan sesi terkunci ke ${workspaceTier}.`, 'error');
+      return;
+    }
+    if (!isAdminOrPC && !capability.isWorkspaceMode && !allowedTiers.includes(newMeetingTingkat)) {
       showToast(`Akses ditolak: Role ${role} hanya berwenang membuat sesi agenda tingkat ${allowedTiers.join(', ')}.`, 'error');
       return;
     }
     if (!newMeetingTitle.trim()) return;
 
-    const newMeeting = {
+    const newMeeting: Record<string, any> = {
       title: newMeetingTitle,
       category: newMeetingType,
       tingkat: newMeetingTingkat,
-      organizer: `${newMeetingTingkat} IPNU-IPPNU`,
+      organizer: capability.isWorkspaceMode && activeWorkspace
+        ? activeWorkspace.nama_lembaga
+        : `${newMeetingTingkat} IPNU-IPPNU`,
+      ...(capability.isWorkspaceMode && activeWorkspace
+        ? {
+            workspace_id: activeWorkspace.id,
+            unit_bidang: capability.unitBidang || 'Pengurus Harian',
+          }
+        : {}),
       date: newMeetingDate,
       time: newMeetingStartTime,
       startTime: newMeetingStartTime,
@@ -634,10 +657,18 @@ export const AttendanceSystem: React.FC = () => {
         category: newMeeting.category,
         tingkat: newMeeting.tingkat,
         organizer: newMeeting.organizer,
-        senderName: user?.displayName || user?.email || 'Pengurus',
-        senderRole: role || newMeetingTingkat,
+        senderName: userData?.displayName || user?.displayName || user?.email || 'Pengurus',
+        senderRole: capability.isWorkspaceMode ? `${capability.roleWorkspace} (${capability.unitBidang})` : (role || newMeetingTingkat),
         createdBy: user?.uid || 'system',
       });
+      if (capability.isWorkspaceMode && activeWorkspace) {
+        await recordWorkspaceAudit(
+          'CREATE_ATTENDANCE_AGENDA',
+          `Membuat sesi presensi & agenda "${newMeeting.title}" (${newMeeting.unit_bidang || 'Pengurus Harian'})`,
+          'agendas',
+          docRef.id
+        );
+      }
       showToast('Sesi agenda baru berbasis lokasi & jadwal berhasil dibuat', 'success');
     } catch (err: any) {
       showToast('Gagal membuat agenda: ' + err.message, 'error');

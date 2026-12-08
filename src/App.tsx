@@ -3,6 +3,7 @@ import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-route
 import { lazyWithRetry } from './components/LazyRoute';
 import { ThemeProvider } from './components/ThemeProvider';
 import { FirebaseProvider } from './components/FirebaseProvider';
+import { WorkspaceProvider } from './components/workspace/WorkspaceProvider';
 import { NotificationProvider } from './components/NotificationProvider';
 import { ToastProvider } from './components/Toast';
 import AppLayout from './components/Layout/AppLayout';
@@ -49,6 +50,7 @@ const VerifySurat = lazyWithRetry(() => import('./pages/VerifySurat'));
 const EventSummary = lazyWithRetry(() => import('./pages/EventSummary'));
 const PublicAttendance = lazyWithRetry(() => import('./pages/PublicAttendance'));
 const PublicBeasiswaRegister = lazyWithRetry(() => import('./pages/PublicBeasiswaRegister'));
+const WorkspaceShell = lazyWithRetry(() => import('./components/workspace/WorkspaceShell'));
 
 const RedirectWithQuery: React.FC<{ to: string }> = ({ to }) => {
   const { search } = useLocation();
@@ -59,9 +61,10 @@ export default function App() {
   return (
     <ThemeProvider>
       <FirebaseProvider>
-        <NotificationProvider>
-          <ToastProvider>
-            <BrowserRouter>
+        <WorkspaceProvider>
+          <NotificationProvider>
+            <ToastProvider>
+              <BrowserRouter>
               <Suspense
                 fallback={
                   <div className="min-h-screen flex flex-col items-center justify-center gap-3 bg-[var(--bg-app)] text-[var(--text-main)]">
@@ -96,9 +99,19 @@ export default function App() {
                       </ProtectedRoute>
                     } />
 
+                    {/* Ruang Kerja Pimpinan */}
+                    <Route path="/ruang-kerja" element={
+                      <ProtectedRoute>
+                        <WorkspaceShell />
+                      </ProtectedRoute>
+                    } />
+
                     {/* Visitasi & Monitoring */}
                     <Route path="/visitasi" element={
-                      <ProtectedRoute allowedRoles={CORE_REPORTING_ROLES}>
+                      <ProtectedRoute
+                        allowedRoles={CORE_REPORTING_ROLES}
+                        workspaceCapabilityCheck={(cap) => cap.isWorkspaceMode && cap.canInputVisitasiOrCore}
+                      >
                         <DataVisitasi />
                       </ProtectedRoute>
                     } />
@@ -139,36 +152,54 @@ export default function App() {
                     <Route path="/presensi" element={<AttendanceSystem />} />
                     <Route path="/attendance" element={<AttendanceSystem />} />
                     <Route path="/templates" element={
-                      <ProtectedRoute allowedRoles={ADMINISTRATION_ROLES}>
+                      <ProtectedRoute
+                        allowedRoles={ADMINISTRATION_ROLES}
+                        workspaceCapabilityCheck={(cap) => cap.isWorkspaceMode && cap.canManageLettersLockedTier}
+                      >
                         <TemplateSurat />
                       </ProtectedRoute>
                     } />
                     <Route path="/template-surat" element={
-                      <ProtectedRoute allowedRoles={ADMINISTRATION_ROLES}>
+                      <ProtectedRoute
+                        allowedRoles={ADMINISTRATION_ROLES}
+                        workspaceCapabilityCheck={(cap) => cap.isWorkspaceMode && cap.canManageLettersLockedTier}
+                      >
                         <TemplateSurat />
                       </ProtectedRoute>
                     } />
                     <Route path="/surat-masuk" element={
-                      <ProtectedRoute allowedRoles={ADMINISTRATION_ROLES}>
+                      <ProtectedRoute
+                        allowedRoles={ADMINISTRATION_ROLES}
+                        workspaceCapabilityCheck={(cap) => cap.isWorkspaceMode}
+                      >
                         <SuratMasuk />
                       </ProtectedRoute>
                     } />
                     <Route path="/surat-keluar" element={
-                      <ProtectedRoute allowedRoles={ADMINISTRATION_ROLES}>
+                      <ProtectedRoute
+                        allowedRoles={ADMINISTRATION_ROLES}
+                        workspaceCapabilityCheck={(cap) => cap.isWorkspaceMode}
+                      >
                         <SuratKeluar />
                       </ProtectedRoute>
                     } />
 
                     {/* Modul CORE & Evaluasi */}
                     <Route path="/core" element={
-                      <ProtectedRoute allowedRoles={CORE_REPORTING_ROLES}>
+                      <ProtectedRoute
+                        allowedRoles={CORE_REPORTING_ROLES}
+                        workspaceCapabilityCheck={(cap) => cap.isWorkspaceMode && cap.canInputVisitasiOrCore}
+                      >
                         <Core />
                       </ProtectedRoute>
                     } />
                     <Route path="/core-rules" element={<CoreRules />} />
                     <Route path="/leaderboard" element={<Leaderboard />} />
                     <Route path="/database-pimpinan" element={
-                      <ProtectedRoute allowedRoles={PIMPINAN_DIRECTORY_ROLES}>
+                      <ProtectedRoute
+                        allowedRoles={PIMPINAN_DIRECTORY_ROLES}
+                        workspaceCapabilityCheck={(cap) => cap.isWorkspaceMode}
+                      >
                         <DatabasePimpinan />
                       </ProtectedRoute>
                     } />
@@ -212,6 +243,7 @@ export default function App() {
             </BrowserRouter>
           </ToastProvider>
         </NotificationProvider>
+        </WorkspaceProvider>
       </FirebaseProvider>
     </ThemeProvider>
   );

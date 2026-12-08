@@ -45,6 +45,8 @@ import {
   isValidLatLng,
   resolveEntityCoordinates,
 } from '../utils/coordinateSync';
+import { useWorkspace } from '../components/workspace/WorkspaceProvider';
+import { proposePendingUpdate } from '../services/workspaceService';
 
 export interface Member {
   id: string;
@@ -107,9 +109,16 @@ const encryptMemberData = (data: any) => encryptMemberRecord(data);
 const decryptMemberData = (data: any) => decryptMemberRecord(data) || data;
 
 export const DataAnggota: React.FC = () => {
-  const { user, role } = useFirebase();
+  const { user, userData, role } = useFirebase();
   const { showToast } = useToast();
+  const { activeWorkspace, capability } = useWorkspace();
   const canEditDatabase = isAdminOrDeveloper(role);
+  const canProposeMemberUpdate =
+    !canEditDatabase &&
+    capability.isWorkspaceMode &&
+    capability.isWakilAdminInWindow &&
+    Boolean(activeWorkspace);
+  const canOpenMemberForm = canEditDatabase || canProposeMemberUpdate;
   
   const [searchParams] = useSearchParams();
   const [members, setMembers] = useState<Member[]>([]);
@@ -288,12 +297,16 @@ export const DataAnggota: React.FC = () => {
   };
 
   const handleOpenAddForm = () => {
-    if (!canEditDatabase) {
-      showToast('Mode Baca: Hanya Admin dan Developer yang dapat menambah data anggota.', 'error');
+    if (!canOpenMemberForm) {
+      showToast('Mode Baca: Hanya Admin/Developer atau Wakil Admin dalam masa aktif yang dapat menambah/mengajukan data anggota.', 'error');
       return;
     }
+    const defaultStatusPimpinan =
+      activeWorkspace?.tingkatan === 'PAR'
+        ? 'PR'
+        : activeWorkspace?.tingkatan || 'PK';
     const autoNia = generateAutomaticNIA({
-      statusPimpinan: 'PK',
+      statusPimpinan: defaultStatusPimpinan as any,
       existingNias: members.map(m => m.nomorIndukAnggota)
     });
     setEditingId(null);
@@ -301,6 +314,8 @@ export const DataAnggota: React.FC = () => {
     setHasManualMemberPin(false);
     setFormData({
       ...INITIAL_FORM_DATA,
+      statusPimpinan: defaultStatusPimpinan,
+      organisasi: activeWorkspace?.banom || 'IPNU',
       nomorIndukAnggota: autoNia
     });
     setIsFormOpen(true);
@@ -308,8 +323,8 @@ export const DataAnggota: React.FC = () => {
 
   const handleFormSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!canEditDatabase) {
-      showToast('Akses ditolak: Hanya Admin dan Developer yang dapat mengubah database anggota.', 'error');
+    if (!canOpenMemberForm) {
+      showToast('Akses ditolak: Anda hanya memiliki akses baca untuk database anggota.', 'error');
       return;
     }
     setIsSavingMember(true);
@@ -350,6 +365,35 @@ export const DataAnggota: React.FC = () => {
         foto: photoValue,
         fotoUrl: photoValue,
       };
+
+      if (!canEditDatabase && canProposeMemberUpdate && activeWorkspace) {
+        const existingMember = editingId ? members.find((m) => m.id === editingId) : null;
+        await proposePendingUpdate({
+          workspace: activeWorkspace,
+          roleWorkspace: capability.roleWorkspace || 'WAKIL_ADMIN',
+          target_collection: 'members',
+          target_doc_id: editingId || `new_${Date.now()}`,
+          action_type: editingId ? 'update' : 'create',
+          old_data: existingMember ? { ...existingMember } : {},
+          new_data: {
+            ...cleanedData,
+            workspace_id: activeWorkspace.id,
+          },
+          reason: editingId
+            ? `Usulan pembaruan anggota "${cleanedData.namaLengkap}" oleh Sekretaris/Wakil Admin ${activeWorkspace.nama_lembaga}`
+            : `Usulan penambahan anggota baru "${cleanedData.namaLengkap}" oleh Sekretaris/Wakil Admin ${activeWorkspace.nama_lembaga}`,
+          actor: {
+            uid: user?.uid || 'system',
+            actorName: userData?.displayName || user?.displayName || user?.email || 'Wakil Admin',
+            actorEmail: user?.email,
+          },
+        });
+        showToast('Usulan data anggota berhasil dikirim ke antrean Moderasi Admin Utama.', 'success');
+        setIsFormOpen(false);
+        setEditingId(null);
+        setFormData(INITIAL_FORM_DATA);
+        return;
+      }
 
       if (editingId) {
         const existingMember = members.find((m) => m.id === editingId);
@@ -556,20 +600,34 @@ export const DataAnggota: React.FC = () => {
             Export Excel
           </button>
 
-          {canEditDatabase && (
+          {canOpenMemberForm && (
             <button
               onClick={handleOpenAddForm}
               className="flex items-center gap-2 px-5 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-lg shadow-emerald-600/20 active:scale-95 transition-all"
             >
-              <UserPlus size={16} /> Tambah Anggota
+              <UserPlus size={16} /> {canEditDatabase ? 'Tambah Anggota' : 'Ajukan Anggota Baru'}
             </button>
           )}
         </div>
       </div>
 
-      {!canEditDatabase && (
+      {canProposeMemberUpdate ? (
+        <div className="bg-emerald-500/10 border border-emerald-500/30 rounded-2xl px-4 py-3 text-xs text-emerald-700 dark:text-emerald-300 flex items-center gap-2.5">
+          <ShieldCheck size={16} className="shrink-0 text-emerald-500" />
+          <span>
+            <strong>Mode Wakil Admin Aktif ({activeWorkspace?.nama_lembaga}):</strong> Penambahan dan pengeditan anggota akan masuk ke antrean <strong>Moderasi Admin Utama</strong> sebelum memperbarui database induk.
+          </span>
+        </div>
+      ) : !canEditDatabase && capability.isWorkspaceMode && capability.isWakilAdmin && !capability.isWakilAdminInWindow ? (
+        <div className="bg-amber-500/10 border border-amber-500/30 rounded-2xl px-4 py-3 text-xs text-amber-700 dark:text-amber-300 flex items-center gap-2.5">
+          <ShieldCheck size={16} className="shrink-0 text-amber-500" />
+          <span>
+            <strong>Masa Akses Wakil Admin Berakhir / Belum Aktif:</strong> Batas waktu input Wakil Admin di luar jendela izin. Saat ini mode <strong>Hanya Lihat</strong>; hubungi Admin Utama untuk perpanjangan.
+          </span>
+        </div>
+      ) : !canEditDatabase ? (
         <ReadOnlyBanner role={role} moduleName="Data Anggota & Kader" />
-      )}
+      ) : null}
 
       <FirstTimeHint
         hintKey="anggota_offline_sync"
@@ -760,7 +818,7 @@ export const DataAnggota: React.FC = () => {
                           >
                             <QrCode size={15} />
                           </button>
-                          {canEditDatabase && (
+                          {canOpenMemberForm && (
                             <>
                               <button
                                 onClick={() => {
@@ -805,17 +863,19 @@ export const DataAnggota: React.FC = () => {
                                   setIsFormOpen(true);
                                 }}
                                 className="p-2 rounded-xl bg-[var(--bg-app)] hover:bg-blue-500/20 text-blue-400 transition-colors"
-                                title="Edit Data"
+                                title={canEditDatabase ? 'Edit Data' : 'Ajukan Pembaruan Data'}
                               >
                                 <Edit size={15} />
                               </button>
-                              <button
-                                onClick={() => setDeleteConfirmId(m.id)}
-                                className="p-2 rounded-xl bg-[var(--bg-app)] hover:bg-rose-500/20 text-rose-400 transition-colors"
-                                title="Hapus Data"
-                              >
-                                <Trash2 size={15} />
-                              </button>
+                              {canEditDatabase && (
+                                <button
+                                  onClick={() => setDeleteConfirmId(m.id)}
+                                  className="p-2 rounded-xl bg-[var(--bg-app)] hover:bg-rose-500/20 text-rose-400 transition-colors"
+                                  title="Hapus Data"
+                                >
+                                  <Trash2 size={15} />
+                                </button>
+                              )}
                             </>
                           )}
                         </div>

@@ -28,6 +28,8 @@ import {
   isValidLatLng,
   resolveEntityCoordinates,
 } from '../utils/coordinateSync';
+import { useWorkspace } from '../components/workspace/WorkspaceProvider';
+import { proposePendingUpdate } from '../services/workspaceService';
 
 interface Pimpinan {
   id: string;
@@ -72,8 +74,15 @@ const INITIAL_PIMPINAN_FORM = {
 };
 
 const DatabasePimpinan: React.FC = () => {
-  const { user, role } = useFirebase();
+  const { user, userData, role } = useFirebase();
+  const { activeWorkspace, capability } = useWorkspace();
   const canEditDatabase = isAdminOrDeveloper(role);
+  const canProposePimpinanUpdate =
+    !canEditDatabase &&
+    capability.isWorkspaceMode &&
+    capability.canProposeDirectoryUpdate &&
+    Boolean(activeWorkspace);
+  const canOpenPimpinanForm = canEditDatabase || canProposePimpinanUpdate;
   const { theme } = useTheme();
   const { showToast } = useToast();
   const [searchParams] = useSearchParams();
@@ -170,17 +179,46 @@ const DatabasePimpinan: React.FC = () => {
     });
   };
 
+  const isPimpinanInKoorzonScope = (pZona?: string, pKecamatan?: string): boolean => {
+    if (canEditDatabase || capability.isWakilAdminInWindow) return true;
+    if (!capability.isKoorzon) return false;
+    if (capability.coveredKecamatan.length > 0 && pKecamatan) {
+      const kecLower = pKecamatan.toLowerCase();
+      if (capability.coveredKecamatan.some((k) => k.toLowerCase() === kecLower)) return true;
+    }
+    if (capability.assignedZona && pZona) {
+      return pZona.toLowerCase() === capability.assignedZona.toLowerCase();
+    }
+    return true;
+  };
+
   const handleOpenAddModal = () => {
+    if (!canOpenPimpinanForm) {
+      showToast('Mode Baca: Hanya Admin/Developer, Wakil Admin aktif, atau Koorzon yang dapat menambah/mengajukan pimpinan.', 'error');
+      return;
+    }
     setEditingId(null);
     setFormErrors({});
     setInitialAlamat('');
     setHasManualPin(false);
     setGeocodeHint(null);
-    setFormData(INITIAL_PIMPINAN_FORM);
+    setFormData({
+      ...INITIAL_PIMPINAN_FORM,
+      zona: capability.assignedZona || INITIAL_PIMPINAN_FORM.zona,
+      organisasi: activeWorkspace?.banom || INITIAL_PIMPINAN_FORM.organisasi,
+    });
     setIsModalOpen(true);
   };
 
   const handleOpenEditModal = (p: Pimpinan) => {
+    if (!canOpenPimpinanForm) {
+      showToast('Mode Baca: Hanya Admin/Developer, Wakil Admin aktif, atau Koorzon yang dapat mengedit/mengajukan pimpinan.', 'error');
+      return;
+    }
+    if (!isPimpinanInKoorzonScope(p.zona, p.kecamatan)) {
+      showToast(`Koorzon hanya berwenang mengusulkan pembaruan pimpinan di wilayah ${capability.assignedZona}.`, 'error');
+      return;
+    }
     const resolved = resolveEntityCoordinates({
       primaryLat: p.lat,
       primaryLng: p.lng,
@@ -251,8 +289,12 @@ const DatabasePimpinan: React.FC = () => {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!canEditDatabase) {
-      showToast('Akses ditolak: Hanya Admin dan Developer yang dapat mengubah data pimpinan.', 'error');
+    if (!canOpenPimpinanForm) {
+      showToast('Akses ditolak: Anda hanya memiliki akses baca pada database pimpinan.', 'error');
+      return;
+    }
+    if (!isPimpinanInKoorzonScope(formData.zona, formData.kecamatan)) {
+      showToast(`Koorzon hanya berwenang mengusulkan pimpinan di wilayah ${capability.assignedZona}.`, 'error');
       return;
     }
     
@@ -315,6 +357,33 @@ const DatabasePimpinan: React.FC = () => {
       } as any;
 
       const existingItem = editingId ? pimpinan.find((p) => p.id === editingId) : null;
+
+      if (!canEditDatabase && canProposePimpinanUpdate && activeWorkspace) {
+        await proposePendingUpdate({
+          workspace: activeWorkspace,
+          roleWorkspace: capability.isKoorzon && !capability.isWakilAdminInWindow ? 'KOORZON' : (capability.roleWorkspace || 'WAKIL_ADMIN'),
+          target_collection: 'pimpinan',
+          target_doc_id: editingId || `new_${Date.now()}`,
+          action_type: editingId ? 'update' : 'create',
+          old_data: existingItem ? { ...existingItem } : {},
+          new_data: pData,
+          reason: editingId
+            ? `Usulan pembaruan data pimpinan "${pData.namaLembaga}" (${pData.jenis})`
+            : `Usulan penambahan data pimpinan "${pData.namaLembaga}" (${pData.jenis})`,
+          actor: {
+            uid: user?.uid || 'system',
+            actorName: userData?.displayName || user?.displayName || user?.email || 'Pengurus Workspace',
+            actorEmail: user?.email,
+          },
+        });
+        showToast('Usulan data pimpinan berhasil dikirim ke antrean Moderasi Admin Utama.', 'success');
+        setIsModalOpen(false);
+        setEditingId(null);
+        setGeocodeHint(null);
+        setFormData(INITIAL_PIMPINAN_FORM);
+        setFormErrors({});
+        return;
+      }
 
       if (editingId) {
         if (formData.jenis === 'PK' && existingItem?.pkDocId) {
@@ -464,33 +533,41 @@ const DatabasePimpinan: React.FC = () => {
         </div>
         <div className="flex flex-wrap items-center gap-3">
           {canEditDatabase && (
-            <>
-              <button
-                onClick={handleSyncData}
-                disabled={isSyncing}
-                className="flex items-center gap-2 px-4 py-3 rounded-2xl bg-teal-600 hover:bg-teal-500 text-white font-bold text-xs shadow-md active:scale-95 transition-all disabled:opacity-50"
-                title="Sinkronkan basis data Anggota, Master PK, dan Database Pimpinan"
-              >
-                <RefreshCw size={16} className={cn("text-white", isSyncing && "animate-spin")} />
-                <span>{isSyncing ? 'Menyingkronkan...' : 'Sinkronkan Basis Data'}</span>
-              </button>
+            <button
+              onClick={handleSyncData}
+              disabled={isSyncing}
+              className="flex items-center gap-2 px-4 py-3 rounded-2xl bg-teal-600 hover:bg-teal-500 text-white font-bold text-xs shadow-md active:scale-95 transition-all disabled:opacity-50"
+              title="Sinkronkan basis data Anggota, Master PK, dan Database Pimpinan"
+            >
+              <RefreshCw size={16} className={cn("text-white", isSyncing && "animate-spin")} />
+              <span>{isSyncing ? 'Menyingkronkan...' : 'Sinkronkan Basis Data'}</span>
+            </button>
+          )}
 
-              <button
-                onClick={handleOpenAddModal}
-                className="px-5 py-3 bg-[var(--accent-primary)] rounded-2xl shadow-lg shadow-[var(--accent-primary)]/20 active:scale-95 transition-all flex items-center gap-2 text-white font-bold text-xs"
-              >
-                <Plus size={18} /> Tambah Pimpinan
-              </button>
-            </>
+          {canOpenPimpinanForm && (
+            <button
+              onClick={handleOpenAddModal}
+              className="px-5 py-3 bg-[var(--accent-primary)] rounded-2xl shadow-lg shadow-[var(--accent-primary)]/20 active:scale-95 transition-all flex items-center gap-2 text-white font-bold text-xs"
+            >
+              <Plus size={18} /> {canEditDatabase ? 'Tambah Pimpinan' : 'Ajukan Pimpinan'}
+            </button>
           )}
         </div>
       </div>
 
-      {!canEditDatabase && (
+      {canProposePimpinanUpdate ? (
+        <div className="mb-6 bg-emerald-500/10 border border-emerald-500/30 rounded-2xl px-4 py-3 text-xs text-emerald-700 dark:text-emerald-300">
+          <strong>Mode Pengajuan Ruang Kerja ({activeWorkspace?.nama_lembaga}):</strong> Penambahan/edit database pimpinan akan masuk ke antrean <strong>Moderasi Admin Utama</strong> sebelum diterapkan ke data induk.
+        </div>
+      ) : !canEditDatabase && capability.isWorkspaceMode && capability.isWakilAdmin && !capability.isWakilAdminInWindow ? (
+        <div className="mb-6 bg-amber-500/10 border border-amber-500/30 rounded-2xl px-4 py-3 text-xs text-amber-700 dark:text-amber-300">
+          <strong>Jendela Akses Wakil Admin Berakhir / Belum Aktif:</strong> Saat ini mode <strong>Hanya Lihat</strong>; hubungi Admin Utama untuk memperpanjang akses.
+        </div>
+      ) : !canEditDatabase ? (
         <div className="mb-6">
           <ReadOnlyBanner role={role} moduleName="Database Pimpinan" />
         </div>
-      )}
+      ) : null}
 
       <div className="relative">
         <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-zinc-600" size={20} />
@@ -534,26 +611,28 @@ const DatabasePimpinan: React.FC = () => {
                     <p className="text-zinc-500 text-sm font-medium mt-1 truncate">{p.namaKetua}</p>
                   </div>
                 </div>
-                {canEditDatabase && (
+                {canOpenPimpinanForm && (
                   <div className="flex items-center gap-1.5 shrink-0">
                     <button
                       onClick={() => handleOpenEditModal(p)}
-                      title="Edit Pimpinan & Titik Peta"
+                      title={canEditDatabase ? 'Edit Pimpinan & Titik Peta' : 'Ajukan Pembaruan ke Moderasi'}
                       className={cn(
                         "w-10 h-10 border rounded-xl flex items-center justify-center transition-all shrink-0 bg-[var(--bg-app)] border-[var(--border-main)] text-[var(--text-muted)] hover:text-blue-500",
                       )}
                     >
                       <Edit2 size={18} />
                     </button>
-                    <button
-                      onClick={() => setDeleteConfirmId(p.id)}
-                      title="Hapus Pimpinan"
-                      className={cn(
-                        "w-10 h-10 border rounded-xl flex items-center justify-center transition-all shrink-0 bg-[var(--bg-app)] border-[var(--border-main)] text-[var(--text-muted)] hover:text-rose-500",
-                      )}
-                    >
-                      <Trash2 size={18} />
-                    </button>
+                    {canEditDatabase && (
+                      <button
+                        onClick={() => setDeleteConfirmId(p.id)}
+                        title="Hapus Pimpinan"
+                        className={cn(
+                          "w-10 h-10 border rounded-xl flex items-center justify-center transition-all shrink-0 bg-[var(--bg-app)] border-[var(--border-main)] text-[var(--text-muted)] hover:text-rose-500",
+                        )}
+                      >
+                        <Trash2 size={18} />
+                      </button>
+                    )}
                   </div>
                 )}
               </div>

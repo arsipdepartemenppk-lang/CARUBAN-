@@ -35,6 +35,7 @@ import { PRESET_VENUES, clampRadiusMeters, hasValidVenueCoords } from '../utils/
 import { buildAgendaShareData } from '../utils/agendaShareUtils';
 import { getAgendaScheduleStatus, isAgendaExpired } from '../utils/agendaScheduleUtils';
 import { hasDetailedAddressTokens } from '../utils/geocodeHelpers';
+import { useWorkspace } from '../components/workspace/WorkspaceProvider';
 
 export interface AgendaItem {
   id: string;
@@ -120,15 +121,23 @@ export const downloadCalendarIcs = (items: AgendaItem[], filename = 'agenda_ipnu
 export const Agenda: React.FC = () => {
   const { user, role, userData } = useFirebase();
   const { showToast } = useToast();
+  const { activeWorkspace, capability, recordWorkspaceAudit } = useWorkspace();
+  const workspaceTier: OrgTier | null = activeWorkspace
+    ? (activeWorkspace.tingkatan === 'PAR' ? 'PR' : activeWorkspace.tingkatan)
+    : null;
   const canEditDatabase = isAdminOrDeveloper(role);
-  const canCreateAgendaData = canCreateAgenda(role);
-  const allowedTiers = getAllowedOrgTiers(role);
-  const defaultTier = getDefaultOrgTier(role);
+  const canCreateAgendaData = canCreateAgenda(role) || capability.canCreateAgendaOrProgram;
+  const allowedTiers = !canEditDatabase && capability.isWorkspaceMode && workspaceTier
+    ? [workspaceTier]
+    : getAllowedOrgTiers(role);
+  const defaultTier = workspaceTier || getDefaultOrgTier(role);
   const selectableTiers: OrgTier[] = canEditDatabase
     ? ['PC', 'PAC', 'PK', 'PR']
-    : allowedTiers.length > 0
-      ? allowedTiers
-      : ['PR'];
+    : capability.isWorkspaceMode && workspaceTier
+      ? [workspaceTier]
+      : allowedTiers.length > 0
+        ? allowedTiers
+        : ['PR'];
   const [agendas, setAgendas] = useState<AgendaItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
@@ -311,6 +320,19 @@ export const Agenda: React.FC = () => {
   });
 
   useEffect(() => {
+    if (capability.isWorkspaceMode && workspaceTier && activeWorkspace) {
+      setFormData(prev =>
+        prev.tingkat === workspaceTier && prev.organizer === activeWorkspace.nama_lembaga
+          ? prev
+          : { ...prev, tingkat: workspaceTier, organizer: activeWorkspace.nama_lembaga }
+      );
+      setAiForm(prev =>
+        prev.tingkat === workspaceTier
+          ? prev
+          : { ...prev, tingkat: workspaceTier }
+      );
+      return;
+    }
     if (!canEditDatabase && allowedTiers.length > 0) {
       setFormData(prev =>
         allowedTiers.includes(prev.tingkat)
@@ -323,7 +345,7 @@ export const Agenda: React.FC = () => {
           : { ...prev, tingkat: defaultTier }
       );
     }
-  }, [role, defaultTier, canEditDatabase]);
+  }, [role, defaultTier, canEditDatabase, capability.isWorkspaceMode, workspaceTier, activeWorkspace]);
 
   useEffect(() => {
     if (!user) return;
@@ -371,7 +393,11 @@ export const Agenda: React.FC = () => {
       showToast('Akses ditolak: Akun Anda hanya memiliki mode baca untuk agenda.', 'error');
       return;
     }
-    if (!editingId && !canEditDatabase && !allowedTiers.includes(formData.tingkat)) {
+    if (!editingId && !canEditDatabase && capability.isWorkspaceMode && workspaceTier && formData.tingkat !== workspaceTier) {
+      showToast(`Di Ruang Kerja ${activeWorkspace?.nama_lembaga}, tingkatan agenda terkunci pada ${workspaceTier}.`, 'error');
+      return;
+    }
+    if (!editingId && !canEditDatabase && !capability.isWorkspaceMode && !allowedTiers.includes(formData.tingkat)) {
       showToast(`Akses ditolak: Tingkatan ${role} hanya berwenang membuat agenda tingkat ${allowedTiers.join(', ')}.`, 'error');
       return;
     }
@@ -405,10 +431,24 @@ export const Agenda: React.FC = () => {
 
       if (editingId) {
         await updateDoc(doc(db, 'agendas', editingId), submissionData);
+        if (capability.isWorkspaceMode && activeWorkspace) {
+          await recordWorkspaceAudit(
+            'UPDATE_AGENDA',
+            `Memperbarui agenda "${submissionData.title}" (${capability.unitBidang || 'Pengurus Harian'})`,
+            'agendas',
+            editingId
+          );
+        }
         showToast('Agenda berhasil diperbarui', 'success');
       } else {
         const docRef = await addDoc(collection(db, 'agendas'), {
           ...submissionData,
+          ...(capability.isWorkspaceMode && activeWorkspace
+            ? {
+                workspace_id: activeWorkspace.id,
+                unit_bidang: capability.unitBidang || 'Pengurus Harian',
+              }
+            : {}),
           tingkat: formData.tingkat,
           createdAt: new Date().toISOString(),
           createdBy: user?.uid || 'system'
@@ -424,9 +464,17 @@ export const Agenda: React.FC = () => {
           tingkat: formData.tingkat,
           organizer: submissionData.organizer || 'PC IPNU Kab. Cirebon',
           senderName: userData?.displayName || user?.displayName || user?.email || 'Pengurus',
-          senderRole: role || 'Pengurus',
+          senderRole: capability.isWorkspaceMode ? `${capability.roleWorkspace} (${capability.unitBidang})` : (role || 'Pengurus'),
           createdBy: user?.uid || 'system'
         });
+        if (capability.isWorkspaceMode && activeWorkspace) {
+          await recordWorkspaceAudit(
+            'CREATE_AGENDA',
+            `Membuat agenda "${submissionData.title}" untuk bidang ${submissionData.unit_bidang || 'Pengurus Harian'}`,
+            'agendas',
+            docRef.id
+          );
+        }
 
         showToast('Agenda baru berhasil ditambahkan & notifikasi dikirim ke semua pengguna', 'success');
       }
@@ -849,7 +897,11 @@ export const Agenda: React.FC = () => {
       showToast('Akses ditolak: Role Anda hanya memiliki akses baca pada agenda.', 'error');
       return;
     }
-    if (!canEditDatabase && !allowedTiers.includes(aiForm.tingkat as OrgTier)) {
+    if (!canEditDatabase && capability.isWorkspaceMode && workspaceTier && aiForm.tingkat !== workspaceTier) {
+      showToast(`Di Ruang Kerja ${activeWorkspace?.nama_lembaga}, tingkatan agenda terkunci pada ${workspaceTier}.`, 'error');
+      return;
+    }
+    if (!canEditDatabase && !capability.isWorkspaceMode && !allowedTiers.includes(aiForm.tingkat as OrgTier)) {
       showToast(`Akses ditolak: Role ${role} tidak berwenang membuat agenda tingkat ${aiForm.tingkat}.`, 'error');
       return;
     }
@@ -867,6 +919,12 @@ export const Agenda: React.FC = () => {
           title: item.title.trim() || 'Sesi Kegiatan',
           category: item.category || 'Kaderisasi',
           tingkat: aiForm.tingkat,
+          ...(capability.isWorkspaceMode && activeWorkspace
+            ? {
+                workspace_id: activeWorkspace.id,
+                unit_bidang: capability.unitBidang || 'Pengurus Harian',
+              }
+            : {}),
           date: safeDate,
           startTime: startT,
           endTime: endT,
@@ -882,7 +940,9 @@ export const Agenda: React.FC = () => {
           enforceLocation: Boolean(aiForm.enforceLocation),
           enforceTime: Boolean(aiForm.enforceTime),
           description: item.description || '',
-          organizer: item.organizer || `${aiForm.tingkat} ${aiForm.organisasi} ${aiForm.wilayah}`,
+          organizer: capability.isWorkspaceMode && activeWorkspace
+            ? activeWorkspace.nama_lembaga
+            : (item.organizer || `${aiForm.tingkat} ${aiForm.organisasi} ${aiForm.wilayah}`),
           targetParticipants: item.targetParticipants || aiForm.targetPeserta,
           status: 'Akan Datang',
           createdAt: new Date().toISOString(),
@@ -902,12 +962,22 @@ export const Agenda: React.FC = () => {
           category: aiGeneratedSchedule.items[0]?.category || 'Kaderisasi',
           tingkat: aiForm.tingkat,
           organisasi: aiForm.organisasi,
-          organizer: `${aiForm.tingkat} ${aiForm.organisasi} ${aiForm.wilayah}`,
+          organizer: capability.isWorkspaceMode && activeWorkspace
+            ? activeWorkspace.nama_lembaga
+            : `${aiForm.tingkat} ${aiForm.organisasi} ${aiForm.wilayah}`,
           senderName: userData?.displayName || user?.displayName || user?.email || 'Pengurus',
-          senderRole: role || 'Pengurus',
+          senderRole: capability.isWorkspaceMode ? `${capability.roleWorkspace} (${capability.unitBidang})` : (role || 'Pengurus'),
           createdBy: user?.uid || 'ai-system',
           sessionCount: savedCount
         });
+        if (capability.isWorkspaceMode && activeWorkspace) {
+          await recordWorkspaceAudit(
+            'CREATE_AGENDA_BATCH',
+            `Menyimpan ${savedCount} sesi rundown "${aiForm.namaKegiatan}" (${capability.unitBidang || 'Pengurus Harian'})`,
+            'agendas',
+            firstAgendaId
+          );
+        }
       }
 
       showToast(`Sukses! ${savedCount} sesi agenda tersimpan & notifikasi dikirim ke semua pengguna`, 'success');
@@ -1009,7 +1079,7 @@ export const Agenda: React.FC = () => {
         </div>
       </div>
 
-      {!canEditDatabase && (
+      {!canEditDatabase && !capability.isWorkspaceMode && (
         <ReadOnlyBanner
           role={role}
           moduleName="Agenda & Kalender Kegiatan"

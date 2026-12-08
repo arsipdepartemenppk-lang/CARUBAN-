@@ -3,9 +3,10 @@ import {
   Plus, Search, Download, Trash2, Edit2, 
   Calendar, CheckCircle, X, Send, Eye, Camera, Upload, Star
 } from 'lucide-react';
-import { collection, onSnapshot, query, orderBy, addDoc, updateDoc, deleteDoc, doc } from 'firebase/firestore';
+import { collection, onSnapshot, query, orderBy, where, addDoc, updateDoc, deleteDoc, doc } from 'firebase/firestore';
 import { db } from '../firebase';
 import { useFirebase } from '../components/FirebaseProvider';
+import { useWorkspace } from '../components/workspace/WorkspaceProvider';
 import { useToast } from '../components/Toast';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -37,9 +38,11 @@ export interface SuratKeluarItem {
 
 export const SuratKeluar: React.FC = () => {
   const { user, role } = useFirebase();
+  const { activeWorkspace, capability, recordWorkspaceAudit } = useWorkspace();
   const { showToast } = useToast();
   const { isFavorite, toggleFavorite } = useFavorites();
-  const canEditDatabase = isAdminOrDeveloper(role);
+  const isGlobalAdmin = isAdminOrDeveloper(role);
+  const canEditDatabase = isGlobalAdmin || (capability.isWorkspaceMode && capability.canManageLettersLockedTier);
   const [suratList, setSuratList] = useState<SuratKeluarItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
@@ -82,9 +85,14 @@ export const SuratKeluar: React.FC = () => {
   });
 
   useEffect(() => {
-    const q = query(collection(db, 'suratKeluar'), orderBy('tanggalKirim', 'desc'));
+    const isPersonalPrOrAbove = ['admin', 'developer', 'PC', 'PAC', 'PK', 'PR'].includes(role || '');
+    const q =
+      !isPersonalPrOrAbove && activeWorkspace?.id
+        ? query(collection(db, 'suratKeluar'), where('workspace_id', '==', activeWorkspace.id))
+        : query(collection(db, 'suratKeluar'), orderBy('tanggalKirim', 'desc'));
     const unsub = onSnapshot(q, (snapshot) => {
       const data = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as SuratKeluarItem));
+      data.sort((a, b) => String(b.tanggalKirim || '').localeCompare(String(a.tanggalKirim || '')));
       setSuratList(data);
       setLoading(false);
     }, (err) => {
@@ -93,7 +101,7 @@ export const SuratKeluar: React.FC = () => {
       setLoading(false);
     });
     return () => unsub();
-  }, []);
+  }, [role, activeWorkspace?.id]);
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -107,11 +115,21 @@ export const SuratKeluar: React.FC = () => {
     }
 
     try {
+      const workspaceMeta = activeWorkspace?.id
+        ? { workspace_id: activeWorkspace.id, tingkatan: activeWorkspace.tingkatan, banom: activeWorkspace.banom }
+        : {};
       if (editingId) {
         await updateDoc(doc(db, 'suratKeluar', editingId), {
           ...formData,
+          ...workspaceMeta,
           updatedAt: new Date().toISOString()
         });
+        await recordWorkspaceAudit(
+          'SURAT_KELUAR_UPDATED',
+          `Memperbarui arsip surat keluar no. ${formData.nomorSurat} (${formData.perihal}).`,
+          'suratKeluar',
+          editingId
+        );
         showToast('Data surat keluar diperbarui', 'success');
 
         sendAdminNotification({
@@ -128,11 +146,18 @@ export const SuratKeluar: React.FC = () => {
           link: '/surat-keluar',
         });
       } else {
-        await addDoc(collection(db, 'suratKeluar'), {
+        const added = await addDoc(collection(db, 'suratKeluar'), {
           ...formData,
+          ...workspaceMeta,
           createdAt: new Date().toISOString(),
           createdBy: user?.uid || 'system'
         });
+        await recordWorkspaceAudit(
+          'SURAT_KELUAR_CREATED',
+          `Mencatat surat keluar baru no. ${formData.nomorSurat} tujuan ${formData.tujuanSurat}.`,
+          'suratKeluar',
+          added.id
+        );
         showToast('Surat keluar baru berhasil dicatat', 'success');
 
         sendAdminNotification({

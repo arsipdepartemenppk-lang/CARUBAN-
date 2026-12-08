@@ -5,7 +5,7 @@ import {
   Menu, X, Calendar, Book, 
   GraduationCap, FileCheck, Database, ShieldCheck, LogOut, Settings,
   Compass, Search, Bell, Trophy, BookOpenText, BookOpen,
-  ChevronDown, QrCode
+  ChevronDown, QrCode, FolderKanban
 } from 'lucide-react';
 import { useFirebase } from '../FirebaseProvider';
 import { useTheme } from '../ThemeProvider';
@@ -27,6 +27,8 @@ import { isWithinQuietHours } from '../../utils/adminNotificationService';
 import { isPermanentAdminDeveloperEmail } from '../../utils/rbac';
 import { AppHeritageBackdrop } from '../AppHeritageBackdrop';
 import { isOfflineGeneralRoute, loadOfflineUserSummary } from '../../utils/offlineAccess';
+import { useWorkspace } from '../workspace/WorkspaceProvider';
+import { WorkspaceSwitcher } from '../workspace/WorkspaceSwitcher';
 
 interface NavSubItem {
   name: string;
@@ -80,6 +82,7 @@ export default function AppLayout() {
   const [isFooterMenuOpen, setIsFooterMenuOpen] = useState(false);
   const [isOnline, setIsOnline] = useState(navigator.onLine);
   const [pendingSyncCount, setPendingSyncCount] = useState(0);
+  const { capability: workspaceCapability } = useWorkspace();
 
   useEffect(() => {
     const checkSync = async () => {
@@ -269,6 +272,7 @@ export default function AppLayout() {
       path: '/manajemen', 
       roles: PIMPINAN_ROLES,
       subItems: [
+        { name: 'Ruang Kerja Pimpinan', icon: FolderKanban, path: '/ruang-kerja', roles: ALL_ROLES },
         { name: 'Modul CORE', icon: LayoutDashboard, path: '/core', roles: MANAGEMENT_ROLES },
         { name: 'Tata Aturan CORE', icon: BookOpenText, path: '/core-rules', roles: ALL_ROLES },
         { name: 'Leaderboard CORE', icon: Trophy, path: '/leaderboard', roles: ALL_ROLES },
@@ -276,10 +280,21 @@ export default function AppLayout() {
         { name: 'Admin & Hak Akses', icon: ShieldCheck, path: '/admin/users', roles: ADMIN_ROLES },
       ] as NavSubItem[]
     },
-  ].filter(item => !item.roles || item.roles.includes(effectiveRole || 'user'))
+  ].filter(item => {
+    if (item.path === '/manajemen' && workspaceCapability.isWorkspaceMode) return true;
+    return !item.roles || item.roles.includes(effectiveRole || 'user');
+  })
    .map(item => ({
      ...item,
-     subItems: item.subItems?.filter(sub => !sub.roles || sub.roles.includes(effectiveRole || 'user'))
+     subItems: item.subItems?.filter(sub => {
+       if (workspaceCapability.isWorkspaceMode) {
+         if (sub.path === '/templates' && workspaceCapability.canManageLettersLockedTier) return true;
+         if ((sub.path === '/surat-masuk' || sub.path === '/surat-keluar') && workspaceCapability.isWorkspaceMode) return true;
+         if (sub.path === '/core' && workspaceCapability.canInputVisitasiOrCore) return true;
+         if (sub.path === '/database-pimpinan') return true;
+       }
+       return !sub.roles || sub.roles.includes(effectiveRole || 'user');
+     })
    }))
    .filter(item => !item.subItems || item.subItems.length > 0);
 
@@ -290,7 +305,12 @@ export default function AppLayout() {
     { name: 'Visitasi', icon: Compass, path: '/visitasi', roles: MANAGEMENT_ROLES },
     { name: 'Peta', icon: MapIcon, path: '/maps', roles: ALL_ROLES },
     { name: 'Laporan', icon: LayoutDashboard, path: '/laporan', roles: MANAGEMENT_ROLES },
-  ].filter(item => !item.roles || item.roles.includes(effectiveRole || 'user'));
+  ].filter(item => {
+    if (workspaceCapability.isWorkspaceMode && item.path === '/visitasi' && workspaceCapability.canInputVisitasiOrCore) {
+      return true;
+    }
+    return !item.roles || item.roles.includes(effectiveRole || 'user');
+  });
 
   useEffect(() => {
     const mainContent = document.getElementById('main-content');
@@ -373,6 +393,7 @@ export default function AppLayout() {
       
       if (path === 'core-rules') name = 'Tata Aturan CORE';
       if (path === 'database-pimpinan') name = 'Database Pimpinan';
+      if (path === 'ruang-kerja') name = 'Ruang Kerja Pimpinan';
       if (path === 'admin') name = 'Admin';
       if (path === 'pk') name = 'Master PK';
       if (path === 'pk-management') name = 'Manajemen PK';
@@ -413,7 +434,8 @@ export default function AppLayout() {
 
   const renderSidebarNavigation = (isMobile = false) => (
     <>
-      <div className="px-3 pt-3 pb-2">
+      <div className="px-3 pt-3 pb-2 space-y-2">
+        {user && <WorkspaceSwitcher compact />}
         <button
           onClick={() => {
             if (isMobile) setIsSideNavOpen(false);
@@ -738,6 +760,9 @@ export default function AppLayout() {
           </div>
 
           <div className="flex items-center gap-2">
+            <div className="hidden md:block">
+              <WorkspaceSwitcher />
+            </div>
             <GlobalSearch />
 
             <button

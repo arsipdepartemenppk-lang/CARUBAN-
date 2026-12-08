@@ -9,6 +9,7 @@ import {
   orderBy,
   query,
   updateDoc,
+  where,
 } from 'firebase/firestore';
 import {
   Award,
@@ -41,10 +42,11 @@ import { ConfirmDialog } from '../components/ConfirmDialog';
 import { ReadOnlyBanner } from '../components/ReadOnlyBanner';
 import { cn } from '../lib/utils';
 import { logActivity } from '../utils/activityLogger';
-import { isAdminOrDeveloper, isPCOrAbove } from '../utils/rbac';
+import { isAdminOrDeveloper, isPCOrAbove, isPKOrAbove } from '../utils/rbac';
 import { MasterPK } from '../services/pkService';
 import { Visitasi } from './DataVisitasi';
 import { sendCoreNotification } from '../utils/adminNotificationService';
+import { useWorkspace } from '../components/workspace/WorkspaceProvider';
 import {
   calculateCoreScoreAndGrade,
   CoreEvaluationRecord,
@@ -108,11 +110,18 @@ const DEFAULT_PERIOD = `Periode ${new Date().getFullYear()}`;
 const CoreModule: React.FC = () => {
   const { user, userData, role } = useFirebase();
   const { showToast } = useToast();
+  const { activeWorkspace, capability, recordWorkspaceAudit } = useWorkspace();
 
   const isAdmin = isAdminOrDeveloper(role);
-  const canCoachAndVerify = isPCOrAbove(role); // Admin, Developer, PC
-  const canSubmitSelfReport = canCoachAndVerify || role === 'PK'; // PC, Admin, Dev, and PK
-  const isPacReadOnly = role === 'PAC';
+  const canCoachAndVerify =
+    isPCOrAbove(role) ||
+    (capability.isWorkspaceMode &&
+      (capability.isKoorzon || capability.isWakilAdmin || capability.isKetuaValidator));
+  const canSubmitSelfReport =
+    canCoachAndVerify ||
+    role === 'PK' ||
+    (capability.isWorkspaceMode && activeWorkspace?.tingkatan === 'PK');
+  const isPacReadOnly = role === 'PAC' && !canCoachAndVerify;
 
   const [evaluations, setEvaluations] = useState<CoreEvaluationRecord[]>([]);
   const [pks, setPks] = useState<MasterPK[]>([]);
@@ -166,6 +175,12 @@ const CoreModule: React.FC = () => {
   const [formData, setFormData] = useState<CoreFormState>(buildInitialForm);
 
   useEffect(() => {
+    if (capability.isWorkspaceMode && capability.isKoorzon && capability.assignedZona && !isAdmin) {
+      setFilterZona(capability.assignedZona);
+    }
+  }, [capability.isWorkspaceMode, capability.isKoorzon, capability.assignedZona, isAdmin]);
+
+  useEffect(() => {
     if (!user) return;
     let loadedCount = 0;
     const markDone = () => {
@@ -173,13 +188,18 @@ const CoreModule: React.FC = () => {
       if (loadedCount >= 2) setLoading(false);
     };
 
-    const qEval = query(collection(db, 'core_evaluations'), orderBy('createdAt', 'desc'));
+    const useWorkspaceScopedQuery =
+      !isPKOrAbove(role) && capability.isWorkspaceMode && Boolean(activeWorkspace?.id);
+
+    const qEval = useWorkspaceScopedQuery && activeWorkspace
+      ? query(collection(db, 'core_evaluations'), where('workspace_id', '==', activeWorkspace.id))
+      : query(collection(db, 'core_evaluations'), orderBy('createdAt', 'desc'));
     const unsubEval = onSnapshot(
       qEval,
       (snapshot) => {
-        setEvaluations(
-          snapshot.docs.map((d) => ({ id: d.id, ...d.data() } as CoreEvaluationRecord))
-        );
+        const rows = snapshot.docs.map((d) => ({ id: d.id, ...d.data() } as CoreEvaluationRecord));
+        rows.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+        setEvaluations(rows);
         markDone();
       },
       (error) => {
@@ -200,10 +220,15 @@ const CoreModule: React.FC = () => {
       }
     );
 
+    const qVisitasi = useWorkspaceScopedQuery && activeWorkspace
+      ? query(collection(db, 'visitasis'), where('workspace_id', '==', activeWorkspace.id))
+      : query(collection(db, 'visitasis'), orderBy('tanggalVisitasi', 'desc'));
     const unsubVisitasi = onSnapshot(
-      query(collection(db, 'visitasis'), orderBy('tanggalVisitasi', 'desc')),
+      qVisitasi,
       (snapshot) => {
-        setVisitasis(snapshot.docs.map((d) => ({ id: d.id, ...d.data() } as Visitasi)));
+        const rows = snapshot.docs.map((d) => ({ id: d.id, ...d.data() } as Visitasi));
+        rows.sort((a, b) => String(b.tanggalVisitasi || '').localeCompare(String(a.tanggalVisitasi || '')));
+        setVisitasis(rows);
       },
       (error) => console.warn('Visitasi sync notice:', error)
     );
@@ -222,7 +247,7 @@ const CoreModule: React.FC = () => {
       unsubVisitasi();
       unsubMembers();
     };
-  }, [user]);
+  }, [user, role, capability.isWorkspaceMode, activeWorkspace?.id]);
 
   const pkEvaluationsOnly = useMemo(() => {
     return evaluations.filter(
@@ -568,6 +593,7 @@ const CoreModule: React.FC = () => {
         tenggatTindakLanjut: formData.tenggatTindakLanjut,
         pembimbingName: formData.pembimbingName.trim(),
         buktiDokumenUrl: formData.buktiDokumenUrl.trim(),
+        ...(capability.isWorkspaceMode && activeWorkspace ? { workspace_id: activeWorkspace.id } : {}),
         updatedAt: nowIso,
       };
 
@@ -583,6 +609,14 @@ const CoreModule: React.FC = () => {
           status: effectiveStatus,
           finalScore,
         });
+        if (capability.isWorkspaceMode && activeWorkspace) {
+          await recordWorkspaceAudit(
+            'UPDATE_CORE_EVALUATION',
+            `Memperbarui evaluasi & catatan pembimbingan CORE "${payload.entityName}" (${effectiveStatus}, Skor ${finalScore} / Grade ${grade})`,
+            'core_evaluations',
+            formData.id
+          );
+        }
         showToast('Evaluasi & pembimbingan PK berhasil diperbarui.', 'success');
       } else {
         payload.createdBy = user?.uid || '';
@@ -594,6 +628,14 @@ const CoreModule: React.FC = () => {
           status: effectiveStatus,
           finalScore,
         });
+        if (capability.isWorkspaceMode && activeWorkspace) {
+          await recordWorkspaceAudit(
+            'CREATE_CORE_EVALUATION',
+            `Menambahkan evaluasi CORE "${payload.entityName}" (${effectiveStatus}, Skor ${finalScore} / Grade ${grade})`,
+            'core_evaluations',
+            docRef.id
+          );
+        }
         showToast(
           effectiveStatus === 'Diajukan'
             ? 'Laporan mandiri PK berhasil diajukan ke PC/Koorzon.'
@@ -673,6 +715,9 @@ const CoreModule: React.FC = () => {
         status: 'Terverifikasi',
         verifiedBy: user?.uid || '',
         verifiedByName: userData?.displayName || user?.email || 'Tim PC',
+        ...(capability.isWorkspaceMode && activeWorkspace
+          ? { workspace_id: (ev as any).workspace_id || activeWorkspace.id }
+          : {}),
         updatedAt: nowIso,
       });
       if (isAdmin && ev.pkDocId) {
@@ -687,6 +732,14 @@ const CoreModule: React.FC = () => {
       logActivity(user?.uid, user?.email, 'VERIFY', 'CoreEvaluationPK', ev.id, {
         entityName: ev.entityName,
       });
+      if (capability.isWorkspaceMode && activeWorkspace) {
+        await recordWorkspaceAudit(
+          'VERIFY_CORE_EVALUATION',
+          `Memverifikasi evaluasi CORE "${ev.entityName}" (Grade ${ev.grade})`,
+          'core_evaluations',
+          ev.id
+        );
+      }
       const matchedPk = pks.find(
         (p) =>
           (ev.pkDocId && p.id === ev.pkDocId) ||
@@ -737,7 +790,7 @@ const CoreModule: React.FC = () => {
     if (canCoachAndVerify) return true;
     const statusNorm = normalizeEvaluationStatus(ev.status);
     return (
-      role === 'PK' &&
+      (role === 'PK' || (capability.isWorkspaceMode && activeWorkspace?.tingkatan === 'PK')) &&
       ev.createdBy === user?.uid &&
       (statusNorm === 'Draft' || statusNorm === 'Diajukan')
     );

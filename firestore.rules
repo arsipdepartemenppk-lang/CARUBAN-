@@ -114,6 +114,52 @@ service cloud.firestore {
     }
 
     // ===============================================================
+    // Ruang Kerja Pimpinan (Switch Workspace) Helpers
+    // ===============================================================
+    function getWorkspaceData(wsId) {
+      return get(/databases/$(database)/documents/workspaces/$(wsId)).data;
+    }
+
+    function isWorkspaceExists(wsId) {
+      return isValidId(wsId) && exists(/databases/$(database)/documents/workspaces/$(wsId));
+    }
+
+    function isWorkspaceActive(wsId) {
+      return isWorkspaceExists(wsId) && getWorkspaceData(wsId).status_sk == 'active';
+    }
+
+    function wsMemberDocPath(wsId) {
+      return /databases/$(database)/documents/workspace_members/$(wsId + '_' + request.auth.uid);
+    }
+
+    function isWorkspaceActiveMember(wsId) {
+      return isSignedIn() &&
+             isWorkspaceActive(wsId) &&
+             exists(wsMemberDocPath(wsId)) &&
+             get(wsMemberDocPath(wsId)).data.is_active == true &&
+             get(wsMemberDocPath(wsId)).data.uid == request.auth.uid;
+    }
+
+    function getWsMemberData(wsId) {
+      return get(wsMemberDocPath(wsId)).data;
+    }
+
+    function isWorkspaceRole(wsId, allowedRoles) {
+      return isWorkspaceActiveMember(wsId) &&
+             getWsMemberData(wsId).role_workspace in allowedRoles;
+    }
+
+    function isWorkspaceWakilAdminInWindow(wsId) {
+      return isWorkspaceRole(wsId, ['WAKIL_ADMIN']) &&
+             (!('access_valid_from_ts' in getWsMemberData(wsId)) || getWsMemberData(wsId).access_valid_from_ts <= request.time) &&
+             (!('access_valid_until_ts' in getWsMemberData(wsId)) || getWsMemberData(wsId).access_valid_until_ts >= request.time);
+    }
+
+    function isWorkspaceKoorzon(wsId) {
+      return isWorkspaceActiveMember(wsId) && getWsMemberData(wsId).is_koorzon == true;
+    }
+
+    // ===============================================================
     // Collection Rules & Strict Read-Only / Role-Tier Enforcement
     // ===============================================================
 
@@ -302,10 +348,15 @@ service cloud.firestore {
       allow write: if isAdmin();
     }
 
-    // Visitasi & Supervisi: Read for PK+, ONLY Admin/Developer can write/edit/delete
+    // Visitasi & Supervisi: Read for PK+, write for Admin or active Workspace Koorzon
     match /visitasis/{visitasiId} {
-      allow read: if isPK();
-      allow write: if isAdmin();
+      allow read: if isPK() || (isSignedIn() && 'workspace_id' in resource.data && isWorkspaceActiveMember(resource.data.workspace_id));
+      allow create, update: if isAdmin() || (
+        isSignedIn() &&
+        'workspace_id' in request.resource.data &&
+        isWorkspaceKoorzon(request.resource.data.workspace_id)
+      );
+      allow delete: if isAdmin();
     }
     match /visitations/{id} {
       allow read: if isPK();
@@ -316,23 +367,43 @@ service cloud.firestore {
       allow write: if isAdmin();
     }
 
-    // Documents & Correspondence: Read for PR+, ONLY Admin/Developer can write/edit/delete
+    // Documents & Correspondence: Read for PR+ or Workspace Member; Write for Admin or Workspace Wakil Admin / Ketua
     match /suratMasuk/{suratId} {
-      allow read: if isPR();
-      allow write: if isAdmin();
+      allow read: if isPR() || (isSignedIn() && 'workspace_id' in resource.data && isWorkspaceActiveMember(resource.data.workspace_id));
+      allow create, update: if isAdmin() || (
+        isSignedIn() &&
+        'workspace_id' in request.resource.data &&
+        isWorkspaceRole(request.resource.data.workspace_id, ['WAKIL_ADMIN', 'VALIDATOR_KETUA'])
+      );
+      allow delete: if isAdmin();
     }
     match /suratKeluar/{suratId} {
-      allow read: if isPR();
-      allow write: if isAdmin();
+      allow read: if isPR() || (isSignedIn() && 'workspace_id' in resource.data && isWorkspaceActiveMember(resource.data.workspace_id));
+      allow create, update: if isAdmin() || (
+        isSignedIn() &&
+        'workspace_id' in request.resource.data &&
+        isWorkspaceRole(request.resource.data.workspace_id, ['WAKIL_ADMIN', 'VALIDATOR_KETUA'])
+      );
+      allow delete: if isAdmin();
     }
     match /templates/{id} {
-      allow read: if isPR();
-      allow create: if isAdmin() || isValidTemplateCreate();
+      allow read: if isPR() || isSignedIn();
+      allow create: if isAdmin() || isValidTemplateCreate() || (
+        isSignedIn() &&
+        'workspace_id' in request.resource.data &&
+        isWorkspaceRole(request.resource.data.workspace_id, ['WAKIL_ADMIN', 'VALIDATOR_KETUA']) &&
+        request.resource.data.createdBy == request.auth.uid
+      );
       allow update, delete: if isAdmin();
     }
     match /letterTemplates/{id} {
-      allow read: if isPR();
-      allow create: if isAdmin() || isValidTemplateCreate();
+      allow read: if isPR() || isSignedIn();
+      allow create: if isAdmin() || isValidTemplateCreate() || (
+        isSignedIn() &&
+        'workspace_id' in request.resource.data &&
+        isWorkspaceRole(request.resource.data.workspace_id, ['WAKIL_ADMIN', 'VALIDATOR_KETUA']) &&
+        request.resource.data.createdBy == request.auth.uid
+      );
       allow update, delete: if isAdmin();
     }
     match /arsip_digital/{id} {
@@ -340,13 +411,18 @@ service cloud.firestore {
       allow write: if isAdmin();
     }
 
-    // Financial Ledgers: Strict tier read, ONLY Admin/Developer can write/edit/delete
+    // Financial Ledgers: Strict tier read, Admin or active Workspace Bendahara/Ketua/Wakil Admin
     match /kas_transaksi/{id} {
-      allow read: if isPC();
-      allow write: if isAdmin();
+      allow read: if isPC() || (isSignedIn() && 'workspace_id' in resource.data && isWorkspaceActiveMember(resource.data.workspace_id));
+      allow create, update: if isAdmin() || (
+        isSignedIn() &&
+        'workspace_id' in request.resource.data &&
+        isWorkspaceRole(request.resource.data.workspace_id, ['BENDAHARA', 'VALIDATOR_KETUA', 'WAKIL_ADMIN'])
+      );
+      allow delete: if isAdmin();
     }
     match /kas_inventaris/{id} {
-      allow read: if isPK();
+      allow read: if isPK() || (isSignedIn() && 'workspace_id' in resource.data && isWorkspaceActiveMember(resource.data.workspace_id));
       allow write: if isAdmin();
     }
 
@@ -424,9 +500,10 @@ service cloud.firestore {
       allow get: if isValidId(id); // Public single-doc lookup for event QR & attendance page
       allow list: if isSignedIn();
       allow create: if isAdmin() || (
-        isPR() &&
-        'tingkat' in request.resource.data &&
-        isValidTierCreate(request.resource.data.tingkat) &&
+        (
+          (isPR() && 'tingkat' in request.resource.data && isValidTierCreate(request.resource.data.tingkat)) ||
+          ('workspace_id' in request.resource.data && isWorkspaceActiveMember(request.resource.data.workspace_id))
+        ) &&
         request.resource.data.createdBy == request.auth.uid &&
         request.resource.data.title is string &&
         request.resource.data.title.size() > 0 &&
@@ -442,7 +519,7 @@ service cloud.firestore {
         (!('enforceTime' in request.resource.data) || request.resource.data.enforceTime is bool)
       );
       allow update: if isAdmin() || (
-        isPR() &&
+        (isPR() || ('workspace_id' in resource.data && isWorkspaceActiveMember(resource.data.workspace_id))) &&
         'createdBy' in resource.data &&
         resource.data.createdBy == request.auth.uid &&
         isValidAgendaUpdate()
@@ -458,8 +535,8 @@ service cloud.firestore {
 
     // Audit & Activity Logs (Append-only or Admin-only cleanup)
     match /letter_audit_logs/{id} {
-      allow read: if isPR();
-      allow create: if isPR();
+      allow read: if isPR() || isSignedIn();
+      allow create: if isPR() || isSignedIn();
       allow update, delete: if isAdmin();
     }
     match /activity_logs/{id} {
@@ -499,18 +576,20 @@ service cloud.firestore {
     }
 
     match /core_evaluations/{id} {
-      allow read: if isPK();
+      allow read: if isPK() || (isSignedIn() && 'workspace_id' in resource.data && isWorkspaceActiveMember(resource.data.workspace_id));
       allow create: if isAdmin() || (
-        isPK() &&
         isValidCoreEvaluation(request.resource.data) &&
-        request.resource.data.createdBy == request.auth.uid &&
-        (isPC() || request.resource.data.status in ['Draft', 'Diajukan'])
+        request.resource.data.createdBy == request.auth.uid && (
+          (isPK() && (isPC() || request.resource.data.status in ['Draft', 'Diajukan'])) ||
+          ('workspace_id' in request.resource.data && (isWorkspaceKoorzon(request.resource.data.workspace_id) || isWorkspaceRole(request.resource.data.workspace_id, ['WAKIL_ADMIN', 'VALIDATOR_KETUA'])))
+        )
       );
       allow update: if isAdmin() || (
         isValidCoreEvaluation(request.resource.data) &&
         request.resource.data.createdBy == resource.data.createdBy &&
         (
           isPC() ||
+          ('workspace_id' in request.resource.data && (isWorkspaceKoorzon(request.resource.data.workspace_id) || isWorkspaceRole(request.resource.data.workspace_id, ['WAKIL_ADMIN', 'VALIDATOR_KETUA']))) ||
           (
             isPK() &&
             resource.data.createdBy == request.auth.uid &&
@@ -724,6 +803,223 @@ service cloud.firestore {
                       request.resource.data.updatedAt is string &&
                       request.resource.data.updatedAt.size() <= 64 &&
                       (!('updatedBy' in request.resource.data) || request.resource.data.updatedBy == request.auth.uid);
+    }
+
+    // ===============================================================
+    // Ruang Kerja Pimpinan (Workspaces, Members, Pending Updates, Audit Logs, Policies, Programs)
+    // ===============================================================
+    function isValidWorkspaceData(data) {
+      return data.keys().hasAll(['banom', 'tingkatan', 'nama_lembaga', 'nomor_sk', 'tgl_mulai_sk', 'tgl_berakhir_sk', 'status_sk']) &&
+             data.banom in ['IPNU', 'IPPNU'] &&
+             data.tingkatan in ['PC', 'PAC', 'PK', 'PR', 'PAR'] &&
+             data.nama_lembaga is string && data.nama_lembaga.size() > 0 && data.nama_lembaga.size() <= 200 &&
+             data.nomor_sk is string && data.nomor_sk.size() > 0 && data.nomor_sk.size() <= 140 &&
+             data.tgl_mulai_sk is string && data.tgl_mulai_sk.size() <= 40 &&
+             data.tgl_berakhir_sk is string && data.tgl_berakhir_sk.size() <= 40 &&
+             data.status_sk in ['pending', 'active', 'expired', 'rejected'] &&
+             (!('zona_koorzon' in data) || (data.zona_koorzon is string && data.zona_koorzon.size() <= 80)) &&
+             (!('covered_kecamatan' in data) || (data.covered_kecamatan is list && data.covered_kecamatan.size() <= 50)) &&
+             (!('koordinat_gps' in data) || data.koordinat_gps is map);
+    }
+
+    match /workspaces/{workspaceId} {
+      allow get: if isSignedIn();
+      allow list: if isAdmin() || (isSignedIn() && (resource.data.status_sk == 'active' || resource.data.created_by == request.auth.uid));
+      allow create: if isValidId(workspaceId) && isValidWorkspaceData(request.resource.data) && (
+        isAdmin() ||
+        (
+          isSignedIn() &&
+          request.resource.data.status_sk == 'pending' &&
+          request.resource.data.created_by == request.auth.uid
+        )
+      );
+      allow update: if isValidId(workspaceId) && isValidWorkspaceData(request.resource.data) && (
+        isAdmin() ||
+        (
+          isWorkspaceRole(workspaceId, ['WAKIL_ADMIN', 'VALIDATOR_KETUA']) &&
+          request.resource.data.status_sk == resource.data.status_sk &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'nomor_sk', 'tgl_mulai_sk', 'tgl_berakhir_sk', 'sk_version', 'sk_history', 'updated_at'
+          ])
+        )
+      );
+      allow delete: if isAdmin();
+    }
+
+    function isValidWorkspaceMemberData(data) {
+      return data.keys().hasAll(['workspace_id', 'nama', 'unit_bidang', 'jabatan', 'role_workspace']) &&
+             isValidId(data.workspace_id) &&
+             data.nama is string && data.nama.size() > 0 && data.nama.size() <= 200 &&
+             data.unit_bidang is string && data.unit_bidang.size() > 0 && data.unit_bidang.size() <= 160 &&
+             data.jabatan is string && data.jabatan.size() > 0 && data.jabatan.size() <= 160 &&
+             data.role_workspace in ['WAKIL_ADMIN', 'VALIDATOR_KETUA', 'BENDAHARA', 'BPH_BIDANG'] &&
+             (!('nia' in data) || (data.nia is string && data.nia.size() <= 80)) &&
+             (!('tupoksi' in data) || (data.tupoksi is string && data.tupoksi.size() <= 2000)) &&
+             (!('is_koorzon' in data) || data.is_koorzon is bool) &&
+             (!('assigned_zona' in data) || (data.assigned_zona is string && data.assigned_zona.size() <= 80)) &&
+             (!('covered_kecamatan' in data) || (data.covered_kecamatan is list && data.covered_kecamatan.size() <= 50));
+    }
+
+    match /workspace_members/{memberDocId} {
+      allow get: if isAdmin() || (
+        isSignedIn() && (
+          resource.data.uid == request.auth.uid ||
+          isWorkspaceActiveMember(resource.data.workspace_id) ||
+          (isWorkspaceExists(resource.data.workspace_id) && getWorkspaceData(resource.data.workspace_id).created_by == request.auth.uid)
+        )
+      );
+      allow list: if isAdmin() || (
+        isSignedIn() && (
+          resource.data.uid == request.auth.uid ||
+          isWorkspaceActiveMember(resource.data.workspace_id) ||
+          (exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+           'nomorIndukAnggota' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data &&
+           resource.data.nia == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.nomorIndukAnggota)
+        )
+      );
+      allow create: if isValidId(memberDocId) && isValidWorkspaceMemberData(request.resource.data) && (
+        isAdmin() ||
+        (
+          isSignedIn() &&
+          !('access_valid_from_ts' in request.resource.data) &&
+          !('access_valid_until_ts' in request.resource.data) &&
+          isWorkspaceExists(request.resource.data.workspace_id) &&
+          (
+            getWorkspaceData(request.resource.data.workspace_id).created_by == request.auth.uid ||
+            isWorkspaceRole(request.resource.data.workspace_id, ['WAKIL_ADMIN', 'VALIDATOR_KETUA'])
+          )
+        )
+      );
+      allow update: if isValidId(memberDocId) && isValidWorkspaceMemberData(request.resource.data) && (
+        isAdmin() ||
+        (
+          isWorkspaceRole(resource.data.workspace_id, ['WAKIL_ADMIN', 'VALIDATOR_KETUA']) &&
+          !('access_valid_from' in request.resource.data.diff(resource.data).affectedKeys()) &&
+          !('access_valid_until' in request.resource.data.diff(resource.data).affectedKeys()) &&
+          !('access_valid_from_ts' in request.resource.data.diff(resource.data).affectedKeys()) &&
+          !('access_valid_until_ts' in request.resource.data.diff(resource.data).affectedKeys())
+        ) ||
+        (
+          isSignedIn() &&
+          resource.data.uid == null &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['uid', 'updated_at']) &&
+          request.resource.data.uid == request.auth.uid &&
+          exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+          'nomorIndukAnggota' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data &&
+          resource.data.nia == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.nomorIndukAnggota
+        )
+      );
+      allow delete: if isAdmin();
+    }
+
+    function isValidPendingUpdateCreate(data) {
+      return data.keys().hasAll(['workspace_id', 'target_collection', 'target_doc_id', 'old_data', 'new_data', 'proposed_by', 'status', 'created_at']) &&
+             isValidId(data.workspace_id) &&
+             data.target_collection in ['members', 'pks', 'pimpinan', 'workspaces'] &&
+             data.target_doc_id is string && data.target_doc_id.size() > 0 && data.target_doc_id.size() <= 160 &&
+             data.old_data is map &&
+             data.new_data is map &&
+             data.proposed_by == request.auth.uid &&
+             data.status == 'pending' &&
+             data.created_at is string && data.created_at.size() <= 64;
+    }
+
+    match /pending_updates/{updateId} {
+      allow read: if isAdmin() || (
+        isSignedIn() && (
+          resource.data.proposed_by == request.auth.uid ||
+          isWorkspaceActiveMember(resource.data.workspace_id)
+        )
+      );
+      allow create: if isValidId(updateId) && isValidPendingUpdateCreate(request.resource.data) && (
+        isAdmin() ||
+        isWorkspaceWakilAdminInWindow(request.resource.data.workspace_id) ||
+        (isWorkspaceKoorzon(request.resource.data.workspace_id) && request.resource.data.target_collection in ['pks', 'pimpinan'])
+      );
+      allow update, delete: if isAdmin();
+    }
+
+    function isValidAuditLogCreate(data) {
+      return data.keys().hasAll(['workspace_id', 'uid', 'actor_name', 'role_workspace', 'action', 'summary', 'created_at']) &&
+             isValidId(data.workspace_id) &&
+             data.uid == request.auth.uid &&
+             data.actor_name is string && data.actor_name.size() > 0 && data.actor_name.size() <= 200 &&
+             data.role_workspace is string && data.role_workspace.size() > 0 && data.role_workspace.size() <= 60 &&
+             data.action is string && data.action.size() > 0 && data.action.size() <= 120 &&
+             data.summary is string && data.summary.size() > 0 && data.summary.size() <= 1000 &&
+             data.created_at is string && data.created_at.size() <= 64;
+    }
+
+    match /audit_logs/{logId} {
+      allow read: if isAdmin() || (
+        isSignedIn() && (
+          resource.data.uid == request.auth.uid ||
+          isWorkspaceActiveMember(resource.data.workspace_id)
+        )
+      );
+      allow create: if isValidId(logId) && isSignedIn() && isValidAuditLogCreate(request.resource.data);
+      allow update, delete: if false; // strictly immutable workspace audit trail
+    }
+
+    function isValidWorkspacePolicy(data) {
+      return data.keys().hasAll(['workspace_id', 'nomor_keputusan', 'tanggal', 'forum_rapat', 'judul', 'isi_kebijakan', 'created_by', 'created_at']) &&
+             isValidId(data.workspace_id) &&
+             data.nomor_keputusan is string && data.nomor_keputusan.size() > 0 && data.nomor_keputusan.size() <= 140 &&
+             data.tanggal is string && data.tanggal.size() <= 40 &&
+             data.forum_rapat is string && data.forum_rapat.size() > 0 && data.forum_rapat.size() <= 160 &&
+             data.judul is string && data.judul.size() > 0 && data.judul.size() <= 240 &&
+             data.isi_kebijakan is string && data.isi_kebijakan.size() > 0 && data.isi_kebijakan.size() <= 5000 &&
+             (!('status' in data) || data.status in ['Aktif', 'Direvisi', 'Dicabut']);
+    }
+
+    match /workspace_policies/{policyId} {
+      allow read: if isAdmin() || (isSignedIn() && isWorkspaceActiveMember(resource.data.workspace_id));
+      allow create: if isValidId(policyId) && isValidWorkspacePolicy(request.resource.data) && (
+        isAdmin() ||
+        (
+          request.resource.data.created_by == request.auth.uid &&
+          isWorkspaceRole(request.resource.data.workspace_id, ['WAKIL_ADMIN', 'VALIDATOR_KETUA', 'BENDAHARA'])
+        )
+      );
+      allow update: if isValidId(policyId) && isValidWorkspacePolicy(request.resource.data) &&
+                       request.resource.data.workspace_id == resource.data.workspace_id && (
+        isAdmin() ||
+        isWorkspaceRole(resource.data.workspace_id, ['WAKIL_ADMIN', 'VALIDATOR_KETUA'])
+      );
+      allow delete: if isAdmin();
+    }
+
+    function isValidWorkspaceProgram(data) {
+      return data.keys().hasAll(['workspace_id', 'unit_bidang', 'nama_program', 'target_output', 'status_realisasi', 'created_by', 'created_at']) &&
+             isValidId(data.workspace_id) &&
+             data.unit_bidang is string && data.unit_bidang.size() > 0 && data.unit_bidang.size() <= 160 &&
+             data.nama_program is string && data.nama_program.size() > 0 && data.nama_program.size() <= 240 &&
+             data.target_output is string && data.target_output.size() > 0 && data.target_output.size() <= 1000 &&
+             data.status_realisasi in ['Direncanakan', 'Terlaksana', 'Perubahan Waktu', 'Tidak Terlaksana'] &&
+             (!('estimasi_biaya' in data) || data.estimasi_biaya is number) &&
+             (!('realisasi_biaya' in data) || data.realisasi_biaya is number) &&
+             (!('linked_letter_ids' in data) || (data.linked_letter_ids is list && data.linked_letter_ids.size() <= 50)) &&
+             (!('linked_agenda_ids' in data) || (data.linked_agenda_ids is list && data.linked_agenda_ids.size() <= 50)) &&
+             (!('dokumentasi_urls' in data) || (data.dokumentasi_urls is list && data.dokumentasi_urls.size() <= 30)) &&
+             (!('alasan_perubahan' in data) || (data.alasan_perubahan is string && data.alasan_perubahan.size() <= 1500)) &&
+             (!('kendala_teknis' in data) || (data.kendala_teknis is string && data.kendala_teknis.size() <= 1500));
+    }
+
+    match /workspace_programs/{programId} {
+      allow read: if isAdmin() || (isSignedIn() && isWorkspaceActiveMember(resource.data.workspace_id));
+      allow create: if isValidId(programId) && isValidWorkspaceProgram(request.resource.data) && (
+        isAdmin() ||
+        (
+          request.resource.data.created_by == request.auth.uid &&
+          isWorkspaceActiveMember(request.resource.data.workspace_id)
+        )
+      );
+      allow update: if isValidId(programId) && isValidWorkspaceProgram(request.resource.data) &&
+                       request.resource.data.workspace_id == resource.data.workspace_id && (
+        isAdmin() ||
+        isWorkspaceActiveMember(resource.data.workspace_id)
+      );
+      allow delete: if isAdmin() || isWorkspaceRole(resource.data.workspace_id, ['WAKIL_ADMIN', 'VALIDATOR_KETUA']);
     }
   }
 }

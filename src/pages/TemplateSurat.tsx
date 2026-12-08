@@ -7,6 +7,7 @@ import {
 import { collection, addDoc, deleteDoc, doc, onSnapshot, query, orderBy } from 'firebase/firestore';
 import { db } from '../firebase';
 import { useFirebase } from '../components/FirebaseProvider';
+import { useWorkspace } from '../components/workspace/WorkspaceProvider';
 import { useToast } from '../components/Toast';
 import { useFavorites } from '../hooks/useFavorites';
 import { cn } from '../lib/utils';
@@ -1711,6 +1712,11 @@ Semoga ilmu dan pengalaman berorganisasi yang diperoleh menjadi amal jariyah ser
 
 export const TemplateSurat: React.FC = () => {
   const { user, role: userRole, userData } = useFirebase();
+  const {
+    activeWorkspace,
+    capability: workspaceCapability,
+    recordWorkspaceAudit,
+  } = useWorkspace();
   const { showToast } = useToast();
   const { favorites, isFavorite, toggleFavorite } = useFavorites();
   const [templates, setTemplates] = useState<LetterTemplate[]>([]);
@@ -1723,11 +1729,28 @@ export const TemplateSurat: React.FC = () => {
     [favorites]
   );
 
-  // User Authority Level strictly aligned with Firestore users/{uid}.role
+  const wsLockedTier: OrgTier | null = React.useMemo(() => {
+    if (!workspaceCapability.isWorkspaceMode || !activeWorkspace) return null;
+    return (activeWorkspace.tingkatan === 'PAR' ? 'PR' : activeWorkspace.tingkatan) as OrgTier;
+  }, [workspaceCapability.isWorkspaceMode, activeWorkspace]);
+
+  // User Authority Level strictly aligned with Firestore users/{uid}.role OR active Ruang Kerja Pimpinan
+  const isDeveloperRole = (userRole || '').toLowerCase() === 'developer';
   const canEditOrDeleteTemplates = isAdminOrDeveloper(userRole);
-  const canCreateCustomTemplate = canCreateLetterTemplate(userRole);
+  const canCreateCustomTemplate = isDeveloperRole
+    ? true
+    : workspaceCapability.isWorkspaceMode
+      ? workspaceCapability.canManageLettersLockedTier
+      : canCreateLetterTemplate(userRole);
 
   const userLevel = React.useMemo<'ADMIN' | 'PC' | 'PAC' | 'PK' | 'PR' | 'READONLY'>(() => {
+    if (canEditOrDeleteTemplates) return 'ADMIN';
+    if (workspaceCapability.isWorkspaceMode && wsLockedTier) {
+      if (!workspaceCapability.canManageLettersLockedTier) {
+        return 'READONLY';
+      }
+      return wsLockedTier;
+    }
     const roleUpper = (userRole || '').toUpperCase();
     if (roleUpper === 'ADMIN' || roleUpper === 'DEVELOPER') return 'ADMIN';
     if (roleUpper === 'PC') return 'PC';
@@ -1735,13 +1758,19 @@ export const TemplateSurat: React.FC = () => {
     if (roleUpper === 'PK') return 'PK';
     if (roleUpper === 'PR') return 'PR';
     return 'READONLY';
-  }, [userRole]);
+  }, [userRole, canEditOrDeleteTemplates, workspaceCapability.isWorkspaceMode, workspaceCapability.canManageLettersLockedTier, wsLockedTier]);
 
-  // Allowed Level Presets for current user
+  // Allowed Level Presets for current user (strictly locked in Workspace mode, except Admin/Developer)
   const allowedPresets = React.useMemo<OrgTier[]>(() => {
+    if (canEditOrDeleteTemplates) {
+      return getAllowedOrgTiers(userRole);
+    }
+    if (workspaceCapability.isWorkspaceMode && wsLockedTier) {
+      return workspaceCapability.canManageLettersLockedTier ? [wsLockedTier] : [];
+    }
     return getAllowedOrgTiers(userRole);
-  }, [userRole]);
-  const defaultUserTier = getDefaultOrgTier(userRole);
+  }, [userRole, canEditOrDeleteTemplates, workspaceCapability.isWorkspaceMode, workspaceCapability.canManageLettersLockedTier, wsLockedTier]);
+  const defaultUserTier = wsLockedTier || getDefaultOrgTier(userRole);
 
   // Filter states for PR & PK Dropdowns across 40 Kecamatans
   const [selectedKecamatanPr, setSelectedKecamatanPr] = useState<string>('SEMUA');
@@ -1958,8 +1987,19 @@ export const TemplateSurat: React.FC = () => {
     }
   };
 
-  // Auto-align Preset and tierFilter on initial load or role update matching logged-in account
+  // Auto-align Preset and tierFilter on initial load, role update, or Workspace switch
   useEffect(() => {
+    if (workspaceCapability.isWorkspaceMode && activeWorkspace && wsLockedTier) {
+      applyLevelPreset(wsLockedTier);
+      setSelectedOrgChoice(activeWorkspace.banom);
+      setNamaWilayah(activeWorkspace.nama_lembaga.toUpperCase());
+      if (activeWorkspace.koordinat_gps?.alamat) {
+        setAlamatSekretariat(activeWorkspace.koordinat_gps.alamat);
+      }
+      setTierFilter(wsLockedTier);
+      return;
+    }
+
     const defaultLvl = allowedPresets[0] || 'PR';
     if (userLevel !== 'ADMIN') {
       if (!allowedPresets.includes(kodeTingkat)) {
@@ -1968,7 +2008,7 @@ export const TemplateSurat: React.FC = () => {
         setTierFilter((prev) => (prev === 'ALL' || !allowedPresets.includes(prev) ? defaultLvl : prev));
       }
     }
-  }, [userLevel, allowedPresets]);
+  }, [userLevel, allowedPresets, workspaceCapability.isWorkspaceMode, activeWorkspace?.id, wsLockedTier]);
 
   // Keep selectedTemplate aligned with user tier & authority under strict hierarchy
   useEffect(() => {
@@ -2611,11 +2651,12 @@ export const TemplateSurat: React.FC = () => {
   // 2. Template specifies tingkatWewenang and current kodeTingkat is not in it
   // 3. Template requires SK Authority and current kodeTingkat is not 'PC'
   const isAuthorityViolated = Boolean(
-    strictHierarchyMode && selectedTemplate && (
-      !isTemplateAllowedForRole(selectedTemplate) ||
-      (selectedTemplate.tingkatWewenang && !selectedTemplate.tingkatWewenang.includes(kodeTingkat)) ||
-      (selectedTemplate.requiresSKAuthority && kodeTingkat !== 'PC')
-    )
+    !isDeveloperRole &&
+      strictHierarchyMode &&
+      selectedTemplate &&
+      (!isTemplateAllowedForRole(selectedTemplate) ||
+        (selectedTemplate.tingkatWewenang && !selectedTemplate.tingkatWewenang.includes(kodeTingkat)) ||
+        (selectedTemplate.requiresSKAuthority && kodeTingkat !== 'PC'))
   );
 
   const handleSaveCustomTemplate = async (e: React.FormEvent) => {
@@ -2640,7 +2681,7 @@ export const TemplateSurat: React.FC = () => {
     setIsSavingCustomTemplate(true);
     try {
       const isSK = customTplForm.category === 'SK' || customTplForm.indeks === '01';
-      await addDoc(collection(db, 'letterTemplates'), {
+      const createdTplRef = await addDoc(collection(db, 'letterTemplates'), {
         name: customTplForm.name.trim(),
         type: customTplForm.type.trim() || 'Kustom',
         organisasi: customTplForm.organisasi,
@@ -2651,9 +2692,16 @@ export const TemplateSurat: React.FC = () => {
         requiresSKAuthority: isSK,
         subject: customTplForm.subject.trim(),
         body: customTplForm.body,
+        ...(activeWorkspace?.id ? { workspace_id: activeWorkspace.id } : {}),
         createdBy: user?.uid || 'system',
         createdAt: new Date().toISOString(),
       });
+      await recordWorkspaceAudit(
+        'LETTER_TEMPLATE_CREATED',
+        `Menyimpan template surat "${customTplForm.name.trim()}" (${customTplForm.tingkat}).`,
+        'letterTemplates',
+        createdTplRef.id
+      );
       showToast(`Template surat tingkat ${customTplForm.tingkat} berhasil disimpan ke koleksi.`, 'success');
       setIsSaveTemplateModalOpen(false);
     } catch (err: any) {
@@ -2734,6 +2782,12 @@ export const TemplateSurat: React.FC = () => {
       userLevel,
       details: `${viaUpload ? 'Mengunggah gambar' : 'Membubuhkan'} tanda tangan (${actionLabel}) pada dokumen nomor ${currentLetterNumber}`
     });
+    void recordWorkspaceAudit(
+      `LETTER_${actionType}`,
+      `${actionLabel} pada surat nomor ${currentLetterNumber} (${selectedTemplate?.name || 'Surat Resmi'}).`,
+      'letter_audit_logs',
+      currentLetterNumber
+    );
 
     showToast(
       viaUpload
@@ -2859,6 +2913,12 @@ export const TemplateSurat: React.FC = () => {
       userLevel,
       details: `Mencetak / mengekspor dokumen resmi PDF nomor ${currentLetterNumber}`
     });
+    void recordWorkspaceAudit(
+      'LETTER_PRINTED',
+      `Mencetak dokumen resmi nomor ${currentLetterNumber} (${selectedTemplate?.name || 'Surat Resmi'}).`,
+      'letter_audit_logs',
+      currentLetterNumber
+    );
 
     window.print();
   };
@@ -2925,6 +2985,12 @@ export const TemplateSurat: React.FC = () => {
         userLevel,
         details: `Mengunduh berkas PDF resmi (${filename}) nomor ${currentLetterNumber}`,
       });
+      void recordWorkspaceAudit(
+        'LETTER_PDF_DOWNLOADED',
+        `Mengunduh PDF surat resmi ${filename} (${currentLetterNumber}).`,
+        'letter_audit_logs',
+        currentLetterNumber
+      );
 
       showToast(`Berhasil mengunduh ${filename}`, 'success');
     } catch (err: unknown) {
@@ -3075,6 +3141,14 @@ export const TemplateSurat: React.FC = () => {
           <span className="text-emerald-400 font-semibold">
             {tingkatPimpinan} {orgSingkatLabel} {namaWilayah}
           </span>
+          {workspaceCapability.isWorkspaceMode && activeWorkspace && (
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-500 font-bold">
+              <Lock size={11} />{' '}
+              {workspaceCapability.isDeveloperFullControl
+                ? `Mode Developer · Kop Terisi (${activeWorkspace.tingkatan} ${activeWorkspace.banom})`
+                : `Kop & Tingkatan Terkunci (${activeWorkspace.tingkatan} ${activeWorkspace.banom})`}
+            </span>
+          )}
         </div>
 
         {canCreateCustomTemplate && (

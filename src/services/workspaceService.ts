@@ -1,0 +1,1117 @@
+import {
+  Timestamp,
+  addDoc,
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  query,
+  setDoc,
+  updateDoc,
+  where,
+  writeBatch,
+} from 'firebase/firestore';
+import { db, handleFirestoreError, OperationType } from '../firebase';
+import { encryptData } from '../utils/securityEncryption';
+import { encryptMemberRecord } from '../utils/memberUserSync';
+import { toJSDate } from '../utils/dateUtils';
+import { isWithinAccessWindow } from '../utils/timestampUtils';
+import type {
+  PendingUpdate,
+  PendingUpdateTargetCollection,
+  Workspace,
+  WorkspaceAuditLog,
+  WorkspaceBanom,
+  WorkspaceCapability,
+  WorkspaceMember,
+  WorkspacePolicy,
+  WorkspaceProgram,
+  WorkspaceRole,
+  WorkspaceTingkatan,
+} from '../types/workspace';
+
+export interface WorkspaceActorInfo {
+  uid: string;
+  actorName: string;
+  actorEmail?: string | null;
+}
+
+export function getWorkspaceRoleLabel(role?: WorkspaceRole | string | null, isKoorzon?: boolean): string {
+  if (isKoorzon && role === 'BPH_BIDANG') {
+    return 'BPH / Koorzon';
+  }
+  switch (role) {
+    case 'DEVELOPER':
+      return 'Developer (Kendali Penuh)';
+    case 'WAKIL_ADMIN':
+      return 'Sekretaris Induk (Wakil Admin)';
+    case 'VALIDATOR_KETUA':
+      return 'Ketua (Validator)';
+    case 'BENDAHARA':
+      return 'Bendahara';
+    case 'BPH_BIDANG':
+      return 'BPH Bidang';
+    default:
+      return role || 'Pengurus';
+  }
+}
+
+export function resolveWorkspaceCapability(
+  workspace: Workspace | null,
+  membership: WorkspaceMember | null,
+  now: Date = new Date(),
+  systemRole?: string | null
+): WorkspaceCapability {
+  const isDeveloper = systemRole === 'developer';
+
+  if (isDeveloper && workspace) {
+    return {
+      isPersonalMode: false,
+      isWorkspaceMode: true,
+      isDeveloperFullControl: true,
+      workspace,
+      membership,
+      roleWorkspace: membership?.role_workspace || 'WAKIL_ADMIN',
+      isWakilAdmin: true,
+      isWakilAdminInWindow: true,
+      isKetuaValidator: true,
+      isBendahara: true,
+      isBphBidang: false,
+      isKoorzon: true,
+      assignedZona: membership?.assigned_zona || workspace.zona_koorzon || 'Semua Zona',
+      coveredKecamatan:
+        Array.isArray(membership?.covered_kecamatan) && membership.covered_kecamatan.length > 0
+          ? membership.covered_kecamatan
+          : Array.isArray(workspace.covered_kecamatan)
+            ? workspace.covered_kecamatan
+            : [],
+      unitBidang: membership?.unit_bidang || 'Developer Sistem',
+      canManageLettersLockedTier: true,
+      canSignLetters: true,
+      canManageFinance: true,
+      canCreateAgendaOrProgram: true,
+      canManageStructure: true,
+      canManagePolicies: true,
+      isReadOnlyDirectory: false,
+      canProposeDirectoryUpdate: true,
+      canInputVisitasiOrCore: true,
+    };
+  }
+
+  if (!workspace || !membership || workspace.status_sk !== 'active' || membership.is_active === false) {
+    return {
+      isPersonalMode: true,
+      isWorkspaceMode: false,
+      isDeveloperFullControl: false,
+      workspace: null,
+      membership: null,
+      roleWorkspace: null,
+      isWakilAdmin: false,
+      isWakilAdminInWindow: false,
+      isKetuaValidator: false,
+      isBendahara: false,
+      isBphBidang: false,
+      isKoorzon: false,
+      assignedZona: '',
+      coveredKecamatan: [],
+      unitBidang: '',
+      canManageLettersLockedTier: false,
+      canSignLetters: false,
+      canManageFinance: false,
+      canCreateAgendaOrProgram: false,
+      canManageStructure: false,
+      canManagePolicies: false,
+      isReadOnlyDirectory: true,
+      canProposeDirectoryUpdate: false,
+      canInputVisitasiOrCore: false,
+    };
+  }
+
+  const roleWorkspace = membership.role_workspace;
+  const isWakilAdmin = roleWorkspace === 'WAKIL_ADMIN';
+  const isWakilAdminInWindow =
+    isWakilAdmin &&
+    isWithinAccessWindow(membership.access_valid_from, membership.access_valid_until, now);
+  const isKetuaValidator = roleWorkspace === 'VALIDATOR_KETUA';
+  const isBendahara = roleWorkspace === 'BENDAHARA';
+  const isBphBidang = roleWorkspace === 'BPH_BIDANG';
+  const isKoorzon = Boolean(membership.is_koorzon);
+
+  return {
+    isPersonalMode: false,
+    isWorkspaceMode: true,
+    isDeveloperFullControl: false,
+    workspace,
+    membership,
+    roleWorkspace,
+    isWakilAdmin,
+    isWakilAdminInWindow,
+    isKetuaValidator,
+    isBendahara,
+    isBphBidang,
+    isKoorzon,
+    assignedZona: membership.assigned_zona || workspace.zona_koorzon || '',
+    coveredKecamatan: Array.isArray(membership.covered_kecamatan)
+      ? membership.covered_kecamatan
+      : Array.isArray(workspace.covered_kecamatan)
+        ? workspace.covered_kecamatan
+        : [],
+    unitBidang: membership.unit_bidang || 'Pengurus Harian',
+    canManageLettersLockedTier: isWakilAdmin || isKetuaValidator,
+    canSignLetters: isKetuaValidator,
+    canManageFinance: isBendahara || isKetuaValidator || isWakilAdmin,
+    canCreateAgendaOrProgram: true,
+    canManageStructure: isWakilAdmin || isKetuaValidator,
+    canManagePolicies: isWakilAdmin || isKetuaValidator || isBendahara,
+    isReadOnlyDirectory: !isWakilAdminInWindow && !isKoorzon,
+    canProposeDirectoryUpdate:
+      isWakilAdminInWindow || (isKoorzon && workspace.tingkatan === 'PC'),
+    canInputVisitasiOrCore:
+      isKoorzon || isWakilAdmin || isKetuaValidator || workspace.tingkatan === 'PK',
+  };
+}
+
+function makeDocId(prefix: string): string {
+  const rand = Math.random().toString(36).slice(2, 8);
+  return `${prefix}_${Date.now()}_${rand}`;
+}
+
+export async function logWorkspaceAudit(params: {
+  workspaceId: string;
+  workspaceName?: string;
+  actor: WorkspaceActorInfo;
+  roleWorkspace: string;
+  action: string;
+  summary: string;
+  targetCollection?: string;
+  targetId?: string;
+  metadata?: Record<string, any>;
+}): Promise<void> {
+  if (!params.actor?.uid || !params.workspaceId) return;
+  const logId = makeDocId('audit');
+  const payload: Omit<WorkspaceAuditLog, 'id'> = {
+    workspace_id: params.workspaceId,
+    workspace_name: params.workspaceName || '',
+    uid: params.actor.uid,
+    actor_name: params.actor.actorName || params.actor.actorEmail || 'Pengguna',
+    actor_email: params.actor.actorEmail || '',
+    role_workspace: params.roleWorkspace || 'PERSONAL',
+    action: params.action,
+    target_collection: params.targetCollection || '',
+    target_id: params.targetId || '',
+    summary: params.summary.slice(0, 980),
+    metadata: params.metadata || {},
+    created_at: new Date().toISOString(),
+  };
+
+  try {
+    await setDoc(doc(db, 'audit_logs', logId), payload);
+  } catch (error) {
+    console.warn('Workspace audit log notice:', error);
+  }
+}
+
+export interface CreateWorkspaceInput {
+  banom: WorkspaceBanom;
+  tingkatan: WorkspaceTingkatan;
+  nama_lembaga: string;
+  zona_koorzon: string;
+  covered_kecamatan?: string[];
+  nomor_sk: string;
+  tgl_mulai_sk: string;
+  tgl_berakhir_sk: string;
+  koordinat_gps: { lat: number; lng: number; alamat?: string };
+  autoActivate?: boolean;
+  actor: WorkspaceActorInfo;
+  members: Array<
+    Omit<
+      WorkspaceMember,
+      'id' | 'workspace_id' | 'access_valid_from' | 'access_valid_until' | 'sk_version' | 'is_active'
+    >
+  >;
+}
+
+export async function createWorkspaceWithMembers(
+  input: CreateWorkspaceInput
+): Promise<string> {
+  const now = new Date().toISOString();
+  const workspaceId = makeDocId('ws');
+  const status_sk = input.autoActivate ? 'active' : 'pending';
+
+  const workspaceDoc: Omit<Workspace, 'id'> = {
+    banom: input.banom,
+    tingkatan: input.tingkatan,
+    nama_lembaga: input.nama_lembaga.trim(),
+    zona_koorzon: input.zona_koorzon.trim(),
+    covered_kecamatan: input.covered_kecamatan || [],
+    nomor_sk: input.nomor_sk.trim(),
+    tgl_mulai_sk: input.tgl_mulai_sk,
+    tgl_berakhir_sk: input.tgl_berakhir_sk,
+    koordinat_gps: input.koordinat_gps,
+    status_sk,
+    sk_version: 1,
+    sk_history: [
+      {
+        sk_version: 1,
+        nomor_sk: input.nomor_sk.trim(),
+        tgl_mulai_sk: input.tgl_mulai_sk,
+        tgl_berakhir_sk: input.tgl_berakhir_sk,
+        catatan: 'SK Kepengurusan Awal',
+        updated_at: now,
+        updated_by: input.actor.uid,
+        updated_by_name: input.actor.actorName,
+      },
+    ],
+    ...(input.autoActivate
+      ? {
+          approved_by: input.actor.uid,
+          approved_by_name: input.actor.actorName,
+          approved_at: now,
+        }
+      : {}),
+    created_by: input.actor.uid,
+    created_by_name: input.actor.actorName,
+    created_at: now,
+    updated_at: now,
+  };
+
+  try {
+    await setDoc(doc(db, 'workspaces', workspaceId), workspaceDoc);
+
+    const batch = writeBatch(db);
+    const seenMemberIds = new Set<string>();
+
+    input.members.forEach((m, idx) => {
+      const uidClean = String(m.uid || '').trim();
+      const docId =
+        uidClean && !seenMemberIds.has(`${workspaceId}_${uidClean}`)
+          ? `${workspaceId}_${uidClean}`
+          : `${workspaceId}_m_${idx}_${Date.now()}`;
+      seenMemberIds.add(docId);
+
+      const defaultFrom = input.tgl_mulai_sk || now.slice(0, 10);
+      const defaultUntil = input.tgl_berakhir_sk || now.slice(0, 10);
+
+      const memberDoc: Record<string, any> = {
+        workspace_id: workspaceId,
+        member_id: m.member_id || '',
+        uid: uidClean || null,
+        nia: (m.nia || '').trim(),
+        nama: m.nama.trim(),
+        email: (m.email || '').trim(),
+        unit_bidang: m.unit_bidang.trim() || 'Pengurus Harian',
+        jabatan: m.jabatan.trim(),
+        role_workspace: m.role_workspace,
+        tupoksi: m.tupoksi || '',
+        is_koorzon: Boolean(m.is_koorzon),
+        assigned_zona: m.assigned_zona || '',
+        covered_kecamatan: Array.isArray(m.covered_kecamatan) ? m.covered_kecamatan : [],
+        access_valid_from: defaultFrom,
+        access_valid_until: defaultUntil,
+        sk_version: 1,
+        is_active: true,
+        created_at: now,
+        updated_at: now,
+      };
+
+      if (input.autoActivate) {
+        const fromDate = toJSDate(defaultFrom) || new Date();
+        const untilDate = toJSDate(defaultUntil) || new Date();
+        untilDate.setHours(23, 59, 59, 999);
+        memberDoc.access_valid_from_ts = Timestamp.fromDate(fromDate);
+        memberDoc.access_valid_until_ts = Timestamp.fromDate(untilDate);
+      }
+
+      batch.set(doc(db, 'workspace_members', docId), memberDoc);
+    });
+
+    await batch.commit();
+
+    await logWorkspaceAudit({
+      workspaceId,
+      workspaceName: workspaceDoc.nama_lembaga,
+      actor: input.actor,
+      roleWorkspace: input.autoActivate ? 'ADMIN_UTAMA' : 'PROPOSER',
+      action: 'WORKSPACE_SK_CREATED',
+      targetCollection: 'workspaces',
+      targetId: workspaceId,
+      summary: `Mengajukan Ruang Kerja ${workspaceDoc.nama_lembaga} (SK ${workspaceDoc.nomor_sk}) dengan ${input.members.length} pengurus.`,
+    });
+
+    return workspaceId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, 'workspaces');
+  }
+}
+
+export async function reshuffleWorkspaceMembers(params: {
+  workspace: Workspace;
+  existingMembers: WorkspaceMember[];
+  nextMembers: Array<
+    Omit<
+      WorkspaceMember,
+      'id' | 'workspace_id' | 'access_valid_from' | 'access_valid_until' | 'sk_version' | 'is_active'
+    >
+  >;
+  nomor_sk_baru: string;
+  tgl_mulai_baru: string;
+  tgl_berakhir_baru: string;
+  catatan_reshuffle: string;
+  actor: WorkspaceActorInfo;
+  roleWorkspace: string;
+}): Promise<void> {
+  const now = new Date().toISOString();
+  const prevVersion = Number(params.workspace.sk_version || 1);
+  const nextVersion = prevVersion + 1;
+
+  try {
+    const batch = writeBatch(db);
+
+    // Preserve previous active seats into archival snapshots without deleting performance history
+    params.existingMembers
+      .filter((m) => m.is_active !== false)
+      .forEach((oldMember, idx) => {
+        const archiveId = `${params.workspace.id}_hist_v${prevVersion}_${idx}_${Date.now()}`;
+        batch.set(doc(db, 'workspace_members', archiveId), {
+          ...oldMember,
+          id: archiveId,
+          is_active: false,
+          ended_at: now,
+          reshuffle_note: params.catatan_reshuffle || `Digantikan oleh SK v${nextVersion}`,
+          updated_at: now,
+        });
+
+        // Deactivate the active doc slot (will be overwritten cleanly if same uid remains active in new SK)
+        batch.update(doc(db, 'workspace_members', oldMember.id), {
+          is_active: false,
+          ended_at: now,
+          reshuffle_note: params.catatan_reshuffle || `Digantikan oleh SK v${nextVersion}`,
+          updated_at: now,
+        });
+      });
+
+    const seenSlots = new Set<string>();
+    params.nextMembers.forEach((m, idx) => {
+      const uidClean = String(m.uid || '').trim();
+      const docId =
+        uidClean && !seenSlots.has(`${params.workspace.id}_${uidClean}`)
+          ? `${params.workspace.id}_${uidClean}`
+          : `${params.workspace.id}_v${nextVersion}_${idx}_${Date.now()}`;
+      seenSlots.add(docId);
+
+      batch.set(doc(db, 'workspace_members', docId), {
+        workspace_id: params.workspace.id,
+        member_id: m.member_id || '',
+        uid: uidClean || null,
+        nia: (m.nia || '').trim(),
+        nama: m.nama.trim(),
+        email: (m.email || '').trim(),
+        unit_bidang: m.unit_bidang.trim() || 'Pengurus Harian',
+        jabatan: m.jabatan.trim(),
+        role_workspace: m.role_workspace,
+        tupoksi: m.tupoksi || '',
+        is_koorzon: Boolean(m.is_koorzon),
+        assigned_zona: m.assigned_zona || '',
+        covered_kecamatan: Array.isArray(m.covered_kecamatan) ? m.covered_kecamatan : [],
+        access_valid_from: params.tgl_mulai_baru || params.workspace.tgl_mulai_sk,
+        access_valid_until: params.tgl_berakhir_baru || params.workspace.tgl_berakhir_sk,
+        sk_version: nextVersion,
+        is_active: true,
+        reshuffle_note: params.catatan_reshuffle,
+        created_at: now,
+        updated_at: now,
+      });
+    });
+
+    const nextHistory = [
+      ...(Array.isArray(params.workspace.sk_history) ? params.workspace.sk_history : []),
+      {
+        sk_version: nextVersion,
+        nomor_sk: params.nomor_sk_baru.trim(),
+        tgl_mulai_sk: params.tgl_mulai_baru,
+        tgl_berakhir_sk: params.tgl_berakhir_baru,
+        catatan: params.catatan_reshuffle || `Reshuffle / PAW v${nextVersion}`,
+        updated_at: now,
+        updated_by: params.actor.uid,
+        updated_by_name: params.actor.actorName,
+      },
+    ];
+
+    batch.update(doc(db, 'workspaces', params.workspace.id), {
+      nomor_sk: params.nomor_sk_baru.trim(),
+      tgl_mulai_sk: params.tgl_mulai_baru,
+      tgl_berakhir_sk: params.tgl_berakhir_baru,
+      sk_version: nextVersion,
+      sk_history: nextHistory,
+      updated_at: now,
+    });
+
+    await batch.commit();
+
+    await logWorkspaceAudit({
+      workspaceId: params.workspace.id,
+      workspaceName: params.workspace.nama_lembaga,
+      actor: params.actor,
+      roleWorkspace: params.roleWorkspace,
+      action: 'WORKSPACE_RESHUFFLE_PAW',
+      targetCollection: 'workspaces',
+      targetId: params.workspace.id,
+      summary: `Melakukan Reshuffle/PAW SK v${nextVersion} (${params.nomor_sk_baru}) dengan ${params.nextMembers.length} pengurus aktif tanpa menghapus riwayat kinerja sebelumnya.`,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `workspaces/${params.workspace.id}`);
+  }
+}
+
+export async function approveWorkspaceAndSetWindow(params: {
+  workspace: Workspace;
+  members: WorkspaceMember[];
+  accessValidFrom: string;
+  accessValidUntil: string;
+  actor: WorkspaceActorInfo;
+}): Promise<void> {
+  const now = new Date().toISOString();
+  const fromDate = toJSDate(params.accessValidFrom) || new Date();
+  const untilDate = toJSDate(params.accessValidUntil) || new Date();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(params.accessValidUntil.trim())) {
+    untilDate.setHours(23, 59, 59, 999);
+  }
+
+  try {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'workspaces', params.workspace.id), {
+      status_sk: 'active',
+      approved_by: params.actor.uid,
+      approved_by_name: params.actor.actorName,
+      approved_at: now,
+      updated_at: now,
+    });
+
+    params.members
+      .filter((m) => m.is_active !== false)
+      .forEach((m) => {
+        batch.update(doc(db, 'workspace_members', m.id), {
+          access_valid_from: params.accessValidFrom,
+          access_valid_until: params.accessValidUntil,
+          access_valid_from_ts: Timestamp.fromDate(fromDate),
+          access_valid_until_ts: Timestamp.fromDate(untilDate),
+          updated_at: now,
+        });
+      });
+
+    await batch.commit();
+
+    await logWorkspaceAudit({
+      workspaceId: params.workspace.id,
+      workspaceName: params.workspace.nama_lembaga,
+      actor: params.actor,
+      roleWorkspace: 'ADMIN_UTAMA',
+      action: 'WORKSPACE_SK_APPROVED',
+      targetCollection: 'workspaces',
+      targetId: params.workspace.id,
+      summary: `Menyetujui aktivasi SK ${params.workspace.nomor_sk} dan menetapkan jendela akses Wakil Admin (${params.accessValidFrom} s.d. ${params.accessValidUntil}).`,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `workspaces/${params.workspace.id}`);
+  }
+}
+
+export async function updateMemberAccessWindow(params: {
+  workspace: Workspace;
+  member: WorkspaceMember;
+  accessValidFrom: string;
+  accessValidUntil: string;
+  actor: WorkspaceActorInfo;
+}): Promise<void> {
+  const now = new Date().toISOString();
+  const fromDate = toJSDate(params.accessValidFrom) || new Date();
+  const untilDate = toJSDate(params.accessValidUntil) || new Date();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(params.accessValidUntil.trim())) {
+    untilDate.setHours(23, 59, 59, 999);
+  }
+
+  try {
+    await updateDoc(doc(db, 'workspace_members', params.member.id), {
+      access_valid_from: params.accessValidFrom,
+      access_valid_until: params.accessValidUntil,
+      access_valid_from_ts: Timestamp.fromDate(fromDate),
+      access_valid_until_ts: Timestamp.fromDate(untilDate),
+      updated_at: now,
+    });
+
+    await logWorkspaceAudit({
+      workspaceId: params.workspace.id,
+      workspaceName: params.workspace.nama_lembaga,
+      actor: params.actor,
+      roleWorkspace: 'ADMIN_UTAMA',
+      action: 'WAKIL_ADMIN_WINDOW_UPDATED',
+      targetCollection: 'workspace_members',
+      targetId: params.member.id,
+      summary: `Mengatur masa akses ${params.member.nama} (${params.member.jabatan}): ${params.accessValidFrom} s.d. ${params.accessValidUntil}.`,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `workspace_members/${params.member.id}`);
+  }
+}
+
+export async function rejectWorkspaceSK(params: {
+  workspace: Workspace;
+  reason: string;
+  actor: WorkspaceActorInfo;
+}): Promise<void> {
+  const now = new Date().toISOString();
+  try {
+    await updateDoc(doc(db, 'workspaces', params.workspace.id), {
+      status_sk: 'rejected',
+      rejection_reason: params.reason,
+      updated_at: now,
+    });
+    await logWorkspaceAudit({
+      workspaceId: params.workspace.id,
+      workspaceName: params.workspace.nama_lembaga,
+      actor: params.actor,
+      roleWorkspace: 'ADMIN_UTAMA',
+      action: 'WORKSPACE_SK_REJECTED',
+      targetCollection: 'workspaces',
+      targetId: params.workspace.id,
+      summary: `Menolak aktivasi SK ${params.workspace.nomor_sk}: ${params.reason}`,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `workspaces/${params.workspace.id}`);
+  }
+}
+
+export async function proposePendingUpdate(params: {
+  workspace: Workspace;
+  roleWorkspace: string;
+  target_collection: PendingUpdateTargetCollection;
+  target_doc_id: string;
+  action_type: 'create' | 'update';
+  old_data: Record<string, any>;
+  new_data: Record<string, any>;
+  reason: string;
+  actor: WorkspaceActorInfo;
+}): Promise<string> {
+  const now = new Date().toISOString();
+  const updateId = makeDocId('pu');
+
+  const payload: Omit<PendingUpdate, 'id'> = {
+    workspace_id: params.workspace.id,
+    workspace_name: params.workspace.nama_lembaga,
+    target_collection: params.target_collection,
+    target_doc_id: params.target_doc_id || `new_${Date.now()}`,
+    action_type: params.action_type,
+    old_data: params.old_data || {},
+    new_data: params.new_data || {},
+    proposed_by: params.actor.uid,
+    proposed_by_name: params.actor.actorName,
+    proposed_by_role: params.roleWorkspace,
+    reason: params.reason,
+    status: 'pending',
+    created_at: now,
+  };
+
+  try {
+    await setDoc(doc(db, 'pending_updates', updateId), payload);
+    await logWorkspaceAudit({
+      workspaceId: params.workspace.id,
+      workspaceName: params.workspace.nama_lembaga,
+      actor: params.actor,
+      roleWorkspace: params.roleWorkspace,
+      action: 'PENDING_UPDATE_PROPOSED',
+      targetCollection: params.target_collection,
+      targetId: payload.target_doc_id,
+      summary: `Mengajukan ${params.action_type === 'create' ? 'penambahan' : 'perubahan'} data pada ${params.target_collection}: ${params.reason}`,
+    });
+    return updateId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, 'pending_updates');
+  }
+}
+
+function buildEncryptedTargetPayload(
+  targetCollection: PendingUpdateTargetCollection,
+  rawData: Record<string, any>,
+  reviewerUid: string
+): Record<string, any> {
+  const now = new Date().toISOString();
+  if (targetCollection === 'members') {
+    return encryptMemberRecord({
+      ...rawData,
+      updatedAt: now,
+      updatedBy: reviewerUid,
+    });
+  }
+
+  if (targetCollection === 'pimpinan') {
+    const next: Record<string, any> = { ...rawData, updatedAt: now, updatedBy: reviewerUid };
+    ['namaKetua', 'noHp', 'email', 'alamatDomisili', 'namaLembaga'].forEach((f) => {
+      if (next[f]) {
+        const { encrypted } = encryptData(next[f]);
+        next[f] = encrypted;
+      }
+    });
+    next._isEncrypted = true;
+    return next;
+  }
+
+  return {
+    ...rawData,
+    updatedAt: now,
+    updatedBy: reviewerUid,
+  };
+}
+
+export async function approvePendingUpdate(params: {
+  update: PendingUpdate;
+  actor: WorkspaceActorInfo;
+}): Promise<void> {
+  const { update, actor } = params;
+  const now = new Date().toISOString();
+  try {
+    const transformedData = buildEncryptedTargetPayload(
+      update.target_collection,
+      update.new_data,
+      actor.uid
+    );
+
+    if (update.action_type === 'create' || update.target_doc_id.startsWith('new_')) {
+      const targetCol = update.target_collection;
+      await addDoc(collection(db, targetCol), {
+        ...transformedData,
+        createdAt: now,
+        createdBy: update.proposed_by,
+      });
+    } else {
+      const targetRef = doc(db, update.target_collection, update.target_doc_id);
+      const snap = await getDoc(targetRef);
+      if (snap.exists()) {
+        await updateDoc(targetRef, transformedData);
+      } else {
+        await setDoc(targetRef, { ...transformedData, createdAt: now }, { merge: true });
+      }
+    }
+
+    await updateDoc(doc(db, 'pending_updates', update.id), {
+      status: 'approved',
+      reviewed_by: actor.uid,
+      reviewed_by_name: actor.actorName,
+      reviewed_at: now,
+    });
+
+    await logWorkspaceAudit({
+      workspaceId: update.workspace_id,
+      workspaceName: update.workspace_name || '',
+      actor,
+      roleWorkspace: 'ADMIN_UTAMA',
+      action: 'PENDING_UPDATE_APPROVED',
+      targetCollection: update.target_collection,
+      targetId: update.target_doc_id,
+      summary: `Menyetujui usulan perubahan ${update.target_collection} (${update.target_doc_id}) dari ${update.proposed_by_name || update.proposed_by}.`,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `pending_updates/${update.id}`);
+  }
+}
+
+export async function rejectPendingUpdate(params: {
+  update: PendingUpdate;
+  reason: string;
+  actor: WorkspaceActorInfo;
+}): Promise<void> {
+  const now = new Date().toISOString();
+  try {
+    await updateDoc(doc(db, 'pending_updates', params.update.id), {
+      status: 'rejected',
+      reviewed_by: params.actor.uid,
+      reviewed_by_name: params.actor.actorName,
+      reviewed_at: now,
+      rejection_reason: params.reason || 'Ditolak oleh Admin Utama',
+    });
+    await logWorkspaceAudit({
+      workspaceId: params.update.workspace_id,
+      workspaceName: params.update.workspace_name || '',
+      actor: params.actor,
+      roleWorkspace: 'ADMIN_UTAMA',
+      action: 'PENDING_UPDATE_REJECTED',
+      targetCollection: params.update.target_collection,
+      targetId: params.update.target_doc_id,
+      summary: `Menolak usulan perubahan ${params.update.target_collection} (${params.update.target_doc_id}): ${params.reason}`,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `pending_updates/${params.update.id}`);
+  }
+}
+
+export async function saveWorkspacePolicy(params: {
+  workspace: Workspace;
+  roleWorkspace: string;
+  actor: WorkspaceActorInfo;
+  policyId?: string;
+  data: Omit<WorkspacePolicy, 'id' | 'workspace_id' | 'created_by' | 'created_by_name' | 'created_at' | 'updated_at'>;
+}): Promise<string> {
+  const now = new Date().toISOString();
+  const id = params.policyId || makeDocId('pol');
+
+  try {
+    if (params.policyId) {
+      await updateDoc(doc(db, 'workspace_policies', id), {
+        ...params.data,
+        workspace_id: params.workspace.id,
+        updated_at: now,
+      });
+    } else {
+      await setDoc(doc(db, 'workspace_policies', id), {
+        ...params.data,
+        workspace_id: params.workspace.id,
+        created_by: params.actor.uid,
+        created_by_name: params.actor.actorName,
+        created_at: now,
+        updated_at: now,
+      });
+    }
+
+    await logWorkspaceAudit({
+      workspaceId: params.workspace.id,
+      workspaceName: params.workspace.nama_lembaga,
+      actor: params.actor,
+      roleWorkspace: params.roleWorkspace,
+      action: params.policyId ? 'POLICY_UPDATED' : 'POLICY_CREATED',
+      targetCollection: 'workspace_policies',
+      targetId: id,
+      summary: `${params.policyId ? 'Memperbarui' : 'Mencatat'} kebijakan "${params.data.judul}" (${params.data.nomor_keputusan}).`,
+    });
+
+    return id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `workspace_policies/${id}`);
+  }
+}
+
+export async function saveWorkspaceProgram(params: {
+  workspace: Workspace;
+  roleWorkspace: string;
+  actor: WorkspaceActorInfo;
+  programId?: string;
+  data: Omit<WorkspaceProgram, 'id' | 'workspace_id' | 'created_by' | 'created_by_name' | 'created_at' | 'updated_at'>;
+}): Promise<string> {
+  const now = new Date().toISOString();
+  const id = params.programId || makeDocId('prog');
+
+  try {
+    if (params.programId) {
+      await updateDoc(doc(db, 'workspace_programs', id), {
+        ...params.data,
+        workspace_id: params.workspace.id,
+        updated_at: now,
+      });
+    } else {
+      await setDoc(doc(db, 'workspace_programs', id), {
+        ...params.data,
+        workspace_id: params.workspace.id,
+        created_by: params.actor.uid,
+        created_by_name: params.actor.actorName,
+        created_at: now,
+        updated_at: now,
+      });
+    }
+
+    await logWorkspaceAudit({
+      workspaceId: params.workspace.id,
+      workspaceName: params.workspace.nama_lembaga,
+      actor: params.actor,
+      roleWorkspace: params.roleWorkspace,
+      action: params.programId ? 'PROGRAM_UPDATED' : 'PROGRAM_CREATED',
+      targetCollection: 'workspace_programs',
+      targetId: id,
+      summary: `${params.programId ? 'Memperbarui' : 'Menambahkan'} program kerja "${params.data.nama_program}" (${params.data.unit_bidang}) — Status: ${params.data.status_realisasi}.`,
+    });
+
+    return id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `workspace_programs/${id}`);
+  }
+}
+
+export async function removeWorkspaceProgram(params: {
+  workspace: Workspace;
+  roleWorkspace: string;
+  actor: WorkspaceActorInfo;
+  program: WorkspaceProgram;
+}): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'workspace_programs', params.program.id));
+    await logWorkspaceAudit({
+      workspaceId: params.workspace.id,
+      workspaceName: params.workspace.nama_lembaga,
+      actor: params.actor,
+      roleWorkspace: params.roleWorkspace,
+      action: 'PROGRAM_DELETED',
+      targetCollection: 'workspace_programs',
+      targetId: params.program.id,
+      summary: `Menghapus program kerja "${params.program.nama_program}" (${params.program.unit_bidang}).`,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `workspace_programs/${params.program.id}`);
+  }
+}
+
+export async function updateWorkspaceDirect(params: {
+  workspace: Workspace;
+  updates: Partial<
+    Pick<
+      Workspace,
+      | 'banom'
+      | 'tingkatan'
+      | 'nama_lembaga'
+      | 'zona_koorzon'
+      | 'covered_kecamatan'
+      | 'nomor_sk'
+      | 'tgl_mulai_sk'
+      | 'tgl_berakhir_sk'
+      | 'status_sk'
+      | 'koordinat_gps'
+    >
+  >;
+  actor: WorkspaceActorInfo;
+  roleWorkspace?: string;
+}): Promise<void> {
+  const now = new Date().toISOString();
+  try {
+    await updateDoc(doc(db, 'workspaces', params.workspace.id), {
+      ...params.updates,
+      updated_at: now,
+    });
+    await logWorkspaceAudit({
+      workspaceId: params.workspace.id,
+      workspaceName: params.updates.nama_lembaga || params.workspace.nama_lembaga,
+      actor: params.actor,
+      roleWorkspace: params.roleWorkspace || 'DEVELOPER',
+      action: 'WORKSPACE_DIRECT_UPDATED',
+      targetCollection: 'workspaces',
+      targetId: params.workspace.id,
+      summary: `Memperbarui profil & legalitas ruang kerja "${params.updates.nama_lembaga || params.workspace.nama_lembaga}" secara langsung.`,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `workspaces/${params.workspace.id}`);
+  }
+}
+
+export async function deleteWorkspaceWithMembers(params: {
+  workspace: Workspace;
+  actor: WorkspaceActorInfo;
+  roleWorkspace?: string;
+}): Promise<void> {
+  try {
+    await logWorkspaceAudit({
+      workspaceId: params.workspace.id,
+      workspaceName: params.workspace.nama_lembaga,
+      actor: params.actor,
+      roleWorkspace: params.roleWorkspace || 'DEVELOPER',
+      action: 'WORKSPACE_DELETED',
+      targetCollection: 'workspaces',
+      targetId: params.workspace.id,
+      summary: `Menghapus Ruang Kerja ${params.workspace.nama_lembaga} (SK ${params.workspace.nomor_sk}).`,
+    });
+
+    const memSnap = await getDocs(
+      query(collection(db, 'workspace_members'), where('workspace_id', '==', params.workspace.id))
+    );
+    const batch = writeBatch(db);
+    memSnap.docs.forEach((d) => batch.delete(doc(db, 'workspace_members', d.id)));
+    batch.delete(doc(db, 'workspaces', params.workspace.id));
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `workspaces/${params.workspace.id}`);
+  }
+}
+
+export async function saveWorkspaceMemberDirect(params: {
+  workspace: Workspace;
+  memberId?: string;
+  data: {
+    nama: string;
+    nia?: string;
+    email?: string;
+    uid?: string;
+    member_id?: string;
+    unit_bidang: string;
+    jabatan: string;
+    role_workspace: WorkspaceRole;
+    tupoksi?: string;
+    is_koorzon?: boolean;
+    assigned_zona?: string;
+    covered_kecamatan?: string[];
+    access_valid_from?: string;
+    access_valid_until?: string;
+  };
+  actor: WorkspaceActorInfo;
+  roleWorkspace?: string;
+}): Promise<string> {
+  const now = new Date().toISOString();
+  const uidClean = String(params.data.uid || '').trim();
+  const fromStr = params.data.access_valid_from || params.workspace.tgl_mulai_sk || now.slice(0, 10);
+  const untilStr = params.data.access_valid_until || params.workspace.tgl_berakhir_sk || now.slice(0, 10);
+  const fromDate = toJSDate(fromStr) || new Date();
+  const untilDate = toJSDate(untilStr) || new Date();
+  untilDate.setHours(23, 59, 59, 999);
+
+  const targetId =
+    params.memberId ||
+    (uidClean ? `${params.workspace.id}_${uidClean}` : makeDocId(`${params.workspace.id}_m`));
+
+  const payload: Record<string, any> = {
+    workspace_id: params.workspace.id,
+    member_id: params.data.member_id || '',
+    uid: uidClean || null,
+    nia: (params.data.nia || '').trim(),
+    nama: params.data.nama.trim(),
+    email: (params.data.email || '').trim(),
+    unit_bidang: params.data.unit_bidang.trim() || 'Pengurus Harian',
+    jabatan: params.data.jabatan.trim(),
+    role_workspace: params.data.role_workspace,
+    tupoksi: (params.data.tupoksi || '').trim(),
+    is_koorzon: Boolean(params.data.is_koorzon),
+    assigned_zona: (params.data.assigned_zona || '').trim(),
+    covered_kecamatan: Array.isArray(params.data.covered_kecamatan)
+      ? params.data.covered_kecamatan
+      : [],
+    access_valid_from: fromStr,
+    access_valid_until: untilStr,
+    access_valid_from_ts: Timestamp.fromDate(fromDate),
+    access_valid_until_ts: Timestamp.fromDate(untilDate),
+    sk_version: Number(params.workspace.sk_version || 1),
+    is_active: true,
+    updated_at: now,
+  };
+
+  try {
+    if (params.memberId) {
+      await updateDoc(doc(db, 'workspace_members', targetId), payload);
+    } else {
+      await setDoc(doc(db, 'workspace_members', targetId), {
+        ...payload,
+        created_at: now,
+      });
+    }
+
+    await logWorkspaceAudit({
+      workspaceId: params.workspace.id,
+      workspaceName: params.workspace.nama_lembaga,
+      actor: params.actor,
+      roleWorkspace: params.roleWorkspace || 'DEVELOPER',
+      action: params.memberId ? 'WORKSPACE_MEMBER_UPDATED' : 'WORKSPACE_MEMBER_CREATED',
+      targetCollection: 'workspace_members',
+      targetId,
+      summary: `${params.memberId ? 'Memperbarui' : 'Menambahkan'} pengurus ${payload.nama} (${payload.jabatan} · ${payload.role_workspace}).`,
+    });
+
+    return targetId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `workspace_members/${targetId}`);
+  }
+}
+
+export async function deleteWorkspaceMemberDirect(params: {
+  workspace: Workspace;
+  member: WorkspaceMember;
+  actor: WorkspaceActorInfo;
+  roleWorkspace?: string;
+}): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'workspace_members', params.member.id));
+    await logWorkspaceAudit({
+      workspaceId: params.workspace.id,
+      workspaceName: params.workspace.nama_lembaga,
+      actor: params.actor,
+      roleWorkspace: params.roleWorkspace || 'DEVELOPER',
+      action: 'WORKSPACE_MEMBER_DELETED',
+      targetCollection: 'workspace_members',
+      targetId: params.member.id,
+      summary: `Menghapus kursi pengurus ${params.member.nama} (${params.member.jabatan}).`,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `workspace_members/${params.member.id}`);
+  }
+}
+
+export async function deleteWorkspacePolicy(params: {
+  workspace: Workspace;
+  policy: WorkspacePolicy;
+  actor: WorkspaceActorInfo;
+  roleWorkspace?: string;
+}): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'workspace_policies', params.policy.id));
+    await logWorkspaceAudit({
+      workspaceId: params.workspace.id,
+      workspaceName: params.workspace.nama_lembaga,
+      actor: params.actor,
+      roleWorkspace: params.roleWorkspace || 'DEVELOPER',
+      action: 'POLICY_DELETED',
+      targetCollection: 'workspace_policies',
+      targetId: params.policy.id,
+      summary: `Menghapus kebijakan "${params.policy.judul}" (${params.policy.nomor_keputusan}).`,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `workspace_policies/${params.policy.id}`);
+  }
+}
+
+export async function updateWorkspaceKasTransaction(params: {
+  workspace: Workspace;
+  transactionId: string;
+  data: {
+    tanggal: string;
+    jenis: 'masuk' | 'keluar';
+    uraian: string;
+    nominal: number;
+    bidang: string;
+  };
+  actor: WorkspaceActorInfo;
+  roleWorkspace?: string;
+}): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'kas_transaksi', params.transactionId), {
+      ...params.data,
+      updatedAt: new Date().toISOString(),
+      updatedBy: params.actor.uid,
+    });
+    await logWorkspaceAudit({
+      workspaceId: params.workspace.id,
+      workspaceName: params.workspace.nama_lembaga,
+      actor: params.actor,
+      roleWorkspace: params.roleWorkspace || 'DEVELOPER',
+      action: 'KAS_TRANSAKSI_UPDATED',
+      targetCollection: 'kas_transaksi',
+      targetId: params.transactionId,
+      summary: `Memperbarui transaksi kas (${params.data.jenis}) Rp ${params.data.nominal}: ${params.data.uraian}.`,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `kas_transaksi/${params.transactionId}`);
+  }
+}
+
+export async function deleteWorkspaceKasTransaction(params: {
+  workspace: Workspace;
+  transaction: { id: string; uraian: string; nominal: number };
+  actor: WorkspaceActorInfo;
+  roleWorkspace?: string;
+}): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'kas_transaksi', params.transaction.id));
+    await logWorkspaceAudit({
+      workspaceId: params.workspace.id,
+      workspaceName: params.workspace.nama_lembaga,
+      actor: params.actor,
+      roleWorkspace: params.roleWorkspace || 'DEVELOPER',
+      action: 'KAS_TRANSAKSI_DELETED',
+      targetCollection: 'kas_transaksi',
+      targetId: params.transaction.id,
+      summary: `Menghapus transaksi kas "${params.transaction.uraian}" (Rp ${params.transaction.nominal}).`,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `kas_transaksi/${params.transaction.id}`);
+  }
+}

@@ -1,0 +1,143 @@
+import { describe, expect, it } from 'vitest';
+import { resolveWorkspaceCapability } from '../../services/workspaceService';
+import type { Workspace, WorkspaceMember } from '../../types/workspace';
+
+const baseWorkspace: Workspace = {
+  id: 'ws-1',
+  banom: 'IPNU',
+  tingkatan: 'PC',
+  nama_lembaga: 'PC IPNU Kabupaten Cirebon',
+  zona_koorzon: 'Zona 1',
+  covered_kecamatan: ['Weru', 'Sumber'],
+  nomor_sk: '001/PW/SK/2025',
+  tgl_mulai_sk: '2025-01-01',
+  tgl_berakhir_sk: '2027-01-01',
+  koordinat_gps: { lat: -6.7, lng: 108.5 },
+  status_sk: 'active',
+};
+
+const makeMember = (overrides: Partial<WorkspaceMember>): WorkspaceMember => ({
+  id: 'wm-1',
+  workspace_id: 'ws-1',
+  uid: 'u-1',
+  nia: '3209.01.001',
+  nama: 'Rekan Uji',
+  unit_bidang: 'Pengurus Harian',
+  jabatan: 'Sekretaris',
+  role_workspace: 'WAKIL_ADMIN',
+  tupoksi: 'Tupoksi',
+  is_koorzon: false,
+  assigned_zona: '',
+  covered_kecamatan: [],
+  access_valid_from: '2026-06-01',
+  access_valid_until: '2026-06-30',
+  is_active: true,
+  ...overrides,
+});
+
+describe('Workspace Role Matrix & Authorization', () => {
+  it('enforces WAKIL_ADMIN time-bound access window for proposing updates', () => {
+    const insideNow = new Date('2026-06-15T09:00:00Z');
+    const outsideNow = new Date('2026-07-05T09:00:00Z');
+    const member = makeMember({ role_workspace: 'WAKIL_ADMIN' });
+
+    const capInside = resolveWorkspaceCapability(baseWorkspace, member, insideNow);
+    expect(capInside.isWakilAdminInWindow).toBe(true);
+    expect(capInside.canProposeDirectoryUpdate).toBe(true);
+    expect(capInside.canManageLettersLockedTier).toBe(true);
+
+    const capOutside = resolveWorkspaceCapability(baseWorkspace, member, outsideNow);
+    expect(capOutside.isWakilAdminInWindow).toBe(false);
+    expect(capOutside.canProposeDirectoryUpdate).toBe(false);
+    // Persuratan & structure on locked tier still readable/workable
+    expect(capOutside.canManageLettersLockedTier).toBe(true);
+  });
+
+  it('gives BPH_BIDANG read-only directory access but full Agenda/QR/Program creation', () => {
+    const member = makeMember({
+      role_workspace: 'BPH_BIDANG',
+      unit_bidang: 'Departemen Kaderisasi',
+      jabatan: 'Sekretaris Departemen',
+    });
+    const cap = resolveWorkspaceCapability(baseWorkspace, member);
+    expect(cap.isBphBidang).toBe(true);
+    expect(cap.isReadOnlyDirectory).toBe(true);
+    expect(cap.canProposeDirectoryUpdate).toBe(false);
+    expect(cap.canManageLettersLockedTier).toBe(false);
+    expect(cap.canCreateAgendaOrProgram).toBe(true);
+    expect(cap.unitBidang).toBe('Departemen Kaderisasi');
+  });
+
+  it('grants Koorzon on PC workspace visitasi & CORE coaching + zone proposal rights', () => {
+    const member = makeMember({
+      role_workspace: 'BPH_BIDANG',
+      is_koorzon: true,
+      assigned_zona: 'Zona 1',
+      covered_kecamatan: ['Weru', 'Sumber', 'Plered'],
+    });
+    const cap = resolveWorkspaceCapability(baseWorkspace, member);
+    expect(cap.isKoorzon).toBe(true);
+    expect(cap.canInputVisitasiOrCore).toBe(true);
+    expect(cap.canProposeDirectoryUpdate).toBe(true);
+    expect(cap.coveredKecamatan).toEqual(['Weru', 'Sumber', 'Plered']);
+  });
+
+  it('grants VALIDATOR_KETUA letter signing and BENDAHARA finance control', () => {
+    const ketua = resolveWorkspaceCapability(baseWorkspace, makeMember({ role_workspace: 'VALIDATOR_KETUA', jabatan: 'Ketua' }));
+    expect(ketua.canSignLetters).toBe(true);
+    expect(ketua.canManageLettersLockedTier).toBe(true);
+
+    const bendahara = resolveWorkspaceCapability(baseWorkspace, makeMember({ role_workspace: 'BENDAHARA', jabatan: 'Bendahara' }));
+    expect(bendahara.canManageFinance).toBe(true);
+    expect(bendahara.canSignLetters).toBe(false);
+  });
+
+  it('grants Developer full control on active workspace even without a membership row', () => {
+    const cap = resolveWorkspaceCapability(baseWorkspace, null, new Date(), 'developer');
+    expect(cap.isWorkspaceMode).toBe(true);
+    expect(cap.isPersonalMode).toBe(false);
+    expect(cap.isDeveloperFullControl).toBe(true);
+    expect(cap.canManageLettersLockedTier).toBe(true);
+    expect(cap.canSignLetters).toBe(true);
+    expect(cap.canManageFinance).toBe(true);
+    expect(cap.canCreateAgendaOrProgram).toBe(true);
+    expect(cap.canManageStructure).toBe(true);
+    expect(cap.canManagePolicies).toBe(true);
+    expect(cap.isReadOnlyDirectory).toBe(false);
+    expect(cap.canProposeDirectoryUpdate).toBe(true);
+    expect(cap.canInputVisitasiOrCore).toBe(true);
+    expect(cap.isBphBidang).toBe(false);
+    expect(cap.isKoorzon).toBe(true);
+  });
+
+  it('grants Developer full control on pending or expired workspaces', () => {
+    const pendingWs: Workspace = { ...baseWorkspace, id: 'ws-pending', status_sk: 'pending' };
+    const expiredWs: Workspace = { ...baseWorkspace, id: 'ws-expired', status_sk: 'expired' };
+
+    const capPending = resolveWorkspaceCapability(pendingWs, null, new Date(), 'developer');
+    expect(capPending.isWorkspaceMode).toBe(true);
+    expect(capPending.isDeveloperFullControl).toBe(true);
+    expect(capPending.canManageStructure).toBe(true);
+
+    const capExpired = resolveWorkspaceCapability(expiredWs, null, new Date(), 'developer');
+    expect(capExpired.isWorkspaceMode).toBe(true);
+    expect(capExpired.isDeveloperFullControl).toBe(true);
+    expect(capExpired.canManageFinance).toBe(true);
+  });
+
+  it('grants Developer full control even when linked to a restricted BPH_BIDANG membership row', () => {
+    const bphMember = makeMember({
+      role_workspace: 'BPH_BIDANG',
+      unit_bidang: 'Departemen Olahraga',
+      jabatan: 'Anggota Departemen',
+    });
+    const cap = resolveWorkspaceCapability(baseWorkspace, bphMember, new Date(), 'developer');
+    expect(cap.isDeveloperFullControl).toBe(true);
+    expect(cap.isBphBidang).toBe(false);
+    expect(cap.isReadOnlyDirectory).toBe(false);
+    expect(cap.canSignLetters).toBe(true);
+    expect(cap.canManageFinance).toBe(true);
+    expect(cap.canManageLettersLockedTier).toBe(true);
+  });
+});
+

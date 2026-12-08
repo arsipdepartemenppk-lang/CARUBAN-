@@ -33,6 +33,8 @@ import {
   isValidLatLng,
   resolveEntityCoordinates,
 } from '../utils/coordinateSync';
+import { useWorkspace } from '../components/workspace/WorkspaceProvider';
+import { proposePendingUpdate } from '../services/workspaceService';
 
 const INITIAL_PK_DATA = {
   pkId: '',
@@ -56,9 +58,16 @@ const INITIAL_PK_DATA = {
 };
 
 export const DataMasterPK: React.FC = () => {
-  const { user, role } = useFirebase();
+  const { user, userData, role } = useFirebase();
   const { showToast } = useToast();
+  const { activeWorkspace, capability } = useWorkspace();
   const canEditDatabase = isAdminOrDeveloper(role);
+  const canProposePKUpdate =
+    !canEditDatabase &&
+    capability.isWorkspaceMode &&
+    capability.canProposeDirectoryUpdate &&
+    Boolean(activeWorkspace);
+  const canOpenPKForm = canEditDatabase || canProposePKUpdate;
   
   const [searchParams] = useSearchParams();
   const [pks, setPks] = useState<MasterPK[]>([]);
@@ -246,22 +255,43 @@ export const DataMasterPK: React.FC = () => {
     };
   }, [members, pks]);
 
+  const isPkInKoorzonScope = (pkZona?: string, pkKecamatan?: string): boolean => {
+    if (canEditDatabase || capability.isWakilAdminInWindow) return true;
+    if (!capability.isKoorzon) return false;
+    if (capability.coveredKecamatan.length > 0 && pkKecamatan) {
+      const kecLower = pkKecamatan.toLowerCase();
+      if (capability.coveredKecamatan.some((k) => k.toLowerCase() === kecLower)) return true;
+    }
+    if (capability.assignedZona && pkZona) {
+      return pkZona.toLowerCase() === capability.assignedZona.toLowerCase();
+    }
+    return true;
+  };
+
   const handleOpenAdd = async () => {
-    if (!canEditDatabase) {
-      showToast('Mode Baca: Hanya Admin dan Developer yang dapat menambah data PK.', 'error');
+    if (!canOpenPKForm) {
+      showToast('Mode Baca: Hanya Admin/Developer, Wakil Admin aktif, atau Koorzon yang dapat menambah/mengajukan data PK.', 'error');
       return;
     }
     setEditingId(null);
     setInitialAlamat('');
     setHasManualPin(false);
     setGeocodeHint(null);
-    setFormData(INITIAL_PK_DATA);
+    setFormData({
+      ...INITIAL_PK_DATA,
+      zona: capability.assignedZona || INITIAL_PK_DATA.zona,
+      organisasi: activeWorkspace?.banom || INITIAL_PK_DATA.organisasi,
+    });
     setIsModalOpen(true);
   };
 
   const handleOpenEdit = (pk: MasterPK) => {
-    if (!canEditDatabase) {
-      showToast('Mode Baca: Hanya Admin dan Developer yang dapat mengedit data PK.', 'error');
+    if (!canOpenPKForm) {
+      showToast('Mode Baca: Hanya Admin/Developer, Wakil Admin aktif, atau Koorzon yang dapat mengedit/mengajukan data PK.', 'error');
+      return;
+    }
+    if (!isPkInKoorzonScope(pk.zona, pk.kecamatan)) {
+      showToast(`Koorzon hanya berwenang mengusulkan pembaruan PK di wilayah ${capability.assignedZona}.`, 'error');
       return;
     }
     const resolved = resolveEntityCoordinates({
@@ -361,8 +391,12 @@ export const DataMasterPK: React.FC = () => {
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!canEditDatabase) {
-      showToast('Akses ditolak: Hanya Admin dan Developer yang dapat mengubah database Master PK.', 'error');
+    if (!canOpenPKForm) {
+      showToast('Akses ditolak: Anda hanya memiliki mode baca untuk Master PK.', 'error');
+      return;
+    }
+    if (!isPkInKoorzonScope(formData.zona, formData.kecamatan)) {
+      showToast(`Koorzon hanya berwenang mengusulkan PK di wilayah ${capability.assignedZona}.`, 'error');
       return;
     }
     if (!formData.namaPK.trim()) {
@@ -405,6 +439,38 @@ export const DataMasterPK: React.FC = () => {
         lat: resolvedSaveCoords.lat,
         lng: resolvedSaveCoords.lng,
       };
+
+      if (!canEditDatabase && canProposePKUpdate && activeWorkspace) {
+        const existingPk = editingId ? pks.find((item) => item.id === editingId) : null;
+        let proposedId = payloadData.pkId;
+        if (!editingId && !proposedId) {
+          proposedId = await pkService.generatePkId(payloadData.namaPK, payloadData.zona);
+        }
+        await proposePendingUpdate({
+          workspace: activeWorkspace,
+          roleWorkspace: capability.isKoorzon && !capability.isWakilAdminInWindow ? 'KOORZON' : (capability.roleWorkspace || 'WAKIL_ADMIN'),
+          target_collection: 'pks',
+          target_doc_id: editingId || `new_${Date.now()}`,
+          action_type: editingId ? 'update' : 'create',
+          old_data: existingPk ? { ...existingPk } : {},
+          new_data: {
+            ...payloadData,
+            pkId: proposedId,
+          },
+          reason: editingId
+            ? `Usulan pembaruan Master PK "${payloadData.namaPK}" (${payloadData.zona})`
+            : `Usulan penambahan Master PK "${payloadData.namaPK}" (${payloadData.zona})`,
+          actor: {
+            uid: user?.uid || 'system',
+            actorName: userData?.displayName || user?.displayName || user?.email || 'Pengurus Workspace',
+            actorEmail: user?.email,
+          },
+        });
+        showToast('Usulan perubahan Master PK dikirim ke antrean Moderasi Admin Utama.', 'success');
+        setIsModalOpen(false);
+        setFormData(INITIAL_PK_DATA);
+        return;
+      }
 
       if (editingId) {
         await pkService.updatePK(editingId, payloadData, user?.uid || 'system');
@@ -508,20 +574,28 @@ export const DataMasterPK: React.FC = () => {
             Export Excel
           </button>
 
-          {canEditDatabase && (
+          {canOpenPKForm && (
             <button
               onClick={handleOpenAdd}
               className="flex items-center gap-2 px-5 py-2.5 rounded-2xl bg-teal-600 hover:bg-teal-500 text-white font-bold text-xs shadow-lg shadow-teal-600/20 active:scale-95 transition-all"
             >
-              <Plus size={16} /> Tambah Komisariat
+              <Plus size={16} /> {canEditDatabase ? 'Tambah Komisariat' : 'Ajukan Komisariat'}
             </button>
           )}
         </div>
       </div>
 
-      {!canEditDatabase && (
+      {canProposePKUpdate ? (
+        <div className="bg-teal-500/10 border border-teal-500/30 rounded-2xl px-4 py-3 text-xs text-teal-700 dark:text-teal-300">
+          <strong>Mode Pengajuan Ruang Kerja ({activeWorkspace?.nama_lembaga}):</strong> Penambahan/edit Master PK akan masuk ke antrean <strong>Moderasi Admin Utama</strong> sebelum diterapkan ke database induk.
+        </div>
+      ) : !canEditDatabase && capability.isWorkspaceMode && capability.isWakilAdmin && !capability.isWakilAdminInWindow ? (
+        <div className="bg-amber-500/10 border border-amber-500/30 rounded-2xl px-4 py-3 text-xs text-amber-700 dark:text-amber-300">
+          <strong>Jendela Akses Wakil Admin Berakhir / Belum Aktif:</strong> Saat ini mode <strong>Hanya Lihat</strong>; hubungi Admin Utama untuk memperpanjang akses.
+        </div>
+      ) : !canEditDatabase ? (
         <ReadOnlyBanner role={role} moduleName="Master Pimpinan Komisariat (PK)" />
-      )}
+      ) : null}
 
       {/* Interactive Recharts Visualization: Distribusi Kader PR / PK / PAC */}
       <div className="bg-[var(--bg-card)] p-6 rounded-3xl border border-[var(--border-main)] shadow-xl space-y-6">
@@ -774,20 +848,20 @@ export const DataMasterPK: React.FC = () => {
                 <th className="py-4 px-6">Zona & Kecamatan</th>
                 <th className="py-4 px-6">Ketua & Kontak</th>
                 <th className="py-4 px-6">Status & Anggota</th>
-                {canEditDatabase && <th className="py-4 px-6 text-right">Aksi</th>}
+                {canOpenPKForm && <th className="py-4 px-6 text-right">Aksi</th>}
               </tr>
             </thead>
             <tbody className="divide-y divide-[var(--border-main)] text-xs">
               {loading ? (
                 <tr>
-                  <td colSpan={canEditDatabase ? 5 : 4} className="py-12 text-center text-[var(--text-muted)]">
+                  <td colSpan={canOpenPKForm ? 5 : 4} className="py-12 text-center text-[var(--text-muted)]">
                     <div className="w-8 h-8 border-3 border-teal-500 border-t-transparent rounded-full animate-spin mx-auto mb-2" />
                     Memuat data Master PK...
                   </td>
                 </tr>
               ) : filteredPks.length === 0 ? (
                 <tr>
-                  <td colSpan={canEditDatabase ? 5 : 4} className="py-12 text-center text-[var(--text-muted)]">
+                  <td colSpan={canOpenPKForm ? 5 : 4} className="py-12 text-center text-[var(--text-muted)]">
                     Tidak ada data pimpinan komisariat yang ditemukan.
                   </td>
                 </tr>
@@ -853,23 +927,25 @@ export const DataMasterPK: React.FC = () => {
                       </div>
                     </td>
 
-                    {canEditDatabase && (
+                    {canOpenPKForm && (
                       <td className="py-4 px-6 text-right">
                         <div className="flex items-center justify-end gap-1.5">
                           <button
                             onClick={() => handleOpenEdit(p)}
                             className="p-2 rounded-xl bg-[var(--bg-app)] hover:bg-blue-500/20 text-blue-400 transition-colors"
-                            title="Edit"
+                            title={canEditDatabase ? 'Edit' : 'Ajukan Pembaruan ke Moderasi'}
                           >
                             <Edit2 size={15} />
                           </button>
-                          <button
-                            onClick={() => setDeleteConfirmId(p.id)}
-                            className="p-2 rounded-xl bg-[var(--bg-app)] hover:bg-rose-500/20 text-rose-400 transition-colors"
-                            title="Hapus"
-                          >
-                            <Trash2 size={15} />
-                          </button>
+                          {canEditDatabase && (
+                            <button
+                              onClick={() => setDeleteConfirmId(p.id)}
+                              className="p-2 rounded-xl bg-[var(--bg-app)] hover:bg-rose-500/20 text-rose-400 transition-colors"
+                              title="Hapus"
+                            >
+                              <Trash2 size={15} />
+                            </button>
+                          )}
                         </div>
                       </td>
                     )}

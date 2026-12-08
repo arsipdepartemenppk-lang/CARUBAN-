@@ -4,7 +4,7 @@ import {
   AlertCircle, Trash2, Edit2, Camera, Download, X, Eye, FileText,
   ExternalLink, Share2, Check
 } from 'lucide-react';
-import { collection, onSnapshot, query, orderBy, addDoc, updateDoc, deleteDoc, doc } from 'firebase/firestore';
+import { collection, onSnapshot, query, orderBy, addDoc, updateDoc, deleteDoc, doc, where } from 'firebase/firestore';
 import { db } from '../firebase';
 import { useFirebase } from '../components/FirebaseProvider';
 import { useToast } from '../components/Toast';
@@ -16,10 +16,11 @@ import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { syncQueue } from '../services/syncQueue';
 import { addBrandedHeader } from '../utils/pdfUtils';
-import { isAdminOrDeveloper } from '../utils/rbac';
+import { isAdminOrDeveloper, isPKOrAbove } from '../utils/rbac';
 import { ReadOnlyBanner } from '../components/ReadOnlyBanner';
 import { authFetch } from '../utils/authFetch';
 import { sendVisitasiNotification } from '../utils/adminNotificationService';
+import { useWorkspace } from '../components/workspace/WorkspaceProvider';
 
 export interface Visitasi {
   id: string;
@@ -102,9 +103,11 @@ export const downloadIcsCalendar = (items: Visitasi[], filename = 'Jadwal_Visita
 };
 
 export const DataVisitasi: React.FC = () => {
-  const { user, role } = useFirebase();
+  const { user, userData, role } = useFirebase();
   const { showToast } = useToast();
+  const { activeWorkspace, capability, recordWorkspaceAudit } = useWorkspace();
   const canEditDatabase = isAdminOrDeveloper(role);
+  const canEditVisitasi = canEditDatabase || (capability.isWorkspaceMode && capability.isKoorzon);
   const [visitasis, setVisitasis] = useState<Visitasi[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
@@ -149,9 +152,14 @@ export const DataVisitasi: React.FC = () => {
 
   useEffect(() => {
     if (!user) return;
-    const q = query(collection(db, 'visitasis'), orderBy('tanggalVisitasi', 'desc'));
+    const useWorkspaceScopedQuery =
+      !isPKOrAbove(role) && capability.isWorkspaceMode && Boolean(activeWorkspace?.id);
+    const q = useWorkspaceScopedQuery && activeWorkspace
+      ? query(collection(db, 'visitasis'), where('workspace_id', '==', activeWorkspace.id))
+      : query(collection(db, 'visitasis'), orderBy('tanggalVisitasi', 'desc'));
     const unsub = onSnapshot(q, (snapshot) => {
       const data = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Visitasi));
+      data.sort((a, b) => String(b.tanggalVisitasi || '').localeCompare(String(a.tanggalVisitasi || '')));
       setVisitasis(data);
       setLoading(false);
     }, (err) => {
@@ -162,7 +170,7 @@ export const DataVisitasi: React.FC = () => {
 
     const handleOnline = () => {
       setIsOffline(false);
-      if (canEditDatabase) {
+      if (canEditVisitasi) {
         processSyncQueue();
       }
     };
@@ -179,7 +187,7 @@ export const DataVisitasi: React.FC = () => {
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
     };
-  }, [user, canEditDatabase]);
+  }, [user, role, canEditVisitasi, capability.isWorkspaceMode, activeWorkspace?.id]);
 
   const updatePendingCount = async () => {
     try {
@@ -191,7 +199,7 @@ export const DataVisitasi: React.FC = () => {
   };
 
   const processSyncQueue = async () => {
-    if (!canEditDatabase) return;
+    if (!canEditVisitasi) return;
     const queue = await syncQueue.getQueue();
     const visitasiQueue = queue.filter(item => item.type === 'visitasi');
     if (visitasiQueue.length === 0) return;
@@ -202,6 +210,7 @@ export const DataVisitasi: React.FC = () => {
       try {
         await addDoc(collection(db, 'visitasis'), {
           ...item.data,
+          ...(capability.isWorkspaceMode && activeWorkspace ? { workspace_id: activeWorkspace.id } : {}),
           createdAt: new Date(item.timestamp).toISOString(),
           syncedAt: new Date().toISOString()
         });
@@ -217,8 +226,8 @@ export const DataVisitasi: React.FC = () => {
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!canEditDatabase) {
-      showToast('Akses ditolak: Hanya Admin dan Developer yang dapat mengubah database visitasi.', 'error');
+    if (!canEditVisitasi) {
+      showToast('Akses ditolak: Hanya Admin/Developer atau Koorzon aktif yang dapat mengubah data visitasi.', 'error');
       return;
     }
     if (!formData.targetLembaga.trim()) {
@@ -227,8 +236,9 @@ export const DataVisitasi: React.FC = () => {
     }
 
     try {
-      const payload = {
+      const payload: Record<string, any> = {
         ...formData,
+        ...(capability.isWorkspaceMode && activeWorkspace ? { workspace_id: activeWorkspace.id } : {}),
         timVisitasi: formData.timVisitasi.split(',').map(s => s.trim()).filter(Boolean)
       };
 
@@ -238,6 +248,14 @@ export const DataVisitasi: React.FC = () => {
           ...payload,
           updatedAt: new Date().toISOString()
         });
+        if (capability.isWorkspaceMode && activeWorkspace) {
+          await recordWorkspaceAudit(
+            'UPDATE_VISITASI',
+            `Memperbarui jadwal/hasil visitasi "${formData.targetLembaga}" (${formData.zona})`,
+            'visitasis',
+            visitasiId
+          );
+        }
         const waRes = await sendVisitasiNotification({
           targetLembaga: formData.targetLembaga,
           tanggalVisitasi: formData.tanggalVisitasi,
@@ -249,8 +267,8 @@ export const DataVisitasi: React.FC = () => {
           contactPhone: formData.contactPhone,
           isUpdate: true,
           createdBy: user?.uid || 'system',
-          senderName: user?.displayName || user?.email || 'Tim Visitasi PC',
-          senderRole: role || 'PC',
+          senderName: userData?.displayName || user?.displayName || user?.email || 'Tim Visitasi PC',
+          senderRole: capability.isWorkspaceMode ? 'KOORZON' : (role || 'PC'),
         });
         if (!waRes.whatsappSent && waRes.waUrl) {
           setPendingWaVisitasi({ targetLembaga: formData.targetLembaga, waUrl: waRes.waUrl });
@@ -276,6 +294,14 @@ export const DataVisitasi: React.FC = () => {
             createdBy: user?.uid || 'system'
           });
           visitasiId = docRef.id;
+          if (capability.isWorkspaceMode && activeWorkspace) {
+            await recordWorkspaceAudit(
+              'CREATE_VISITASI',
+              `Menambahkan jadwal/hasil visitasi roadshow "${formData.targetLembaga}" (${formData.zona})`,
+              'visitasis',
+              docRef.id
+            );
+          }
           const waRes = await sendVisitasiNotification({
             targetLembaga: formData.targetLembaga,
             tanggalVisitasi: formData.tanggalVisitasi,
@@ -287,8 +313,8 @@ export const DataVisitasi: React.FC = () => {
             contactPhone: formData.contactPhone,
             isUpdate: false,
             createdBy: user?.uid || 'system',
-            senderName: user?.displayName || user?.email || 'Tim Visitasi PC',
-            senderRole: role || 'PC',
+            senderName: userData?.displayName || user?.displayName || user?.email || 'Tim Visitasi PC',
+            senderRole: capability.isWorkspaceMode ? 'KOORZON' : (role || 'PC'),
           });
           if (!waRes.whatsappSent && waRes.waUrl) {
             setPendingWaVisitasi({ targetLembaga: formData.targetLembaga, waUrl: waRes.waUrl });
@@ -395,10 +421,16 @@ export const DataVisitasi: React.FC = () => {
   };
 
   const filteredVisitasis = visitasis.filter(v => {
+    const matchZone =
+      canEditDatabase ||
+      !capability.isWorkspaceMode ||
+      !capability.isKoorzon ||
+      !capability.assignedZona ||
+      v.zona.toLowerCase() === capability.assignedZona.toLowerCase();
     const matchSearch = v.targetLembaga.toLowerCase().includes(searchTerm.toLowerCase()) ||
                         v.zona.toLowerCase().includes(searchTerm.toLowerCase());
     const matchStatus = selectedStatus === 'Semua' || v.status === selectedStatus;
-    return matchSearch && matchStatus;
+    return matchZone && matchSearch && matchStatus;
   });
 
   return (
@@ -440,13 +472,13 @@ export const DataVisitasi: React.FC = () => {
             Hubungkan Kalender
           </button>
 
-          {canEditDatabase && (
+          {canEditVisitasi && (
             <button
               onClick={() => {
                 setEditingId(null);
                 setFormData({
                   targetLembaga: '',
-                  zona: 'Zona 1',
+                  zona: capability.assignedZona || 'Zona 1',
                   tanggalVisitasi: new Date().toISOString().slice(0, 10),
                   waktu: '09:00',
                   status: 'Terjadwal',
@@ -492,9 +524,13 @@ export const DataVisitasi: React.FC = () => {
         </div>
       )}
 
-      {!canEditDatabase && (
+      {!canEditDatabase && capability.isWorkspaceMode && capability.isKoorzon ? (
+        <div className="bg-amber-500/10 border border-amber-500/30 rounded-2xl px-4 py-3 text-xs text-amber-700 dark:text-amber-300">
+          <strong>Kokpit Koorzon ({capability.assignedZona || 'Zona Aktif'}):</strong> Anda dapat menginput dan memperbarui data Visitasi Roadshow khusus wilayah tugas Anda.
+        </div>
+      ) : !canEditDatabase ? (
         <ReadOnlyBanner role={role} moduleName="Data Visitasi & Supervisi" />
-      )}
+      ) : null}
 
       {/* Search and Filters */}
       <div className="bg-[var(--bg-card)] p-4 rounded-3xl border border-[var(--border-main)] shadow-sm flex flex-col md:flex-row items-center justify-between gap-4">
@@ -597,7 +633,7 @@ export const DataVisitasi: React.FC = () => {
                 >
                   <Calendar size={13} /> Kalender
                 </a>
-                {canEditDatabase && (
+                {canEditVisitasi && (
                   <>
                     <button
                       onClick={() => {
@@ -621,12 +657,14 @@ export const DataVisitasi: React.FC = () => {
                     >
                       <Edit2 size={14} /> Edit
                     </button>
-                    <button
-                      onClick={() => setDeleteConfirmId(item.id)}
-                      className="p-2 rounded-xl bg-[var(--bg-app)] hover:text-rose-400 text-xs font-bold text-[var(--text-muted)] flex items-center gap-1.5 transition-colors"
-                    >
-                      <Trash2 size={14} /> Hapus
-                    </button>
+                    {canEditDatabase && (
+                      <button
+                        onClick={() => setDeleteConfirmId(item.id)}
+                        className="p-2 rounded-xl bg-[var(--bg-app)] hover:text-rose-400 text-xs font-bold text-[var(--text-muted)] flex items-center gap-1.5 transition-colors"
+                      >
+                        <Trash2 size={14} /> Hapus
+                      </button>
+                    )}
                   </>
                 )}
               </div>

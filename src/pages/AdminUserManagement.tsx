@@ -36,6 +36,8 @@ import {
   unlinkUserAndMember,
 } from '../utils/memberUserSync';
 import { sendAccountRoleVerifiedNotification } from '../utils/adminNotificationService';
+import { AdminModerationPanel } from '../components/workspace/AdminModerationPanel';
+import { FolderKanban } from 'lucide-react';
 
 export interface AppUserPermissions {
   canManageMembers?: boolean;
@@ -78,7 +80,7 @@ export const AdminUserManagement: React.FC = () => {
   const [searchTerm, setSearchTerm] = useState('');
   const [roleFilter, setRoleFilter] = useState<string>('Semua');
   const [banomFilter, setBanomFilter] = useState<'Semua' | 'IPNU' | 'IPPNU'>('Semua');
-  const [activeTab, setActiveTab] = useState<'users' | 'security'>('users');
+  const [activeTab, setActiveTab] = useState<'users' | 'security' | 'moderation'>('users');
 
   const [selectedUser, setSelectedUser] = useState<AppUser | null>(null);
   const [newRole, setNewRole] = useState<Role>('user');
@@ -446,6 +448,19 @@ export const AdminUserManagement: React.FC = () => {
           <span className="px-2 py-0.5 rounded-full text-[9px] font-black uppercase bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
             AES-256 + HMAC
           </span>
+        </button>
+
+        <button
+          onClick={() => setActiveTab('moderation')}
+          className={cn(
+            "px-5 py-2.5 rounded-2xl font-black text-xs uppercase tracking-wider transition-all flex items-center gap-2.5 active:scale-95",
+            activeTab === 'moderation'
+              ? "bg-sky-600 text-white shadow-md shadow-sky-600/20"
+              : "bg-[var(--bg-card)] text-[var(--text-muted)] hover:text-[var(--text-main)] border border-[var(--border-main)]"
+          )}
+        >
+          <FolderKanban size={16} />
+          <span>Moderasi SK &amp; Wakil Admin</span>
         </button>
       </div>
 
@@ -826,8 +841,10 @@ export const AdminUserManagement: React.FC = () => {
         </div>
       </div>
     </div>
-  ) : (
+  ) : activeTab === 'security' ? (
     <SecurityHealthCheck users={users} currentUser={currentUser} currentRole={currentRole} />
+  ) : (
+    <AdminModerationPanel users={users} />
   )}
 
   {/* Role & Permissions Change Modal */}

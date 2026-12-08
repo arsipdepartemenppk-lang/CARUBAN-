@@ -375,6 +375,155 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["title", "message", "category", "statusTag", "createdBy", "createdAt"]
+    },
+    "Workspace": {
+      "title": "Workspace",
+      "description": "Ruang Kerja Pimpinan (PC, PAC, PK, PR/PAR) berbasis SK aktif",
+      "type": "object",
+      "properties": {
+        "banom": { "type": "string", "enum": ["IPNU", "IPPNU"] },
+        "tingkatan": { "type": "string", "enum": ["PC", "PAC", "PK", "PR", "PAR"] },
+        "nama_lembaga": { "type": "string", "maxLength": 200 },
+        "zona_koorzon": { "type": "string", "maxLength": 80 },
+        "covered_kecamatan": { "type": "array", "items": { "type": "string" } },
+        "nomor_sk": { "type": "string", "maxLength": 140 },
+        "tgl_mulai_sk": { "type": "string", "maxLength": 40 },
+        "tgl_berakhir_sk": { "type": "string", "maxLength": 40 },
+        "koordinat_gps": { "type": "object" },
+        "status_sk": { "type": "string", "enum": ["pending", "active", "expired", "rejected"] },
+        "sk_version": { "type": "number" },
+        "sk_history": { "type": "array", "items": { "type": "object" } },
+        "approved_by": { "type": "string" },
+        "approved_by_name": { "type": "string" },
+        "approved_at": { "type": "string", "format": "date-time" },
+        "created_by": { "type": "string" },
+        "created_by_name": { "type": "string" },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["banom", "tingkatan", "nama_lembaga", "nomor_sk", "tgl_mulai_sk", "tgl_berakhir_sk", "status_sk"]
+    },
+    "WorkspaceMember": {
+      "title": "WorkspaceMember",
+      "description": "Pengurus tertaut SK dalam Ruang Kerja Pimpinan beserta otorisasi dan tupoksi",
+      "type": "object",
+      "properties": {
+        "workspace_id": { "type": "string" },
+        "member_id": { "type": "string" },
+        "uid": { "type": "string" },
+        "nia": { "type": "string" },
+        "nama": { "type": "string", "maxLength": 200 },
+        "email": { "type": "string", "maxLength": 200 },
+        "unit_bidang": { "type": "string", "maxLength": 160 },
+        "jabatan": { "type": "string", "maxLength": 160 },
+        "role_workspace": { "type": "string", "enum": ["WAKIL_ADMIN", "VALIDATOR_KETUA", "BENDAHARA", "BPH_BIDANG"] },
+        "tupoksi": { "type": "string", "maxLength": 2000 },
+        "is_koorzon": { "type": "boolean" },
+        "assigned_zona": { "type": "string", "maxLength": 80 },
+        "covered_kecamatan": { "type": "array", "items": { "type": "string" } },
+        "access_valid_from": { "type": "string", "maxLength": 64 },
+        "access_valid_until": { "type": "string", "maxLength": 64 },
+        "sk_version": { "type": "number" },
+        "is_active": { "type": "boolean" },
+        "reshuffle_note": { "type": "string", "maxLength": 500 },
+        "ended_at": { "type": "string", "format": "date-time" },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspace_id", "nama", "unit_bidang", "jabatan", "role_workspace"]
+    },
+    "PendingUpdate": {
+      "title": "PendingUpdate",
+      "description": "Antrean moderasi perubahan data induk oleh Wakil Admin atau Koorzon",
+      "type": "object",
+      "properties": {
+        "workspace_id": { "type": "string" },
+        "workspace_name": { "type": "string" },
+        "target_collection": { "type": "string", "enum": ["members", "pks", "pimpinan", "workspaces"] },
+        "target_doc_id": { "type": "string" },
+        "action_type": { "type": "string", "enum": ["create", "update"] },
+        "old_data": { "type": "object" },
+        "new_data": { "type": "object" },
+        "proposed_by": { "type": "string" },
+        "proposed_by_name": { "type": "string" },
+        "proposed_by_role": { "type": "string" },
+        "reason": { "type": "string", "maxLength": 1000 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "reviewed_by": { "type": "string" },
+        "reviewed_by_name": { "type": "string" },
+        "reviewed_at": { "type": "string", "format": "date-time" },
+        "rejection_reason": { "type": "string", "maxLength": 1000 },
+        "created_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspace_id", "target_collection", "target_doc_id", "old_data", "new_data", "proposed_by", "status", "created_at"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Log audit aktivitas Ruang Kerja Pimpinan yang selalu mencatat uid dan nama akun personal pelaku",
+      "type": "object",
+      "properties": {
+        "workspace_id": { "type": "string" },
+        "workspace_name": { "type": "string" },
+        "uid": { "type": "string" },
+        "actor_name": { "type": "string", "maxLength": 200 },
+        "actor_email": { "type": "string", "maxLength": 200 },
+        "role_workspace": { "type": "string" },
+        "action": { "type": "string", "maxLength": 120 },
+        "target_collection": { "type": "string" },
+        "target_id": { "type": "string" },
+        "summary": { "type": "string", "maxLength": 1000 },
+        "metadata": { "type": "object" },
+        "created_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspace_id", "uid", "actor_name", "role_workspace", "action", "summary", "created_at"]
+    },
+    "WorkspacePolicy": {
+      "title": "WorkspacePolicy",
+      "description": "Log kebijakan organisasi per Ruang Kerja Pimpinan",
+      "type": "object",
+      "properties": {
+        "workspace_id": { "type": "string" },
+        "nomor_keputusan": { "type": "string", "maxLength": 140 },
+        "tanggal": { "type": "string", "maxLength": 40 },
+        "forum_rapat": { "type": "string", "maxLength": 160 },
+        "judul": { "type": "string", "maxLength": 240 },
+        "isi_kebijakan": { "type": "string", "maxLength": 5000 },
+        "unit_bidang": { "type": "string", "maxLength": 160 },
+        "status": { "type": "string", "enum": ["Aktif", "Direvisi", "Dicabut"] },
+        "created_by": { "type": "string" },
+        "created_by_name": { "type": "string" },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspace_id", "nomor_keputusan", "tanggal", "forum_rapat", "judul", "isi_kebijakan", "created_by", "created_at"]
+    },
+    "WorkspaceProgram": {
+      "title": "WorkspaceProgram",
+      "description": "Program kerja end-to-end per bidang beserta status realisasi dan kendala untuk LPJ",
+      "type": "object",
+      "properties": {
+        "workspace_id": { "type": "string" },
+        "unit_bidang": { "type": "string", "maxLength": 160 },
+        "nama_program": { "type": "string", "maxLength": 240 },
+        "tujuan": { "type": "string", "maxLength": 1000 },
+        "target_output": { "type": "string", "maxLength": 1000 },
+        "estimasi_biaya": { "type": "number" },
+        "realisasi_biaya": { "type": "number" },
+        "linked_letter_ids": { "type": "array", "items": { "type": "string" } },
+        "linked_agenda_ids": { "type": "array", "items": { "type": "string" } },
+        "status_realisasi": { "type": "string", "enum": ["Direncanakan", "Terlaksana", "Perubahan Waktu", "Tidak Terlaksana"] },
+        "alasan_perubahan": { "type": "string", "maxLength": 1500 },
+        "kendala_teknis": { "type": "string", "maxLength": 1500 },
+        "dokumentasi_urls": { "type": "array", "items": { "type": "string" } },
+        "tanggal_rencana": { "type": "string", "maxLength": 40 },
+        "tanggal_realisasi": { "type": "string", "maxLength": 40 },
+        "pic_name": { "type": "string", "maxLength": 160 },
+        "created_by": { "type": "string" },
+        "created_by_name": { "type": "string" },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspace_id", "unit_bidang", "nama_program", "target_output", "status_realisasi", "created_by", "created_at"]
     }
   },
   "firestore": {
@@ -415,6 +564,12 @@
     "/arsip_digital/{id}": { "schema": "object", "description": "Arsip digital organisasi" },
     "/system_bugs/{id}": { "schema": "SystemBug", "description": "Laporan error/bug aplikasi" },
     "/users/{userId}/favorites/{favoriteId}": { "schema": "UserFavorite", "description": "Surat dan dokumen favorite per pengguna" },
-    "/cabang_zone_config/{cabangId}": { "schema": "CabangZoneConfig", "description": "Konfigurasi alamat kantor dan pembagian zona/koorzon PC IPNU dan PC IPPNU" }
+    "/cabang_zone_config/{cabangId}": { "schema": "CabangZoneConfig", "description": "Konfigurasi alamat kantor dan pembagian zona/koorzon PC IPNU dan PC IPPNU" },
+    "/workspaces/{workspaceId}": { "schema": "Workspace", "description": "Profil Ruang Kerja Pimpinan berbasis SK aktif" },
+    "/workspace_members/{memberDocId}": { "schema": "WorkspaceMember", "description": "Daftar pengurus tertaut SK dalam Ruang Kerja Pimpinan" },
+    "/pending_updates/{updateId}": { "schema": "PendingUpdate", "description": "Antrean moderasi perubahan data induk dari Wakil Admin dan Koorzon" },
+    "/audit_logs/{logId}": { "schema": "AuditLog", "description": "Rekam jejak audit aksi pribadi di dalam Ruang Kerja Pimpinan" },
+    "/workspace_policies/{policyId}": { "schema": "WorkspacePolicy", "description": "Log kebijakan pimpinan per Ruang Kerja" },
+    "/workspace_programs/{programId}": { "schema": "WorkspaceProgram", "description": "Program kerja end-to-end per bidang untuk kompilasi LPJ" }
   }
 }
