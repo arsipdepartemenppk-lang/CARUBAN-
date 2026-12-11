@@ -4,7 +4,7 @@ import {
   AlertCircle, Trash2, Edit2, Camera, Download, X, Eye, FileText,
   ExternalLink, Share2, Check
 } from 'lucide-react';
-import { collection, onSnapshot, query, orderBy, addDoc, updateDoc, deleteDoc, doc, where } from 'firebase/firestore';
+import { collection, limit, onSnapshot, query, orderBy, addDoc, updateDoc, deleteDoc, doc, where } from 'firebase/firestore';
 import { db } from '../firebase';
 import { useFirebase } from '../components/FirebaseProvider';
 import { useToast } from '../components/Toast';
@@ -155,8 +155,8 @@ export const DataVisitasi: React.FC = () => {
     const useWorkspaceScopedQuery =
       !isPKOrAbove(role) && capability.isWorkspaceMode && Boolean(activeWorkspace?.id);
     const q = useWorkspaceScopedQuery && activeWorkspace
-      ? query(collection(db, 'visitasis'), where('workspace_id', '==', activeWorkspace.id))
-      : query(collection(db, 'visitasis'), orderBy('tanggalVisitasi', 'desc'));
+      ? query(collection(db, 'visitasis'), where('workspace_id', '==', activeWorkspace.id), limit(500))
+      : query(collection(db, 'visitasis'), orderBy('tanggalVisitasi', 'desc'), limit(500));
     const unsub = onSnapshot(q, (snapshot) => {
       const data = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Visitasi));
       data.sort((a, b) => String(b.tanggalVisitasi || '').localeCompare(String(a.tanggalVisitasi || '')));
@@ -405,6 +405,9 @@ export const DataVisitasi: React.FC = () => {
       v.zona,
       v.tanggalVisitasi,
       v.status,
+      Array.isArray((v as any).timVisitasi)
+        ? (v as any).timVisitasi.join(', ')
+        : (v.timVisitasi || '-'),
     ]);
 
     autoTable(doc, {

@@ -1,4 +1,6 @@
 import { IPNU_ZONES, IPPNU_ZONES } from '../constants/zones';
+import { computeDefaultSkEndDate } from './pedomanIpnuIppnu';
+import { isNonCadrePatronPosition } from './workspaceRosterUtils';
 import type {
   WorkspaceBanom,
   WorkspaceRole,
@@ -9,22 +11,34 @@ export interface LookupMemberCandidate {
   id: string;
   namaLengkap?: string;
   nomorIndukAnggota?: string;
+  niaPusat?: string;
+  niaCabang?: string;
   email?: string;
   userId?: string;
   organisasi?: string;
 }
 
+export type SkSectionType =
+  | 'PELINDUNG_PEMBINA'
+  | 'PENGURUS_HARIAN'
+  | 'DEPARTEMEN'
+  | 'BADAN'
+  | 'LEMBAGA';
+
 export interface ParsedSkEntry {
   nama: string;
   jabatan: string;
   unit_bidang: string;
-  section_type: 'PENGURUS_HARIAN' | 'DEPARTEMEN' | 'BADAN' | 'LEMBAGA';
+  section_type: SkSectionType;
   role_workspace: WorkspaceRole;
   tupoksi: string;
   is_koorzon: boolean;
   assigned_zona: string;
   covered_kecamatan: string[];
   nia: string;
+  nia_pusat?: string;
+  nia_cabang?: string;
+  is_non_cadre_patron?: boolean;
   member_id: string;
   uid?: string;
   email?: string;
@@ -90,17 +104,35 @@ export function normalizeNameLookupKey(name: string): string {
 export function lookupMemberNia(
   rawName: string,
   decryptedMembers: LookupMemberCandidate[] = []
-): { nia: string; member_id: string; uid?: string; email?: string; match_confidence: 'exact' | 'partial' | 'unmatched' } {
+): {
+  nia: string;
+  nia_pusat?: string;
+  nia_cabang?: string;
+  member_id: string;
+  uid?: string;
+  email?: string;
+  match_confidence: 'exact' | 'partial' | 'unmatched';
+} {
   const targetKey = normalizeNameLookupKey(rawName);
   if (!targetKey || decryptedMembers.length === 0) {
     return { nia: '', member_id: '', match_confidence: 'unmatched' };
   }
 
+  const pickMemberNia = (m: LookupMemberCandidate) => {
+    const primary = String(m.nomorIndukAnggota || m.niaCabang || m.niaPusat || '').trim();
+    const niaPusat = String(m.niaPusat || '').trim() || undefined;
+    const niaCabang = String(m.niaCabang || (primary && primary !== niaPusat ? primary : '') || '').trim() || undefined;
+    return { primary, niaPusat, niaCabang };
+  };
+
   for (const m of decryptedMembers) {
     const candidateKey = normalizeNameLookupKey(String(m.namaLengkap || ''));
     if (candidateKey && candidateKey === targetKey) {
+      const niaSet = pickMemberNia(m);
       return {
-        nia: String(m.nomorIndukAnggota || '').trim(),
+        nia: niaSet.primary,
+        nia_pusat: niaSet.niaPusat,
+        nia_cabang: niaSet.niaCabang,
         member_id: m.id,
         uid: m.userId ? String(m.userId) : undefined,
         email: m.email ? String(m.email) : undefined,
@@ -127,8 +159,11 @@ export function lookupMemberNia(
     }
 
     if (bestCandidate) {
+      const niaSet = pickMemberNia(bestCandidate);
       return {
-        nia: String(bestCandidate.nomorIndukAnggota || '').trim(),
+        nia: niaSet.primary,
+        nia_pusat: niaSet.niaPusat,
+        nia_cabang: niaSet.niaCabang,
         member_id: bestCandidate.id,
         uid: bestCandidate.userId ? String(bestCandidate.userId) : undefined,
         email: bestCandidate.email ? String(bestCandidate.email) : undefined,
@@ -142,6 +177,7 @@ export function lookupMemberNia(
 
 /**
  * Classifies workspace role cleanly:
+ * - PELINDUNG_PEMBINA -> BPH_BIDANG (non-cadre institutional role)
  * - PENGURUS HARIAN:
  *   - Ketua (without "Wakil") -> VALIDATOR_KETUA
  *   - Sekretaris (main secretary in Pengurus Harian) -> WAKIL_ADMIN
@@ -152,9 +188,13 @@ export function lookupMemberNia(
  */
 export function classifyWorkspaceRole(
   jabatan: string,
-  sectionType: 'PENGURUS_HARIAN' | 'DEPARTEMEN' | 'BADAN' | 'LEMBAGA'
+  sectionType: SkSectionType
 ): WorkspaceRole {
   const cleanJab = jabatan.trim().toLowerCase();
+
+  if (sectionType === 'PELINDUNG_PEMBINA' || isNonCadrePatronPosition(jabatan, '')) {
+    return 'BPH_BIDANG';
+  }
 
   if (sectionType !== 'PENGURUS_HARIAN') {
     return 'BPH_BIDANG';
@@ -237,10 +277,14 @@ export function detectKoorzonInfo(
 export function getDefaultTupoksiForRole(
   jabatan: string,
   unitBidang: string,
-  sectionType: 'PENGURUS_HARIAN' | 'DEPARTEMEN' | 'BADAN' | 'LEMBAGA',
+  sectionType: SkSectionType,
   isKoorzon = false
 ): string {
   const jabLower = jabatan.toLowerCase();
+
+  if (sectionType === 'PELINDUNG_PEMBINA' || isNonCadrePatronPosition(jabatan, unitBidang)) {
+    return 'Unsur Pelindung/Pembina kelembagaan (pihak sekolah/madrasah, pesantren, atau NU) — non-kader IPNU/IPPNU dan tidak menggunakan NIA.';
+  }
 
   if (isKoorzon) {
     return 'Mengkoordinasikan, membina, dan melakukan visitasi roadshow PAC serta Pimpinan Komisariat (PK) di wilayah zonanya; mengisi catatan bimbingan CORE dan mengajukan pembaruan data wilayah.';
@@ -278,7 +322,7 @@ export function getDefaultTupoksiForRole(
 function detectSectionHeader(line: string): {
   matched: boolean;
   unit_bidang: string;
-  section_type: 'PENGURUS_HARIAN' | 'DEPARTEMEN' | 'BADAN' | 'LEMBAGA';
+  section_type: SkSectionType;
 } | null {
   const clean = line
     .replace(/^[IVXLCDM]+\.\s*/i, '')
@@ -290,6 +334,13 @@ function detectSectionHeader(line: string): {
   // Exclude lines that explicitly look like "Jabatan : Nama"
   if (clean.includes(':')) return null;
 
+  if (/^(?:dewan\s+)?pelindung\b|^(?:dewan\s+|majelis\s+)?pembina\b|^penasehat\b|^penasihat\b/i.test(clean)) {
+    return {
+      matched: true,
+      unit_bidang: clean,
+      section_type: 'PELINDUNG_PEMBINA',
+    };
+  }
   if (/^(?:badan\s+)?pengurus\s+harian\b|^bph\b/i.test(clean)) {
     return {
       matched: true,
@@ -388,6 +439,8 @@ export function extractSkMetadata(rawText: string): ParsedSkMetadata {
   }
   if (dateMatches.length >= 2) {
     meta.tgl_berakhir_sk = parseIndonesianDateToIso(dateMatches[1][1], dateMatches[1][2], dateMatches[1][3]);
+  } else if (dateMatches.length === 1 && meta.tgl_mulai_sk && meta.tingkatan) {
+    meta.tgl_berakhir_sk = computeDefaultSkEndDate(meta.tgl_mulai_sk, meta.tingkatan);
   }
 
   return meta;
@@ -435,7 +488,7 @@ export function parseSkText(rawText: string, options: ParseSkOptions = {}): Pars
     .filter(Boolean);
 
   let currentUnitBidang = 'Pengurus Harian';
-  let currentSectionType: 'PENGURUS_HARIAN' | 'DEPARTEMEN' | 'BADAN' | 'LEMBAGA' = 'PENGURUS_HARIAN';
+  let currentSectionType: SkSectionType = 'PENGURUS_HARIAN';
   let pendingJabatan: string | null = null;
 
   const pushEntry = (jabatanRaw: string, namaRaw: string) => {
@@ -445,11 +498,19 @@ export function parseSkText(rawText: string, options: ParseSkOptions = {}): Pars
       .replace(/\s+/g, ' ')
       .trim();
 
+    const isPatron =
+      currentSectionType === 'PELINDUNG_PEMBINA' ||
+      isNonCadrePatronPosition(cleanJabatan, currentUnitBidang);
+
     const names = splitNamesList(namaRaw);
     for (const nama of names) {
       const role_workspace = classifyWorkspaceRole(cleanJabatan, currentSectionType);
-      const koorzonInfo = detectKoorzonInfo(cleanJabatan, currentUnitBidang, effectiveBanom);
-      const lookup = lookupMemberNia(nama, decryptedMembers);
+      const koorzonInfo = isPatron
+        ? { is_koorzon: false, assigned_zona: '', covered_kecamatan: [] as string[] }
+        : detectKoorzonInfo(cleanJabatan, currentUnitBidang, effectiveBanom);
+      const lookup = isPatron
+        ? { nia: '', nia_pusat: undefined, nia_cabang: undefined, member_id: '', uid: undefined, email: undefined, match_confidence: 'exact' as const }
+        : lookupMemberNia(nama, decryptedMembers);
       const tupoksi = getDefaultTupoksiForRole(
         cleanJabatan,
         currentUnitBidang,
@@ -461,13 +522,16 @@ export function parseSkText(rawText: string, options: ParseSkOptions = {}): Pars
         nama,
         jabatan: cleanJabatan,
         unit_bidang: currentUnitBidang,
-        section_type: currentSectionType,
+        section_type: isPatron ? 'PELINDUNG_PEMBINA' : currentSectionType,
         role_workspace,
         tupoksi,
         is_koorzon: koorzonInfo.is_koorzon,
         assigned_zona: koorzonInfo.assigned_zona,
         covered_kecamatan: koorzonInfo.covered_kecamatan,
         nia: lookup.nia,
+        nia_pusat: lookup.nia_pusat,
+        nia_cabang: lookup.nia_cabang,
+        is_non_cadre_patron: isPatron,
         member_id: lookup.member_id,
         uid: lookup.uid,
         email: lookup.email,
@@ -534,10 +598,12 @@ export function parseSkText(rawText: string, options: ParseSkOptions = {}): Pars
     );
   }
 
-  const unmatchedCount = entries.filter((e) => e.match_confidence === 'unmatched').length;
-  if (unmatchedCount > 0) {
+  const unmatchedCadreCount = entries.filter(
+    (e) => e.match_confidence === 'unmatched' && !e.is_non_cadre_patron
+  ).length;
+  if (unmatchedCadreCount > 0) {
     warnings.push(
-      `${unmatchedCount} dari ${entries.length} pengurus belum cocok otomatis dengan Data Anggota. Anda dapat melengkapi NIA secara manual di tabel.`
+      `${unmatchedCadreCount} pengurus kader belum cocok otomatis dengan Data Anggota (pencocokan utama memakai Nama karena SK tidak wajib mencantumkan NIA). Anda dapat menautkan akun/NIA secara manual di tabel.`
     );
   }
 

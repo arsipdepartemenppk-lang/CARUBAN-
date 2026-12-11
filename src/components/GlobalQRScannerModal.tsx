@@ -28,6 +28,7 @@ import {
 } from '../utils/geoUtils';
 import { getAgendaScheduleStatus } from '../utils/agendaScheduleUtils';
 import { copyToClipboard } from '../utils/clipboardUtils';
+import { parseVerifyUrlTarget } from '../utils/skVerifyUtils';
 
 interface GlobalQRScannerModalProps {
   isOpen: boolean;
@@ -36,7 +37,7 @@ interface GlobalQRScannerModalProps {
 
 interface ParsedQRResult {
   raw: string;
-  type: 'attendance' | 'member_kta' | 'quran' | 'internal_link' | 'external_link' | 'text';
+  type: 'attendance' | 'sk_kepengurusan' | 'member_kta' | 'quran' | 'internal_link' | 'external_link' | 'text';
   title: string;
   description: string;
   actionLabel?: string;
@@ -287,6 +288,36 @@ export const GlobalQRScannerModal: React.FC<GlobalQRScannerModalProps> = ({ isOp
           'Nomor Surah': surah,
           ...(ayah ? { 'Nomor Ayat': ayah } : {})
         }
+      };
+    }
+
+    // 3b. Verifikasi SK Kepengurusan atau Surat Digital (Lintas Host / Origin)
+    const verifyTarget = parseVerifyUrlTarget(text);
+    if (verifyTarget) {
+      if (verifyTarget.kind === 'sk_kepengurusan') {
+        return {
+          raw: text,
+          type: 'sk_kepengurusan',
+          title: 'Verifikasi SK Kepengurusan',
+          description: 'Kode QR resmi legalitas SK Ruang Kerja Kepengurusan IPNU–IPPNU.',
+          actionLabel: 'Buka Hasil Verifikasi SK',
+          actionPath: verifyTarget.path,
+          details: {
+            'ID Ruang Kerja': verifyTarget.workspaceId || '-',
+            ...(verifyTarget.nomorSk ? { 'Nomor SK': verifyTarget.nomorSk } : {}),
+          },
+        };
+      }
+      return {
+        raw: text,
+        type: 'internal_link',
+        title: 'Verifikasi Surat Digital',
+        description: `Membuka halaman validasi dokumen nomor ${verifyTarget.suratId || '-'}.`,
+        actionLabel: 'Verifikasi Surat Sekarang',
+        actionPath: verifyTarget.path,
+        details: {
+          'Nomor / ID Surat': verifyTarget.suratId || '-',
+        },
       };
     }
 
@@ -665,6 +696,11 @@ export const GlobalQRScannerModal: React.FC<GlobalQRScannerModalProps> = ({ isOp
                         {scanResult.dynamicVerification?.isAcceptable ? <ShieldCheck size={20} /> : <Lock size={20} />}
                       </div>
                     )}
+                    {scanResult.type === 'sk_kepengurusan' && (
+                      <div className="p-2 rounded-xl bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
+                        <ShieldCheck size={20} />
+                      </div>
+                    )}
                     {scanResult.type === 'member_kta' && (
                       <div className="p-2 rounded-xl bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
                         <UserCheck size={20} />
@@ -704,7 +740,9 @@ export const GlobalQRScannerModal: React.FC<GlobalQRScannerModalProps> = ({ isOp
                               ? 'QR Dinamis Terverifikasi'
                               : 'QR Dinamis Kedaluwarsa'
                             : 'Presensi Acara'
-                          : 'Hasil Pemindaian'}
+                          : scanResult.type === 'sk_kepengurusan'
+                            ? 'Legalitas SK Resmi'
+                            : 'Hasil Pemindaian'}
                       </span>
                       <h4 className="font-black text-sm text-white truncate">{scanResult.title}</h4>
                     </div>

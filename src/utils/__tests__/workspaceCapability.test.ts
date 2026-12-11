@@ -280,5 +280,103 @@ Koordinator : Rekan Budi Santoso
     expect(ippnuKop.pdfFont).toBe('times');
     expect(ippnuKop.logoUrl).not.toBe(ipnuKop.logoUrl);
   });
+
+  it('restricts Kokpit Koorzon cockpit strictly to Koorzon, Admin, and Developer', () => {
+    const devCap = resolveWorkspaceCapability(baseWorkspace, null, new Date(), 'developer');
+    expect(devCap.canAccessKoorzonCockpit).toBe(true);
+
+    const adminCap = resolveWorkspaceCapability(baseWorkspace, null, new Date(), 'admin');
+    expect(adminCap.canAccessKoorzonCockpit).toBe(true);
+
+    const koorzonCap = resolveWorkspaceCapability(
+      baseWorkspace,
+      makeMember({ role_workspace: 'BPH_BIDANG', is_koorzon: true, assigned_zona: 'Zona 1' }),
+      new Date(),
+      'PC'
+    );
+    expect(koorzonCap.canAccessKoorzonCockpit).toBe(true);
+
+    // Non-Koorzon workspace officers (even Ketua / Sekretaris / Bendahara / PK) must NOT access Kokpit Koorzon
+    const ketuaCap = resolveWorkspaceCapability(
+      baseWorkspace,
+      makeMember({ role_workspace: 'VALIDATOR_KETUA', jabatan: 'Ketua', is_koorzon: false }),
+      new Date(),
+      'PC'
+    );
+    expect(ketuaCap.canAccessKoorzonCockpit).toBe(false);
+
+    const sekCap = resolveWorkspaceCapability(
+      baseWorkspace,
+      makeMember({ role_workspace: 'WAKIL_ADMIN', jabatan: 'Sekretaris', is_koorzon: false }),
+      new Date(),
+      'PAC'
+    );
+    expect(sekCap.canAccessKoorzonCockpit).toBe(false);
+
+    const pkWorkspace: Workspace = { ...baseWorkspace, tingkatan: 'PK' };
+    const pkCap = resolveWorkspaceCapability(
+      pkWorkspace,
+      makeMember({ role_workspace: 'VALIDATOR_KETUA', jabatan: 'Ketua PK', is_koorzon: false }),
+      new Date(),
+      'PK'
+    );
+    expect(pkCap.canAccessKoorzonCockpit).toBe(false);
+    expect(pkCap.canInputVisitasiOrCore).toBe(true);
+  });
+
+  it('skips Pelindung/Kepala Sekolah NIA matching during SK parsing while auto-populating Dual-NIA by name for cadres', () => {
+    const skText = `
+PELINDUNG
+Pelindung : K.H. Abdullah (Pengasuh Pondok Pesantren)
+Kepala Sekolah : Drs. H. Hasanudin, M.Pd
+PENGURUS HARIAN
+Ketua : Rekan Ahmad Fauzi
+    `;
+    const parsed = parseSkText(skText, {
+      banomHint: 'IPNU',
+      decryptedMembers: [
+        {
+          id: 'mem-fauzi',
+          namaLengkap: 'Ahmad Fauzi',
+          nomorIndukAnggota: '10.20.03.26.0010',
+          niaCabang: '10.20.03.26.0010',
+          niaPusat: '10.20.00.001122',
+          organisasi: 'IPNU',
+        },
+        {
+          id: 'mem-hasan',
+          namaLengkap: 'Hasanudin',
+          nomorIndukAnggota: '10.20.01.20.0001',
+          organisasi: 'IPNU',
+        },
+      ],
+    });
+
+    const resolved = resolveSkEntriesToAccounts(parsed.entries, [
+      {
+        id: 'uid-ketua',
+        displayName: 'Ahmad Fauzi',
+        email: 'ahmad@example.com',
+        nomorIndukAnggota: '10.20.03.26.0010',
+      },
+    ]);
+
+    expect(resolved.entries).toHaveLength(3);
+    // Pelindung & Kepala Sekolah remain Non-NIA / unmatched
+    expect(resolved.entries[0].is_non_cadre_patron).toBe(true);
+    expect(resolved.entries[0].nia).toBe('');
+    expect(resolved.entries[0].uid).toBeUndefined();
+
+    expect(resolved.entries[1].is_non_cadre_patron).toBe(true);
+    expect(resolved.entries[1].nia).toBe('');
+    expect(resolved.entries[1].member_id).toBe('');
+
+    // Cadre matched automatically via name even though SK omitted NIA, carrying both Dual-NIAs
+    expect(resolved.entries[2].is_non_cadre_patron).toBe(false);
+    expect(resolved.entries[2].uid).toBe('uid-ketua');
+    expect(resolved.entries[2].nia).toBe('10.20.03.26.0010');
+    expect(resolved.entries[2].nia_cabang).toBe('10.20.03.26.0010');
+    expect(resolved.entries[2].nia_pusat).toBe('10.20.00.001122');
+  });
 });
 

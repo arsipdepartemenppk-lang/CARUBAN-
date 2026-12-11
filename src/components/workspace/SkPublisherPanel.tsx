@@ -11,7 +11,7 @@ import {
   UserCheck,
   X,
 } from 'lucide-react';
-import { collection, onSnapshot } from 'firebase/firestore';
+import { collection, limit, onSnapshot, query } from 'firebase/firestore';
 import { db } from '../../firebase';
 import { cn } from '../../lib/utils';
 import { useFirebase } from '../FirebaseProvider';
@@ -30,6 +30,12 @@ import {
   type LookupMemberCandidate,
 } from '../../utils/skParser';
 import { IPNU_ZONES, IPPNU_ZONES, SHARED_PC_COORDS } from '../../constants/zones';
+import {
+  computeDefaultSkEndDate,
+  getMasaKhidmatYearsByTingkatan,
+} from '../../utils/pedomanIpnuIppnu';
+import { uploadDocumentFile } from '../../utils/uploadUtils';
+import { isNonCadrePatronPosition } from '../../utils/workspaceRosterUtils';
 import type {
   WorkspaceBanom,
   WorkspaceRole,
@@ -60,20 +66,23 @@ export const SkPublisherPanel: React.FC<SkPublisherPanelProps> = ({
     Array<{ nama: string; banom?: string; tingkatan?: string; zona?: string; alamat?: string; lat?: number; lng?: number }>
   >([]);
 
+  const todayIso = new Date().toISOString().slice(0, 10);
   const [wsForm, setWsForm] = useState({
     banom: 'IPNU' as WorkspaceBanom,
     tingkatan: 'PAC' as WorkspaceTingkatan,
     nama_lembaga: '',
     zona_koorzon: 'Zona 1',
     nomor_sk: '',
-    tgl_mulai_sk: new Date().toISOString().slice(0, 10),
-    tgl_berakhir_sk: new Date(Date.now() + 730 * 86400000).toISOString().slice(0, 10),
+    tgl_mulai_sk: todayIso,
+    tgl_berakhir_sk: computeDefaultSkEndDate(todayIso, 'PAC'),
     alamat: '',
     lat: String(SHARED_PC_COORDS.lat),
     lng: String(SHARED_PC_COORDS.lng),
   });
+  const [isEndDateManual, setIsEndDateManual] = useState(false);
 
   const [rawSkText, setRawSkText] = useState('');
+  const [selectedSkPdfFile, setSelectedSkPdfFile] = useState<File | null>(null);
   const [parsingPdf, setParsingPdf] = useState(false);
   const [matchedEntries, setMatchedEntries] = useState<MatchedSkEntry[]>([]);
   const [parseWarnings, setParseWarnings] = useState<string[]>([]);
@@ -86,7 +95,7 @@ export const SkPublisherPanel: React.FC<SkPublisherPanelProps> = ({
   useEffect(() => {
     if (!user?.uid || propUsers) return;
     const unsub = onSnapshot(
-      collection(db, 'users'),
+      query(collection(db, 'users'), limit(500)),
       (snap) => {
         setFetchedUsers(
           snap.docs.map((d) => {
@@ -114,7 +123,7 @@ export const SkPublisherPanel: React.FC<SkPublisherPanelProps> = ({
   useEffect(() => {
     if (!user?.uid || propMembers) return;
     const unsub = onSnapshot(
-      collection(db, 'members'),
+      query(collection(db, 'members'), limit(500)),
       (snap) => {
         const list = snap.docs
           .map((d) => decryptMemberRecord(d.data(), d.id))
@@ -123,6 +132,8 @@ export const SkPublisherPanel: React.FC<SkPublisherPanelProps> = ({
             id: m.id,
             namaLengkap: m.namaLengkap,
             nomorIndukAnggota: m.nomorIndukAnggota,
+            niaPusat: m.niaPusat,
+            niaCabang: m.niaCabang,
             email: m.email,
             userId: m.userId,
             organisasi: m.organisasi,
@@ -145,7 +156,7 @@ export const SkPublisherPanel: React.FC<SkPublisherPanelProps> = ({
     };
 
     const unsubPk = onSnapshot(
-      collection(db, 'pks'),
+      query(collection(db, 'pks'), limit(500)),
       (snap) => {
         pkItems.length = 0;
         snap.docs.forEach((d) => {
@@ -167,7 +178,7 @@ export const SkPublisherPanel: React.FC<SkPublisherPanelProps> = ({
     );
 
     const unsubPim = onSnapshot(
-      collection(db, 'pimpinan'),
+      query(collection(db, 'pimpinan'), limit(500)),
       (snap) => {
         pimItems.length = 0;
         snap.docs.forEach((d) => {
@@ -204,8 +215,11 @@ export const SkPublisherPanel: React.FC<SkPublisherPanelProps> = ({
   }, [orgSuggestions, wsForm.banom, wsForm.tingkatan]);
 
   const matchedUserStats = useMemo(() => {
-    const linked = matchedEntries.filter((e) => Boolean(e.uid)).length;
-    return { linked, total: matchedEntries.length };
+    const cadreEntries = matchedEntries.filter(
+      (e) => !isNonCadrePatronPosition(e.jabatan, e.unit_bidang)
+    );
+    const linked = cadreEntries.filter((e) => Boolean(e.uid)).length;
+    return { linked, total: cadreEntries.length };
   }, [matchedEntries]);
 
   const runParseAndAutoMatch = (text: string) => {
@@ -220,21 +234,30 @@ export const SkPublisherPanel: React.FC<SkPublisherPanelProps> = ({
     );
     setMatchedEntries(resolved.entries);
     setParseWarnings(parsed.warnings);
-    setWsForm((prev) => ({
-      ...prev,
-      banom: parsed.metadata.banom || prev.banom,
-      tingkatan: parsed.metadata.tingkatan || prev.tingkatan,
-      nama_lembaga: parsed.metadata.nama_lembaga || prev.nama_lembaga,
-      nomor_sk: parsed.metadata.nomor_sk || prev.nomor_sk,
-      tgl_mulai_sk: parsed.metadata.tgl_mulai_sk || prev.tgl_mulai_sk,
-      tgl_berakhir_sk: parsed.metadata.tgl_berakhir_sk || prev.tgl_berakhir_sk,
-    }));
+    setWsForm((prev) => {
+      const nextTingkatan = parsed.metadata.tingkatan || prev.tingkatan;
+      const nextStart = parsed.metadata.tgl_mulai_sk || prev.tgl_mulai_sk;
+      const nextEnd =
+        parsed.metadata.tgl_berakhir_sk ||
+        computeDefaultSkEndDate(nextStart, nextTingkatan);
+      return {
+        ...prev,
+        banom: parsed.metadata.banom || prev.banom,
+        tingkatan: nextTingkatan,
+        nama_lembaga: parsed.metadata.nama_lembaga || prev.nama_lembaga,
+        nomor_sk: parsed.metadata.nomor_sk || prev.nomor_sk,
+        tgl_mulai_sk: nextStart,
+        tgl_berakhir_sk: nextEnd,
+      };
+    });
+    setIsEndDateManual(Boolean(parsed.metadata.tgl_berakhir_sk));
     return resolved;
   };
 
   const handleSkPdfUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    setSelectedSkPdfFile(file);
     setParsingPdf(true);
     try {
       const text = await extractPdfText(file);
@@ -366,6 +389,18 @@ export const SkPublisherPanel: React.FC<SkPublisherPanelProps> = ({
 
     setSubmitting(true);
     try {
+      let skFileUrl: string | undefined;
+      let skFileName: string | undefined;
+      if (selectedSkPdfFile) {
+        try {
+          const uploaded = await uploadDocumentFile(selectedSkPdfFile, 'sk-kepengurusan', user.uid);
+          skFileUrl = uploaded.url;
+          skFileName = uploaded.fileName;
+        } catch (uploadErr) {
+          console.warn('SK PDF upload skipped (non-fatal):', uploadErr);
+        }
+      }
+
       const wsId = await createWorkspaceWithMembers({
         banom: wsForm.banom,
         tingkatan: wsForm.tingkatan,
@@ -380,6 +415,8 @@ export const SkPublisherPanel: React.FC<SkPublisherPanelProps> = ({
           lng: Number(wsForm.lng) || SHARED_PC_COORDS.lng,
           alamat: wsForm.alamat.trim(),
         },
+        sk_file_url: skFileUrl,
+        sk_file_name: skFileName,
         autoActivate: true,
         syncPcSekretarisFlag: isGlobalAdmin,
         actor: {
@@ -391,15 +428,17 @@ export const SkPublisherPanel: React.FC<SkPublisherPanelProps> = ({
           member_id: entry.member_id,
           uid: entry.uid,
           nia: entry.nia,
+          nia_pusat: entry.nia_pusat,
+          nia_cabang: entry.nia_cabang,
           nama: entry.nama.trim(),
           email: entry.email,
           unit_bidang: entry.unit_bidang || 'Pengurus Harian',
           jabatan: entry.jabatan.trim(),
           role_workspace: entry.role_workspace,
           tupoksi: entry.tupoksi,
-          is_koorzon: entry.is_koorzon,
-          assigned_zona: entry.assigned_zona,
-          covered_kecamatan: entry.covered_kecamatan,
+          is_koorzon: wsForm.tingkatan === 'PC' ? entry.is_koorzon : false,
+          assigned_zona: wsForm.tingkatan === 'PC' ? entry.assigned_zona : '',
+          covered_kecamatan: wsForm.tingkatan === 'PC' ? entry.covered_kecamatan : [],
         })),
       });
 
@@ -409,13 +448,16 @@ export const SkPublisherPanel: React.FC<SkPublisherPanelProps> = ({
       );
 
       setRawSkText('');
+      setSelectedSkPdfFile(null);
       setMatchedEntries([]);
       setParseWarnings([]);
+      setIsEndDateManual(false);
       setWsForm((prev) => ({
         ...prev,
         nama_lembaga: '',
         nomor_sk: '',
         alamat: '',
+        tgl_berakhir_sk: computeDefaultSkEndDate(prev.tgl_mulai_sk, prev.tingkatan),
       }));
 
       onPublished?.(wsId, wsForm.nama_lembaga.trim());
@@ -478,25 +520,28 @@ export const SkPublisherPanel: React.FC<SkPublisherPanelProps> = ({
           </label>
           <select
             value={wsForm.tingkatan}
-            onChange={(e) =>
+            onChange={(e) => {
+              const nextTingkatan = e.target.value as WorkspaceTingkatan;
+              setIsEndDateManual(false);
               setWsForm((p) => ({
                 ...p,
-                tingkatan: e.target.value as WorkspaceTingkatan,
-              }))
-            }
+                tingkatan: nextTingkatan,
+                tgl_berakhir_sk: computeDefaultSkEndDate(p.tgl_mulai_sk, nextTingkatan),
+              }));
+            }}
             className="w-full rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] px-3 py-2 text-xs font-semibold"
           >
-            <option value="PC">PC (Pimpinan Cabang)</option>
-            <option value="PAC">PAC (Pimpinan Anak Cabang)</option>
-            <option value="PK">PK (Pimpinan Komisariat)</option>
-            <option value="PR">PR (Pimpinan Ranting)</option>
-            <option value="PAR">PAR (Pimpinan Anak Ranting)</option>
+            <option value="PC">PC (Pimpinan Cabang · 2 Tahun)</option>
+            <option value="PAC">PAC (Pimpinan Anak Cabang · 2 Tahun)</option>
+            <option value="PK">PK (Pimpinan Komisariat · 1 Tahun)</option>
+            <option value="PR">PR (Pimpinan Ranting · 2 Tahun)</option>
+            <option value="PAR">PAR (Pimpinan Anak Ranting · 1 Tahun)</option>
           </select>
         </div>
 
         <div>
           <label className="text-[11px] font-semibold text-[var(--text-muted)] block mb-1">
-            Zona Koorzon / Wilayah
+            Wilayah / Zona Pembinaan (Referensi Peta)
           </label>
           <select
             value={wsForm.zona_koorzon}
@@ -556,20 +601,53 @@ export const SkPublisherPanel: React.FC<SkPublisherPanelProps> = ({
           <input
             type="date"
             value={wsForm.tgl_mulai_sk}
-            onChange={(e) => setWsForm((p) => ({ ...p, tgl_mulai_sk: e.target.value }))}
+            onChange={(e) => {
+              const nextStart = e.target.value;
+              setWsForm((p) => ({
+                ...p,
+                tgl_mulai_sk: nextStart,
+                tgl_berakhir_sk: isEndDateManual
+                  ? p.tgl_berakhir_sk
+                  : computeDefaultSkEndDate(nextStart, p.tingkatan),
+              }));
+            }}
             className="w-full rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] px-2.5 py-2 text-xs"
           />
         </div>
         <div>
-          <label className="text-[11px] font-semibold text-[var(--text-muted)] block mb-1">
-            Tanggal Berakhir SK
-          </label>
+          <div className="flex items-center justify-between gap-1 mb-1">
+            <label className="text-[11px] font-semibold text-[var(--text-muted)]">
+              Tanggal Berakhir SK
+            </label>
+            <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400">
+              {getMasaKhidmatYearsByTingkatan(wsForm.tingkatan)} Thn
+            </span>
+          </div>
           <input
             type="date"
             value={wsForm.tgl_berakhir_sk}
-            onChange={(e) => setWsForm((p) => ({ ...p, tgl_berakhir_sk: e.target.value }))}
+            onChange={(e) => {
+              setIsEndDateManual(true);
+              setWsForm((p) => ({ ...p, tgl_berakhir_sk: e.target.value }));
+            }}
             className="w-full rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] px-2.5 py-2 text-xs"
           />
+          {wsForm.tgl_berakhir_sk !==
+            computeDefaultSkEndDate(wsForm.tgl_mulai_sk, wsForm.tingkatan) && (
+            <button
+              type="button"
+              onClick={() => {
+                setIsEndDateManual(false);
+                setWsForm((p) => ({
+                  ...p,
+                  tgl_berakhir_sk: computeDefaultSkEndDate(p.tgl_mulai_sk, p.tingkatan),
+                }));
+              }}
+              className="mt-1 text-[10px] font-bold text-amber-500 hover:underline cursor-pointer"
+            >
+              Sesuaikan pedoman {wsForm.tingkatan} ({getMasaKhidmatYearsByTingkatan(wsForm.tingkatan)} Tahun)
+            </button>
+          )}
         </div>
         <div>
           <label className="text-[11px] font-semibold text-[var(--text-muted)] block mb-1">
@@ -690,7 +768,9 @@ export const SkPublisherPanel: React.FC<SkPublisherPanelProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--border-main)]">
-                {matchedEntries.map((entry, idx) => (
+                {matchedEntries.map((entry, idx) => {
+                  const isPatron = isNonCadrePatronPosition(entry.jabatan, entry.unit_bidang);
+                  return (
                   <tr key={idx} className="align-top">
                     <td className="p-1.5">
                       <input
@@ -732,18 +812,31 @@ export const SkPublisherPanel: React.FC<SkPublisherPanelProps> = ({
                       />
                     </td>
                     <td className="p-1.5">
-                      <input
-                        type="text"
-                        value={entry.nia}
-                        onChange={(e) => {
-                          const val = e.target.value;
-                          setMatchedEntries((prev) =>
-                            prev.map((it, i) => (i === idx ? { ...it, nia: val } : it))
-                          );
-                        }}
-                        placeholder="NIA"
-                        className="w-24 rounded border border-[var(--border-main)] bg-[var(--bg-app)] px-1.5 py-1 font-mono text-[11px]"
-                      />
+                      {isPatron ? (
+                        <span className="inline-block px-2 py-1 rounded bg-amber-500/10 border border-amber-500/25 text-amber-600 dark:text-amber-300 text-[10px] font-bold whitespace-nowrap">
+                          Non-NIA (Eksternal)
+                        </span>
+                      ) : (
+                        <div className="space-y-0.5">
+                          <input
+                            type="text"
+                            value={entry.nia}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setMatchedEntries((prev) =>
+                                prev.map((it, i) => (i === idx ? { ...it, nia: val } : it))
+                              );
+                            }}
+                            placeholder="Opsional (bisa tanpa NIA)"
+                            className="w-28 rounded border border-[var(--border-main)] bg-[var(--bg-app)] px-1.5 py-1 font-mono text-[11px]"
+                          />
+                          {entry.nia_cabang && entry.nia_pusat && entry.nia_cabang !== entry.nia_pusat && (
+                            <p className="text-[9px] font-mono text-sky-400">
+                              Pusat: {entry.nia_pusat}
+                            </p>
+                          )}
+                        </div>
+                      )}
                     </td>
                     <td className="p-1.5">
                       <select
@@ -765,32 +858,40 @@ export const SkPublisherPanel: React.FC<SkPublisherPanelProps> = ({
                       </select>
                     </td>
                     <td className="p-1.5 min-w-[180px]">
-                      <select
-                        value={entry.uid || ''}
-                        onChange={(e) => handleBindEntryUser(idx, e.target.value)}
-                        className={cn(
-                          'w-full rounded border px-1.5 py-1 text-[10px] font-semibold',
-                          entry.uid
-                            ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
-                            : 'border-[var(--border-main)] bg-[var(--bg-app)] text-[var(--text-muted)]'
-                        )}
-                      >
-                        <option value="">-- Belum tertaut (cocokkan manual) --</option>
-                        {effectiveUsers.map((u) => {
-                          const uid = u.uid || u.id;
-                          return (
-                            <option key={uid} value={uid}>
-                              {u.displayName || u.nama || u.email}
-                              {u.nomorIndukAnggota ? ` · ${u.nomorIndukAnggota}` : ''}
-                            </option>
-                          );
-                        })}
-                      </select>
-                      {entry.uid && (
-                        <p className="mt-0.5 text-[9px] text-emerald-600 dark:text-emerald-400 flex items-center gap-1">
-                          <Link2 size={9} />
-                          Otomatis aktif ({entry.matchedBy === 'nia' ? 'via NIA' : entry.matchedBy === 'name' ? 'via Nama' : 'via Akun'})
-                        </p>
+                      {isPatron ? (
+                        <span className="inline-block px-2 py-1 rounded bg-amber-500/10 border border-amber-500/25 text-amber-600 dark:text-amber-300 text-[10px] font-semibold">
+                          Pelindung / Pihak Sekolah-Pesantren (Tanpa Akun)
+                        </span>
+                      ) : (
+                        <>
+                          <select
+                            value={entry.uid || ''}
+                            onChange={(e) => handleBindEntryUser(idx, e.target.value)}
+                            className={cn(
+                              'w-full rounded border px-1.5 py-1 text-[10px] font-semibold',
+                              entry.uid
+                                ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                                : 'border-[var(--border-main)] bg-[var(--bg-app)] text-[var(--text-muted)]'
+                            )}
+                          >
+                            <option value="">-- Belum tertaut (cocokkan manual) --</option>
+                            {effectiveUsers.map((u) => {
+                              const uid = u.uid || u.id;
+                              return (
+                                <option key={uid} value={uid}>
+                                  {u.displayName || u.nama || u.email}
+                                  {u.nomorIndukAnggota ? ` · ${u.nomorIndukAnggota}` : ''}
+                                </option>
+                              );
+                            })}
+                          </select>
+                          {entry.uid && (
+                            <p className="mt-0.5 text-[9px] text-emerald-600 dark:text-emerald-400 flex items-center gap-1">
+                              <Link2 size={9} />
+                              Otomatis aktif ({entry.matchedBy === 'nia' ? 'via NIA' : entry.matchedBy === 'name' ? 'via Nama' : 'via Akun'})
+                            </p>
+                          )}
+                        </>
                       )}
                     </td>
                     <td className="p-1.5">
@@ -806,7 +907,8 @@ export const SkPublisherPanel: React.FC<SkPublisherPanelProps> = ({
                       </button>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>

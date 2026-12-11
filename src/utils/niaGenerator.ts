@@ -88,16 +88,28 @@ export function generateAutomaticNIA({
 /**
  * Validasi keunikan NIA
  */
-export function isNIAUnique(nia: string, existingNias: string[], currentMemberId?: string, membersList?: Array<{ id: string; nomorIndukAnggota: string }>): boolean {
+export function isNIAUnique(
+  nia: string,
+  existingNias: string[],
+  currentMemberId?: string,
+  membersList?: Array<{ id: string; nomorIndukAnggota: string; niaPusat?: string; niaCabang?: string }>
+): boolean {
   if (!nia) return false;
   const cleanNia = nia.trim();
-  
-  if (membersList && currentMemberId) {
-    const duplicate = membersList.find(m => m.id !== currentMemberId && m.nomorIndukAnggota?.trim() === cleanNia);
+
+  if (membersList) {
+    const duplicate = membersList.find(
+      (m) =>
+        m.id !== currentMemberId &&
+        [m.nomorIndukAnggota, m.niaPusat, m.niaCabang]
+          .map((val) => String(val || '').trim())
+          .filter(Boolean)
+          .includes(cleanNia)
+    );
     return !duplicate;
   }
 
-  return !existingNias.some(existing => existing && existing.trim() === cleanNia);
+  return !existingNias.some((existing) => existing && existing.trim() === cleanNia);
 }
 
 /**

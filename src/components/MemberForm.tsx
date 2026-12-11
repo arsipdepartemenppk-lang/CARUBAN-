@@ -4,7 +4,7 @@ import {
   AlertCircle, Trash2, ShieldCheck, UserCheck, Eye, EyeOff, GraduationCap, Building2,
   MapPin, Navigation, Loader2
 } from 'lucide-react';
-import { collection, onSnapshot, query, orderBy } from 'firebase/firestore';
+import { collection, limit, onSnapshot, query, orderBy } from 'firebase/firestore';
 import { db } from '../firebase';
 import { cn } from '../lib/utils';
 import { useToast } from './Toast';
@@ -35,7 +35,7 @@ interface MemberFormProps {
   handleFileChange?: (e: React.ChangeEvent<HTMLInputElement>) => void;
   isDark?: boolean;
   existingNias?: string[];
-  membersList?: Array<{ id: string; nomorIndukAnggota: string }>;
+  membersList?: Array<{ id: string; nomorIndukAnggota: string; niaPusat?: string; niaCabang?: string }>;
   editingId?: string | null;
   onManualPinChange?: () => void;
   submitting?: boolean;
@@ -69,7 +69,7 @@ export const MemberForm: React.FC<MemberFormProps> = ({
   const [showLocationPicker, setShowLocationPicker] = useState(false);
 
   useEffect(() => {
-    const q = query(collection(db, 'pks'), orderBy('namaPK', 'asc'));
+    const q = query(collection(db, 'pks'), orderBy('namaPK', 'asc'), limit(500));
     const unsub = onSnapshot(q, (snapshot) => {
       const data = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
       setAvailablePKs(data);
@@ -83,9 +83,9 @@ export const MemberForm: React.FC<MemberFormProps> = ({
   const streamRef = useRef<MediaStream | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Jika form dibuka dan NIA masih kosong, buat otomatis secara instan
+  // Jika form dibuka dan kedua NIA masih kosong, buat NIA Cabang otomatis secara instan
   useEffect(() => {
-    if (!formData.nomorIndukAnggota && !editingId) {
+    if (!formData.nomorIndukAnggota && !formData.niaCabang && !formData.niaPusat && !editingId) {
       handleGenerateNIA();
     }
   }, []);
@@ -108,12 +108,14 @@ export const MemberForm: React.FC<MemberFormProps> = ({
     });
     setFormData((prev: any) => ({
       ...prev,
-      nomorIndukAnggota: newNia
+      niaCabang: newNia,
+      nomorIndukAnggota: newNia,
     }));
     setAutoNiaGenerated(true);
     setErrors((prev) => {
       const next = { ...prev };
       delete next.nomorIndukAnggota;
+      delete next.niaCabang;
       return next;
     });
   };
@@ -122,11 +124,13 @@ export const MemberForm: React.FC<MemberFormProps> = ({
     setFormData((prev: any) => {
       const updated = { ...prev, statusPimpinan: newStatus };
       // Jika NIA belum pernah diedit manual, sesuaikan kode tingkat otomatis
-      if (!editingId && (!prev.nomorIndukAnggota || autoNiaGenerated)) {
-        updated.nomorIndukAnggota = generateAutomaticNIA({
+      if (!editingId && ((!prev.niaCabang && !prev.nomorIndukAnggota) || autoNiaGenerated)) {
+        const nextNia = generateAutomaticNIA({
           statusPimpinan: newStatus as any,
           existingNias
         });
+        updated.niaCabang = nextNia;
+        updated.nomorIndukAnggota = nextNia;
       }
       return updated;
     });
@@ -406,15 +410,31 @@ export const MemberForm: React.FC<MemberFormProps> = ({
     const newErrors: Record<string, string> = {};
     if (!formData.namaLengkap?.trim()) newErrors.namaLengkap = 'Nama Lengkap wajib diisi';
     
-    const cleanNia = formData.nomorIndukAnggota?.trim() || '';
-    if (!cleanNia) {
-      newErrors.nomorIndukAnggota = 'NIA wajib diisi atau digenerate otomatis';
-    } else if (!/^[0-9.]+$/.test(cleanNia)) {
-      newErrors.nomorIndukAnggota = 'NIA hanya boleh berisi angka dan tanda titik';
-    } else if (cleanNia.length < 8) {
-      newErrors.nomorIndukAnggota = 'NIA terlalu pendek (minimal 8 karakter)';
-    } else if (!isNIAUnique(cleanNia, existingNias, editingId || undefined, membersList)) {
-      newErrors.nomorIndukAnggota = 'NIA ini sudah digunakan oleh anggota lain';
+    const cleanCabang = (formData.niaCabang ?? (formData.nomorIndukAnggota !== formData.niaPusat ? formData.nomorIndukAnggota : '') ?? '').trim();
+    const cleanPusat = (formData.niaPusat || '').trim();
+    const cleanPrimary = cleanCabang || cleanPusat || (formData.nomorIndukAnggota || '').trim();
+
+    if (!cleanPrimary) {
+      newErrors.nomorIndukAnggota = 'Minimal isi salah satu: NIA Kab. Cirebon atau NIA Pusat (PP)';
+    } else {
+      if (cleanCabang) {
+        if (!/^[0-9./-]+$/.test(cleanCabang)) {
+          newErrors.nomorIndukAnggota = 'NIA Kab. Cirebon hanya boleh berisi angka dan pemisah (./-)';
+        } else if (cleanCabang.length < 6) {
+          newErrors.nomorIndukAnggota = 'NIA Kab. Cirebon terlalu pendek (minimal 6 karakter)';
+        } else if (!isNIAUnique(cleanCabang, existingNias, editingId || undefined, membersList)) {
+          newErrors.nomorIndukAnggota = 'NIA Kab. Cirebon ini sudah digunakan oleh anggota lain';
+        }
+      }
+      if (cleanPusat) {
+        if (!/^[0-9./-]+$/.test(cleanPusat)) {
+          newErrors.niaPusat = 'NIA Pusat (PP) hanya boleh berisi angka dan pemisah (./-)';
+        } else if (cleanPusat.length < 6) {
+          newErrors.niaPusat = 'NIA Pusat terlalu pendek (minimal 6 karakter)';
+        } else if (!isNIAUnique(cleanPusat, existingNias, editingId || undefined, membersList)) {
+          newErrors.niaPusat = 'NIA Pusat ini sudah digunakan oleh anggota lain';
+        }
+      }
     }
     
     if (!formData.noHp?.trim()) {
@@ -455,7 +475,8 @@ export const MemberForm: React.FC<MemberFormProps> = ({
   };
 
   const currentFoto = formData.foto || formData.fotoUrl;
-  const niaParsed = parseNIADescription(formData.nomorIndukAnggota);
+  const currentCabangNia = formData.niaCabang ?? (formData.nomorIndukAnggota !== formData.niaPusat ? formData.nomorIndukAnggota : '') ?? '';
+  const niaParsed = parseNIADescription(currentCabangNia || formData.nomorIndukAnggota);
 
   return (
     <form onSubmit={handleSubmit} className="space-y-6 text-[var(--text-main)]">
@@ -698,78 +719,125 @@ export const MemberForm: React.FC<MemberFormProps> = ({
       </div>
 
       {/* ============================================================== */}
-      {/* 2. NOMOR INDUK ANGGOTA (NIA) DENGAN GENERATOR OTOMATIS */}
+      {/* 2. NOMOR INDUK ANGGOTA DUAL-NIA (KAB. CIREBON & PUSAT / PP)     */}
       {/* ============================================================== */}
-      <div className="bg-[var(--bg-app)]/60 border border-[var(--border-main)] rounded-2xl p-5 space-y-3">
+      <div className="bg-[var(--bg-app)]/60 border border-[var(--border-main)] rounded-2xl p-5 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-[var(--border-main)] pb-3">
-          <div className="flex items-center gap-2">
-            <ShieldCheck size={18} className="text-emerald-500" />
-            <h3 className="text-xs font-black uppercase tracking-wider text-[var(--text-main)]">
-              Nomor Induk Anggota (NIA)
-            </h3>
+          <div>
+            <div className="flex items-center gap-2">
+              <ShieldCheck size={18} className="text-emerald-500" />
+              <h3 className="text-xs font-black uppercase tracking-wider text-[var(--text-main)]">
+                Nomor Induk Anggota (Dual-NIA)
+              </h3>
+            </div>
+            <p className="text-[11px] text-[var(--text-muted)] mt-1">
+              Cukup isi salah satu jika hanya memiliki 1 jenis NIA; isi keduanya jika sudah terbit dari PP maupun PC.
+            </p>
           </div>
 
           <button
             type="button"
             onClick={() => handleGenerateNIA()}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 text-[11px] font-bold transition-all w-fit"
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 text-[11px] font-bold transition-all w-fit shrink-0"
           >
             <RefreshCw size={12} className={cn(autoNiaGenerated && "rotate-180 transition-transform")} />
-            <span>Generate NIA Otomatis</span>
+            <span>Generate NIA Kab. Cirebon</span>
           </button>
         </div>
 
-        <div className="space-y-2">
-          <div className="relative">
-            <input
-              id="nomorIndukAnggota"
-              type="text"
-              value={formData.nomorIndukAnggota || ''}
-              onChange={(e) => {
-                setFormData({ ...formData, nomorIndukAnggota: e.target.value });
-                setAutoNiaGenerated(false);
-              }}
-              placeholder="Contoh: 10.20.03.26.0042"
-              className={cn(
-                "w-full bg-[var(--bg-card)] border rounded-xl px-4 py-3 text-sm font-mono font-bold tracking-wider text-[var(--text-main)] focus:outline-none focus:ring-2 focus:ring-emerald-500/50 transition-all",
-                errors.nomorIndukAnggota ? "border-rose-500" : "border-[var(--border-main)]"
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+          {/* NIA Khusus Kabupaten Cirebon */}
+          <div className="space-y-1.5">
+            <label htmlFor="niaCabang" className="text-[11px] font-bold text-[var(--text-main)] flex items-center justify-between">
+              <span>NIA Kab. Cirebon (Daerah)</span>
+              <span className="text-[10px] font-semibold text-emerald-400">Format PC (10.20...)</span>
+            </label>
+            <div className="relative">
+              <input
+                id="niaCabang"
+                type="text"
+                value={currentCabangNia}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setFormData((prev: any) => ({
+                    ...prev,
+                    niaCabang: val,
+                    nomorIndukAnggota: val.trim() || (prev.niaPusat || '').trim(),
+                  }));
+                  setAutoNiaGenerated(false);
+                }}
+                placeholder="Contoh: 10.20.03.26.0042"
+                className={cn(
+                  "w-full bg-[var(--bg-card)] border rounded-xl px-4 py-3 text-sm font-mono font-bold tracking-wider text-[var(--text-main)] focus:outline-none focus:ring-2 focus:ring-emerald-500/50 transition-all",
+                  errors.nomorIndukAnggota ? "border-rose-500" : "border-[var(--border-main)]"
+                )}
+              />
+              {autoNiaGenerated && (
+                <span className="absolute right-3 top-1/2 -translate-y-1/2 flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/10 text-emerald-400 text-[10px] font-bold border border-emerald-500/20">
+                  <CheckCircle2 size={11} /> Otomatis
+                </span>
               )}
-            />
-            {autoNiaGenerated && (
-              <span className="absolute right-3 top-1/2 -translate-y-1/2 flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/10 text-emerald-400 text-[10px] font-bold border border-emerald-500/20">
-                <CheckCircle2 size={11} /> Otomatis
-              </span>
+            </div>
+            {errors.nomorIndukAnggota && (
+              <p className="text-[11px] text-rose-500 flex items-center gap-1 font-medium">
+                <AlertCircle size={12} /> {errors.nomorIndukAnggota}
+              </p>
             )}
           </div>
 
-          {errors.nomorIndukAnggota && (
-            <p className="text-[11px] text-rose-500 flex items-center gap-1 font-medium">
-              <AlertCircle size={12} /> {errors.nomorIndukAnggota}
-            </p>
-          )}
-
-          {/* Breakdown / Pembacaan Struktur NIA */}
-          {niaParsed.valid && (
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1 text-[10px]">
-              <div className="p-2 rounded-lg bg-[var(--bg-card)] border border-[var(--border-main)]">
-                <span className="text-[var(--text-muted)] block">Wilayah / PW:</span>
-                <span className="font-bold text-emerald-400">Jawa Barat (10)</span>
-              </div>
-              <div className="p-2 rounded-lg bg-[var(--bg-card)] border border-[var(--border-main)]">
-                <span className="text-[var(--text-muted)] block">Cabang / PC:</span>
-                <span className="font-bold text-emerald-400">Kab. Cirebon (20)</span>
-              </div>
-              <div className="p-2 rounded-lg bg-[var(--bg-card)] border border-[var(--border-main)]">
-                <span className="text-[var(--text-muted)] block">Tingkatan:</span>
-                <span className="font-bold text-emerald-400">{niaParsed.tingkat}</span>
-              </div>
-              <div className="p-2 rounded-lg bg-[var(--bg-card)] border border-[var(--border-main)]">
-                <span className="text-[var(--text-muted)] block">Tahun / Urutan:</span>
-                <span className="font-bold text-emerald-400">{niaParsed.tahun} • {niaParsed.urutan}</span>
-              </div>
-            </div>
-          )}
+          {/* NIA Pusat / PP (SIPP) */}
+          <div className="space-y-1.5">
+            <label htmlFor="niaPusat" className="text-[11px] font-bold text-[var(--text-main)] flex items-center justify-between">
+              <span>NIA Pusat / PP (SIPP)</span>
+              <span className="text-[10px] font-semibold text-sky-400">Opsional</span>
+            </label>
+            <input
+              id="niaPusat"
+              type="text"
+              value={formData.niaPusat || ''}
+              onChange={(e) => {
+                const val = e.target.value;
+                setFormData((prev: any) => ({
+                  ...prev,
+                  niaPusat: val,
+                  nomorIndukAnggota: (prev.niaCabang || '').trim() || val.trim(),
+                }));
+              }}
+              placeholder="Contoh: 10.20.00.000123 (Jika sudah terbit dari PP)"
+              className={cn(
+                "w-full bg-[var(--bg-card)] border rounded-xl px-4 py-3 text-sm font-mono font-bold tracking-wider text-[var(--text-main)] focus:outline-none focus:ring-2 focus:ring-sky-500/50 transition-all",
+                errors.niaPusat ? "border-rose-500" : "border-[var(--border-main)]"
+              )}
+            />
+            {errors.niaPusat && (
+              <p className="text-[11px] text-rose-500 flex items-center gap-1 font-medium">
+                <AlertCircle size={12} /> {errors.niaPusat}
+              </p>
+            )}
+          </div>
         </div>
+
+        {/* Breakdown / Pembacaan Struktur NIA Kab. Cirebon */}
+        {niaParsed.valid && (
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1 text-[10px]">
+            <div className="p-2 rounded-lg bg-[var(--bg-card)] border border-[var(--border-main)]">
+              <span className="text-[var(--text-muted)] block">Wilayah / PW:</span>
+              <span className="font-bold text-emerald-400">Jawa Barat (10)</span>
+            </div>
+            <div className="p-2 rounded-lg bg-[var(--bg-card)] border border-[var(--border-main)]">
+              <span className="text-[var(--text-muted)] block">Cabang / PC:</span>
+              <span className="font-bold text-emerald-400">Kab. Cirebon (20)</span>
+            </div>
+            <div className="p-2 rounded-lg bg-[var(--bg-card)] border border-[var(--border-main)]">
+              <span className="text-[var(--text-muted)] block">Tingkatan:</span>
+              <span className="font-bold text-emerald-400">{niaParsed.tingkat}</span>
+            </div>
+            <div className="p-2 rounded-lg bg-[var(--bg-card)] border border-[var(--border-main)]">
+              <span className="text-[var(--text-muted)] block">Tahun / Urutan:</span>
+              <span className="font-bold text-emerald-400">{niaParsed.tahun} • {niaParsed.urutan}</span>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* ============================================================== */}

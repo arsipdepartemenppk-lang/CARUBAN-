@@ -111,11 +111,39 @@ export function getSkCountdownInfo(
       label: `${daysRemaining} hari lagi berakhir`,
     };
   }
-  const months = Math.floor(daysRemaining / 30);
-  const remDays = daysRemaining % 30;
+  // Compute calendar-exact remaining months & days between start-of-day now and start-of-day end
+  const startDay = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const endDay = new Date(end.getFullYear(), end.getMonth(), end.getDate());
+
+  const addMonthsClamped = (base: Date, monthsToAdd: number): Date => {
+    const targetMonthIndex = base.getMonth() + monthsToAdd;
+    const targetYear = base.getFullYear() + Math.floor(targetMonthIndex / 12);
+    const normalizedMonth = ((targetMonthIndex % 12) + 12) % 12;
+    const maxDay = new Date(targetYear, normalizedMonth + 1, 0).getDate();
+    return new Date(targetYear, normalizedMonth, Math.min(base.getDate(), maxDay));
+  };
+
+  let months =
+    (endDay.getFullYear() - startDay.getFullYear()) * 12 +
+    (endDay.getMonth() - startDay.getMonth());
+  let anchor = addMonthsClamped(startDay, months);
+  if (anchor.getTime() > endDay.getTime()) {
+    months = Math.max(0, months - 1);
+    anchor = addMonthsClamped(startDay, months);
+  }
+  const remDays = Math.max(
+    0,
+    Math.round((endDay.getTime() - anchor.getTime()) / (1000 * 60 * 60 * 24))
+  );
+
+  let label = `${daysRemaining} hari lagi`;
+  if (months > 0) {
+    label = remDays > 0 ? `${months} bulan ${remDays} hari lagi` : `${months} bulan lagi`;
+  }
+
   return {
     status: 'active',
     daysRemaining,
-    label: months > 0 ? `${months} bulan ${remDays} hari lagi` : `${daysRemaining} hari lagi`,
+    label,
   };
 }

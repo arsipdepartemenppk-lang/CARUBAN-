@@ -5,7 +5,7 @@ import {
   UserCheck, Lock, Unlock, Mail, Star, Award,
   ShieldAlert, Activity, FileLock2, KeyRound, Link2, Unlink, UserPlus, Database, X
 } from 'lucide-react';
-import { collection, onSnapshot, query, orderBy, updateDoc, doc, deleteDoc, setDoc, getDocs, where } from 'firebase/firestore';
+import { collection, limit, onSnapshot, query, orderBy, updateDoc, doc, deleteDoc, setDoc, getDocs, where } from 'firebase/firestore';
 import { db } from '../firebase';
 import { useFirebase } from '../components/FirebaseProvider';
 import { useToast } from '../components/Toast';
@@ -120,7 +120,7 @@ export const AdminUserManagement: React.FC = () => {
   } | null>(null);
 
   useEffect(() => {
-    const q = query(collection(db, 'users'));
+    const q = query(collection(db, 'users'), limit(500));
     const unsub = onSnapshot(q, (snapshot) => {
       const data = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as AppUser));
       setUsers(data);
@@ -135,7 +135,7 @@ export const AdminUserManagement: React.FC = () => {
 
   useEffect(() => {
     const unsubMembers = onSnapshot(
-      collection(db, 'members'),
+      query(collection(db, 'members'), limit(500)),
       (snapshot) => {
         const list = snapshot.docs
           .map((d) => decryptMemberRecord(d.data(), d.id))

@@ -32,6 +32,7 @@ import {
   updateDoc,
   deleteDoc,
   doc,
+  limit,
 } from 'firebase/firestore';
 import { db, auth } from '../firebase';
 import { handleFirestoreError, OperationType } from '../utils/firebaseUtils';
@@ -262,7 +263,7 @@ const PengembanganKader: React.FC = () => {
     if (!user) return;
 
     const unsubMembers = onSnapshot(
-      query(collection(db, 'members')),
+      query(collection(db, 'members'), limit(500)),
       (snap) => {
         const list = snap.docs
           .map((d) => decryptMemberRecord(d.id, d.data()))
@@ -277,7 +278,7 @@ const PengembanganKader: React.FC = () => {
     );
 
     const unsubKaderisasi = onSnapshot(
-      query(collection(db, 'kaderisasi')),
+      query(collection(db, 'kaderisasi'), limit(500)),
       (snap) => {
         const diklats: DiklatEvent[] = [];
         const pesertas: DiklatPeserta[] = [];
@@ -337,7 +338,7 @@ const PengembanganKader: React.FC = () => {
     );
 
     const unsubAgendas = onSnapshot(
-      query(collection(db, 'agendas')),
+      query(collection(db, 'agendas'), limit(500)),
       (snap) => {
         const list = snap.docs
           .map((d) => ({ id: d.id, ...d.data() }))
@@ -348,7 +349,7 @@ const PengembanganKader: React.FC = () => {
     );
 
     const unsubAttendances = onSnapshot(
-      query(collection(db, 'attendances')),
+      query(collection(db, 'attendances'), limit(1000)),
       (snap) => {
         setAttendances(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
       },

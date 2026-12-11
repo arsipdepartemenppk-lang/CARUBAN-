@@ -23,6 +23,7 @@ import {
   type LookupMemberCandidate,
   type ParsedSkEntry,
 } from '../utils/skParser';
+import { isNonCadrePatronPosition } from '../utils/workspaceRosterUtils';
 import type {
   PendingUpdate,
   PendingUpdateTargetCollection,
@@ -34,8 +35,43 @@ import type {
   WorkspacePolicy,
   WorkspaceProgram,
   WorkspaceRole,
+  WorkspaceSkSummaryMember,
   WorkspaceTingkatan,
 } from '../types/workspace';
+import { computeDefaultSkEndDate } from '../utils/pedomanIpnuIppnu';
+
+export function buildSkSusunanRingkas(
+  members: Array<{
+    unit_bidang?: string;
+    jabatan?: string;
+    nama?: string;
+    is_active?: boolean;
+  }>
+): WorkspaceSkSummaryMember[] {
+  return (members || [])
+    .filter((m) => m && m.is_active !== false && String(m.nama || '').trim() && String(m.jabatan || '').trim())
+    .slice(0, 250)
+    .map((m) => ({
+      unit_bidang: String(m.unit_bidang || 'Pengurus Harian').trim(),
+      jabatan: String(m.jabatan || '').trim(),
+      nama: String(m.nama || '').trim(),
+    }));
+}
+
+async function refreshWorkspaceSkSusunanRingkas(workspaceId: string): Promise<void> {
+  try {
+    const memSnap = await getDocs(
+      query(collection(db, 'workspace_members'), where('workspace_id', '==', workspaceId))
+    );
+    const list = memSnap.docs.map((d) => d.data() as WorkspaceMember);
+    await updateDoc(doc(db, 'workspaces', workspaceId), {
+      sk_susunan_ringkas: buildSkSusunanRingkas(list),
+      updated_at: new Date().toISOString(),
+    });
+  } catch (err) {
+    console.warn('Refresh sk_susunan_ringkas notice:', err);
+  }
+}
 
 export interface WorkspaceActorInfo {
   uid: string;
@@ -102,10 +138,13 @@ export function resolveWorkspaceCapability(
       isReadOnlyDirectory: false,
       canProposeDirectoryUpdate: true,
       canInputVisitasiOrCore: true,
+      canAccessKoorzonCockpit: true,
     };
   }
 
-  if (!workspace || !membership || workspace.status_sk !== 'active' || membership.is_active === false) {
+  const isAdmin = systemRole === 'admin';
+
+  if (!workspace || workspace.status_sk !== 'active' || (!membership && !isAdmin) || (membership && membership.is_active === false)) {
     return {
       isPersonalMode: true,
       isWorkspaceMode: false,
@@ -131,25 +170,43 @@ export function resolveWorkspaceCapability(
       isReadOnlyDirectory: true,
       canProposeDirectoryUpdate: false,
       canInputVisitasiOrCore: false,
+      canAccessKoorzonCockpit: false,
     };
   }
 
-  const roleWorkspace = membership.role_workspace;
+  const effectiveMembership: WorkspaceMember = membership || {
+    id: `admin_${workspace.id}`,
+    workspace_id: workspace.id,
+    nia: '',
+    nama: 'Admin Utama',
+    unit_bidang: 'Pengurus Harian',
+    jabatan: 'Admin Utama',
+    role_workspace: 'WAKIL_ADMIN',
+    tupoksi: 'Moderasi & Supervisi Admin Utama',
+    is_koorzon: false,
+    assigned_zona: workspace.zona_koorzon || '',
+    covered_kecamatan: workspace.covered_kecamatan || [],
+    access_valid_from: workspace.tgl_mulai_sk,
+    access_valid_until: workspace.tgl_berakhir_sk,
+    is_active: true,
+  };
+
+  const roleWorkspace = effectiveMembership.role_workspace;
   const isWakilAdmin = roleWorkspace === 'WAKIL_ADMIN';
   const isWakilAdminInWindow =
     isWakilAdmin &&
-    isWithinAccessWindow(membership.access_valid_from, membership.access_valid_until, now);
+    (isAdmin || isWithinAccessWindow(effectiveMembership.access_valid_from, effectiveMembership.access_valid_until, now));
   const isKetuaValidator = roleWorkspace === 'VALIDATOR_KETUA';
   const isBendahara = roleWorkspace === 'BENDAHARA';
   const isBphBidang = roleWorkspace === 'BPH_BIDANG';
-  const isKoorzon = Boolean(membership.is_koorzon);
+  const isKoorzon = Boolean(effectiveMembership.is_koorzon);
 
   return {
     isPersonalMode: false,
     isWorkspaceMode: true,
     isDeveloperFullControl: false,
     workspace,
-    membership,
+    membership: effectiveMembership,
     roleWorkspace,
     isWakilAdmin,
     isWakilAdminInWindow,
@@ -157,13 +214,13 @@ export function resolveWorkspaceCapability(
     isBendahara,
     isBphBidang,
     isKoorzon,
-    assignedZona: membership.assigned_zona || workspace.zona_koorzon || '',
-    coveredKecamatan: Array.isArray(membership.covered_kecamatan)
-      ? membership.covered_kecamatan
+    assignedZona: effectiveMembership.assigned_zona || workspace.zona_koorzon || '',
+    coveredKecamatan: Array.isArray(effectiveMembership.covered_kecamatan)
+      ? effectiveMembership.covered_kecamatan
       : Array.isArray(workspace.covered_kecamatan)
         ? workspace.covered_kecamatan
         : [],
-    unitBidang: membership.unit_bidang || 'Pengurus Harian',
+    unitBidang: effectiveMembership.unit_bidang || 'Pengurus Harian',
     canManageLettersLockedTier: isWakilAdmin || isKetuaValidator,
     canSignLetters: isKetuaValidator,
     canManageFinance: isBendahara || isKetuaValidator || isWakilAdmin,
@@ -175,6 +232,7 @@ export function resolveWorkspaceCapability(
       isWakilAdminInWindow || (isKoorzon && workspace.tingkatan === 'PC'),
     canInputVisitasiOrCore:
       isKoorzon || isWakilAdmin || isKetuaValidator || workspace.tingkatan === 'PK',
+    canAccessKoorzonCockpit: isAdmin || isKoorzon,
   };
 }
 
@@ -225,6 +283,8 @@ export interface UserAccountCandidate {
   displayName?: string;
   nama?: string;
   nomorIndukAnggota?: string;
+  niaPusat?: string;
+  niaCabang?: string;
   memberId?: string;
   role?: string;
 }
@@ -243,7 +303,8 @@ function normalizeNiaKey(nia?: string | null): string {
 
 /**
  * Mencocokkan daftar pengurus hasil parser SK terhadap koleksi `users` dan `members`
- * berdasarkan NIA, email, maupun nama ternormalisasi (menghapus sapaan Rekan/Rekanita & gelar).
+ * berdasarkan Dual-NIA (NIA Pusat & NIA Cabang), email, maupun nama ternormalisasi (menghapus sapaan Rekan/Rekanita & gelar).
+ * Jabatan unsur Pelindung/Pembina/Kepala Sekolah/Pesantren dikecualikan dari penautan NIA kader.
  */
 export function resolveSkEntriesToAccounts(
   entries: ParsedSkEntry[],
@@ -266,8 +327,10 @@ export function resolveSkEntriesToAccounts(
     const uid = String(u.uid || u.id || '').trim();
     if (!uid) return;
     userByUid.set(uid, u);
-    const niaKey = normalizeNiaKey(u.nomorIndukAnggota);
-    if (niaKey && !userByNia.has(niaKey)) userByNia.set(niaKey, u);
+    [u.nomorIndukAnggota, u.niaPusat, u.niaCabang].forEach((rawNia) => {
+      const niaKey = normalizeNiaKey(rawNia);
+      if (niaKey && !userByNia.has(niaKey)) userByNia.set(niaKey, u);
+    });
     const emailKey = String(u.email || '').trim().toLowerCase();
     if (emailKey && !userByEmail.has(emailKey)) userByEmail.set(emailKey, u);
     const nameKey = normalizeNameLookupKey(String(u.displayName || u.nama || ''));
@@ -278,25 +341,66 @@ export function resolveSkEntriesToAccounts(
   const memberByName = new Map<string, LookupMemberCandidate>();
 
   decryptedMembers.forEach((m) => {
-    const niaKey = normalizeNiaKey(m.nomorIndukAnggota);
-    if (niaKey && !memberByNia.has(niaKey)) memberByNia.set(niaKey, m);
+    [m.nomorIndukAnggota, m.niaPusat, m.niaCabang].forEach((rawNia) => {
+      const niaKey = normalizeNiaKey(rawNia);
+      if (niaKey && !memberByNia.has(niaKey)) memberByNia.set(niaKey, m);
+    });
     const nameKey = normalizeNameLookupKey(String(m.namaLengkap || ''));
     if (nameKey && !memberByName.has(nameKey)) memberByName.set(nameKey, m);
   });
 
   const resolved: MatchedSkEntry[] = entries.map((entry) => {
-    const entryNiaKey = normalizeNiaKey(entry.nia);
+    const isPatron =
+      Boolean(entry.is_non_cadre_patron) ||
+      entry.section_type === 'PELINDUNG_PEMBINA' ||
+      isNonCadrePatronPosition(entry.jabatan, entry.unit_bidang);
+
+    if (isPatron) {
+      return {
+        ...entry,
+        is_non_cadre_patron: true,
+        is_koorzon: false,
+        assigned_zona: '',
+        covered_kecamatan: [],
+        nia: '',
+        nia_pusat: '',
+        nia_cabang: '',
+        member_id: '',
+        uid: undefined,
+        match_confidence: 'exact',
+        matchedUserLabel: undefined,
+        matchedBy: 'none',
+      };
+    }
+
+    const entryNiaKeys = [entry.nia, entry.nia_pusat, entry.nia_cabang]
+      .map((n) => normalizeNiaKey(n))
+      .filter(Boolean);
     const entryEmailKey = String(entry.email || '').trim().toLowerCase();
     const entryNameKey = normalizeNameLookupKey(entry.nama);
 
-    // 1. Resolve Member record (if missing or incomplete)
-    let matchedMember =
-      (entryNiaKey && memberByNia.get(entryNiaKey)) ||
-      (entryNameKey && memberByName.get(entryNameKey)) ||
-      undefined;
+    // 1. Resolve Member record (checking both NIA Pusat & NIA Cabang, then normalized name)
+    let matchedMember: LookupMemberCandidate | undefined;
+    for (const nk of entryNiaKeys) {
+      if (memberByNia.has(nk)) {
+        matchedMember = memberByNia.get(nk);
+        break;
+      }
+    }
+    if (!matchedMember && entryNameKey) {
+      matchedMember = memberByName.get(entryNameKey);
+    }
 
     const member_id = entry.member_id || matchedMember?.id || '';
-    let nia = (entry.nia || matchedMember?.nomorIndukAnggota || '').trim();
+    const nia_pusat = (entry.nia_pusat || matchedMember?.niaPusat || '').trim();
+    const nia_cabang = (entry.nia_cabang || matchedMember?.niaCabang || '').trim();
+    let nia = (
+      entry.nia ||
+      matchedMember?.nomorIndukAnggota ||
+      nia_cabang ||
+      nia_pusat ||
+      ''
+    ).trim();
     let email = (entry.email || matchedMember?.email || '').trim();
 
     // 2. Resolve User account
@@ -309,40 +413,48 @@ export function resolveSkEntriesToAccounts(
     } else if (matchedMember?.userId && userByUid.has(matchedMember.userId)) {
       matchedUser = userByUid.get(matchedMember.userId);
       matchedBy = 'member';
-    } else if (entryNiaKey && userByNia.has(entryNiaKey)) {
-      matchedUser = userByNia.get(entryNiaKey);
-      matchedBy = 'nia';
-    } else if (normalizeNiaKey(nia) && userByNia.has(normalizeNiaKey(nia))) {
-      matchedUser = userByNia.get(normalizeNiaKey(nia));
-      matchedBy = 'nia';
-    } else if (entryEmailKey && userByEmail.has(entryEmailKey)) {
-      matchedUser = userByEmail.get(entryEmailKey);
-      matchedBy = 'email';
-    } else if (email && userByEmail.has(email.toLowerCase())) {
-      matchedUser = userByEmail.get(email.toLowerCase());
-      matchedBy = 'email';
-    } else if (entryNameKey && userByName.has(entryNameKey)) {
-      matchedUser = userByName.get(entryNameKey);
-      matchedBy = 'name';
-    } else if (entryNameKey) {
-      const targetTokens = entryNameKey.split(' ').filter((t) => t.length >= 2);
-      if (targetTokens.length >= 2) {
-        let bestUser: UserAccountCandidate | undefined;
-        let bestScore = 0;
-        for (const u of users) {
-          const uKey = normalizeNameLookupKey(String(u.displayName || u.nama || ''));
-          if (!uKey) continue;
-          const uTokens = uKey.split(' ').filter((t) => t.length >= 2);
-          const overlap = targetTokens.filter((t) => uTokens.includes(t)).length;
-          const score = overlap / Math.max(targetTokens.length, uTokens.length);
-          if (overlap >= 2 && score >= 0.75 && score > bestScore) {
-            bestScore = score;
-            bestUser = u;
+    } else {
+      const matchedNiaUserKey = [
+        ...entryNiaKeys,
+        normalizeNiaKey(nia),
+        normalizeNiaKey(nia_pusat),
+        normalizeNiaKey(nia_cabang),
+      ]
+        .filter(Boolean)
+        .find((k) => userByNia.has(k));
+
+      if (matchedNiaUserKey) {
+        matchedUser = userByNia.get(matchedNiaUserKey);
+        matchedBy = 'nia';
+      } else if (entryEmailKey && userByEmail.has(entryEmailKey)) {
+        matchedUser = userByEmail.get(entryEmailKey);
+        matchedBy = 'email';
+      } else if (email && userByEmail.has(email.toLowerCase())) {
+        matchedUser = userByEmail.get(email.toLowerCase());
+        matchedBy = 'email';
+      } else if (entryNameKey && userByName.has(entryNameKey)) {
+        matchedUser = userByName.get(entryNameKey);
+        matchedBy = 'name';
+      } else if (entryNameKey) {
+        const targetTokens = entryNameKey.split(' ').filter((t) => t.length >= 2);
+        if (targetTokens.length >= 2) {
+          let bestUser: UserAccountCandidate | undefined;
+          let bestScore = 0;
+          for (const u of users) {
+            const uKey = normalizeNameLookupKey(String(u.displayName || u.nama || ''));
+            if (!uKey) continue;
+            const uTokens = uKey.split(' ').filter((t) => t.length >= 2);
+            const overlap = targetTokens.filter((t) => uTokens.includes(t)).length;
+            const score = overlap / Math.max(targetTokens.length, uTokens.length);
+            if (overlap >= 2 && score >= 0.75 && score > bestScore) {
+              bestScore = score;
+              bestUser = u;
+            }
           }
-        }
-        if (bestUser) {
-          matchedUser = bestUser;
-          matchedBy = 'name';
+          if (bestUser) {
+            matchedUser = bestUser;
+            matchedBy = 'name';
+          }
         }
       }
     }
@@ -356,17 +468,19 @@ export function resolveSkEntriesToAccounts(
     }
 
     if (uid) matchedUsersCount += 1;
-    if (member_id || nia) matchedMemberCount += 1;
+    if (member_id || nia || nia_pusat || nia_cabang) matchedMemberCount += 1;
 
     return {
       ...entry,
       uid: uid || undefined,
       nia,
+      nia_pusat: nia_pusat || undefined,
+      nia_cabang: nia_cabang || undefined,
       email: email || undefined,
       member_id,
       match_confidence:
         uid || member_id
-          ? matchedBy === 'name' && !nia
+          ? matchedBy === 'name' && !nia && !nia_pusat && !nia_cabang
             ? 'partial'
             : 'exact'
           : entry.match_confidence,
@@ -394,6 +508,8 @@ export interface CreateWorkspaceInput {
   tgl_mulai_sk: string;
   tgl_berakhir_sk: string;
   koordinat_gps: { lat: number; lng: number; alamat?: string };
+  sk_file_url?: string;
+  sk_file_name?: string;
   autoActivate?: boolean;
   syncPcSekretarisFlag?: boolean;
   actor: WorkspaceActorInfo;
@@ -424,6 +540,9 @@ export async function createWorkspaceWithMembers(
     koordinat_gps: input.koordinat_gps,
     status_sk,
     sk_version: 1,
+    sk_susunan_ringkas: buildSkSusunanRingkas(input.members),
+    ...(input.sk_file_url ? { sk_file_url: input.sk_file_url } : {}),
+    ...(input.sk_file_name ? { sk_file_name: input.sk_file_name } : {}),
     sk_history: [
       {
         sk_version: 1,
@@ -470,7 +589,9 @@ export async function createWorkspaceWithMembers(
         workspace_id: workspaceId,
         member_id: m.member_id || '',
         uid: uidClean || null,
-        nia: (m.nia || '').trim(),
+        nia: (m.nia || m.nia_cabang || m.nia_pusat || '').trim(),
+        ...(m.nia_pusat ? { nia_pusat: String(m.nia_pusat).trim() } : {}),
+        ...(m.nia_cabang ? { nia_cabang: String(m.nia_cabang).trim() } : {}),
         nama: m.nama.trim(),
         email: (m.email || '').trim(),
         unit_bidang: m.unit_bidang.trim() || 'Pengurus Harian',
@@ -552,6 +673,8 @@ export async function reshuffleWorkspaceMembers(params: {
   tgl_mulai_baru: string;
   tgl_berakhir_baru: string;
   catatan_reshuffle: string;
+  sk_file_url?: string;
+  sk_file_name?: string;
   actor: WorkspaceActorInfo;
   roleWorkspace: string;
 }): Promise<void> {
@@ -604,7 +727,9 @@ export async function reshuffleWorkspaceMembers(params: {
         workspace_id: params.workspace.id,
         member_id: m.member_id || '',
         uid: uidClean || null,
-        nia: (m.nia || '').trim(),
+        nia: (m.nia || m.nia_cabang || m.nia_pusat || '').trim(),
+        ...(m.nia_pusat ? { nia_pusat: String(m.nia_pusat).trim() } : {}),
+        ...(m.nia_cabang ? { nia_cabang: String(m.nia_cabang).trim() } : {}),
         nama: m.nama.trim(),
         email: (m.email || '').trim(),
         unit_bidang: m.unit_bidang.trim() || 'Pengurus Harian',
@@ -646,6 +771,9 @@ export async function reshuffleWorkspaceMembers(params: {
       tgl_berakhir_sk: params.tgl_berakhir_baru,
       sk_version: nextVersion,
       sk_history: nextHistory,
+      sk_susunan_ringkas: buildSkSusunanRingkas(params.nextMembers),
+      ...(params.sk_file_url ? { sk_file_url: params.sk_file_url } : {}),
+      ...(params.sk_file_name ? { sk_file_name: params.sk_file_name } : {}),
       updated_at: now,
     });
 
@@ -1074,6 +1202,9 @@ export async function updateWorkspaceDirect(params: {
       | 'tgl_berakhir_sk'
       | 'status_sk'
       | 'koordinat_gps'
+      | 'sk_file_url'
+      | 'sk_file_name'
+      | 'sk_susunan_ringkas'
     >
   >;
   actor: WorkspaceActorInfo;
@@ -1094,6 +1225,101 @@ export async function updateWorkspaceDirect(params: {
       targetCollection: 'workspaces',
       targetId: params.workspace.id,
       summary: `Memperbarui profil & legalitas ruang kerja "${params.updates.nama_lembaga || params.workspace.nama_lembaga}" secara langsung.`,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `workspaces/${params.workspace.id}`);
+  }
+}
+
+export async function syncWorkspaceStatutoryEndDate(params: {
+  workspace: Workspace;
+  actor: WorkspaceActorInfo;
+  roleWorkspace?: string;
+}): Promise<string> {
+  const now = new Date().toISOString();
+  const nextEndDate = computeDefaultSkEndDate(
+    params.workspace.tgl_mulai_sk || now.slice(0, 10),
+    params.workspace.tingkatan
+  );
+  const untilDate = toJSDate(nextEndDate) || new Date();
+  untilDate.setHours(23, 59, 59, 999);
+
+  try {
+    const memSnap = await getDocs(
+      query(collection(db, 'workspace_members'), where('workspace_id', '==', params.workspace.id))
+    );
+    const activeMembers = memSnap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as any) } as WorkspaceMember))
+      .filter((m) => m.is_active !== false);
+
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'workspaces', params.workspace.id), {
+      tgl_berakhir_sk: nextEndDate,
+      sk_susunan_ringkas: buildSkSusunanRingkas(activeMembers),
+      updated_at: now,
+    });
+
+    activeMembers.forEach((m) => {
+      batch.update(doc(db, 'workspace_members', m.id), {
+        access_valid_until: nextEndDate,
+        access_valid_until_ts: Timestamp.fromDate(untilDate),
+        updated_at: now,
+      });
+    });
+
+    await batch.commit();
+
+    await logWorkspaceAudit({
+      workspaceId: params.workspace.id,
+      workspaceName: params.workspace.nama_lembaga,
+      actor: params.actor,
+      roleWorkspace: params.roleWorkspace || 'SEKRETARIS_PC',
+      action: 'WORKSPACE_SK_DURATION_SYNCED',
+      targetCollection: 'workspaces',
+      targetId: params.workspace.id,
+      summary: `Menyesuaikan masa khidmat SK ${params.workspace.tingkatan} ke pedoman baku hingga ${nextEndDate} dan menyinkronkan lampiran QR SK.`,
+    });
+
+    return nextEndDate;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `workspaces/${params.workspace.id}`);
+  }
+}
+
+export async function attachWorkspaceSkDocument(params: {
+  workspace: Workspace;
+  sk_file_url?: string;
+  sk_file_name?: string;
+  syncLampiran?: boolean;
+  actor: WorkspaceActorInfo;
+  roleWorkspace?: string;
+}): Promise<void> {
+  const now = new Date().toISOString();
+  try {
+    const payload: Record<string, any> = { updated_at: now };
+    if (params.sk_file_url) payload.sk_file_url = params.sk_file_url;
+    if (params.sk_file_name) payload.sk_file_name = params.sk_file_name;
+
+    if (params.syncLampiran) {
+      const memSnap = await getDocs(
+        query(collection(db, 'workspace_members'), where('workspace_id', '==', params.workspace.id))
+      );
+      const list = memSnap.docs.map((d) => d.data() as WorkspaceMember);
+      payload.sk_susunan_ringkas = buildSkSusunanRingkas(list);
+    }
+
+    await updateDoc(doc(db, 'workspaces', params.workspace.id), payload);
+    await logWorkspaceAudit({
+      workspaceId: params.workspace.id,
+      workspaceName: params.workspace.nama_lembaga,
+      actor: params.actor,
+      roleWorkspace: params.roleWorkspace || 'SEKRETARIS_PC',
+      action: 'WORKSPACE_SK_DOCUMENT_SYNCED',
+      targetCollection: 'workspaces',
+      targetId: params.workspace.id,
+      summary: params.sk_file_name
+        ? `Melampirkan berkas SK resmi (${params.sk_file_name}) ke verifikasi QR.`
+        : `Menyinkronkan susunan pengurus pada salinan QR SK Kepengurusan.`,
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `workspaces/${params.workspace.id}`);
@@ -1135,6 +1361,8 @@ export async function saveWorkspaceMemberDirect(params: {
   data: {
     nama: string;
     nia?: string;
+    nia_pusat?: string;
+    nia_cabang?: string;
     email?: string;
     uid?: string;
     member_id?: string;
@@ -1167,7 +1395,9 @@ export async function saveWorkspaceMemberDirect(params: {
     workspace_id: params.workspace.id,
     member_id: params.data.member_id || '',
     uid: uidClean || null,
-    nia: (params.data.nia || '').trim(),
+    nia: (params.data.nia || params.data.nia_cabang || params.data.nia_pusat || '').trim(),
+    ...(params.data.nia_pusat !== undefined ? { nia_pusat: (params.data.nia_pusat || '').trim() } : {}),
+    ...(params.data.nia_cabang !== undefined ? { nia_cabang: (params.data.nia_cabang || '').trim() } : {}),
     nama: params.data.nama.trim(),
     email: (params.data.email || '').trim(),
     unit_bidang: params.data.unit_bidang.trim() || 'Pengurus Harian',
@@ -1209,6 +1439,8 @@ export async function saveWorkspaceMemberDirect(params: {
       summary: `${params.memberId ? 'Memperbarui' : 'Menambahkan'} pengurus ${payload.nama} (${payload.jabatan} · ${payload.role_workspace}).`,
     });
 
+    await refreshWorkspaceSkSusunanRingkas(params.workspace.id);
+
     return targetId;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `workspace_members/${targetId}`);
@@ -1233,6 +1465,7 @@ export async function deleteWorkspaceMemberDirect(params: {
       targetId: params.member.id,
       summary: `Menghapus kursi pengurus ${params.member.nama} (${params.member.jabatan}).`,
     });
+    await refreshWorkspaceSkSusunanRingkas(params.workspace.id);
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `workspace_members/${params.member.id}`);
   }

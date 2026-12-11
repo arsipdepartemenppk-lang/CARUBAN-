@@ -13,6 +13,7 @@ import {
   Timestamp,
   collection,
   doc,
+  limit,
   onSnapshot,
   orderBy,
   query,
@@ -37,6 +38,7 @@ import {
   toReadableDateTimeString,
 } from '../../utils/timestampUtils';
 import { normalizeNameLookupKey } from '../../utils/skParser';
+import { computeDefaultSkEndDate } from '../../utils/pedomanIpnuIppnu';
 import { SkPublisherPanel } from './SkPublisherPanel';
 import type {
   PendingUpdate,
@@ -74,22 +76,40 @@ export const AdminModerationPanel: React.FC<AdminModerationPanelProps> = ({ user
   const [busyId, setBusyId] = useState<string | null>(null);
 
   useEffect(() => {
-    const unsubWs = onSnapshot(collection(db, 'workspaces'), (snap) => {
-      setWorkspaces(snap.docs.map((d) => ({ id: d.id, ...d.data() } as Workspace)));
-    });
-    const unsubMem = onSnapshot(collection(db, 'workspace_members'), (snap) => {
-      setAllMembers(snap.docs.map((d) => ({ id: d.id, ...d.data() } as WorkspaceMember)));
-    });
+    const unsubWs = onSnapshot(
+      query(collection(db, 'workspaces'), limit(200)),
+      (snap) => {
+        setWorkspaces(snap.docs.map((d) => ({ id: d.id, ...d.data() } as Workspace)));
+      },
+      (err) => {
+        console.warn('AdminModerationPanel workspaces notice:', err?.message || err);
+      }
+    );
+    const unsubMem = onSnapshot(
+      query(collection(db, 'workspace_members'), limit(1000)),
+      (snap) => {
+        setAllMembers(snap.docs.map((d) => ({ id: d.id, ...d.data() } as WorkspaceMember)));
+      },
+      (err) => {
+        console.warn('AdminModerationPanel workspace_members notice:', err?.message || err);
+      }
+    );
     const unsubPu = onSnapshot(
-      query(collection(db, 'pending_updates'), orderBy('created_at', 'desc')),
+      query(collection(db, 'pending_updates'), orderBy('created_at', 'desc'), limit(200)),
       (snap) => {
         setPendingUpdates(snap.docs.map((d) => ({ id: d.id, ...d.data() } as PendingUpdate)));
+      },
+      (err) => {
+        console.warn('AdminModerationPanel pending_updates notice:', err?.message || err);
       }
     );
     const unsubAudit = onSnapshot(
-      query(collection(db, 'audit_logs'), orderBy('created_at', 'desc')),
+      query(collection(db, 'audit_logs'), orderBy('created_at', 'desc'), limit(300)),
       (snap) => {
         setAuditLogs(snap.docs.map((d) => ({ id: d.id, ...d.data() } as WorkspaceAuditLog)));
+      },
+      (err) => {
+        console.warn('AdminModerationPanel audit_logs notice:', err?.message || err);
       }
     );
 
@@ -167,9 +187,11 @@ export const AdminModerationPanel: React.FC<AdminModerationPanelProps> = ({ user
 
   const handleApproveWorkspace = async (ws: Workspace) => {
     const wsMembers = allMembers.filter((m) => m.workspace_id === ws.id && m.is_active !== false);
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const startDefault = ws.tgl_mulai_sk || todayIso;
     const draft = windowDrafts[ws.id] || {
-      from: ws.tgl_mulai_sk || new Date().toISOString().slice(0, 10),
-      until: ws.tgl_berakhir_sk || new Date(Date.now() + 730 * 86400000).toISOString().slice(0, 10),
+      from: startDefault,
+      until: ws.tgl_berakhir_sk || computeDefaultSkEndDate(startDefault, ws.tingkatan),
     };
 
     setBusyId(ws.id);
@@ -400,9 +422,11 @@ export const AdminModerationPanel: React.FC<AdminModerationPanelProps> = ({ user
               const members = allMembers.filter(
                 (m) => m.workspace_id === ws.id && m.is_active !== false
               );
+              const todayIso = new Date().toISOString().slice(0, 10);
+              const startDefault = ws.tgl_mulai_sk || todayIso;
               const draft = windowDrafts[ws.id] || {
-                from: ws.tgl_mulai_sk || new Date().toISOString().slice(0, 10),
-                until: ws.tgl_berakhir_sk || new Date().toISOString().slice(0, 10),
+                from: startDefault,
+                until: ws.tgl_berakhir_sk || computeDefaultSkEndDate(startDefault, ws.tingkatan),
               };
               const wakilAdmins = members.filter((m) => m.role_workspace === 'WAKIL_ADMIN');
 

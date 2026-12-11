@@ -7,7 +7,7 @@ import {
 } from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Html5Qrcode, Html5QrcodeSupportedFormats } from 'html5-qrcode';
-import { collection, onSnapshot, query, where, addDoc, orderBy, getDocs, deleteDoc, doc } from 'firebase/firestore';
+import { collection, limit, onSnapshot, query, where, addDoc, orderBy, getDocs, deleteDoc, doc } from 'firebase/firestore';
 import { db } from '../firebase';
 import { useFirebase } from '../components/FirebaseProvider';
 import { useToast } from '../components/Toast';
@@ -339,7 +339,7 @@ export const AttendanceSystem: React.FC = () => {
   useEffect(() => {
     if (!user) return;
     // Fetch all real agendas (1:1 parity with Menu Agenda)
-    const q = query(collection(db, 'agendas'), orderBy('date', 'desc'));
+    const q = query(collection(db, 'agendas'), orderBy('date', 'desc'), limit(300));
     const unsub = onSnapshot(q, (snapshot) => {
       const data = snapshot.docs.map(d => ({
         id: d.id,
@@ -391,7 +391,7 @@ export const AttendanceSystem: React.FC = () => {
     if (!user || !isAdminOrPC || !agendasSyncedFromServer || isCleaningOrphans) return;
     setIsCleaningOrphans(true);
     try {
-      const attSnap = await getDocs(collection(db, 'attendances'));
+      const attSnap = await getDocs(query(collection(db, 'attendances'), limit(1000)));
       const orphanDocs = attSnap.docs.filter((d) => {
         const data = d.data() as any;
         const mId = data?.meetingId;
@@ -570,27 +570,33 @@ export const AttendanceSystem: React.FC = () => {
       if (meetings.length === 0) {
         setAllMeetingsData([]);
       }
-      const q = query(collection(db, 'attendances'), orderBy('scannedAt', 'asc'));
-      const unsub = onSnapshot(q, (snapshot) => {
-        const records = snapshot.docs.map(d => d.data());
-        const meetingParticipation: Record<string, number> = {};
-        let orphans = 0;
-        records.forEach((r: any) => {
-          if (!r.meetingId || r.meetingId === 'default-meeting' || !validAgendaIds.has(r.meetingId)) {
-            orphans += 1;
-            return;
-          }
-          const title = validAgendaTitleMap.get(r.meetingId) || r.meetingTitle || 'Agenda Tanpa Judul';
-          meetingParticipation[title] = (meetingParticipation[title] || 0) + 1;
-        });
+      const q = query(collection(db, 'attendances'), orderBy('scannedAt', 'asc'), limit(1000));
+      const unsub = onSnapshot(
+        q,
+        (snapshot) => {
+          const records = snapshot.docs.map(d => d.data());
+          const meetingParticipation: Record<string, number> = {};
+          let orphans = 0;
+          records.forEach((r: any) => {
+            if (!r.meetingId || r.meetingId === 'default-meeting' || !validAgendaIds.has(r.meetingId)) {
+              orphans += 1;
+              return;
+            }
+            const title = validAgendaTitleMap.get(r.meetingId) || r.meetingTitle || 'Agenda Tanpa Judul';
+            meetingParticipation[title] = (meetingParticipation[title] || 0) + 1;
+          });
 
-        setOrphanAttendanceCount(orphans);
-        const trendData = Object.entries(meetingParticipation).map(([name, count]) => ({
-          name,
-          participants: count
-        }));
-        setAllMeetingsData(trendData);
-      });
+          setOrphanAttendanceCount(orphans);
+          const trendData = Object.entries(meetingParticipation).map(([name, count]) => ({
+            name,
+            participants: count
+          }));
+          setAllMeetingsData(trendData);
+        },
+        (err) => {
+          console.warn('Attendance analytics sync notice:', err);
+        }
+      );
       return () => unsub();
     }
   }, [activeTab, user, meetingsLoaded, meetings.length, validAgendaIds, validAgendaTitleMap]);

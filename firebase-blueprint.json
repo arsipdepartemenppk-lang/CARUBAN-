@@ -29,6 +29,8 @@
       "properties": {
         "namaLengkap": { "type": "string" },
         "nomorIndukAnggota": { "type": "string" },
+        "niaCabang": { "type": "string", "description": "NIA khusus Kabupaten Cirebon" },
+        "niaPusat": { "type": "string", "description": "NIA resmi Pimpinan Pusat (SIPP)" },
         "noHp": { "type": "string" },
         "email": { "type": "string" },
         "namaSekolah": { "type": "string" },
@@ -414,6 +416,8 @@
         "member_id": { "type": "string" },
         "uid": { "type": "string" },
         "nia": { "type": "string" },
+        "nia_cabang": { "type": "string" },
+        "nia_pusat": { "type": "string" },
         "nama": { "type": "string", "maxLength": 200 },
         "email": { "type": "string", "maxLength": 200 },
         "unit_bidang": { "type": "string", "maxLength": 160 },

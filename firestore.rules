@@ -359,19 +359,25 @@ service cloud.firestore {
       allow write: if isAdmin();
     }
 
-    // Database Pimpinan: Read for Pengurus+, ONLY Admin/Developer can write/edit/delete
+    // Database Pimpinan: Read for signed-in users (PII encrypted AES-256), ONLY Admin/Developer can write/edit/delete
     match /pimpinan/{pimpinanId} {
-      allow read: if isPengurus();
+      allow read: if isSignedIn();
       allow write: if isAdmin();
     }
 
     // Visitasi & Supervisi: Read for PK+, write for Admin or active Workspace Koorzon
     match /visitasis/{visitasiId} {
       allow read: if isPK() || (isSignedIn() && 'workspace_id' in resource.data && isWorkspaceActiveMember(resource.data.workspace_id));
-      allow create, update: if isAdmin() || (
+      allow create: if isAdmin() || (
         isSignedIn() &&
         'workspace_id' in request.resource.data &&
         isWorkspaceKoorzon(request.resource.data.workspace_id)
+      );
+      allow update: if isAdmin() || (
+        isSignedIn() &&
+        'workspace_id' in request.resource.data &&
+        isWorkspaceKoorzon(request.resource.data.workspace_id) &&
+        (!('workspace_id' in resource.data) || request.resource.data.workspace_id == resource.data.workspace_id)
       );
       allow delete: if isAdmin();
     }
@@ -387,19 +393,31 @@ service cloud.firestore {
     // Documents & Correspondence: Read for PR+ or Workspace Member; Write for Admin or Workspace Wakil Admin / Ketua
     match /suratMasuk/{suratId} {
       allow read: if isPR() || (isSignedIn() && 'workspace_id' in resource.data && isWorkspaceActiveMember(resource.data.workspace_id));
-      allow create, update: if isAdmin() || (
+      allow create: if isAdmin() || (
         isSignedIn() &&
         'workspace_id' in request.resource.data &&
         isWorkspaceRole(request.resource.data.workspace_id, ['WAKIL_ADMIN', 'VALIDATOR_KETUA'])
+      );
+      allow update: if isAdmin() || (
+        isSignedIn() &&
+        'workspace_id' in request.resource.data &&
+        isWorkspaceRole(request.resource.data.workspace_id, ['WAKIL_ADMIN', 'VALIDATOR_KETUA']) &&
+        (!('workspace_id' in resource.data) || request.resource.data.workspace_id == resource.data.workspace_id)
       );
       allow delete: if isAdmin();
     }
     match /suratKeluar/{suratId} {
       allow read: if isPR() || (isSignedIn() && 'workspace_id' in resource.data && isWorkspaceActiveMember(resource.data.workspace_id));
-      allow create, update: if isAdmin() || (
+      allow create: if isAdmin() || (
         isSignedIn() &&
         'workspace_id' in request.resource.data &&
         isWorkspaceRole(request.resource.data.workspace_id, ['WAKIL_ADMIN', 'VALIDATOR_KETUA'])
+      );
+      allow update: if isAdmin() || (
+        isSignedIn() &&
+        'workspace_id' in request.resource.data &&
+        isWorkspaceRole(request.resource.data.workspace_id, ['WAKIL_ADMIN', 'VALIDATOR_KETUA']) &&
+        (!('workspace_id' in resource.data) || request.resource.data.workspace_id == resource.data.workspace_id)
       );
       allow delete: if isAdmin();
     }
@@ -598,7 +616,15 @@ service cloud.firestore {
         isValidCoreEvaluation(request.resource.data) &&
         request.resource.data.createdBy == request.auth.uid && (
           (isPK() && (isPC() || request.resource.data.status in ['Draft', 'Diajukan'])) ||
-          ('workspace_id' in request.resource.data && (isWorkspaceKoorzon(request.resource.data.workspace_id) || isWorkspaceRole(request.resource.data.workspace_id, ['WAKIL_ADMIN', 'VALIDATOR_KETUA'])))
+          ('workspace_id' in request.resource.data && (
+            isWorkspaceKoorzon(request.resource.data.workspace_id) ||
+            isWorkspaceRole(request.resource.data.workspace_id, ['WAKIL_ADMIN', 'VALIDATOR_KETUA']) ||
+            (
+              isWorkspaceActiveMember(request.resource.data.workspace_id) &&
+              getWorkspaceData(request.resource.data.workspace_id).tingkatan == 'PK' &&
+              request.resource.data.status in ['Draft', 'Diajukan']
+            )
+          ))
         )
       );
       allow update: if isAdmin() || (
@@ -606,7 +632,19 @@ service cloud.firestore {
         request.resource.data.createdBy == resource.data.createdBy &&
         (
           isPC() ||
-          ('workspace_id' in request.resource.data && (isWorkspaceKoorzon(request.resource.data.workspace_id) || isWorkspaceRole(request.resource.data.workspace_id, ['WAKIL_ADMIN', 'VALIDATOR_KETUA']))) ||
+          ('workspace_id' in request.resource.data &&
+            (!('workspace_id' in resource.data) || request.resource.data.workspace_id == resource.data.workspace_id) && (
+              isWorkspaceKoorzon(request.resource.data.workspace_id) ||
+              isWorkspaceRole(request.resource.data.workspace_id, ['WAKIL_ADMIN', 'VALIDATOR_KETUA']) ||
+              (
+                isWorkspaceActiveMember(request.resource.data.workspace_id) &&
+                getWorkspaceData(request.resource.data.workspace_id).tingkatan == 'PK' &&
+                resource.data.createdBy == request.auth.uid &&
+                resource.data.status in ['Draft', 'Diajukan', 'Submitted'] &&
+                request.resource.data.status in ['Draft', 'Diajukan']
+              )
+            )
+          ) ||
           (
             isPK() &&
             resource.data.createdBy == request.auth.uid &&
@@ -836,11 +874,14 @@ service cloud.firestore {
              data.status_sk in ['pending', 'active', 'expired', 'rejected'] &&
              (!('zona_koorzon' in data) || (data.zona_koorzon is string && data.zona_koorzon.size() <= 80)) &&
              (!('covered_kecamatan' in data) || (data.covered_kecamatan is list && data.covered_kecamatan.size() <= 50)) &&
-             (!('koordinat_gps' in data) || data.koordinat_gps is map);
+             (!('koordinat_gps' in data) || data.koordinat_gps is map) &&
+             (!('sk_file_url' in data) || (data.sk_file_url is string && data.sk_file_url.size() <= 1000)) &&
+             (!('sk_file_name' in data) || (data.sk_file_name is string && data.sk_file_name.size() <= 260)) &&
+             (!('sk_susunan_ringkas' in data) || (data.sk_susunan_ringkas is list && data.sk_susunan_ringkas.size() <= 250));
     }
 
     match /workspaces/{workspaceId} {
-      allow get: if isSignedIn();
+      allow get: if isValidId(workspaceId);
       allow list: if isSekretarisPC() || (isSignedIn() && (resource.data.status_sk == 'active' || resource.data.created_by == request.auth.uid));
       // Eksklusif hanya Admin, Developer, dan Sekretaris / Sekjen PC yang dapat menerbitkan SK Ruang Kerja
       allow create: if isValidId(workspaceId) && isValidWorkspaceData(request.resource.data) && isSekretarisPC();
@@ -856,10 +897,54 @@ service cloud.firestore {
              data.jabatan is string && data.jabatan.size() > 0 && data.jabatan.size() <= 160 &&
              data.role_workspace in ['WAKIL_ADMIN', 'VALIDATOR_KETUA', 'BENDAHARA', 'BPH_BIDANG'] &&
              (!('nia' in data) || (data.nia is string && data.nia.size() <= 80)) &&
+             (!('nia_pusat' in data) || (data.nia_pusat is string && data.nia_pusat.size() <= 80)) &&
+             (!('nia_cabang' in data) || (data.nia_cabang is string && data.nia_cabang.size() <= 80)) &&
              (!('tupoksi' in data) || (data.tupoksi is string && data.tupoksi.size() <= 2000)) &&
              (!('is_koorzon' in data) || data.is_koorzon is bool) &&
              (!('assigned_zona' in data) || (data.assigned_zona is string && data.assigned_zona.size() <= 80)) &&
              (!('covered_kecamatan' in data) || (data.covered_kecamatan is list && data.covered_kecamatan.size() <= 50));
+    }
+
+    function isUserNiaMatchedToMemberData(memData) {
+      return exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+             'nomorIndukAnggota' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data &&
+             get(/databases/$(database)/documents/users/$(request.auth.uid)).data.nomorIndukAnggota is string &&
+             get(/databases/$(database)/documents/users/$(request.auth.uid)).data.nomorIndukAnggota.size() > 0 &&
+             'nia' in memData &&
+             memData.nia is string &&
+             memData.nia == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.nomorIndukAnggota;
+    }
+
+    function canSelfClaimCanonicalMember(memberDocId) {
+      let srcPath = /databases/$(database)/documents/workspace_members/$(request.resource.data.claimed_from_doc_id);
+      let src = get(srcPath).data;
+      return isSignedIn() &&
+             'claimed_from_doc_id' in request.resource.data &&
+             isValidId(request.resource.data.claimed_from_doc_id) &&
+             memberDocId == request.resource.data.workspace_id + '_' + request.auth.uid &&
+             request.resource.data.claimed_from_doc_id != memberDocId &&
+             exists(srcPath) &&
+             src.is_active == true &&
+             src.workspace_id == request.resource.data.workspace_id &&
+             src.role_workspace == request.resource.data.role_workspace &&
+             src.jabatan == request.resource.data.jabatan &&
+             src.unit_bidang == request.resource.data.unit_bidang &&
+             (!('is_koorzon' in src) || request.resource.data.is_koorzon == src.is_koorzon) &&
+             (!('assigned_zona' in src) || request.resource.data.assigned_zona == src.assigned_zona) &&
+             (!('covered_kecamatan' in src) || request.resource.data.covered_kecamatan == src.covered_kecamatan) &&
+             (!('access_valid_from' in src) || request.resource.data.access_valid_from == src.access_valid_from) &&
+             (!('access_valid_until' in src) || request.resource.data.access_valid_until == src.access_valid_until) &&
+             (!('access_valid_from_ts' in src) || request.resource.data.access_valid_from_ts == src.access_valid_from_ts) &&
+             (!('access_valid_until_ts' in src) || request.resource.data.access_valid_until_ts == src.access_valid_until_ts) &&
+             request.resource.data.uid == request.auth.uid &&
+             request.resource.data.is_active == true &&
+             (
+               src.uid == request.auth.uid ||
+               (
+                 (!('uid' in src) || src.uid == null || src.uid == '') &&
+                 isUserNiaMatchedToMemberData(src)
+               )
+             );
     }
 
     match /workspace_members/{memberDocId} {
@@ -879,17 +964,30 @@ service cloud.firestore {
            resource.data.nia == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.nomorIndukAnggota)
         )
       );
-      allow create: if isValidId(memberDocId) && isValidWorkspaceMemberData(request.resource.data) && isSekretarisPC();
+      allow create: if isValidId(memberDocId) && isValidWorkspaceMemberData(request.resource.data) && (
+        isSekretarisPC() ||
+        canSelfClaimCanonicalMember(memberDocId)
+      );
       allow update: if isValidId(memberDocId) && isValidWorkspaceMemberData(request.resource.data) && (
         isSekretarisPC() ||
+        canSelfClaimCanonicalMember(memberDocId) ||
+        (
+          isWorkspaceRole(resource.data.workspace_id, ['WAKIL_ADMIN', 'VALIDATOR_KETUA']) &&
+          request.resource.data.workspace_id == resource.data.workspace_id &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['tupoksi', 'updated_at'])
+        ) ||
         (
           isSignedIn() &&
-          resource.data.uid == null &&
-          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['uid', 'updated_at']) &&
+          (
+            resource.data.uid == request.auth.uid ||
+            (
+              (!('uid' in resource.data) || resource.data.uid == null || resource.data.uid == '') &&
+              isUserNiaMatchedToMemberData(resource.data)
+            )
+          ) &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['uid', 'is_active', 'migrated_to_doc_id', 'updated_at']) &&
           request.resource.data.uid == request.auth.uid &&
-          exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-          'nomorIndukAnggota' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data &&
-          resource.data.nia == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.nomorIndukAnggota
+          (!('migrated_to_doc_id' in request.resource.data) || request.resource.data.migrated_to_doc_id == resource.data.workspace_id + '_' + request.auth.uid)
         )
       );
       allow delete: if isAdmin();

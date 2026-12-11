@@ -2,8 +2,8 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useFirebase } from '../components/FirebaseProvider';
 import { useTheme } from '../components/ThemeProvider';
-import { collection, onSnapshot } from 'firebase/firestore';
-import { auth } from '../firebase';
+import { collection, limit, onSnapshot, query } from 'firebase/firestore';
+import { db as fallbackDb } from '../firebase';
 import { 
   BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell,
   PieChart, Pie, LineChart, Line, AreaChart, Area, CartesianGrid,
@@ -61,9 +61,10 @@ const Pelaporan: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    if (!db || !auth.currentUser) return;
+    const activeDb = db || fallbackDb;
+    if (!activeDb || !user || !isPKOrAbove(role)) return;
     const unsubscribes = stats.map((stat, index) => {
-      return onSnapshot(collection(db, stat.coll), (snapshot) => {
+      return onSnapshot(query(collection(activeDb, stat.coll), limit(500)), (snapshot) => {
         setStats(prev => {
           return prev.map((s, i) => {
             if (i === index) {
@@ -77,13 +78,13 @@ const Pelaporan: React.FC = () => {
       });
     });
 
-    const unsubPks = onSnapshot(collection(db, 'pks'), (snapshot) => {
+    const unsubPks = onSnapshot(query(collection(activeDb, 'pks'), limit(500)), (snapshot) => {
       setPks(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })));
     }, (error) => {
       console.warn('Pelaporan pks sync notice:', error);
     });
     
-    const unsubVisitasis = onSnapshot(collection(db, 'visitasis'), (snapshot) => {
+    const unsubVisitasis = onSnapshot(query(collection(activeDb, 'visitasis'), limit(500)), (snapshot) => {
       setVisitasis(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })));
     }, (error) => {
       console.warn('Pelaporan visitasis sync notice:', error);
@@ -94,7 +95,7 @@ const Pelaporan: React.FC = () => {
       unsubPks();
       unsubVisitasis();
     };
-  }, [db, auth.currentUser]);
+  }, [db, user, role]);
 
   const leaderboard = pks.map(pk => {
     const pkVisitasis = visitasis.filter(v =>

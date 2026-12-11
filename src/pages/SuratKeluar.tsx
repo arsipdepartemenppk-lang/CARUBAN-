@@ -3,7 +3,7 @@ import {
   Plus, Search, Download, Trash2, Edit2, 
   Calendar, CheckCircle, X, Send, Eye, Camera, Upload, Star
 } from 'lucide-react';
-import { collection, onSnapshot, query, orderBy, where, addDoc, updateDoc, deleteDoc, doc } from 'firebase/firestore';
+import { collection, limit, onSnapshot, query, orderBy, where, addDoc, updateDoc, deleteDoc, doc } from 'firebase/firestore';
 import { db } from '../firebase';
 import { useFirebase } from '../components/FirebaseProvider';
 import { useWorkspace } from '../components/workspace/WorkspaceProvider';
@@ -86,10 +86,11 @@ export const SuratKeluar: React.FC = () => {
 
   useEffect(() => {
     const isPersonalPrOrAbove = ['admin', 'developer', 'PC', 'PAC', 'PK', 'PR'].includes(role || '');
+    const useWorkspaceScope = ((capability.isWorkspaceMode && !isGlobalAdmin) || !isPersonalPrOrAbove) && Boolean(activeWorkspace?.id);
     const q =
-      !isPersonalPrOrAbove && activeWorkspace?.id
-        ? query(collection(db, 'suratKeluar'), where('workspace_id', '==', activeWorkspace.id))
-        : query(collection(db, 'suratKeluar'), orderBy('tanggalKirim', 'desc'));
+      useWorkspaceScope && activeWorkspace?.id
+        ? query(collection(db, 'suratKeluar'), where('workspace_id', '==', activeWorkspace.id), limit(500))
+        : query(collection(db, 'suratKeluar'), orderBy('tanggalKirim', 'desc'), limit(500));
     const unsub = onSnapshot(q, (snapshot) => {
       const data = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as SuratKeluarItem));
       data.sort((a, b) => String(b.tanggalKirim || '').localeCompare(String(a.tanggalKirim || '')));
@@ -101,7 +102,7 @@ export const SuratKeluar: React.FC = () => {
       setLoading(false);
     });
     return () => unsub();
-  }, [role, activeWorkspace?.id]);
+  }, [role, activeWorkspace?.id, capability.isWorkspaceMode, isGlobalAdmin]);
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();

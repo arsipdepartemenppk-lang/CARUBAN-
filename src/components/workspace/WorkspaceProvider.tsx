@@ -1,5 +1,5 @@
-import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
-import { collection, onSnapshot, query, where } from 'firebase/firestore';
+import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { collection, doc, limit, onSnapshot, query, where, writeBatch } from 'firebase/firestore';
 import { db } from '../../firebase';
 import { useFirebase } from '../FirebaseProvider';
 import { canPublishWorkspaceSk, isAdminOrDeveloper } from '../../utils/rbac';
@@ -136,13 +136,15 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     const nia = String(userData?.nomorIndukAnggota || '').trim();
     if (nia) {
       unsubNiaMembers = onSnapshot(
-        query(collection(db, 'workspace_members'), where('nia', '==', nia)),
+        query(collection(db, 'workspace_members'), where('nia', '==', nia), limit(100)),
         (snap) => {
           setMembershipsByNia(
             snap.docs.map((d) => ({ id: d.id, ...d.data() } as WorkspaceMember))
           );
         },
-        () => {}
+        (err) => {
+          console.warn('Workspace membership NIA snapshot notice:', err?.message || err);
+        }
       );
     } else {
       setMembershipsByNia([]);
@@ -164,6 +166,58 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     });
     return map;
   }, [membershipsByUid, membershipsByNia]);
+
+  // Auto-claim non-canonical SK memberships (e.g. wsId_m_0_timestamp matched via NIA)
+  // into canonical wsId_uid docs so Firestore security rules (isWorkspaceActiveMember) pass.
+  const claimedSourceDocsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    claimedSourceDocsRef.current.clear();
+  }, [user?.uid]);
+
+  useEffect(() => {
+    if (!user?.uid) return;
+    const uid = user.uid;
+    const pendingClaims = Array.from(personalMemberships.values()).filter((m) => {
+      const canonicalId = `${m.workspace_id}_${uid}`;
+      if (!m.id || m.id === canonicalId) return false;
+      if (m.is_active === false) return false;
+      if (claimedSourceDocsRef.current.has(m.id)) return false;
+      const ws = workspaces.find((w) => w.id === m.workspace_id);
+      if (!ws || ws.status_sk !== 'active') return false;
+      return true;
+    });
+
+    if (pendingClaims.length === 0) return;
+
+    const nowIso = new Date().toISOString();
+    const batch = writeBatch(db);
+
+    pendingClaims.forEach((src) => {
+      claimedSourceDocsRef.current.add(src.id);
+      const canonicalId = `${src.workspace_id}_${uid}`;
+      const { id: _unusedId, ...rest } = src as any;
+
+      batch.set(doc(db, 'workspace_members', canonicalId), {
+        ...rest,
+        uid,
+        is_active: true,
+        claimed_from_doc_id: src.id,
+        updated_at: nowIso,
+      });
+
+      batch.update(doc(db, 'workspace_members', src.id), {
+        uid,
+        is_active: false,
+        migrated_to_doc_id: canonicalId,
+        updated_at: nowIso,
+      });
+    });
+
+    batch.commit().catch((err) => {
+      pendingClaims.forEach((src) => claimedSourceDocsRef.current.delete(src.id));
+      console.warn('Workspace canonical member claim notice:', err?.message || err);
+    });
+  }, [user?.uid, personalMemberships, workspaces]);
 
   const availableWorkspaces = useMemo<WorkspaceOption[]>(() => {
     const targetWorkspaces = isDeveloper
@@ -195,8 +249,8 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             tupoksi: isDeveloper
               ? 'Kendali Penuh Ruang Kerja Pimpinan & Sistem'
               : 'Supervisi & Moderasi Ruang Kerja Pimpinan',
-            is_koorzon: true,
-            assigned_zona: ws.zona_koorzon || 'Semua Zona',
+            is_koorzon: false,
+            assigned_zona: ws.zona_koorzon || '',
             covered_kecamatan: ws.covered_kecamatan || [],
             access_valid_from: '2020-01-01',
             access_valid_until: '2099-12-31',

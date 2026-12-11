@@ -1,9 +1,10 @@
-import { collection, addDoc, updateDoc, deleteDoc, doc, query, orderBy, getDocs } from 'firebase/firestore';
+import { collection, addDoc, updateDoc, deleteDoc, doc, query, orderBy, getDocs, limit } from 'firebase/firestore';
 import { db } from '../firebase';
 import { handleFirestoreError, OperationType } from '../utils/firebaseUtils';
 import { auth } from '../firebase';
 import { decryptData, encryptData } from '../utils/securityEncryption';
 import { isValidLatLng, resolveEntityCoordinates } from '../utils/coordinateSync';
+import { computeDefaultMasaKhidmatPeriod } from '../utils/pedomanIpnuIppnu';
 
 export interface MasterPK {
   id: string;
@@ -39,7 +40,7 @@ const normalizePkTitle = (raw?: string) =>
     .replace(/[^a-z0-9]/g, '');
 
 export const pkService = {
-  getPKsQuery: () => query(collection(db, COLLECTION_NAME), orderBy('pkId', 'asc')),
+  getPKsQuery: () => query(collection(db, COLLECTION_NAME), orderBy('pkId', 'asc'), limit(500)),
   
   addPK: async (data: Omit<MasterPK, 'id'>, userId: string) => {
     try {
@@ -83,7 +84,7 @@ export const pkService = {
             noHp: data.noHp || '',
             email: data.emailKomisariat || '',
             alamatDomisili: data.alamat || '',
-            masaKhidmat: '2024-2026',
+            masaKhidmat: computeDefaultMasaKhidmatPeriod('PK'),
             statusPimpinan: data.status || 'Aktif',
             organisasi: data.organisasi || 'IPNU',
             kecamatan: data.kecamatan || '',

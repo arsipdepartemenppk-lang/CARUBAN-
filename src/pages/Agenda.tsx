@@ -7,7 +7,7 @@ import {
   ShieldCheck, MessageCircle, Link2, Lock
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
-import { collection, onSnapshot, query, orderBy, addDoc, updateDoc, deleteDoc, doc, where, getDocs } from 'firebase/firestore';
+import { collection, limit, onSnapshot, query, orderBy, addDoc, updateDoc, deleteDoc, doc, where, getDocs } from 'firebase/firestore';
 import { db, auth } from '../firebase';
 import { useFirebase } from '../components/FirebaseProvider';
 import { safeLocalStorage } from '../utils/safeStorage';
@@ -349,7 +349,7 @@ export const Agenda: React.FC = () => {
 
   useEffect(() => {
     if (!user) return;
-    const q = query(collection(db, 'agendas'), orderBy('date', 'asc'));
+    const q = query(collection(db, 'agendas'), orderBy('date', 'asc'), limit(500));
     const unsub = onSnapshot(q, (snapshot) => {
       const data = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as AgendaItem));
       setAgendas(data);

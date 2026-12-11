@@ -22,6 +22,7 @@ export interface PedomanBanomProfile {
   kodeOrganisasi: '7354' | '7455';
   pedomanTitle: string;
   tingkatanFull: string;
+  masaKhidmatYears: number;
   masaKhidmatLabel: string;
   forumTertinggi: string;
   instansiPengesahSk: string;
@@ -40,6 +41,7 @@ const TINGKATAN_DETAILS: Record<
   WorkspaceTingkatan,
   {
     full: string;
+    masaKhidmatYears: number;
     masaKhidmat: string;
     forum: string;
     pengesah: string;
@@ -47,35 +49,227 @@ const TINGKATAN_DETAILS: Record<
 > = {
   PC: {
     full: 'Pimpinan Cabang',
+    masaKhidmatYears: 2,
     masaKhidmat: '2 Tahun',
     forum: 'Konferensi Cabang (Konfercab)',
     pengesah: 'Pimpinan Pusat (PP) atas Rekomendasi PW',
   },
   PAC: {
     full: 'Pimpinan Anak Cabang',
+    masaKhidmatYears: 2,
     masaKhidmat: '2 Tahun',
     forum: 'Konferensi Anak Cabang (Konferancab)',
     pengesah: 'Pimpinan Cabang (PC)',
   },
   PK: {
     full: 'Pimpinan Komisariat',
+    masaKhidmatYears: 1,
     masaKhidmat: '1 Tahun',
     forum: 'Rapat Anggota Komisariat',
     pengesah: 'Pimpinan Cabang (PC) atas Rekomendasi PAC',
   },
   PR: {
     full: 'Pimpinan Ranting',
+    masaKhidmatYears: 2,
     masaKhidmat: '2 Tahun',
     forum: 'Rapat Anggota Ranting',
     pengesah: 'Pimpinan Cabang (PC) atas Rekomendasi PAC',
   },
   PAR: {
     full: 'Pimpinan Anak Ranting',
-    masaKhidmat: '1–2 Tahun',
+    masaKhidmatYears: 1,
+    masaKhidmat: '1 Tahun',
     forum: 'Rapat Anggota Anak Ranting',
     pengesah: 'Pimpinan Cabang / Anak Cabang',
   },
 };
+
+export function getMasaKhidmatYearsByTingkatan(tingkatan?: string | null): number {
+  const normalized = String(tingkatan || '').trim().toUpperCase();
+  if (normalized === 'PK' || normalized === 'PAR') {
+    return 1;
+  }
+  if (normalized in TINGKATAN_DETAILS) {
+    return TINGKATAN_DETAILS[normalized as WorkspaceTingkatan].masaKhidmatYears;
+  }
+  return 2;
+}
+
+/**
+ * Computes the official SK end date (`YYYY-MM-DD`) by adding the tingkatan's
+ * statutory term of office (PK/PAR = 1 tahun, PC/PAC/PR = 2 tahun) calendar-exact.
+ */
+export function computeDefaultSkEndDate(
+  startDateIso?: string | null,
+  tingkatan?: string | null
+): string {
+  const yearsToAdd = getMasaKhidmatYearsByTingkatan(tingkatan);
+  const raw = String(startDateIso || '').trim();
+  const isoMatch = raw.match(/^(\d{4})-(\d{2})-(\d{2})/);
+
+  let year: number;
+  let month: number; // 1-12
+  let day: number; // 1-31
+
+  if (isoMatch) {
+    year = Number(isoMatch[1]);
+    month = Number(isoMatch[2]);
+    day = Number(isoMatch[3]);
+  } else {
+    const parsed = raw ? new Date(raw) : new Date();
+    const valid = Number.isNaN(parsed.getTime()) ? new Date() : parsed;
+    year = valid.getFullYear();
+    month = valid.getMonth() + 1;
+    day = valid.getDate();
+  }
+
+  const targetYear = year + yearsToAdd;
+  const maxDayInTargetMonth = new Date(Date.UTC(targetYear, month, 0)).getUTCDate();
+  const targetDay = Math.min(day, maxDayInTargetMonth);
+
+  return `${String(targetYear).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(
+    targetDay
+  ).padStart(2, '0')}`;
+}
+
+export function computeDefaultMasaKhidmatPeriod(
+  tingkatan?: string | null,
+  startYear?: number
+): string {
+  const years = getMasaKhidmatYearsByTingkatan(tingkatan);
+  const baseYear =
+    typeof startYear === 'number' && Number.isFinite(startYear)
+      ? Math.trunc(startYear)
+      : new Date().getFullYear();
+  return `${baseYear}-${baseYear + years}`;
+}
+
+export function deriveMasaKhidmatFromDates(
+  tglMulai?: string | null,
+  tglBerakhir?: string | null,
+  tingkatan?: string | null
+): string {
+  const startMatch = String(tglMulai || '').trim().match(/^(\d{4})-/);
+  const endMatch = String(tglBerakhir || '').trim().match(/^(\d{4})-/);
+  if (startMatch && endMatch) {
+    const startY = Number(startMatch[1]);
+    const endY = Number(endMatch[1]);
+    if (Number.isFinite(startY) && Number.isFinite(endY) && endY >= startY) {
+      return `${startY}-${endY}`;
+    }
+  }
+  if (startMatch) {
+    return computeDefaultMasaKhidmatPeriod(tingkatan, Number(startMatch[1]));
+  }
+  return computeDefaultMasaKhidmatPeriod(tingkatan);
+}
+
+export interface SkDurationEvaluation {
+  expectedYears: number;
+  actualMonthsApprox: number | null;
+  isMismatch: boolean;
+  summaryLabel: string;
+}
+
+export function evaluateSkDurationVsPedoman(
+  tglMulai?: string | null,
+  tglBerakhir?: string | null,
+  tingkatan?: string | null
+): SkDurationEvaluation {
+  const expectedYears = getMasaKhidmatYearsByTingkatan(tingkatan);
+  const expectedMonths = expectedYears * 12;
+
+  const sMatch = String(tglMulai || '').trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
+  const eMatch = String(tglBerakhir || '').trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!sMatch || !eMatch) {
+    return { expectedYears, actualMonthsApprox: null, isMismatch: false, summaryLabel: '' };
+  }
+
+  const startMs = Date.UTC(Number(sMatch[1]), Number(sMatch[2]) - 1, Number(sMatch[3]));
+  const endMs = Date.UTC(Number(eMatch[1]), Number(eMatch[2]) - 1, Number(eMatch[3]));
+  if (endMs <= startMs) {
+    return {
+      expectedYears,
+      actualMonthsApprox: 0,
+      isMismatch: true,
+      summaryLabel: `Tanggal berakhir SK tidak boleh lebih awal dari tanggal mulai SK.`,
+    };
+  }
+
+  const sY = Number(sMatch[1]);
+  const sM = Number(sMatch[2]);
+  const sD = Number(sMatch[3]);
+  const eY = Number(eMatch[1]);
+  const eM = Number(eMatch[2]);
+  const eD = Number(eMatch[3]);
+
+  const rawMonths = (eY - sY) * 12 + (eM - sM) + (eD - sD) / 30;
+  const actualMonthsApprox = Math.max(1, Math.round(rawMonths));
+  const isMismatch = Math.abs(rawMonths - expectedMonths) >= 3;
+
+  const tierLabel = String(tingkatan || 'PAC').toUpperCase();
+  const summaryLabel = isMismatch
+    ? `Durasi SK tersimpan ~${actualMonthsApprox} bulan, tidak sesuai masa khidmat baku ${tierLabel} (${expectedYears} Tahun / ${expectedMonths} bulan).`
+    : '';
+
+  return {
+    expectedYears,
+    actualMonthsApprox,
+    isMismatch,
+    summaryLabel,
+  };
+}
+
+export interface EffectiveWorkspaceSkDates {
+  tglMulaiSk: string;
+  storedEndDate: string;
+  effectiveEndDate: string;
+  wasCorrectedToPedoman: boolean;
+  durationEval: SkDurationEvaluation;
+}
+
+/**
+ * Resolves effective SK start/end dates according to PP IPNU-IPPNU statutory tenure.
+ * Specifically corrects legacy PK/PAR workspaces whose DB `tgl_berakhir_sk` was still
+ * stored as 2 years (~24 months) before the 1-year rule was enforced.
+ */
+export function resolveEffectiveWorkspaceSkDates(params: {
+  tglMulaiSk?: string | null;
+  tglBerakhirSk?: string | null;
+  tingkatan?: string | null;
+}): EffectiveWorkspaceSkDates {
+  const startRaw = String(params.tglMulaiSk || '').trim();
+  const endRaw = String(params.tglBerakhirSk || '').trim();
+  const normalizedTier = String(params.tingkatan || '').trim().toUpperCase();
+  const durationEval = evaluateSkDurationVsPedoman(startRaw, endRaw, normalizedTier);
+
+  const isOneYearTier = normalizedTier === 'PK' || normalizedTier === 'PAR';
+  const hasStartIso = /^\d{4}-\d{2}-\d{2}/.test(startRaw);
+
+  if (
+    isOneYearTier &&
+    hasStartIso &&
+    durationEval.isMismatch &&
+    durationEval.actualMonthsApprox !== null &&
+    durationEval.actualMonthsApprox >= 18
+  ) {
+    return {
+      tglMulaiSk: startRaw,
+      storedEndDate: endRaw,
+      effectiveEndDate: computeDefaultSkEndDate(startRaw, normalizedTier),
+      wasCorrectedToPedoman: true,
+      durationEval,
+    };
+  }
+
+  return {
+    tglMulaiSk: startRaw,
+    storedEndDate: endRaw,
+    effectiveEndDate: endRaw,
+    wasCorrectedToPedoman: false,
+    durationEval,
+  };
+}
 
 export function getPedomanBanomProfile(
   banom: WorkspaceBanom,
@@ -92,6 +286,7 @@ export function getPedomanBanomProfile(
       ? 'PD/PRT & Pedoman Administrasi PP IPPNU (Konbes 2024)'
       : 'PD/PRT & PPOA PP IPNU (Konbes II 2024)',
     tingkatanFull: `${tier.full} ${banom}`,
+    masaKhidmatYears: tier.masaKhidmatYears,
     masaKhidmatLabel: tier.masaKhidmat,
     forumTertinggi: tier.forum,
     instansiPengesahSk: tier.pengesah,

@@ -14,7 +14,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { doc, collection, onSnapshot, updateDoc } from 'firebase/firestore';
+import { doc, collection, limit, onSnapshot, query, updateDoc } from 'firebase/firestore';
 import { db } from '../../firebase';
 import { cn } from '../../lib/utils';
 import { useFirebase } from '../FirebaseProvider';
@@ -36,6 +36,12 @@ import {
   type UserAccountCandidate,
 } from '../../services/workspaceService';
 import { safeRenderText, toReadableDateString } from '../../utils/timestampUtils';
+import {
+  computeDefaultSkEndDate,
+  getMasaKhidmatYearsByTingkatan,
+} from '../../utils/pedomanIpnuIppnu';
+import { uploadDocumentFile } from '../../utils/uploadUtils';
+import { isNonCadrePatronPosition } from '../../utils/workspaceRosterUtils';
 import type {
   Workspace,
   WorkspaceCapability,
@@ -63,19 +69,21 @@ export const WorkspaceStructureReshuffle: React.FC<WorkspaceStructureReshufflePr
   const [knownUsers, setKnownUsers] = useState<UserAccountCandidate[]>([]);
   const [searchTerm, setSearchTerm] = useState('');
   const [viewMode, setViewMode] = useState<'active' | 'history'>('active');
-  const [structureFilter, setStructureFilter] = useState<'ALL' | 'PH' | 'DEPT' | 'BADAN' | 'LEMBAGA'>('ALL');
+  const [structureFilter, setStructureFilter] = useState<'ALL' | 'PH' | 'DEPT' | 'BADAN' | 'LEMBAGA' | 'PELINDUNG'>('ALL');
   const [editingTupoksiId, setEditingTupoksiId] = useState<string | null>(null);
   const [editingTupoksiText, setEditingTupoksiText] = useState('');
 
   // Reshuffle / PAW Parser modal state
   const [isReshuffleOpen, setIsReshuffleOpen] = useState(false);
   const [rawSkText, setRawSkText] = useState('');
+  const [selectedReshufflePdf, setSelectedReshufflePdf] = useState<File | null>(null);
   const [parsingPdf, setParsingPdf] = useState(false);
   const [parsedEntries, setParsedEntries] = useState<ParsedSkEntry[]>([]);
   const [parseWarnings, setParseWarnings] = useState<string[]>([]);
   const [nomorSkBaru, setNomorSkBaru] = useState('');
   const [tglMulaiBaru, setTglMulaiBaru] = useState(workspace.tgl_mulai_sk || '');
   const [tglBerakhirBaru, setTglBerakhirBaru] = useState(workspace.tgl_berakhir_sk || '');
+  const [isReshuffleEndManual, setIsReshuffleEndManual] = useState(false);
   const [catatanReshuffle, setCatatanReshuffle] = useState('');
   const [savingReshuffle, setSavingReshuffle] = useState(false);
 
@@ -108,7 +116,7 @@ export const WorkspaceStructureReshuffle: React.FC<WorkspaceStructureReshufflePr
       return;
     }
     const unsub = onSnapshot(
-      collection(db, 'users'),
+      query(collection(db, 'users'), limit(500)),
       (snap) => {
         setKnownUsers(
           snap.docs.map((d) => {
@@ -142,6 +150,9 @@ export const WorkspaceStructureReshuffle: React.FC<WorkspaceStructureReshufflePr
 
   const matchesStructureGroup = (m: WorkspaceMember, group: typeof structureFilter): boolean => {
     if (group === 'ALL') return true;
+    const isPatron = isNonCadrePatronPosition(m.jabatan, m.unit_bidang);
+    if (group === 'PELINDUNG') return isPatron;
+    if (isPatron) return false;
     const unit = (m.unit_bidang || '').toLowerCase();
     if (group === 'DEPT') return unit.includes('departemen');
     if (group === 'BADAN') return /\b(badan|cbp|kpp|dkc|dkp|scc)\b/.test(unit);
@@ -160,7 +171,9 @@ export const WorkspaceStructureReshuffle: React.FC<WorkspaceStructureReshufflePr
         m.nama.toLowerCase().includes(q) ||
         m.jabatan.toLowerCase().includes(q) ||
         m.unit_bidang.toLowerCase().includes(q) ||
-        (m.nia || '').toLowerCase().includes(q)
+        (m.nia || '').toLowerCase().includes(q) ||
+        (m.nia_cabang || '').toLowerCase().includes(q) ||
+        (m.nia_pusat || '').toLowerCase().includes(q)
     );
   }, [activeMembers, archivedMembers, searchTerm, viewMode, structureFilter]);
 
@@ -262,9 +275,9 @@ export const WorkspaceStructureReshuffle: React.FC<WorkspaceStructureReshufflePr
           jabatan: memberForm.jabatan.trim(),
           role_workspace: memberForm.role_workspace,
           tupoksi: memberForm.tupoksi.trim(),
-          is_koorzon: memberForm.is_koorzon,
-          assigned_zona: memberForm.is_koorzon ? memberForm.assigned_zona.trim() : '',
-          covered_kecamatan: memberForm.is_koorzon
+          is_koorzon: workspace.tingkatan === 'PC' ? memberForm.is_koorzon : false,
+          assigned_zona: workspace.tingkatan === 'PC' && memberForm.is_koorzon ? memberForm.assigned_zona.trim() : '',
+          covered_kecamatan: workspace.tingkatan === 'PC' && memberForm.is_koorzon
             ? memberForm.covered_kecamatan_text
                 .split(',')
                 .map((s) => s.trim())
@@ -317,6 +330,7 @@ export const WorkspaceStructureReshuffle: React.FC<WorkspaceStructureReshufflePr
       return;
     }
 
+    setSelectedReshufflePdf(file);
     setParsingPdf(true);
     try {
       const text = await extractPdfText(file);
@@ -333,8 +347,18 @@ export const WorkspaceStructureReshuffle: React.FC<WorkspaceStructureReshufflePr
       setParsedEntries(resolved.entries);
       setParseWarnings(result.warnings);
       if (result.metadata.nomor_sk) setNomorSkBaru(result.metadata.nomor_sk);
-      if (result.metadata.tgl_mulai_sk) setTglMulaiBaru(result.metadata.tgl_mulai_sk);
-      if (result.metadata.tgl_berakhir_sk) setTglBerakhirBaru(result.metadata.tgl_berakhir_sk);
+      if (result.metadata.tgl_mulai_sk) {
+        setTglMulaiBaru(result.metadata.tgl_mulai_sk);
+      }
+      if (result.metadata.tgl_berakhir_sk) {
+        setTglBerakhirBaru(result.metadata.tgl_berakhir_sk);
+        setIsReshuffleEndManual(true);
+      } else if (result.metadata.tgl_mulai_sk) {
+        setTglBerakhirBaru(
+          computeDefaultSkEndDate(result.metadata.tgl_mulai_sk, workspace.tingkatan)
+        );
+        setIsReshuffleEndManual(false);
+      }
       showToast(
         `Berhasil membaca ${resolved.entries.length} baris pengurus (${resolved.matchedUsersCount} akun tertaut).`,
         'success'
@@ -363,9 +387,17 @@ export const WorkspaceStructureReshuffle: React.FC<WorkspaceStructureReshufflePr
     setParsedEntries(resolved.entries);
     setParseWarnings(result.warnings);
     if (result.metadata.nomor_sk && !nomorSkBaru) setNomorSkBaru(result.metadata.nomor_sk);
-    if (result.metadata.tgl_mulai_sk && !tglMulaiBaru) setTglMulaiBaru(result.metadata.tgl_mulai_sk);
-    if (result.metadata.tgl_berakhir_sk && !tglBerakhirBaru)
+    if (result.metadata.tgl_mulai_sk) {
+      setTglMulaiBaru(result.metadata.tgl_mulai_sk);
+    }
+    if (result.metadata.tgl_berakhir_sk) {
       setTglBerakhirBaru(result.metadata.tgl_berakhir_sk);
+      setIsReshuffleEndManual(true);
+    } else if (result.metadata.tgl_mulai_sk && !isReshuffleEndManual) {
+      setTglBerakhirBaru(
+        computeDefaultSkEndDate(result.metadata.tgl_mulai_sk, workspace.tingkatan)
+      );
+    }
   };
 
   const handleAddEmptyRow = () => {
@@ -402,6 +434,18 @@ export const WorkspaceStructureReshuffle: React.FC<WorkspaceStructureReshufflePr
 
     setSavingReshuffle(true);
     try {
+      let skFileUrl: string | undefined;
+      let skFileName: string | undefined;
+      if (selectedReshufflePdf) {
+        try {
+          const uploaded = await uploadDocumentFile(selectedReshufflePdf, 'sk-kepengurusan', user.uid);
+          skFileUrl = uploaded.url;
+          skFileName = uploaded.fileName;
+        } catch (uploadErr) {
+          console.warn('Reshuffle SK PDF upload skipped (non-fatal):', uploadErr);
+        }
+      }
+
       await reshuffleWorkspaceMembers({
         workspace,
         existingMembers: members,
@@ -409,20 +453,24 @@ export const WorkspaceStructureReshuffle: React.FC<WorkspaceStructureReshufflePr
           member_id: e.member_id,
           uid: e.uid,
           nia: e.nia,
+          nia_pusat: e.nia_pusat,
+          nia_cabang: e.nia_cabang,
           nama: e.nama.trim(),
           email: e.email,
           unit_bidang: e.unit_bidang.trim() || 'Pengurus Harian',
           jabatan: e.jabatan.trim(),
           role_workspace: e.role_workspace,
           tupoksi: e.tupoksi,
-          is_koorzon: e.is_koorzon,
-          assigned_zona: e.assigned_zona,
-          covered_kecamatan: e.covered_kecamatan,
+          is_koorzon: workspace.tingkatan === 'PC' ? e.is_koorzon : false,
+          assigned_zona: workspace.tingkatan === 'PC' ? e.assigned_zona : '',
+          covered_kecamatan: workspace.tingkatan === 'PC' ? e.covered_kecamatan : [],
         })),
         nomor_sk_baru: nomorSkBaru.trim(),
         tgl_mulai_baru: tglMulaiBaru || workspace.tgl_mulai_sk,
         tgl_berakhir_baru: tglBerakhirBaru || workspace.tgl_berakhir_sk,
         catatan_reshuffle: catatanReshuffle.trim() || 'Reshuffle / PAW Kepengurusan',
+        sk_file_url: skFileUrl,
+        sk_file_name: skFileName,
         actor: {
           uid: user.uid,
           actorName: userData?.displayName || user.displayName || user.email || 'Pengurus',
@@ -434,6 +482,7 @@ export const WorkspaceStructureReshuffle: React.FC<WorkspaceStructureReshufflePr
         'SK Perubahan / Reshuffle berhasil disimpan. Jejak kinerja pengurus lama tetap terarsip.',
         'success'
       );
+      setSelectedReshufflePdf(null);
       setIsReshuffleOpen(false);
     } catch (err: any) {
       showToast(err?.message || 'Gagal menyimpan Reshuffle SK.', 'error');
@@ -482,6 +531,7 @@ export const WorkspaceStructureReshuffle: React.FC<WorkspaceStructureReshufflePr
             { key: 'DEPT', label: 'Departemen' },
             { key: 'BADAN', label: workspace.banom === 'IPPNU' ? 'Badan / KPP' : 'Badan / CBP' },
             { key: 'LEMBAGA', label: 'Lembaga' },
+            { key: 'PELINDUNG', label: 'Pelindung / Pembina' },
           ] as const).map((grp) => (
             <button
               key={grp.key}
@@ -532,19 +582,24 @@ export const WorkspaceStructureReshuffle: React.FC<WorkspaceStructureReshufflePr
                     jabatan: m.jabatan,
                     unit_bidang: m.unit_bidang,
                     section_type:
-                      m.unit_bidang.toLowerCase().includes('departemen')
-                        ? 'DEPARTEMEN'
-                        : m.unit_bidang.toLowerCase().includes('badan')
-                          ? 'BADAN'
-                          : m.unit_bidang.toLowerCase().includes('lembaga')
-                            ? 'LEMBAGA'
-                            : 'PENGURUS_HARIAN',
+                      isNonCadrePatronPosition(m.jabatan, m.unit_bidang)
+                        ? 'PELINDUNG_PEMBINA'
+                        : m.unit_bidang.toLowerCase().includes('departemen')
+                          ? 'DEPARTEMEN'
+                          : m.unit_bidang.toLowerCase().includes('badan')
+                            ? 'BADAN'
+                            : m.unit_bidang.toLowerCase().includes('lembaga')
+                              ? 'LEMBAGA'
+                              : 'PENGURUS_HARIAN',
                     role_workspace: m.role_workspace,
                     tupoksi: m.tupoksi,
                     is_koorzon: m.is_koorzon,
                     assigned_zona: m.assigned_zona,
                     covered_kecamatan: m.covered_kecamatan || [],
                     nia: m.nia,
+                    nia_pusat: m.nia_pusat,
+                    nia_cabang: m.nia_cabang,
+                    is_non_cadre_patron: isNonCadrePatronPosition(m.jabatan, m.unit_bidang),
                     member_id: m.member_id || '',
                     uid: m.uid,
                     email: m.email,
@@ -553,6 +608,15 @@ export const WorkspaceStructureReshuffle: React.FC<WorkspaceStructureReshufflePr
                 );
                 setNomorSkBaru('');
                 setCatatanReshuffle('');
+                setTglMulaiBaru(workspace.tgl_mulai_sk || new Date().toISOString().slice(0, 10));
+                setTglBerakhirBaru(
+                  workspace.tgl_berakhir_sk ||
+                    computeDefaultSkEndDate(
+                      workspace.tgl_mulai_sk || new Date().toISOString().slice(0, 10),
+                      workspace.tingkatan
+                    )
+                );
+                setIsReshuffleEndManual(false);
                 setParseWarnings([]);
                 setIsReshuffleOpen(true);
               }}
@@ -607,20 +671,25 @@ export const WorkspaceStructureReshuffle: React.FC<WorkspaceStructureReshufflePr
                       <p className="font-bold text-[var(--text-main)]">{safeRenderText(m.jabatan)}</p>
                       <div className="flex flex-wrap gap-1">
                         <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
-                          {getWorkspaceRoleLabel(m.role_workspace, m.is_koorzon)}
+                          {getWorkspaceRoleLabel(m.role_workspace, false)}
                         </span>
-                        {m.is_koorzon && (
-                          <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-500/15 text-amber-500">
-                            {safeRenderText(m.assigned_zona, 'Koorzon')}
-                          </span>
-                        )}
                       </div>
                     </td>
                     <td className="py-3 px-4">
                       <p className="font-bold text-[var(--text-main)]">{safeRenderText(m.nama)}</p>
-                      <p className="text-[11px] font-mono text-[var(--text-muted)]">
-                        NIA: {safeRenderText(m.nia, 'Belum ditautkan')}
-                      </p>
+                      {isNonCadrePatronPosition(m.jabatan, m.unit_bidang) ? (
+                        <p className="text-[11px] font-semibold text-amber-600 dark:text-amber-400">
+                          Unsur Eksternal (Non-NIA IPNU/IPPNU)
+                        </p>
+                      ) : m.nia_cabang && m.nia_pusat && m.nia_cabang !== m.nia_pusat ? (
+                        <p className="text-[11px] font-mono text-[var(--text-muted)]">
+                          Cabang: {m.nia_cabang} · Pusat: {m.nia_pusat}
+                        </p>
+                      ) : (
+                        <p className="text-[11px] font-mono text-[var(--text-muted)]">
+                          NIA: {safeRenderText(m.nia_cabang || m.nia_pusat || m.nia, 'Belum ditautkan')}
+                        </p>
+                      )}
                       {m.is_active === false && m.reshuffle_note && (
                         <p className="text-[10px] text-amber-500 mt-1">
                           Arsip PAW ({toReadableDateString(m.ended_at)}): {safeRenderText(m.reshuffle_note)}
@@ -746,18 +815,44 @@ export const WorkspaceStructureReshuffle: React.FC<WorkspaceStructureReshufflePr
                 <input
                   type="date"
                   value={tglMulaiBaru}
-                  onChange={(e) => setTglMulaiBaru(e.target.value)}
+                  onChange={(e) => {
+                    const nextStart = e.target.value;
+                    setTglMulaiBaru(nextStart);
+                    if (!isReshuffleEndManual && nextStart) {
+                      setTglBerakhirBaru(computeDefaultSkEndDate(nextStart, workspace.tingkatan));
+                    }
+                  }}
                   className="w-full rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] px-3 py-2 text-xs"
                 />
               </div>
               <div>
-                <label className="text-[11px] font-semibold text-[var(--text-muted)] block mb-1">
-                  Tgl Berakhir SK
-                </label>
+                <div className="flex items-center justify-between gap-1 mb-1">
+                  <label className="text-[11px] font-semibold text-[var(--text-muted)]">
+                    Tgl Berakhir SK
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsReshuffleEndManual(false);
+                      setTglBerakhirBaru(
+                        computeDefaultSkEndDate(
+                          tglMulaiBaru || workspace.tgl_mulai_sk || new Date().toISOString().slice(0, 10),
+                          workspace.tingkatan
+                        )
+                      );
+                    }}
+                    className="text-[10px] font-bold text-emerald-500 hover:underline cursor-pointer"
+                  >
+                    Hitung {getMasaKhidmatYearsByTingkatan(workspace.tingkatan)} Thn ({workspace.tingkatan})
+                  </button>
+                </div>
                 <input
                   type="date"
                   value={tglBerakhirBaru}
-                  onChange={(e) => setTglBerakhirBaru(e.target.value)}
+                  onChange={(e) => {
+                    setIsReshuffleEndManual(true);
+                    setTglBerakhirBaru(e.target.value);
+                  }}
                   className="w-full rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] px-3 py-2 text-xs"
                 />
               </div>
@@ -840,7 +935,6 @@ export const WorkspaceStructureReshuffle: React.FC<WorkspaceStructureReshufflePr
                       <th className="p-2">Nama Pengurus</th>
                       <th className="p-2">NIA</th>
                       <th className="p-2">Role Workspace</th>
-                      <th className="p-2 text-center">Koorzon</th>
                       <th className="p-2"></th>
                     </tr>
                   </thead>
@@ -916,26 +1010,6 @@ export const WorkspaceStructureReshuffle: React.FC<WorkspaceStructureReshufflePr
                             <option value="BENDAHARA">BENDAHARA</option>
                             <option value="BPH_BIDANG">BPH_BIDANG</option>
                           </select>
-                        </td>
-                        <td className="p-1.5 text-center">
-                          <input
-                            type="checkbox"
-                            checked={entry.is_koorzon}
-                            onChange={(e) => {
-                              const checked = e.target.checked;
-                              setParsedEntries((prev) =>
-                                prev.map((it, i) =>
-                                  i === idx
-                                    ? {
-                                        ...it,
-                                        is_koorzon: checked,
-                                        assigned_zona: checked ? it.assigned_zona || 'Zona 1' : '',
-                                      }
-                                    : it
-                                )
-                              );
-                            }}
-                          />
                         </td>
                         <td className="p-1.5 text-right">
                           <button
@@ -1127,37 +1201,6 @@ export const WorkspaceStructureReshuffle: React.FC<WorkspaceStructureReshufflePr
                   />
                 </div>
               </div>
-            </div>
-
-            <div className="rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] p-3 space-y-2.5">
-              <label className="inline-flex items-center gap-2 text-xs font-bold text-[var(--text-main)] cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={memberForm.is_koorzon}
-                  onChange={(e) => setMemberForm((p) => ({ ...p, is_koorzon: e.target.checked }))}
-                />
-                <span>Tugaskan sebagai Koorzon (Koordinator Zona)</span>
-              </label>
-              {memberForm.is_koorzon && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  <input
-                    type="text"
-                    placeholder="Nama Zona (misal: Zona Timur)"
-                    value={memberForm.assigned_zona}
-                    onChange={(e) => setMemberForm((p) => ({ ...p, assigned_zona: e.target.value }))}
-                    className="w-full rounded-xl border border-[var(--border-main)] bg-[var(--bg-card)] px-3 py-2 text-xs"
-                  />
-                  <input
-                    type="text"
-                    placeholder="Kecamatan binaan (pisahkan koma)"
-                    value={memberForm.covered_kecamatan_text}
-                    onChange={(e) =>
-                      setMemberForm((p) => ({ ...p, covered_kecamatan_text: e.target.value }))
-                    }
-                    className="w-full rounded-xl border border-[var(--border-main)] bg-[var(--bg-card)] px-3 py-2 text-xs"
-                  />
-                </div>
-              )}
             </div>
 
             <div>

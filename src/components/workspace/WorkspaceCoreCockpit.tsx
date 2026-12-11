@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Compass,
   Edit3,
+  Lock,
   MapPin,
   Plus,
   Send,
@@ -28,7 +29,7 @@ import { cn } from '../../lib/utils';
 import { useFirebase } from '../FirebaseProvider';
 import { useToast } from '../Toast';
 import { decryptData } from '../../utils/securityEncryption';
-import { isPKOrAbove } from '../../utils/rbac';
+import { isAdminOrDeveloper, isPKOrAbove } from '../../utils/rbac';
 import { logWorkspaceAudit, proposePendingUpdate } from '../../services/workspaceService';
 import { safeRenderText, toReadableDateString } from '../../utils/timestampUtils';
 import type { Workspace, WorkspaceCapability } from '../../types/workspace';
@@ -54,6 +55,8 @@ export const WorkspaceCoreCockpit: React.FC<WorkspaceCoreCockpitProps> = ({
 }) => {
   const { user, userData, role } = useFirebase();
   const { showToast } = useToast();
+  const isAuthorizedCockpit =
+    isAdminOrDeveloper(role) || capability.isKoorzon || capability.canAccessKoorzonCockpit;
 
   const [pks, setPks] = useState<any[]>([]);
   const [pimpinans, setPimpinans] = useState<any[]>([]);
@@ -112,13 +115,26 @@ export const WorkspaceCoreCockpit: React.FC<WorkspaceCoreCockpitProps> = ({
   const [deletingItem, setDeletingItem] = useState(false);
 
   useEffect(() => {
+    if (!isAuthorizedCockpit) return;
     const useWorkspaceScopedQuery = !isPKOrAbove(role);
-    const unsubPks = onSnapshot(query(collection(db, 'pks'), limit(500)), (snap) => {
-      setPks(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
-    });
-    const unsubPim = onSnapshot(query(collection(db, 'pimpinan'), limit(500)), (snap) => {
-      setPimpinans(snap.docs.map((d) => decryptPimpinanDoc(d.data(), d.id)));
-    });
+    const unsubPks = onSnapshot(
+      query(collection(db, 'pks'), limit(500)),
+      (snap) => {
+        setPks(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
+      },
+      (err) => {
+        console.warn('WorkspaceCoreCockpit pks sync notice:', err?.message || err);
+      }
+    );
+    const unsubPim = onSnapshot(
+      query(collection(db, 'pimpinan'), limit(500)),
+      (snap) => {
+        setPimpinans(snap.docs.map((d) => decryptPimpinanDoc(d.data(), d.id)));
+      },
+      (err) => {
+        console.warn('WorkspaceCoreCockpit pimpinan sync notice:', err?.message || err);
+      }
+    );
     const qVis = useWorkspaceScopedQuery
       ? query(collection(db, 'visitasis'), where('workspace_id', '==', workspace.id), limit(500))
       : query(collection(db, 'visitasis'), limit(500));
@@ -137,7 +153,7 @@ export const WorkspaceCoreCockpit: React.FC<WorkspaceCoreCockpitProps> = ({
       unsubVis();
       unsubCore();
     };
-  }, [role, workspace.id]);
+  }, [role, workspace.id, isAuthorizedCockpit]);
 
   const coveredSet = useMemo(() => {
     return new Set(capability.coveredKecamatan.map((k) => k.trim().toLowerCase()));
@@ -429,6 +445,22 @@ export const WorkspaceCoreCockpit: React.FC<WorkspaceCoreCockpitProps> = ({
       setDeletingItem(false);
     }
   };
+
+  if (!isAuthorizedCockpit) {
+    return (
+      <div className="rounded-2xl border border-amber-500/30 bg-[var(--bg-card)] p-8 text-center space-y-3">
+        <div className="w-12 h-12 rounded-2xl bg-amber-500/10 border border-amber-500/25 flex items-center justify-center mx-auto text-amber-500">
+          <Lock size={22} />
+        </div>
+        <h3 className="text-base font-black text-[var(--text-main)]">
+          Kokpit Koorzon Terkunci
+        </h3>
+        <p className="text-xs text-[var(--text-muted)] max-w-md mx-auto leading-relaxed">
+          Menu Kokpit Koorzon &amp; Wilayah hanya dapat diakses secara khusus oleh Koordinator Zona (Koorzon) yang ditunjuk di SK kepengurusan, Admin Utama, atau Developer.
+        </p>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-5">

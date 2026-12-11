@@ -4,6 +4,7 @@ import { MasterPK } from './pkService';
 import { decryptData, encryptData } from '../utils/securityEncryption';
 import { logActivity } from '../utils/activityLogger';
 import { isDefaultCirebonPlaceholder, resolveEntityCoordinates } from '../utils/coordinateSync';
+import { computeDefaultMasaKhidmatPeriod } from '../utils/pedomanIpnuIppnu';
 
 export interface SyncReport {
   success: boolean;
@@ -157,7 +158,7 @@ export const syncAllData = async (user?: { uid?: string; email?: string }): Prom
           noHp: pk.noHp || '',
           email: pk.emailKomisariat || '',
           alamatDomisili: pk.alamat || '',
-          masaKhidmat: '2024-2026',
+          masaKhidmat: computeDefaultMasaKhidmatPeriod('PK'),
           statusPimpinan: pk.status || 'Aktif',
           organisasi: pk.organisasi || 'IPNU',
           kecamatan: pk.kecamatan || '',

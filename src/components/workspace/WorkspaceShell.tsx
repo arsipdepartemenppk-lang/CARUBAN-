@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   ArrowRight,
   BookOpen,
@@ -11,12 +12,13 @@ import {
   FileSpreadsheet,
   FileText,
   FolderKanban,
+  IdCard,
   Lock,
   Plus,
   Users,
   Wallet,
 } from 'lucide-react';
-import { collection, onSnapshot, query, where } from 'firebase/firestore';
+import { collection, limit, onSnapshot, query, where } from 'firebase/firestore';
 import { db } from '../../firebase';
 import { cn } from '../../lib/utils';
 import { useFirebase } from '../FirebaseProvider';
@@ -24,10 +26,19 @@ import { useWorkspace } from './WorkspaceProvider';
 import { isAdminOrDeveloper } from '../../utils/rbac';
 import { decryptMemberRecord } from '../../utils/memberUserSync';
 import { getWorkspaceRoleLabel } from '../../services/workspaceService';
-import { getPedomanBanomProfile } from '../../utils/pedomanIpnuIppnu';
+import {
+  getPedomanBanomProfile,
+  resolveEffectiveWorkspaceSkDates,
+} from '../../utils/pedomanIpnuIppnu';
 import type { LookupMemberCandidate } from '../../utils/skParser';
+import {
+  doesMemberMatchWorkspaceScope,
+  matchWorkspaceMemberIdentity,
+} from '../../utils/workspaceRosterUtils';
+import type { Member } from '../../pages/DataAnggota';
 import { WorkspaceProfileLegality } from './WorkspaceProfileLegality';
 import { WorkspaceStructureReshuffle } from './WorkspaceStructureReshuffle';
+import { WorkspaceRosterAndMembers } from './WorkspaceRosterAndMembers';
 import { WorkspacePolicyLog } from './WorkspacePolicyLog';
 import { WorkspaceProgramKerja } from './WorkspaceProgramKerja';
 import { WorkspaceCoreCockpit } from './WorkspaceCoreCockpit';
@@ -67,6 +78,12 @@ const WORKSPACE_TABS: WorkspaceNavItem[] = [
     icon: Users,
   },
   {
+    key: 'kepengurusan_anggota',
+    label: 'Data Kepengurusan & Anggota',
+    description: 'Data pengurus SK, anggota & kartu identitas lengkap',
+    icon: IdCard,
+  },
+  {
     key: 'kebijakan',
     label: 'Log Kebijakan Pimpinan',
     description: 'Ketetapan forum rapat resmi & keputusan organisasi',
@@ -80,8 +97,8 @@ const WORKSPACE_TABS: WorkspaceNavItem[] = [
   },
   {
     key: 'core',
-    label: 'Kokpit CORE & Wilayah',
-    description: 'Rapor 5 pilar, radar zona koorzon & visitasi',
+    label: 'Kokpit Koorzon & Wilayah',
+    description: 'Khusus Koorzon, Admin & Developer — radar zona & visitasi',
     icon: Compass,
   },
   {
@@ -116,7 +133,13 @@ export const WorkspaceShell: React.FC = () => {
     switchWorkspace,
   } = useWorkspace();
 
-  const [activeTab, setActiveTab] = useState<WorkspaceMenuKey>('profil');
+  const [searchParams, setSearchParams] = useSearchParams();
+  const requestedTab = searchParams.get('tab') as WorkspaceMenuKey | null;
+  const initialTab: WorkspaceMenuKey = WORKSPACE_TABS.some((t) => t.key === requestedTab)
+    ? (requestedTab as WorkspaceMenuKey)
+    : 'profil';
+
+  const [activeTab, setActiveTab] = useState<WorkspaceMenuKey>(initialTab);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [wsMembers, setWsMembers] = useState<WorkspaceMember[]>([]);
   const [policies, setPolicies] = useState<WorkspacePolicy[]>([]);
@@ -126,33 +149,65 @@ export const WorkspaceShell: React.FC = () => {
   const [lettersInCount, setLettersInCount] = useState(0);
   const [attendances, setAttendances] = useState<any[]>([]);
   const [transactions, setTransactions] = useState<WorkspaceKasTransaction[]>([]);
-  const [decryptedMembers, setDecryptedMembers] = useState<LookupMemberCandidate[]>([]);
+  const [fullMembers, setFullMembers] = useState<Member[]>([]);
 
   // Exclusive SK Publisher Modal (only Admin, Developer, Sekjen / Sekretaris PC)
   const [isPublishSkOpen, setIsPublishSkOpen] = useState(false);
 
   const isGlobalAdmin = isAdminOrDeveloper(role);
   const isDeveloper = role === 'developer';
+  const canViewKoorzonCockpit =
+    isGlobalAdmin || capability.canAccessKoorzonCockpit || capability.isKoorzon;
 
-  // Subscribe to decrypted members once for AI-free NIA auto-lookup
+  const visibleTabs = useMemo(
+    () => WORKSPACE_TABS.filter((t) => t.key !== 'core' || canViewKoorzonCockpit),
+    [canViewKoorzonCockpit]
+  );
+
+  useEffect(() => {
+    if (requestedTab && visibleTabs.some((t) => t.key === requestedTab)) {
+      setActiveTab(requestedTab);
+    } else if (activeTab === 'core' && !canViewKoorzonCockpit) {
+      setActiveTab('profil');
+      if (requestedTab === 'core') {
+        setSearchParams({ tab: 'profil' }, { replace: true });
+      }
+    }
+  }, [requestedTab, visibleTabs, activeTab, canViewKoorzonCockpit, setSearchParams]);
+
+  // Subscribe to decrypted members once for NIA auto-lookup & full identity directory
   useEffect(() => {
     if (!user?.uid) return;
-    const unsub = onSnapshot(collection(db, 'members'), (snap) => {
-      const list = snap.docs
-        .map((d) => decryptMemberRecord(d.data(), d.id))
-        .filter(Boolean)
-        .map((m: any) => ({
-          id: m.id,
-          namaLengkap: m.namaLengkap,
-          nomorIndukAnggota: m.nomorIndukAnggota,
-          email: m.email,
-          userId: m.userId,
-          organisasi: m.organisasi,
-        }));
-      setDecryptedMembers(list);
-    });
+    const unsub = onSnapshot(
+      query(collection(db, 'members'), limit(500)),
+      (snap) => {
+        const list = snap.docs
+          .map((d) => decryptMemberRecord(d.data(), d.id) as Member | null)
+          .filter((m): m is Member => Boolean(m))
+          .sort((a, b) => (a.namaLengkap || '').localeCompare(b.namaLengkap || ''));
+        setFullMembers(list);
+      },
+      (err) => {
+        console.warn('WorkspaceShell members sync notice:', err?.message || err);
+      }
+    );
     return () => unsub();
   }, [user?.uid]);
+
+  const decryptedMembers = useMemo<LookupMemberCandidate[]>(
+    () =>
+      fullMembers.map((m) => ({
+        id: m.id,
+        namaLengkap: m.namaLengkap,
+        nomorIndukAnggota: m.nomorIndukAnggota,
+        niaPusat: m.niaPusat,
+        niaCabang: m.niaCabang,
+        email: m.email,
+        userId: m.userId,
+        organisasi: m.organisasi,
+      })),
+    [fullMembers]
+  );
 
   // Subscribe to workspace-scoped operational collections
   useEffect(() => {
@@ -170,59 +225,86 @@ export const WorkspaceShell: React.FC = () => {
     const wsId = activeWorkspace.id;
 
     const unsubMembers = onSnapshot(
-      query(collection(db, 'workspace_members'), where('workspace_id', '==', wsId)),
+      query(collection(db, 'workspace_members'), where('workspace_id', '==', wsId), limit(300)),
       (snap) => {
         setWsMembers(snap.docs.map((d) => ({ id: d.id, ...d.data() } as WorkspaceMember)));
+      },
+      (err) => {
+        console.warn('WorkspaceShell members list notice:', err?.message || err);
       }
     );
 
     const unsubPolicies = onSnapshot(
-      query(collection(db, 'workspace_policies'), where('workspace_id', '==', wsId)),
+      query(collection(db, 'workspace_policies'), where('workspace_id', '==', wsId), limit(300)),
       (snap) => {
         setPolicies(snap.docs.map((d) => ({ id: d.id, ...d.data() } as WorkspacePolicy)));
+      },
+      (err) => {
+        console.warn('WorkspaceShell policies notice:', err?.message || err);
       }
     );
 
     const unsubPrograms = onSnapshot(
-      query(collection(db, 'workspace_programs'), where('workspace_id', '==', wsId)),
+      query(collection(db, 'workspace_programs'), where('workspace_id', '==', wsId), limit(300)),
       (snap) => {
         setPrograms(snap.docs.map((d) => ({ id: d.id, ...d.data() } as WorkspaceProgram)));
+      },
+      (err) => {
+        console.warn('WorkspaceShell programs notice:', err?.message || err);
       }
     );
 
     const unsubAgendas = onSnapshot(
-      query(collection(db, 'agendas'), where('workspace_id', '==', wsId)),
+      query(collection(db, 'agendas'), where('workspace_id', '==', wsId), limit(300)),
       (snap) => {
         setAgendas(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
+      },
+      (err) => {
+        console.warn('WorkspaceShell agendas notice:', err?.message || err);
       }
     );
 
     const unsubLettersOut = onSnapshot(
-      query(collection(db, 'suratKeluar'), where('workspace_id', '==', wsId)),
+      query(collection(db, 'suratKeluar'), where('workspace_id', '==', wsId), limit(300)),
       (snap) => {
         setLettersOut(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
+      },
+      (err) => {
+        console.warn('WorkspaceShell suratKeluar notice:', err?.message || err);
       }
     );
 
     const unsubLettersIn = onSnapshot(
-      query(collection(db, 'suratMasuk'), where('workspace_id', '==', wsId)),
+      query(collection(db, 'suratMasuk'), where('workspace_id', '==', wsId), limit(300)),
       (snap) => {
         setLettersInCount(snap.size);
+      },
+      (err) => {
+        console.warn('WorkspaceShell suratMasuk notice:', err?.message || err);
       }
     );
 
     const unsubKas = onSnapshot(
-      query(collection(db, 'kas_transaksi'), where('workspace_id', '==', wsId)),
+      query(collection(db, 'kas_transaksi'), where('workspace_id', '==', wsId), limit(500)),
       (snap) => {
         setTransactions(
           snap.docs.map((d) => ({ id: d.id, ...d.data() } as WorkspaceKasTransaction))
         );
+      },
+      (err) => {
+        console.warn('WorkspaceShell kas notice:', err?.message || err);
       }
     );
 
-    const unsubAtt = onSnapshot(collection(db, 'attendances'), (snap) => {
-      setAttendances(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
-    });
+    const unsubAtt = onSnapshot(
+      query(collection(db, 'attendances'), limit(500)),
+      (snap) => {
+        setAttendances(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
+      },
+      (err) => {
+        console.warn('WorkspaceShell attendances notice:', err?.message || err);
+      }
+    );
 
     return () => {
       unsubMembers();
@@ -249,24 +331,55 @@ export const WorkspaceShell: React.FC = () => {
     [activeWorkspace]
   );
 
+  const scopedAnggotaCount = useMemo(() => {
+    if (!activeWorkspace) return 0;
+    const linkedIds = new Set<string>();
+    wsMembers.forEach((wsm) => {
+      if (wsm.is_active === false) return;
+      const matched = matchWorkspaceMemberIdentity(wsm, fullMembers);
+      if (matched) linkedIds.add(matched.id);
+    });
+    return fullMembers.filter((m) =>
+      doesMemberMatchWorkspaceScope(m, activeWorkspace, linkedIds)
+    ).length;
+  }, [activeWorkspace, wsMembers, fullMembers]);
+
   const tabCounts = useMemo<Partial<Record<WorkspaceMenuKey, string>>>(
     () => ({
       struktur: `${activeMemberCount}`,
+      kepengurusan_anggota: `${activeMemberCount}/${scopedAnggotaCount}`,
       kebijakan: `${policies.length}`,
       program: `${programs.length}`,
       kesekretariatan: `${lettersOut.length + lettersInCount}`,
       keuangan: `${transactions.length}`,
     }),
-    [activeMemberCount, policies.length, programs.length, lettersOut.length, lettersInCount, transactions.length]
+    [
+      activeMemberCount,
+      scopedAnggotaCount,
+      policies.length,
+      programs.length,
+      lettersOut.length,
+      lettersInCount,
+      transactions.length,
+    ]
   );
 
-  const activeTabIndex = WORKSPACE_TABS.findIndex((t) => t.key === activeTab);
-  const currentTabMeta = WORKSPACE_TABS[activeTabIndex >= 0 ? activeTabIndex : 0];
+  const activeTabIndex = visibleTabs.findIndex((t) => t.key === activeTab);
+  const currentTabMeta = visibleTabs[activeTabIndex >= 0 ? activeTabIndex : 0];
   const CurrentTabIcon = currentTabMeta.icon;
 
   const handleSelectTab = (key: WorkspaceMenuKey) => {
+    if (key === 'core' && !canViewKoorzonCockpit) {
+      setActiveTab('profil');
+      setIsMobileMenuOpen(false);
+      setSearchParams({ tab: 'profil' }, { replace: true });
+      return;
+    }
     setActiveTab(key);
     setIsMobileMenuOpen(false);
+    if (searchParams.get('tab') !== key) {
+      setSearchParams({ tab: key }, { replace: true });
+    }
   };
 
   if (!isGlobalAdmin && !canPublishSk && availableWorkspaces.length === 0) {
@@ -283,6 +396,14 @@ export const WorkspaceShell: React.FC = () => {
     );
   }
 
+  const activeEffectiveEndDate = activeWorkspace
+    ? resolveEffectiveWorkspaceSkDates({
+        tglMulaiSk: activeWorkspace.tgl_mulai_sk,
+        tglBerakhirSk: activeWorkspace.tgl_berakhir_sk,
+        tingkatan: activeWorkspace.tingkatan,
+      }).effectiveEndDate
+    : '';
+
   const contextMetadataItems = activeWorkspace
     ? [
         `${activeWorkspace.banom} · ${activeWorkspace.tingkatan}`,
@@ -290,14 +411,14 @@ export const WorkspaceShell: React.FC = () => {
         capability.isDeveloperFullControl
           ? 'Developer · Kendali Penuh'
           : activeMembership
-            ? `${activeMembership.jabatan} · ${getWorkspaceRoleLabel(activeMembership.role_workspace, activeMembership.is_koorzon)}`
+            ? `${activeMembership.jabatan} · ${getWorkspaceRoleLabel(activeMembership.role_workspace, false)}`
             : null,
         capability.isWakilAdmin && !capability.isDeveloperFullControl
           ? capability.isWakilAdminInWindow
             ? 'Jendela Wakil Admin Aktif'
             : 'Di luar jendela waktu Wakil Admin'
           : null,
-        `SK s.d. ${toReadableDateString(activeWorkspace.tgl_berakhir_sk)}`,
+        `SK s.d. ${toReadableDateString(activeEffectiveEndDate)}`,
       ].filter(Boolean)
     : [
         'Mode Akun Personal',
@@ -388,7 +509,13 @@ export const WorkspaceShell: React.FC = () => {
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-                {availableWorkspaces.map(({ workspace, membership }) => (
+                {availableWorkspaces.map(({ workspace, membership }) => {
+                  const cardEffectiveEnd = resolveEffectiveWorkspaceSkDates({
+                    tglMulaiSk: workspace.tgl_mulai_sk,
+                    tglBerakhirSk: workspace.tgl_berakhir_sk,
+                    tingkatan: workspace.tingkatan,
+                  }).effectiveEndDate;
+                  return (
                   <button
                     key={workspace.id}
                     type="button"
@@ -402,7 +529,7 @@ export const WorkspaceShell: React.FC = () => {
                           {workspace.status_sk !== 'active' ? ` · ${workspace.status_sk}` : ''}
                         </span>
                         <span className="text-[var(--text-muted)] font-medium tabular-nums">
-                          s.d. {toReadableDateString(workspace.tgl_berakhir_sk)}
+                          s.d. {toReadableDateString(cardEffectiveEnd)}
                         </span>
                       </div>
                       <p className="text-base font-black leading-snug group-hover:text-emerald-600 dark:group-hover:text-emerald-400 transition-colors">
@@ -413,7 +540,7 @@ export const WorkspaceShell: React.FC = () => {
                       <span className="truncate">
                         {isDeveloper
                           ? 'Developer · Kendali Penuh'
-                          : `${membership.jabatan} · ${getWorkspaceRoleLabel(membership.role_workspace, membership.is_koorzon)}`}
+                          : `${membership.jabatan} · ${getWorkspaceRoleLabel(membership.role_workspace, false)}`}
                       </span>
                       <ArrowRight
                         size={15}
@@ -421,7 +548,8 @@ export const WorkspaceShell: React.FC = () => {
                       />
                     </div>
                   </button>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
@@ -479,7 +607,7 @@ export const WorkspaceShell: React.FC = () => {
                 </div>
                 <div className="min-w-0">
                   <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
-                    Menu Ruang Kerja · {activeTabIndex + 1} dari {WORKSPACE_TABS.length}
+                    Menu Ruang Kerja · {activeTabIndex + 1} dari {visibleTabs.length}
                   </p>
                   <p className="text-sm font-black truncate">{currentTabMeta.label}</p>
                 </div>
@@ -495,7 +623,7 @@ export const WorkspaceShell: React.FC = () => {
 
             {isMobileMenuOpen && (
               <div className="border-t border-[var(--border-main)] p-3 grid grid-cols-1 sm:grid-cols-2 gap-2.5 bg-[var(--bg-app)]/60">
-                {WORKSPACE_TABS.map((tab, idx) => {
+                {visibleTabs.map((tab, idx) => {
                   const Icon = tab.icon;
                   const isSelected = activeTab === tab.key;
                   const count = tabCounts[tab.key];
@@ -561,7 +689,7 @@ export const WorkspaceShell: React.FC = () => {
               </p>
             </div>
             <nav className="space-y-1.5" aria-label="Menu Ruang Kerja Kepengurusan">
-              {WORKSPACE_TABS.map((tab, idx) => {
+              {visibleTabs.map((tab, idx) => {
                 const Icon = tab.icon;
                 const isSelected = activeTab === tab.key;
                 const count = tabCounts[tab.key];
@@ -569,7 +697,7 @@ export const WorkspaceShell: React.FC = () => {
                   <button
                     key={tab.key}
                     type="button"
-                    onClick={() => setActiveTab(tab.key)}
+                    onClick={() => handleSelectTab(tab.key)}
                     className={cn(
                       'w-full text-left px-3.5 py-3 rounded-xl transition-all flex items-start gap-3 cursor-pointer',
                       isSelected
@@ -639,7 +767,7 @@ export const WorkspaceShell: React.FC = () => {
                   type="button"
                   disabled={activeTabIndex <= 0}
                   onClick={() => {
-                    if (activeTabIndex > 0) setActiveTab(WORKSPACE_TABS[activeTabIndex - 1].key);
+                    if (activeTabIndex > 0) handleSelectTab(visibleTabs[activeTabIndex - 1].key);
                   }}
                   className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] hover:bg-[var(--bg-card)] text-xs font-semibold disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition-colors"
                   title="Menu Sebelumnya"
@@ -649,10 +777,10 @@ export const WorkspaceShell: React.FC = () => {
                 </button>
                 <button
                   type="button"
-                  disabled={activeTabIndex >= WORKSPACE_TABS.length - 1}
+                  disabled={activeTabIndex >= visibleTabs.length - 1}
                   onClick={() => {
-                    if (activeTabIndex < WORKSPACE_TABS.length - 1) {
-                      setActiveTab(WORKSPACE_TABS[activeTabIndex + 1].key);
+                    if (activeTabIndex < visibleTabs.length - 1) {
+                      handleSelectTab(visibleTabs[activeTabIndex + 1].key);
                     }
                   }}
                   className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] hover:bg-[var(--bg-card)] text-xs font-semibold disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition-colors"
@@ -679,6 +807,14 @@ export const WorkspaceShell: React.FC = () => {
                 capability={capability}
               />
             )}
+            {activeTab === 'kepengurusan_anggota' && (
+              <WorkspaceRosterAndMembers
+                workspace={activeWorkspace}
+                wsMembers={wsMembers}
+                allMembers={fullMembers}
+                capability={capability}
+              />
+            )}
             {activeTab === 'kebijakan' && (
               <WorkspacePolicyLog
                 workspace={activeWorkspace}
@@ -697,7 +833,7 @@ export const WorkspaceShell: React.FC = () => {
                 capability={capability}
               />
             )}
-            {activeTab === 'core' && (
+            {activeTab === 'core' && canViewKoorzonCockpit && (
               <WorkspaceCoreCockpit workspace={activeWorkspace} capability={capability} />
             )}
             {activeTab === 'kesekretariatan' && (

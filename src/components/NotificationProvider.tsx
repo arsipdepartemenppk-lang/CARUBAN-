@@ -24,6 +24,7 @@ import {
   sendAdminNotification,
 } from '../utils/adminNotificationService';
 import { isAdminOrDeveloper } from '../utils/rbac';
+import { toJSDate } from '../utils/dateUtils';
 
 export interface AppNotification {
   id: string;
@@ -145,7 +146,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
             if (!isNotificationRelevantToUser(data, ctx)) return;
             if (data.createdBy && data.createdBy === ctx.uid) return;
 
-            const createdTime = data.createdAt ? new Date(data.createdAt).getTime() : Date.now();
+            const createdTime = data.createdAt ? toJSDate(data.createdAt).getTime() : Date.now();
             if (Number.isFinite(createdTime) && Date.now() - createdTime > 5 * 60 * 1000) return;
 
             // Respect Waktu Tenang (Quiet Hours): mute live toast & browser popups

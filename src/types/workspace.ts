@@ -11,6 +11,7 @@ export type WorkspaceRole =
 export type WorkspaceMenuKey =
   | 'profil'
   | 'struktur'
+  | 'kepengurusan_anggota'
   | 'kebijakan'
   | 'program'
   | 'core'
@@ -35,6 +36,12 @@ export interface WorkspaceSkHistoryEntry {
   updated_by_name?: string;
 }
 
+export interface WorkspaceSkSummaryMember {
+  unit_bidang: string;
+  jabatan: string;
+  nama: string;
+}
+
 export interface Workspace {
   id: string;
   banom: WorkspaceBanom;
@@ -49,6 +56,9 @@ export interface Workspace {
   status_sk: WorkspaceStatusSK;
   sk_version?: number;
   sk_history?: WorkspaceSkHistoryEntry[];
+  sk_file_url?: string;
+  sk_file_name?: string;
+  sk_susunan_ringkas?: WorkspaceSkSummaryMember[];
   approved_by?: string;
   approved_by_name?: string;
   approved_at?: string;
@@ -65,6 +75,8 @@ export interface WorkspaceMember {
   member_id?: string;
   uid?: string;
   nia: string;
+  nia_pusat?: string;
+  nia_cabang?: string;
   nama: string;
   email?: string;
   unit_bidang: string;
@@ -195,4 +207,5 @@ export interface WorkspaceCapability {
   isReadOnlyDirectory: boolean;
   canProposeDirectoryUpdate: boolean;
   canInputVisitasiOrCore: boolean;
+  canAccessKoorzonCockpit: boolean;
 }

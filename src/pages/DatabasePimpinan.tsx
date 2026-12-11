@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useSearchParams, Link } from 'react-router-dom';
-import { collection, addDoc, updateDoc, onSnapshot, query, deleteDoc, doc } from 'firebase/firestore';
+import { collection, addDoc, updateDoc, limit, onSnapshot, query, deleteDoc, doc } from 'firebase/firestore';
 import { db, auth, handleFirestoreError, OperationType } from '../firebase';
 import { useFirebase } from '../components/FirebaseProvider';
 import { useTheme } from '../components/ThemeProvider';
@@ -30,6 +30,7 @@ import {
 } from '../utils/coordinateSync';
 import { useWorkspace } from '../components/workspace/WorkspaceProvider';
 import { proposePendingUpdate } from '../services/workspaceService';
+import { computeDefaultMasaKhidmatPeriod } from '../utils/pedomanIpnuIppnu';
 
 interface Pimpinan {
   id: string;
@@ -133,7 +134,7 @@ const DatabasePimpinan: React.FC = () => {
   const [formData, setFormData] = useState(INITIAL_PIMPINAN_FORM);
 
   useEffect(() => {
-    const q = query(collection(db, 'pimpinan'));
+    const q = query(collection(db, 'pimpinan'), limit(500));
     const unsubscribe = onSnapshot(q, (snapshot) => {
       const data = snapshot.docs.map(doc => {
         const raw = doc.data();
@@ -206,6 +207,7 @@ const DatabasePimpinan: React.FC = () => {
       ...INITIAL_PIMPINAN_FORM,
       zona: capability.assignedZona || INITIAL_PIMPINAN_FORM.zona,
       organisasi: activeWorkspace?.banom || INITIAL_PIMPINAN_FORM.organisasi,
+      masaKhidmat: computeDefaultMasaKhidmatPeriod(INITIAL_PIMPINAN_FORM.jenis),
     });
     setIsModalOpen(true);
   };
@@ -806,7 +808,19 @@ const DatabasePimpinan: React.FC = () => {
                     <label className="text-[10px] font-black text-zinc-500 uppercase tracking-wider">Jenis</label>
                     <select
                       value={formData.jenis}
-                      onChange={(e) => setFormData({...formData, jenis: e.target.value as any})}
+                      onChange={(e) => {
+                        const nextJenis = e.target.value as 'PAC' | 'PR' | 'PK';
+                        const prevDefault = computeDefaultMasaKhidmatPeriod(formData.jenis);
+                        const shouldAutoUpdate =
+                          !formData.masaKhidmat.trim() || formData.masaKhidmat.trim() === prevDefault;
+                        setFormData({
+                          ...formData,
+                          jenis: nextJenis,
+                          masaKhidmat: shouldAutoUpdate
+                            ? computeDefaultMasaKhidmatPeriod(nextJenis)
+                            : formData.masaKhidmat,
+                        });
+                      }}
                       className={cn(
                         "w-full border rounded-xl px-2.5 py-2 text-xs outline-none focus:border-[var(--accent-primary)] transition-all",
                         isDark ? "bg-zinc-900 border-zinc-800 text-zinc-200" : "bg-zinc-50 border-zinc-200 text-zinc-700"
@@ -904,7 +918,7 @@ const DatabasePimpinan: React.FC = () => {
                     <input
                       required
                       type="text"
-                      placeholder="2024-2026"
+                      placeholder={computeDefaultMasaKhidmatPeriod(formData.jenis)}
                       value={formData.masaKhidmat}
                       onChange={(e) => setFormData({...formData, masaKhidmat: e.target.value})}
                       className={cn(

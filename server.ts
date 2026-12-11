@@ -13,8 +13,15 @@ import { calendar as googleCalendar, auth as googleAuth } from 'googleapis/build
 import { v2 as cloudinary } from 'cloudinary';
 import { GoogleGenAI, Type, ThinkingLevel } from '@google/genai';
 import { waf } from './src/server/waf';
-import { createAuthMiddleware } from './src/server/authMiddleware';
+import { createAuthMiddleware, PERMANENT_ADMIN_EMAILS } from './src/server/authMiddleware';
 import { registerLibraryProxyRoutes } from './src/server/libraryProxyRoutes';
+import {
+  NOTIFICATION_PRIVILEGED_ROLES,
+  encryptMemberWebhookPayload,
+  isAllowedSubscriptionTopic,
+  isValidTopicIdentifier,
+  verifyWebhookSecretHeader,
+} from './src/utils/webhookSecurity';
 import {
   buildGeocodeCandidates,
   classifyNominatimResultPrecision,
@@ -306,6 +313,100 @@ async function startServer() {
     }
   });
 
+  // --- Public SK Kepengurusan Workspace QR Verification Endpoint ---
+  app.get('/api/workspace/verify', async (req, res) => {
+    try {
+      const workspaceId = String(req.query.workspace || req.query.ws || '').trim();
+      if (!workspaceId || workspaceId.length > 128 || !/^[a-zA-Z0-9_-]+$/.test(workspaceId)) {
+        return res.status(400).json({ valid: false, error: 'ID ruang kerja tidak valid.' });
+      }
+      const dbInstance = firestore;
+      if (!dbInstance) {
+        return res.status(503).json({ valid: false, unavailable: true, error: 'Database belum siap.' });
+      }
+
+      const snap = await dbInstance.collection('workspaces').doc(workspaceId).get();
+      if (!snap.exists) {
+        return res.status(404).json({ valid: false });
+      }
+
+      const data = snap.data() || {};
+      const sanitizedHistory = Array.isArray(data.sk_history)
+        ? data.sk_history.slice(0, 20).map((item: any) => ({
+            sk_version: Number(item?.sk_version || 1),
+            nomor_sk: String(item?.nomor_sk || ''),
+            tgl_mulai_sk: String(item?.tgl_mulai_sk || ''),
+            tgl_berakhir_sk: String(item?.tgl_berakhir_sk || ''),
+            updated_at: String(item?.updated_at || ''),
+          }))
+        : [];
+
+      let skSusunanRingkas: Array<{ unit_bidang: string; jabatan: string; nama: string }> =
+        Array.isArray(data.sk_susunan_ringkas)
+          ? data.sk_susunan_ringkas
+              .filter((r: any) => r && r.nama && r.jabatan)
+              .slice(0, 250)
+              .map((r: any) => ({
+                unit_bidang: String(r.unit_bidang || 'Pengurus Harian'),
+                jabatan: String(r.jabatan),
+                nama: String(r.nama),
+              }))
+          : [];
+
+      if (skSusunanRingkas.length === 0) {
+        try {
+          const memSnap = await dbInstance
+            .collection('workspace_members')
+            .where('workspace_id', '==', snap.id)
+            .limit(250)
+            .get();
+          skSusunanRingkas = memSnap.docs
+            .map((d: any) => d.data() || {})
+            .filter((m: any) => m.is_active !== false && m.nama && m.jabatan)
+            .map((m: any) => ({
+              unit_bidang: String(m.unit_bidang || 'Pengurus Harian'),
+              jabatan: String(m.jabatan),
+              nama: String(m.nama),
+            }));
+        } catch (memErr) {
+          console.warn('Workspace verify members fallback notice:', memErr);
+        }
+      }
+
+      return res.json({
+        valid: true,
+        workspace: {
+          id: snap.id,
+          banom: data.banom || 'IPNU',
+          tingkatan: data.tingkatan || 'PK',
+          nama_lembaga: data.nama_lembaga || '-',
+          zona_koorzon: data.zona_koorzon || '',
+          nomor_sk: data.nomor_sk || '-',
+          tgl_mulai_sk: data.tgl_mulai_sk || '',
+          tgl_berakhir_sk: data.tgl_berakhir_sk || '',
+          status_sk: data.status_sk || 'pending',
+          sk_version: Number(data.sk_version || 1),
+          sk_history: sanitizedHistory,
+          sk_file_url: String(data.sk_file_url || ''),
+          sk_file_name: String(data.sk_file_name || ''),
+          sk_susunan_ringkas: skSusunanRingkas,
+          koordinat_gps: {
+            alamat: data.koordinat_gps?.alamat || '',
+          },
+          approved_by_name: data.approved_by_name || '',
+          approved_at: data.approved_at || '',
+        },
+      });
+    } catch (error: any) {
+      console.warn('Workspace SK verification lookup notice:', error?.message || error);
+      return res.status(503).json({
+        valid: false,
+        unavailable: true,
+        error: 'Layanan verifikasi SK sementara tidak dapat menjangkau database.',
+      });
+    }
+  });
+
   // --- Google Calendar OAuth Routes ---
   app.get('/api/auth/google/url', requireAuth, (req, res) => {
     const uid = req.authUser?.uid;
@@ -425,6 +526,52 @@ async function startServer() {
       const dbInstance = firestore;
       if (!dbInstance) throw new Error('Firestore not initialized');
 
+      const caller = req.authUser;
+      if (!caller?.uid) {
+        return res.status(401).json({ error: 'Sesi otentikasi tidak valid.' });
+      }
+
+      const emailLower = (caller.email || '').trim().toLowerCase();
+      let isAuthorizedBroadcaster =
+        (emailLower && PERMANENT_ADMIN_EMAILS.has(emailLower)) ||
+        (caller.role ? NOTIFICATION_PRIVILEGED_ROLES.has(caller.role) : false);
+
+      if (!isAuthorizedBroadcaster) {
+        try {
+          const callerDoc = await dbInstance.collection('users').doc(caller.uid).get();
+          const callerData = callerDoc.exists ? callerDoc.data() : null;
+          const callerRole = typeof callerData?.role === 'string' ? callerData.role : '';
+          if (
+            NOTIFICATION_PRIVILEGED_ROLES.has(callerRole) ||
+            callerData?.isPcSekretaris === true
+          ) {
+            isAuthorizedBroadcaster = true;
+          } else {
+            const wsMemSnap = await dbInstance
+              .collection('workspace_members')
+              .where('uid', '==', caller.uid)
+              .where('is_active', '==', true)
+              .limit(1)
+              .get();
+            if (!wsMemSnap.empty) {
+              isAuthorizedBroadcaster = true;
+            }
+          }
+        } catch (authLookupErr: any) {
+          console.warn('Notification role lookup notice:', authLookupErr?.message || authLookupErr);
+        }
+      }
+
+      if (!isAuthorizedBroadcaster) {
+        return res.status(403).json({
+          error: 'Akses ditolak: Hanya pengurus berwenang yang dapat mengirim siaran notifikasi.',
+        });
+      }
+
+      if (!topic && (!Array.isArray(uids) || uids.length === 0)) {
+        return res.status(400).json({ error: 'Target topic atau daftar uids wajib diisi.' });
+      }
+
       const safeTitle = String(title || '').slice(0, 160);
       const safeBody = String(body || '').slice(0, 500);
       const safeUrl = typeof url === 'string' && url.startsWith('/') ? url : '/';
@@ -435,7 +582,11 @@ async function startServer() {
       };
 
       if (topic) {
-        message.topic = String(topic);
+        const cleanTopic = String(topic).trim();
+        if (!isValidTopicIdentifier(cleanTopic)) {
+          return res.status(400).json({ error: 'Format nama topic notifikasi tidak valid.' });
+        }
+        message.topic = cleanTopic;
       } else if (uids && Array.isArray(uids)) {
         const tokens: string[] = [];
         for (const uid of uids.slice(0, 100)) {
@@ -466,10 +617,20 @@ async function startServer() {
 
   app.post('/api/notifications/subscribe', requireAuth, async (req, res) => {
     const { token, topic } = req.body || {};
-    if (!token || !topic) return res.status(400).json({ error: 'Token dan topic wajib diisi' });
+    const cleanToken = String(token || '').trim();
+    const cleanTopic = String(topic || '').trim();
+    if (!cleanToken || !cleanTopic) {
+      return res.status(400).json({ error: 'Token dan topic wajib diisi' });
+    }
+    if (cleanToken.length < 10 || cleanToken.length > 4096) {
+      return res.status(400).json({ error: 'Format token FCM tidak valid' });
+    }
+    if (!isAllowedSubscriptionTopic(cleanTopic, req.authUser?.uid)) {
+      return res.status(403).json({ error: 'Topic langganan notifikasi tidak diizinkan' });
+    }
     try {
       const messaging = (await import('firebase-admin/messaging')).getMessaging(firebaseApp);
-      await messaging.subscribeToTopic(String(token), String(topic));
+      await messaging.subscribeToTopic(cleanToken, cleanTopic);
       res.json({ success: true });
     } catch (error) {
       console.error('Subscription error:', error);
@@ -687,13 +848,14 @@ async function startServer() {
     });
   });
 
-  // --- Validated Webhooks (allowlisted fields + optional shared secret check) ---
+  // --- Validated Webhooks (fail-closed shared secret verification + AES-256 PII encryption) ---
   const validateWebhookSecret = (req: express.Request, res: express.Response): boolean => {
-    const configuredSecret = process.env.WEBHOOK_SECRET;
-    if (!configuredSecret) return true;
-    const provided = String(req.headers['x-webhook-secret'] || '');
-    if (provided !== configuredSecret) {
-      res.status(401).json({ error: 'Unauthorized webhook signature' });
+    const check = verifyWebhookSecretHeader(
+      req.headers['x-webhook-secret'],
+      process.env.WEBHOOK_SECRET
+    );
+    if ('status' in check) {
+      res.status(check.status).json({ error: check.error });
       return false;
     }
     return true;
@@ -713,12 +875,13 @@ async function startServer() {
       if (!dbInstance) throw new Error('Firestore not initialized');
 
       const memberRef = dbInstance.collection('members').doc();
-      const emailHash = crypto.createHash('sha256').update(email.toLowerCase()).digest('hex');
-      await memberRef.set({
+      const encryptedPii = encryptMemberWebhookPayload({
         namaLengkap,
         email,
-        emailHash,
         noHp: String(body.noHp || '').trim().slice(0, 40),
+      });
+      await memberRef.set({
+        ...encryptedPii,
         namaSekolah: String(body.namaSekolah || '').trim().slice(0, 160),
         statusPimpinan: ['PC', 'PAC', 'PK', 'PR', 'Anggota'].includes(body.statusPimpinan)
           ? body.statusPimpinan

@@ -6,7 +6,7 @@ import {
   BarChart3, PieChart as PieIcon, TrendingUp, Layers, Users, School, CheckCircle2,
   Navigation, Loader2
 } from 'lucide-react';
-import { onSnapshot, query, collection, orderBy } from 'firebase/firestore';
+import { onSnapshot, query, collection, limit, orderBy } from 'firebase/firestore';
 import { db } from '../firebase';
 import { pkService, MasterPK } from '../services/pkService';
 import { syncAllData, SyncReport } from '../services/dataSyncService';
@@ -135,7 +135,7 @@ export const DataMasterPK: React.FC = () => {
       setLoading(false);
     });
 
-    const unsubMembers = onSnapshot(collection(db, 'members'), (snapshot) => {
+    const unsubMembers = onSnapshot(query(collection(db, 'members'), limit(500)), (snapshot) => {
       const data = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
       setMembers(data);
     }, (err) => {

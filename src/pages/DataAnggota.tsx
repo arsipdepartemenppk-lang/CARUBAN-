@@ -52,6 +52,8 @@ export interface Member {
   id: string;
   namaLengkap: string;
   nomorIndukAnggota: string;
+  niaCabang?: string;
+  niaPusat?: string;
   noHp: string;
   email: string;
   namaSekolah: string;
@@ -78,6 +80,8 @@ export interface Member {
 const INITIAL_FORM_DATA = {
   namaLengkap: '',
   nomorIndukAnggota: '',
+  niaCabang: '',
+  niaPusat: '',
   noHp: '',
   email: '',
   namaSekolah: '',
@@ -358,8 +362,15 @@ export const DataAnggota: React.FC = () => {
         organisasi: formData.organisasi || 'IPNU',
       });
 
+      const niaCabangClean = (formData.niaCabang || '').trim();
+      const niaPusatClean = (formData.niaPusat || '').trim();
+      const primaryNia = niaCabangClean || niaPusatClean || (formData.nomorIndukAnggota || '').trim();
+
       const cleanedData = {
         ...formData,
+        niaCabang: niaCabangClean,
+        niaPusat: niaPusatClean,
+        nomorIndukAnggota: primaryNia,
         lat: resolvedCoords.lat,
         lng: resolvedCoords.lng,
         foto: photoValue,
@@ -463,11 +474,15 @@ export const DataAnggota: React.FC = () => {
     }
     try {
       let count = 0;
-      const currentNias = [...members.map(m => m.nomorIndukAnggota)];
+      const currentNias = [
+        ...members.flatMap((m) => [m.nomorIndukAnggota, m.niaCabang, m.niaPusat]).filter(Boolean) as string[],
+      ];
       for (const item of importedList) {
         if (item.namaLengkap || item.Nama) {
           const pimpinan = item.statusPimpinan || 'PK';
-          const memberNia = item.nomorIndukAnggota || item.NIA || generateAutomaticNIA({
+          const importedCabang = String(item.niaCabang || item['NIA Cabang'] || item.nomorIndukAnggota || item.NIA || '').trim();
+          const importedPusat = String(item.niaPusat || item['NIA Pusat'] || '').trim();
+          const memberNia = importedCabang || importedPusat || generateAutomaticNIA({
             statusPimpinan: pimpinan,
             existingNias: currentNias
           });
@@ -485,6 +500,8 @@ export const DataAnggota: React.FC = () => {
           await addDoc(collection(db, 'members'), encryptMemberData({
             namaLengkap: item.namaLengkap || item.Nama || 'Anggota',
             nomorIndukAnggota: memberNia,
+            niaCabang: importedCabang || (!importedPusat ? memberNia : ''),
+            niaPusat: importedPusat,
             noHp: item.noHp || item.Telepon || item.HP || '',
             email: item.email || item.Email || '',
             namaSekolah: item.namaSekolah || item.Sekolah || 'Sekolah/Pesantren',
@@ -515,7 +532,9 @@ export const DataAnggota: React.FC = () => {
     const exportData = members.map(m => ({
       'Nama Lengkap': m.namaLengkap,
       'Organisasi': m.organisasi || 'IPNU',
-      'Nomor Induk Anggota (NIA)': m.nomorIndukAnggota,
+      'Nomor Induk Anggota (NIA Utama)': m.nomorIndukAnggota || '-',
+      'NIA Cabang (Kab. Cirebon)': m.niaCabang || (m.nomorIndukAnggota !== m.niaPusat ? m.nomorIndukAnggota : '-') || '-',
+      'NIA Pusat (PP)': m.niaPusat || '-',
       'Jenjang Kaderisasi': m.jenjangKaderisasi || 'Belum Kaderisasi',
       'Waktu Pelaksanaan': m.waktuKaderisasi || '-',
       'Tempat Pelaksanaan': m.tempatKaderisasi || '-',
@@ -542,7 +561,9 @@ export const DataAnggota: React.FC = () => {
       const queryMatch = 
         !query ||
         m.namaLengkap.toLowerCase().includes(query) ||
-        m.nomorIndukAnggota.toLowerCase().includes(query) ||
+        (m.nomorIndukAnggota || '').toLowerCase().includes(query) ||
+        (m.niaCabang || '').toLowerCase().includes(query) ||
+        (m.niaPusat || '').toLowerCase().includes(query) ||
         m.namaSekolah.toLowerCase().includes(query);
       const statusMatch = filterStatus === 'Semua' || m.statusPimpinan === filterStatus;
       const orgMatch = filterOrg === 'Semua' || (m.organisasi || 'IPNU') === filterOrg;
@@ -756,9 +777,27 @@ export const DataAnggota: React.FC = () => {
 
                       <td className="py-4 px-6">
                         <div className="flex items-center gap-1.5 flex-wrap">
-                          <span className="font-mono font-bold text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-md text-[11px]">
-                            {m.nomorIndukAnggota || '-'}
-                          </span>
+                          {(() => {
+                            const cabangVal = m.niaCabang || (m.nomorIndukAnggota && m.nomorIndukAnggota !== m.niaPusat ? m.nomorIndukAnggota : '');
+                            const pusatVal = m.niaPusat || '';
+                            if (cabangVal && pusatVal && cabangVal !== pusatVal) {
+                              return (
+                                <>
+                                  <span className="font-mono font-bold text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-md text-[10px]" title="NIA Khusus Kab. Cirebon">
+                                    Cabang: {cabangVal}
+                                  </span>
+                                  <span className="font-mono font-bold text-sky-400 bg-sky-500/10 px-2 py-0.5 rounded-md text-[10px]" title="NIA Pimpinan Pusat">
+                                    Pusat: {pusatVal}
+                                  </span>
+                                </>
+                              );
+                            }
+                            return (
+                              <span className="font-mono font-bold text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-md text-[11px]">
+                                {pusatVal && !cabangVal ? `Pusat: ${pusatVal}` : (cabangVal || m.nomorIndukAnggota || '-')}
+                              </span>
+                            );
+                          })()}
                           <span className={cn(
                             "px-2 py-0.5 rounded-md text-[9px] font-black uppercase tracking-wider",
                             (m.organisasi || 'IPNU') === 'IPPNU' 
@@ -835,6 +874,8 @@ export const DataAnggota: React.FC = () => {
                                   setFormData({
                                     namaLengkap: m.namaLengkap,
                                     nomorIndukAnggota: m.nomorIndukAnggota,
+                                    niaCabang: m.niaCabang ?? (m.nomorIndukAnggota !== m.niaPusat ? m.nomorIndukAnggota : ''),
+                                    niaPusat: m.niaPusat ?? '',
                                     noHp: m.noHp,
                                     email: m.email,
                                     namaSekolah: m.namaSekolah,
@@ -924,7 +965,7 @@ export const DataAnggota: React.FC = () => {
                   }}
                   uploading={uploading}
                   handleFileChange={handleFileChange}
-                  existingNias={members.map(m => m.nomorIndukAnggota)}
+                  existingNias={members.flatMap(m => [m.nomorIndukAnggota, m.niaCabang, m.niaPusat]).filter(Boolean) as string[]}
                   membersList={members}
                   editingId={editingId}
                   onManualPinChange={() => setHasManualMemberPin(true)}
@@ -1021,7 +1062,23 @@ export const DataAnggota: React.FC = () => {
 
                         <div className="space-y-1 text-xs">
                           <h3 className="font-black text-sm text-white">{selectedMember.namaLengkap}</h3>
-                          <p className="font-mono text-emerald-300 font-bold text-[11px]">{selectedMember.nomorIndukAnggota}</p>
+                          {(() => {
+                            const cabangVal = selectedMember.niaCabang || (selectedMember.nomorIndukAnggota !== selectedMember.niaPusat ? selectedMember.nomorIndukAnggota : '');
+                            const pusatVal = selectedMember.niaPusat || '';
+                            if (cabangVal && pusatVal && cabangVal !== pusatVal) {
+                              return (
+                                <div className="space-y-0.5">
+                                  <p className="font-mono text-emerald-300 font-bold text-[11px]">NIA Cabang: {cabangVal}</p>
+                                  <p className="font-mono text-sky-300 font-bold text-[11px]">NIA Pusat: {pusatVal}</p>
+                                </div>
+                              );
+                            }
+                            return (
+                              <p className="font-mono text-emerald-300 font-bold text-[11px]">
+                                {pusatVal && !cabangVal ? `NIA Pusat: ${pusatVal}` : (cabangVal || selectedMember.nomorIndukAnggota)}
+                              </p>
+                            );
+                          })()}
                           <p className="text-white/80 text-[11px]">{selectedMember.namaSekolah}</p>
                           <div className="flex flex-wrap gap-1 mt-1">
                             <span className="px-2 py-0.5 rounded-md bg-emerald-500/20 text-emerald-300 text-[9px] font-bold uppercase">

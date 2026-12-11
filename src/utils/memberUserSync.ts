@@ -105,16 +105,18 @@ export async function findMatchingMemberForUser(params: MemberLookupParams): Pro
     }
   }
 
-  // 3. Indexed link by NIA
+  // 3. Indexed link by NIA (Primary, Pusat, or Cabang)
   if (cleanNia) {
-    try {
-      const qNia = query(collection(db, 'members'), where('nomorIndukAnggota', '==', cleanNia), limit(1));
-      const snapNia = await getDocs(qNia);
-      if (!snapNia.empty) {
-        return decryptMemberRecord(snapNia.docs[0].data(), snapNia.docs[0].id);
+    for (const fieldName of ['nomorIndukAnggota', 'niaPusat', 'niaCabang'] as const) {
+      try {
+        const qNia = query(collection(db, 'members'), where(fieldName, '==', cleanNia), limit(1));
+        const snapNia = await getDocs(qNia);
+        if (!snapNia.empty) {
+          return decryptMemberRecord(snapNia.docs[0].data(), snapNia.docs[0].id);
+        }
+      } catch {
+        // Continue fallbacks
       }
-    } catch {
-      // Continue fallbacks
     }
   }
 
@@ -139,8 +141,14 @@ export async function findMatchingMemberForUser(params: MemberLookupParams): Pro
         const decrypted = decryptMemberRecord(d.data(), d.id);
         if (!decrypted) continue;
         const memberEmail = normalizeEmail(decrypted.email);
-        const memberNia = String(decrypted.nomorIndukAnggota || '').trim();
-        if ((cleanEmail && memberEmail && memberEmail === cleanEmail) || (cleanNia && memberNia && memberNia === cleanNia)) {
+        const memberNias = [
+          decrypted.nomorIndukAnggota,
+          decrypted.niaPusat,
+          decrypted.niaCabang,
+        ]
+          .map((n) => String(n || '').trim())
+          .filter(Boolean);
+        if ((cleanEmail && memberEmail && memberEmail === cleanEmail) || (cleanNia && memberNias.includes(cleanNia))) {
           return decrypted;
         }
       }

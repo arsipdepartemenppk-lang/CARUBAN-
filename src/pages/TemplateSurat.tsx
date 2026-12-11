@@ -5,7 +5,7 @@ import {
   FileCheck, BookOpen, X, PenTool, AlertTriangle, CheckCircle2, Lock, ShieldCheck, History, Upload,
   MapPin, Mail, Phone, Globe
 } from 'lucide-react';
-import { collection, addDoc, deleteDoc, doc, onSnapshot, query, orderBy } from 'firebase/firestore';
+import { collection, addDoc, deleteDoc, doc, limit, onSnapshot, query, orderBy } from 'firebase/firestore';
 import { db } from '../firebase';
 import { useFirebase } from '../components/FirebaseProvider';
 import { useWorkspace } from '../components/workspace/WorkspaceProvider';
@@ -55,6 +55,10 @@ import {
   type LetterClassificationCode,
   type LetterCodeMode,
 } from '../utils/letterNumbering';
+import {
+  computeDefaultMasaKhidmatPeriod,
+  deriveMasaKhidmatFromDates,
+} from '../utils/pedomanIpnuIppnu';
 
 export interface LetterTemplate {
   id: string;
@@ -1831,7 +1835,7 @@ export const TemplateSurat: React.FC = () => {
   const [namaWilayah, setNamaWilayah] = useState('KABUPATEN CIREBON');
   const [kodeTingkat, setKodeTingkat] = useState<'PC' | 'PAC' | 'PK' | 'PR'>('PC');
   const [kodeWilayah, setKodeWilayah] = useState('10.20');
-  const [masaKhidmat, setMasaKhidmat] = useState('2024-2026');
+  const [masaKhidmat, setMasaKhidmat] = useState(() => computeDefaultMasaKhidmatPeriod('PC'));
   const [periodisasi, setPeriodisasi] = useState('XX');
 
   // 2. Penomoran & Tanggal
@@ -1940,6 +1944,7 @@ export const TemplateSurat: React.FC = () => {
   // Preset switch for tingkat kepengurusan (PC, PAC, PK, PR)
   const applyLevelPreset = (lvl: 'PC' | 'PAC' | 'PK' | 'PR') => {
     setTierFilter(lvl);
+    setMasaKhidmat(computeDefaultMasaKhidmatPeriod(lvl));
     if (lvl === 'PC') {
       setTingkatPimpinan('PIMPINAN CABANG');
       setNamaWilayah('KABUPATEN CIREBON');
@@ -1995,6 +2000,13 @@ export const TemplateSurat: React.FC = () => {
   useEffect(() => {
     if (workspaceCapability.isWorkspaceMode && activeWorkspace && wsLockedTier) {
       applyLevelPreset(wsLockedTier);
+      setMasaKhidmat(
+        deriveMasaKhidmatFromDates(
+          activeWorkspace.tgl_mulai_sk,
+          activeWorkspace.tgl_berakhir_sk,
+          wsLockedTier
+        )
+      );
       setSelectedOrgChoice(activeWorkspace.banom);
       setNamaWilayah(activeWorkspace.nama_lembaga.toUpperCase());
       if (activeWorkspace.koordinat_gps?.alamat) {
@@ -2035,7 +2047,7 @@ export const TemplateSurat: React.FC = () => {
   }, [templates, userLevel, allowedPresets, kodeTingkat, strictHierarchyMode]);
 
   useEffect(() => {
-    const q = query(collection(db, 'letterTemplates'), orderBy('name', 'asc'));
+    const q = query(collection(db, 'letterTemplates'), orderBy('name', 'asc'), limit(300));
     const unsub = onSnapshot(q, (snapshot) => {
       const dbTemplates = snapshot.docs.map(d => ({ id: d.id, ...d.data() } as LetterTemplate));
       const combined = [
@@ -2169,7 +2181,10 @@ export const TemplateSurat: React.FC = () => {
     body = body.replace(/\[KOTA\]/g, kotaPenerbitan);
     body = body.replace(/\[TANGGAL_MASEHI\]/g, formatMasehiDate(tanggalPenerbitan));
     body = body.replace(/\[TANGGAL_HIJRIYAH\]/g, tanggalHijriyah);
-    body = body.replace(/\[MASA_KHIDMAT\]/g, masaKhidmat || '2024-2026');
+    body = body.replace(
+      /\[MASA_KHIDMAT\]/g,
+      masaKhidmat || computeDefaultMasaKhidmatPeriod(kodeTingkat)
+    );
     body = body.replace(/\[ORG_SINGKAT\]/g, orgSingkatLabel);
     body = body.replace(/\[ORG_PANJANG\]/g, orgPanjangLabel);
     body = body.replace(/\[SAPAAN\]/g, sapaanTunggal);
@@ -3744,7 +3759,7 @@ export const TemplateSurat: React.FC = () => {
                         type="text"
                         value={masaKhidmat}
                         onChange={(e) => setMasaKhidmat(e.target.value)}
-                        placeholder="2024-2026"
+                        placeholder={computeDefaultMasaKhidmatPeriod(kodeTingkat)}
                         className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-xs font-mono text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-emerald-500"
                       />
                     </div>

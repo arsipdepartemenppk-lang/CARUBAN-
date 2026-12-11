@@ -5,6 +5,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  limit,
   onSnapshot,
   orderBy,
   query,
@@ -47,6 +48,7 @@ import { MasterPK } from '../services/pkService';
 import { Visitasi } from './DataVisitasi';
 import { sendCoreNotification } from '../utils/adminNotificationService';
 import { useWorkspace } from '../components/workspace/WorkspaceProvider';
+import { computeDefaultMasaKhidmatPeriod } from '../utils/pedomanIpnuIppnu';
 import {
   calculateCoreScoreAndGrade,
   CoreEvaluationRecord,
@@ -159,7 +161,7 @@ const CoreModule: React.FC = () => {
     kecamatan: '',
     period: DEFAULT_PERIOD,
     statusSK: 'SK Aktif',
-    masaKhidmat: '2025-2027',
+    masaKhidmat: computeDefaultMasaKhidmatPeriod('PK'),
     tahapPembinaan: 'Berkembang',
     status: 'Draft',
     scores: createEmptyCoreScores(),
@@ -192,8 +194,8 @@ const CoreModule: React.FC = () => {
       !isPKOrAbove(role) && capability.isWorkspaceMode && Boolean(activeWorkspace?.id);
 
     const qEval = useWorkspaceScopedQuery && activeWorkspace
-      ? query(collection(db, 'core_evaluations'), where('workspace_id', '==', activeWorkspace.id))
-      : query(collection(db, 'core_evaluations'), orderBy('createdAt', 'desc'));
+      ? query(collection(db, 'core_evaluations'), where('workspace_id', '==', activeWorkspace.id), limit(500))
+      : query(collection(db, 'core_evaluations'), orderBy('createdAt', 'desc'), limit(500));
     const unsubEval = onSnapshot(
       qEval,
       (snapshot) => {
@@ -209,7 +211,7 @@ const CoreModule: React.FC = () => {
     );
 
     const unsubPks = onSnapshot(
-      query(collection(db, 'pks'), orderBy('namaPK', 'asc')),
+      query(collection(db, 'pks'), orderBy('namaPK', 'asc'), limit(500)),
       (snapshot) => {
         setPks(snapshot.docs.map((d) => ({ id: d.id, ...d.data() } as MasterPK)));
         markDone();
@@ -221,8 +223,8 @@ const CoreModule: React.FC = () => {
     );
 
     const qVisitasi = useWorkspaceScopedQuery && activeWorkspace
-      ? query(collection(db, 'visitasis'), where('workspace_id', '==', activeWorkspace.id))
-      : query(collection(db, 'visitasis'), orderBy('tanggalVisitasi', 'desc'));
+      ? query(collection(db, 'visitasis'), where('workspace_id', '==', activeWorkspace.id), limit(500))
+      : query(collection(db, 'visitasis'), orderBy('tanggalVisitasi', 'desc'), limit(500));
     const unsubVisitasi = onSnapshot(
       qVisitasi,
       (snapshot) => {
@@ -234,7 +236,7 @@ const CoreModule: React.FC = () => {
     );
 
     const unsubMembers = onSnapshot(
-      collection(db, 'members'),
+      query(collection(db, 'members'), limit(500)),
       (snapshot) => {
         setMembers(snapshot.docs.map((d) => ({ id: d.id, ...d.data() })));
       },
@@ -508,7 +510,7 @@ const CoreModule: React.FC = () => {
       kecamatan: ev.kecamatan || '',
       period: ev.period || DEFAULT_PERIOD,
       statusSK: ev.statusSK || 'SK Aktif',
-      masaKhidmat: ev.masaKhidmat || '2025-2027',
+      masaKhidmat: ev.masaKhidmat || computeDefaultMasaKhidmatPeriod('PK'),
       tahapPembinaan: ev.tahapPembinaan || 'Berkembang',
       status: normalizeEvaluationStatus(ev.status),
       scores: normalizeCoreScores(ev.scores),

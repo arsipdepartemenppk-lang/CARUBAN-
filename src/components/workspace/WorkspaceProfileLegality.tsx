@@ -1,17 +1,23 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import QRCode from 'react-qr-code';
 import {
+  AlertTriangle,
   Building2,
   Calendar,
   CheckCircle2,
   Clock,
   Copy,
+  Download,
   Edit3,
   ExternalLink,
+  FileText,
   MapPin,
+  RefreshCw,
   Send,
   ShieldCheck,
   Trash2,
+  Upload,
   X,
 } from 'lucide-react';
 import { cn } from '../../lib/utils';
@@ -19,8 +25,10 @@ import { useFirebase } from '../FirebaseProvider';
 import { useToast } from '../Toast';
 import { useWorkspace } from './WorkspaceProvider';
 import {
+  attachWorkspaceSkDocument,
   deleteWorkspaceWithMembers,
   proposePendingUpdate,
+  syncWorkspaceStatutoryEndDate,
   updateWorkspaceDirect,
 } from '../../services/workspaceService';
 import {
@@ -28,7 +36,14 @@ import {
   safeRenderText,
   toReadableDateString,
 } from '../../utils/timestampUtils';
-import { getPedomanBanomProfile } from '../../utils/pedomanIpnuIppnu';
+import {
+  computeDefaultSkEndDate,
+  getMasaKhidmatYearsByTingkatan,
+  getPedomanBanomProfile,
+  resolveEffectiveWorkspaceSkDates,
+} from '../../utils/pedomanIpnuIppnu';
+import { uploadDocumentFile } from '../../utils/uploadUtils';
+import { buildWorkspaceVerifyUrl } from '../../utils/skVerifyUtils';
 import type {
   Workspace,
   WorkspaceBanom,
@@ -50,13 +65,17 @@ export const WorkspaceProfileLegality: React.FC<WorkspaceProfileLegalityProps> =
 }) => {
   const { user, userData } = useFirebase();
   const { showToast } = useToast();
-  const { switchWorkspace } = useWorkspace();
+  const { switchWorkspace, canPublishSk } = useWorkspace();
 
   const [isEditing, setIsEditing] = useState(false);
   const [isDirectEditing, setIsDirectEditing] = useState(false);
+  const [isDirectEndManual, setIsDirectEndManual] = useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [syncingStatutory, setSyncingStatutory] = useState(false);
+  const [uploadingSkFile, setUploadingSkFile] = useState(false);
   const [copiedQr, setCopiedQr] = useState(false);
+  const qrWrapperRef = useRef<HTMLDivElement>(null);
 
   const [formState, setFormState] = useState({
     nama_lembaga: workspace.nama_lembaga || '',
@@ -82,10 +101,22 @@ export const WorkspaceProfileLegality: React.FC<WorkspaceProfileLegalityProps> =
   });
 
   const pedoman = getPedomanBanomProfile(workspace.banom, workspace.tingkatan);
-  const countdown = getSkCountdownInfo(workspace.tgl_berakhir_sk);
-  const verifyUrl = `${window.location.origin}/verify?workspace=${encodeURIComponent(
+  const resolvedDates = resolveEffectiveWorkspaceSkDates({
+    tglMulaiSk: workspace.tgl_mulai_sk,
+    tglBerakhirSk: workspace.tgl_berakhir_sk,
+    tingkatan: workspace.tingkatan,
+  });
+  const effectiveEndDate = resolvedDates.effectiveEndDate || workspace.tgl_berakhir_sk;
+  const countdown = getSkCountdownInfo(effectiveEndDate);
+  const durationEval = resolvedDates.durationEval;
+  const verifyPath = `/verify?workspace=${encodeURIComponent(
     workspace.id
   )}&sk=${encodeURIComponent(workspace.nomor_sk)}`;
+  const verifyUrl = buildWorkspaceVerifyUrl(
+    window.location.origin,
+    workspace.id,
+    workspace.nomor_sk
+  );
 
   const latNum = Number(workspace.koordinat_gps?.lat ?? -6.7076);
   const lngNum = Number(workspace.koordinat_gps?.lng ?? 108.5048);
@@ -95,11 +126,95 @@ export const WorkspaceProfileLegality: React.FC<WorkspaceProfileLegalityProps> =
     try {
       await navigator.clipboard.writeText(verifyUrl);
       setCopiedQr(true);
-      showToast('Tautan verifikasi lembaga disalin ke clipboard', 'success');
+      showToast('Tautan verifikasi SK disalin ke clipboard', 'success');
       setTimeout(() => setCopiedQr(false), 2000);
     } catch {
       showToast('Gagal menyalin tautan verifikasi', 'error');
     }
+  };
+
+  const handleDownloadQrPng = () => {
+    const svgElement = qrWrapperRef.current?.querySelector('svg');
+    if (!svgElement) {
+      showToast('QR Code belum siap diunduh.', 'error');
+      return;
+    }
+
+    const svgData = new XMLSerializer().serializeToString(svgElement);
+    const svgBlob = new Blob([svgData], { type: 'image/svg+xml;charset=utf-8' });
+    const objectUrl = URL.createObjectURL(svgBlob);
+    const img = new Image();
+
+    img.onload = () => {
+      try {
+        const width = 640;
+        const height = 760;
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          URL.revokeObjectURL(objectUrl);
+          return;
+        }
+
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, width, height);
+
+        ctx.strokeStyle = '#e4e4e7';
+        ctx.lineWidth = 4;
+        ctx.strokeRect(16, 16, width - 32, height - 32);
+
+        ctx.fillStyle = workspace.banom === 'IPPNU' ? '#0284c7' : '#059669';
+        ctx.font = 'bold 20px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(`VERIFIKASI SK KEPENGURUSAN ${workspace.banom}`, width / 2, 68);
+
+        ctx.fillStyle = '#09090b';
+        ctx.font = 'bold 22px sans-serif';
+        const title = String(workspace.nama_lembaga || 'Pimpinan IPNU-IPPNU').slice(0, 48);
+        ctx.fillText(title, width / 2, 104);
+
+        const qrSize = 440;
+        ctx.drawImage(img, (width - qrSize) / 2, 138, qrSize, qrSize);
+
+        ctx.fillStyle = '#18181b';
+        ctx.font = 'bold 18px monospace';
+        ctx.fillText(`No. SK: ${String(workspace.nomor_sk || '-')}`.slice(0, 52), width / 2, 628);
+
+        ctx.fillStyle = '#52525b';
+        ctx.font = '16px sans-serif';
+        ctx.fillText(
+          `Masa Khidmat: ${toReadableDateString(workspace.tgl_mulai_sk)} – ${toReadableDateString(effectiveEndDate)}`,
+          width / 2,
+          664
+        );
+        ctx.font = '14px sans-serif';
+        ctx.fillText('Pindai QR untuk cek keabsahan & masa berlaku SK resmi', width / 2, 702);
+
+        const pngUrl = canvas.toDataURL('image/png');
+        const link = document.createElement('a');
+        const safeSlug = String(workspace.nama_lembaga || workspace.id)
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/(^-|-$)/g, '');
+        link.href = pngUrl;
+        link.download = `qr-sk-${safeSlug || workspace.id}.png`;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        showToast('Gambar QR Code SK kepengurusan berhasil diunduh', 'success');
+      } finally {
+        URL.revokeObjectURL(objectUrl);
+      }
+    };
+
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      showToast('Gagal merender gambar QR Code.', 'error');
+    };
+
+    img.src = objectUrl;
   };
 
   const handleProposeUpdate = async (e: React.FormEvent) => {
@@ -236,6 +351,83 @@ export const WorkspaceProfileLegality: React.FC<WorkspaceProfileLegalityProps> =
     }
   };
 
+  const handleSyncStatutoryTenure = async () => {
+    if (!user?.uid || !(canPublishSk || capability.isDeveloperFullControl)) return;
+    setSyncingStatutory(true);
+    try {
+      const nextEnd = await syncWorkspaceStatutoryEndDate({
+        workspace,
+        actor: {
+          uid: user.uid,
+          actorName: userData?.displayName || user.displayName || user.email || 'Sekretaris PC',
+          actorEmail: user.email,
+        },
+        roleWorkspace: capability.roleWorkspace || 'SEKRETARIS_PC',
+      });
+      showToast(
+        `Masa berlaku SK ${workspace.tingkatan} disesuaikan ke ${pedoman.masaKhidmatLabel} (s.d. ${toReadableDateString(nextEnd)}).`,
+        'success'
+      );
+    } catch (err: any) {
+      showToast(err?.message || 'Gagal menyinkronkan masa khidmat SK.', 'error');
+    } finally {
+      setSyncingStatutory(false);
+    }
+  };
+
+  const handleAttachSkPdfFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !user?.uid) return;
+    if (!file.name.toLowerCase().endsWith('.pdf')) {
+      showToast('Unggah berkas scan/salinan SK resmi dalam format PDF.', 'error');
+      return;
+    }
+    setUploadingSkFile(true);
+    try {
+      const uploaded = await uploadDocumentFile(file, 'sk-kepengurusan', user.uid);
+      await attachWorkspaceSkDocument({
+        workspace,
+        sk_file_url: uploaded.url,
+        sk_file_name: uploaded.fileName,
+        syncLampiran: true,
+        actor: {
+          uid: user.uid,
+          actorName: userData?.displayName || user.displayName || user.email || 'Sekretaris PC',
+          actorEmail: user.email,
+        },
+        roleWorkspace: capability.roleWorkspace || 'SEKRETARIS_PC',
+      });
+      showToast('Berkas PDF SK & daftar pengurus berhasil ditautkan ke QR Code.', 'success');
+    } catch (err: any) {
+      showToast(err?.message || 'Gagal mengunggah berkas PDF SK.', 'error');
+    } finally {
+      setUploadingSkFile(false);
+    }
+  };
+
+  const handleSyncLampiranOnly = async () => {
+    if (!user?.uid) return;
+    setUploadingSkFile(true);
+    try {
+      await attachWorkspaceSkDocument({
+        workspace,
+        syncLampiran: true,
+        actor: {
+          uid: user.uid,
+          actorName: userData?.displayName || user.displayName || user.email || 'Sekretaris PC',
+          actorEmail: user.email,
+        },
+        roleWorkspace: capability.roleWorkspace || 'SEKRETARIS_PC',
+      });
+      showToast('Salinan susunan pengurus berhasil disinkronkan ke QR Code SK.', 'success');
+    } catch (err: any) {
+      showToast(err?.message || 'Gagal menyinkronkan lampiran SK.', 'error');
+    } finally {
+      setUploadingSkFile(false);
+    }
+  };
+
   return (
     <div className="space-y-5">
       {/* Top Identity & QR Card */}
@@ -300,6 +492,7 @@ export const WorkspaceProfileLegality: React.FC<WorkspaceProfileLegalityProps> =
                         lat: String(workspace.koordinat_gps?.lat ?? -6.7076),
                         lng: String(workspace.koordinat_gps?.lng ?? 108.5048),
                       });
+                      setIsDirectEndManual(false);
                       setIsDirectEditing(true);
                     }}
                     className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold bg-sky-600 hover:bg-sky-500 text-white cursor-pointer"
@@ -364,15 +557,47 @@ export const WorkspaceProfileLegality: React.FC<WorkspaceProfileLegalityProps> =
               </p>
             </div>
 
-            <div className="rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] p-3.5 space-y-1">
+            <div className="rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] p-3.5 space-y-1.5">
               <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[var(--text-muted)]">
                 <Calendar size={13} className="text-sky-500" />
                 <span>Masa Berlaku SK</span>
               </div>
               <p className="text-xs font-bold text-[var(--text-main)]">
                 {toReadableDateString(workspace.tgl_mulai_sk)} –{' '}
-                {toReadableDateString(workspace.tgl_berakhir_sk)}
+                {toReadableDateString(effectiveEndDate)}
               </p>
+              <p className="text-[10px] text-[var(--text-muted)]">
+                Pedoman {workspace.tingkatan}: {pedoman.masaKhidmatLabel}
+              </p>
+              {resolvedDates.wasCorrectedToPedoman && (
+                <p className="text-[10px] font-semibold text-amber-600 dark:text-amber-400 flex items-start gap-1 pt-0.5 leading-snug">
+                  <AlertTriangle size={11} className="shrink-0 mt-0.5" />
+                  <span>
+                    Data tersimpan masih {durationEval.actualMonthsApprox} bln; tampilan otomatis memakai pedoman baku {pedoman.masaKhidmatLabel}.
+                  </span>
+                </p>
+              )}
+              {!resolvedDates.wasCorrectedToPedoman && durationEval.isMismatch && (
+                <p className="text-[10px] font-semibold text-amber-500 flex items-start gap-1 pt-0.5 leading-snug">
+                  <AlertTriangle size={11} className="shrink-0 mt-0.5" />
+                  <span>{durationEval.summaryLabel}</span>
+                </p>
+              )}
+              {durationEval.isMismatch && (canPublishSk || capability.isDeveloperFullControl) && (
+                <button
+                  type="button"
+                  disabled={syncingStatutory}
+                  onClick={handleSyncStatutoryTenure}
+                  className="mt-1 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-600 dark:text-amber-400 border border-amber-500/30 text-[10px] font-bold cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw size={10} className={syncingStatutory ? 'animate-spin' : ''} />
+                  <span>
+                    {syncingStatutory
+                      ? 'Menyinkronkan...'
+                      : `Simpan Masa Khidmat ${pedoman.masaKhidmatLabel} ke DB`}
+                  </span>
+                </button>
+              )}
             </div>
 
             <div className="rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] p-3.5 space-y-1">
@@ -401,6 +626,16 @@ export const WorkspaceProfileLegality: React.FC<WorkspaceProfileLegalityProps> =
               >
                 {countdown.label}
               </p>
+              {countdown.status === 'expired' && (
+                <p className="text-[10px] text-[var(--text-muted)] leading-snug">
+                  Tanggal berakhir SK ({toReadableDateString(effectiveEndDate)}) sudah terlewati. Perbarui SK atau lakukan Reshuffle agar jendela edit Wakil Admin kembali aktif.
+                </p>
+              )}
+              {countdown.status === 'expiring_soon' && (
+                <p className="text-[10px] text-amber-500/90 leading-snug">
+                  Mendekati akhir masa khidmat SK. Segera siapkan permusyawaratan &amp; SK baru.
+                </p>
+              )}
             </div>
           </div>
 
@@ -466,32 +701,88 @@ export const WorkspaceProfileLegality: React.FC<WorkspaceProfileLegalityProps> =
         <div className="rounded-2xl border border-[var(--border-main)] bg-[var(--bg-card)] p-5 sm:p-6 flex flex-col items-center justify-between text-center gap-4">
           <div className="space-y-1">
             <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
-              <Building2 size={11} /> Verifikasi Legalitas
+              <Building2 size={11} /> Verifikasi Legalitas SK
             </span>
             <h3 className="text-sm font-black text-[var(--text-main)]">
-              QR Code Identitas Lembaga
+              QR Code SK Kepengurusan
             </h3>
             <p className="text-[11px] text-[var(--text-muted)]">
-              Pindai untuk verifikasi status keabsahan SK & ruang kerja resmi.
+              Pindai untuk verifikasi keabsahan nomor SK, masa khidmat, & status ruang kerja resmi.
             </p>
           </div>
 
-          <div className="bg-white p-3.5 rounded-2xl border border-zinc-200 shadow-sm">
-            <QRCode value={verifyUrl} size={148} level="M" />
+          <div
+            ref={qrWrapperRef}
+            className="bg-white p-4 rounded-2xl border border-zinc-200 shadow-sm"
+          >
+            <QRCode value={verifyUrl} size={160} level="M" bgColor="#FFFFFF" fgColor="#09090b" />
           </div>
 
           <div className="w-full space-y-2">
-            <p className="text-[10px] font-mono text-[var(--text-muted)] break-all line-clamp-2">
+            <p className="text-[11px] font-bold text-[var(--text-main)] break-all">
+              {safeRenderText(workspace.nomor_sk)}
+            </p>
+            <p className="text-[10px] font-mono text-[var(--text-muted)] break-all line-clamp-1">
               ID: {workspace.id}
             </p>
-            <button
-              type="button"
-              onClick={handleCopyVerify}
-              className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] hover:bg-[var(--bg-card)] text-xs font-semibold text-[var(--text-main)] cursor-pointer"
+            <div className="grid grid-cols-2 gap-2 pt-1">
+              <button
+                type="button"
+                onClick={handleCopyVerify}
+                className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] hover:bg-[var(--bg-card)] text-xs font-semibold text-[var(--text-main)] cursor-pointer"
+              >
+                {copiedQr ? <CheckCircle2 size={14} className="text-emerald-500" /> : <Copy size={14} />}
+                <span>{copiedQr ? 'Disalin' : 'Salin Link'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleDownloadQrPng}
+                className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-emerald-500/35 bg-emerald-500/10 hover:bg-emerald-500/20 text-xs font-bold text-emerald-600 dark:text-emerald-400 cursor-pointer"
+              >
+                <Download size={14} />
+                <span>Unduh QR</span>
+              </button>
+            </div>
+            <Link
+              to={verifyPath}
+              className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition-colors"
             >
-              {copiedQr ? <CheckCircle2 size={14} className="text-emerald-500" /> : <Copy size={14} />}
-              <span>{copiedQr ? 'Tautan Disalin' : 'Salin Tautan Verifikasi'}</span>
-            </button>
+              <ShieldCheck size={14} />
+              <span>Lihat Surat SK &amp; Lampiran QR</span>
+            </Link>
+
+            {(canPublishSk || capability.isDeveloperFullControl) && (
+              <div className="pt-1.5 border-t border-[var(--border-main)] space-y-1.5">
+                <label className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] hover:border-emerald-500/50 text-[11px] font-semibold text-[var(--text-main)] cursor-pointer">
+                  <Upload size={12} className="text-emerald-500" />
+                  <span>
+                    {uploadingSkFile
+                      ? 'Mengunggah PDF SK...'
+                      : workspace.sk_file_url
+                        ? 'Perbarui File PDF SK Asli'
+                        : 'Lampirkan File PDF SK Asli'}
+                  </span>
+                  <input
+                    type="file"
+                    accept=".pdf,application/pdf"
+                    disabled={uploadingSkFile}
+                    onChange={handleAttachSkPdfFile}
+                    className="hidden"
+                  />
+                </label>
+                {(!workspace.sk_susunan_ringkas || workspace.sk_susunan_ringkas.length === 0) && (
+                  <button
+                    type="button"
+                    disabled={uploadingSkFile}
+                    onClick={handleSyncLampiranOnly}
+                    className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl border border-amber-500/35 bg-amber-500/10 hover:bg-amber-500/20 text-[11px] font-bold text-amber-600 dark:text-amber-400 cursor-pointer disabled:opacity-50"
+                  >
+                    <FileText size={12} />
+                    <span>Sinkronkan Daftar Pengurus ke QR</span>
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         </div>
       </div>
@@ -538,19 +829,24 @@ export const WorkspaceProfileLegality: React.FC<WorkspaceProfileLegalityProps> =
                 </label>
                 <select
                   value={directForm.tingkatan}
-                  onChange={(e) =>
+                  onChange={(e) => {
+                    const nextTingkatan = e.target.value as WorkspaceTingkatan;
+                    setIsDirectEndManual(false);
                     setDirectForm((p) => ({
                       ...p,
-                      tingkatan: e.target.value as WorkspaceTingkatan,
-                    }))
-                  }
+                      tingkatan: nextTingkatan,
+                      tgl_berakhir_sk: p.tgl_mulai_sk
+                        ? computeDefaultSkEndDate(p.tgl_mulai_sk, nextTingkatan)
+                        : p.tgl_berakhir_sk,
+                    }));
+                  }}
                   className="w-full rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] px-3 py-2 text-xs"
                 >
-                  <option value="PC">PC</option>
-                  <option value="PAC">PAC</option>
-                  <option value="PK">PK</option>
-                  <option value="PR">PR</option>
-                  <option value="PAR">PAR</option>
+                  <option value="PC">PC (2 Tahun)</option>
+                  <option value="PAC">PAC (2 Tahun)</option>
+                  <option value="PK">PK (1 Tahun)</option>
+                  <option value="PR">PR (2 Tahun)</option>
+                  <option value="PAR">PAR (1 Tahun)</option>
                 </select>
               </div>
               <div>
@@ -590,14 +886,18 @@ export const WorkspaceProfileLegality: React.FC<WorkspaceProfileLegalityProps> =
               </div>
               <div>
                 <label className="text-xs font-semibold text-[var(--text-muted)] block mb-1">
-                  Zona Koorzon
+                  Wilayah / Zona Pembinaan (Referensi Peta)
                 </label>
                 <input
                   type="text"
                   value={directForm.zona_koorzon}
                   onChange={(e) => setDirectForm((p) => ({ ...p, zona_koorzon: e.target.value }))}
+                  placeholder="Contoh: Zona 1"
                   className="w-full rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] px-3 py-2 text-xs"
                 />
+                <p className="text-[10px] text-[var(--text-muted)] mt-1">
+                  Referensi wilayah pemetaan saja — terpisah dari struktur kepengurusan pimpinan.
+                </p>
               </div>
             </div>
 
@@ -621,18 +921,49 @@ export const WorkspaceProfileLegality: React.FC<WorkspaceProfileLegalityProps> =
                 <input
                   type="date"
                   value={directForm.tgl_mulai_sk}
-                  onChange={(e) => setDirectForm((p) => ({ ...p, tgl_mulai_sk: e.target.value }))}
+                  onChange={(e) => {
+                    const nextStart = e.target.value;
+                    setDirectForm((p) => ({
+                      ...p,
+                      tgl_mulai_sk: nextStart,
+                      tgl_berakhir_sk:
+                        !isDirectEndManual && nextStart
+                          ? computeDefaultSkEndDate(nextStart, p.tingkatan)
+                          : p.tgl_berakhir_sk,
+                    }));
+                  }}
                   className="w-full rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] px-3 py-2 text-xs"
                 />
               </div>
               <div>
-                <label className="text-xs font-semibold text-[var(--text-muted)] block mb-1">
-                  Tgl Berakhir SK
-                </label>
+                <div className="flex items-center justify-between gap-1 mb-1">
+                  <label className="text-xs font-semibold text-[var(--text-muted)]">
+                    Tgl Berakhir SK
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsDirectEndManual(false);
+                      setDirectForm((p) => ({
+                        ...p,
+                        tgl_berakhir_sk: computeDefaultSkEndDate(
+                          p.tgl_mulai_sk || new Date().toISOString().slice(0, 10),
+                          p.tingkatan
+                        ),
+                      }));
+                    }}
+                    className="text-[10px] font-bold text-emerald-500 hover:underline cursor-pointer"
+                  >
+                    Terapkan {getMasaKhidmatYearsByTingkatan(directForm.tingkatan)} Thn ({directForm.tingkatan})
+                  </button>
+                </div>
                 <input
                   type="date"
                   value={directForm.tgl_berakhir_sk}
-                  onChange={(e) => setDirectForm((p) => ({ ...p, tgl_berakhir_sk: e.target.value }))}
+                  onChange={(e) => {
+                    setIsDirectEndManual(true);
+                    setDirectForm((p) => ({ ...p, tgl_berakhir_sk: e.target.value }));
+                  }}
                   className="w-full rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] px-3 py-2 text-xs"
                 />
               </div>
@@ -763,14 +1094,18 @@ export const WorkspaceProfileLegality: React.FC<WorkspaceProfileLegalityProps> =
 
               <div>
                 <label className="text-xs font-semibold text-[var(--text-muted)] block mb-1">
-                  Zona Koorzon / Wilayah
+                  Wilayah / Zona Pembinaan (Referensi Peta)
                 </label>
                 <input
                   type="text"
                   value={formState.zona_koorzon}
                   onChange={(e) => setFormState((p) => ({ ...p, zona_koorzon: e.target.value }))}
+                  placeholder="Contoh: Zona 1"
                   className="w-full rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] px-3 py-2 text-xs text-[var(--text-main)]"
                 />
+                <p className="text-[10px] text-[var(--text-muted)] mt-1">
+                  Referensi wilayah pemetaan — tidak mengubah pengurus menjadi Koorzon.
+                </p>
               </div>
 
               <div>

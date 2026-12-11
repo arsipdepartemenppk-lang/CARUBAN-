@@ -9,6 +9,7 @@ import type {
 } from '../types/workspace';
 import { toReadableDateString, safeRenderText } from './timestampUtils';
 import { resolveWorkspaceKopSpec } from './pedomanIpnuIppnu';
+import { triggerBlobDownload } from './safeDownload';
 
 export interface LpjAttendanceSummaryRow {
   agendaId: string;
@@ -736,13 +737,10 @@ export async function exportLpjToDocx(payload: LpjCompilationPayload): Promise<v
     type: 'blob',
     mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
   const safeSlug = ws.nama_lembaga.replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_|_$/g, '');
-  a.href = url;
-  a.download = `LPJ_${safeSlug || 'Pimpinan'}.docx`;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  triggerBlobDownload(
+    blob,
+    `LPJ_${safeSlug || 'Pimpinan'}.docx`,
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+  );
 }
