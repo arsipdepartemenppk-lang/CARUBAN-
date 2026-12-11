@@ -1,15 +1,11 @@
 import React, { useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
 import {
   ArrowDownLeft,
   ArrowUpRight,
   Banknote,
   Edit3,
-  FileText,
-  Lock,
   Plus,
-  Send,
-  ShieldCheck,
+  Search,
   Trash2,
   Wallet,
   X,
@@ -24,8 +20,13 @@ import {
   logWorkspaceAudit,
   updateWorkspaceKasTransaction,
 } from '../../services/workspaceService';
+import { getPedomanBanomProfile } from '../../utils/pedomanIpnuIppnu';
 import { safeRenderText, toReadableDateString } from '../../utils/timestampUtils';
-import type { Workspace, WorkspaceCapability } from '../../types/workspace';
+import type {
+  Workspace,
+  WorkspaceCapability,
+  WorkspaceProgram,
+} from '../../types/workspace';
 
 export interface WorkspaceKasTransaction {
   id: string;
@@ -38,21 +39,11 @@ export interface WorkspaceKasTransaction {
   createdByName?: string;
 }
 
-interface SimpleLetter {
-  id: string;
-  nomorSurat: string;
-  perihal: string;
-  tujuan?: string;
-  tanggal: string;
-  status?: string;
-}
-
-interface WorkspaceSecretariatFinanceProps {
+interface WorkspaceFinanceProps {
   workspace: Workspace;
   capability: WorkspaceCapability;
-  lettersOut: SimpleLetter[];
-  lettersInCount: number;
   transactions: WorkspaceKasTransaction[];
+  programs: WorkspaceProgram[];
 }
 
 function formatRupiah(val: number): string {
@@ -63,17 +54,17 @@ function formatRupiah(val: number): string {
   }).format(Number.isFinite(val) ? val : 0);
 }
 
-export const WorkspaceSecretariatFinance: React.FC<WorkspaceSecretariatFinanceProps> = ({
+export const WorkspaceFinance: React.FC<WorkspaceFinanceProps> = ({
   workspace,
   capability,
-  lettersOut,
-  lettersInCount,
   transactions,
+  programs,
 }) => {
-  const navigate = useNavigate();
   const { user, userData } = useFirebase();
   const { showToast } = useToast();
 
+  const [jenisFilter, setJenisFilter] = useState<'semua' | 'masuk' | 'keluar'>('semua');
+  const [searchTerm, setSearchTerm] = useState('');
   const [isKasModalOpen, setIsKasModalOpen] = useState(false);
   const [editingKasId, setEditingKasId] = useState<string | null>(null);
   const [savingKas, setSavingKas] = useState(false);
@@ -87,6 +78,11 @@ export const WorkspaceSecretariatFinance: React.FC<WorkspaceSecretariatFinancePr
     bidang: capability.unitBidang || 'Kebendaharaan',
   });
 
+  const pedoman = useMemo(
+    () => getPedomanBanomProfile(workspace.banom, workspace.tingkatan),
+    [workspace.banom, workspace.tingkatan]
+  );
+
   const financeSummary = useMemo(() => {
     const masuk = transactions
       .filter((t) => t.jenis === 'masuk')
@@ -94,14 +90,42 @@ export const WorkspaceSecretariatFinance: React.FC<WorkspaceSecretariatFinancePr
     const keluar = transactions
       .filter((t) => t.jenis === 'keluar')
       .reduce((acc, t) => acc + Number(t.nominal || 0), 0);
-    return { masuk, keluar, saldo: masuk - keluar };
-  }, [transactions]);
+    const totalEstimasiProgram = programs.reduce(
+      (acc, p) => acc + Number(p.estimasi_biaya || 0),
+      0
+    );
+    const totalRealisasiProgram = programs.reduce(
+      (acc, p) => acc + Number(p.realisasi_biaya ?? 0),
+      0
+    );
+    return {
+      masuk,
+      keluar,
+      saldo: masuk - keluar,
+      totalEstimasiProgram,
+      totalRealisasiProgram,
+    };
+  }, [transactions, programs]);
+
+  const filteredTransactions = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
+    return [...transactions]
+      .sort((a, b) => String(b.tanggal || '').localeCompare(String(a.tanggal || '')))
+      .filter((t) => {
+        const matchJenis = jenisFilter === 'semua' || t.jenis === jenisFilter;
+        const matchQuery =
+          !q ||
+          (t.uraian || '').toLowerCase().includes(q) ||
+          (t.bidang || '').toLowerCase().includes(q);
+        return matchJenis && matchQuery;
+      });
+  }, [transactions, jenisFilter, searchTerm]);
 
   const handleSaveKas = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user?.uid) return;
     if (!capability.canManageFinance) {
-      showToast('Hanya Bendahara / Pimpinan Induk yang dapat mencatat transaksi kas.', 'error');
+      showToast('Hanya Bendahara / Ketua / Sekretaris Induk yang dapat mencatat transaksi kas.', 'error');
       return;
     }
     const nominalNum = Number(kasForm.nominal);
@@ -119,7 +143,7 @@ export const WorkspaceSecretariatFinance: React.FC<WorkspaceSecretariatFinancePr
           roleWorkspace: capability.roleWorkspace || 'DEVELOPER',
           actor: {
             uid: user.uid,
-            actorName: userData?.displayName || user.displayName || user.email || 'Developer',
+            actorName: userData?.displayName || user.displayName || user.email || 'Bendahara',
             actorEmail: user.email,
           },
           data: {
@@ -127,7 +151,7 @@ export const WorkspaceSecretariatFinance: React.FC<WorkspaceSecretariatFinancePr
             jenis: kasForm.jenis,
             uraian: kasForm.uraian.trim(),
             nominal: nominalNum,
-            bidang: kasForm.bidang.trim() || 'Umum',
+            bidang: kasForm.bidang.trim() || 'Kebendaharaan',
           },
         });
         showToast('Transaksi buku kas berhasil diperbarui.', 'success');
@@ -139,7 +163,7 @@ export const WorkspaceSecretariatFinance: React.FC<WorkspaceSecretariatFinancePr
           jenis: kasForm.jenis,
           uraian: kasForm.uraian.trim(),
           nominal: nominalNum,
-          bidang: kasForm.bidang.trim() || 'Umum',
+          bidang: kasForm.bidang.trim() || 'Kebendaharaan',
           createdBy: user.uid,
           createdByName: userData?.displayName || user.displayName || user.email || 'Bendahara',
           createdAt: now,
@@ -198,74 +222,20 @@ export const WorkspaceSecretariatFinance: React.FC<WorkspaceSecretariatFinancePr
   };
 
   return (
-    <div className="space-y-5">
-      {/* Persuratan Terkunci Tingkatan */}
-      <div className="rounded-2xl border border-[var(--border-main)] bg-[var(--bg-card)] p-5 space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="space-y-1">
-            <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-[10px] font-bold uppercase tracking-wider">
-              <Lock size={11} />
-              {capability.isDeveloperFullControl
-                ? `Mode Developer · Kendali Penuh (${workspace.tingkatan} ${workspace.banom})`
-                : `Kop & Kode Indeks Terkunci: ${workspace.tingkatan} ${workspace.banom}`}
-            </div>
-            <h3 className="text-base font-black text-[var(--text-main)]">
-              Kesekretariatan & Persuratan Resmi Pimpinan
-            </h3>
-            <p className="text-xs text-[var(--text-muted)]">
-              {capability.isDeveloperFullControl
-                ? 'Developer memiliki akses penuh membuat, mengesahkan, dan mengelola surat pada semua tingkatan dengan pratinjau Kop ruang kerja ini.'
-                : capability.canManageLettersLockedTier
-                  ? 'Sekretaris Induk (Wakil Admin) & Ketua (Validator) memiliki akses penuh membuat, mengesahkan, dan mengarsipkan surat tingkatan ini.'
-                  : 'Mode Hanya Lihat pada arsip surat. Pembuatan surat resmi dilakukan oleh Sekretaris Induk / Ketua.'}
+    <div className="space-y-6">
+      {/* Otoritas & Pedoman Keuangan Bendahara */}
+      <div className="rounded-2xl border border-[var(--border-main)] bg-[var(--bg-card)] p-5 sm:p-6 space-y-5">
+        <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4 border-b border-[var(--border-main)] pb-4">
+          <div className="space-y-1.5 min-w-0">
+            <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+              Kewenangan Bendahara · {pedoman.pedomanTitle}
             </p>
-          </div>
-
-          <div className="flex flex-wrap gap-2">
-            {capability.canManageLettersLockedTier && (
-              <button
-                type="button"
-                onClick={() => navigate('/templates')}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer"
-              >
-                <FileText size={14} />
-                <span>
-                  {capability.isDeveloperFullControl
-                    ? `Buat Surat (${workspace.tingkatan} · Kendali Penuh)`
-                    : `Buat Surat (${workspace.tingkatan} Terkunci)`}
-                </span>
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => navigate('/surat-keluar')}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] text-xs font-semibold text-[var(--text-main)] cursor-pointer"
-            >
-              <Send size={13} />
-              <span>Surat Keluar ({lettersOut.length})</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => navigate('/surat-masuk')}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] text-xs font-semibold text-[var(--text-main)] cursor-pointer"
-            >
-              <ShieldCheck size={13} />
-              <span>Surat Masuk ({lettersInCount})</span>
-            </button>
-          </div>
-        </div>
-      </div>
-
-      {/* Keuangan & Buku Kas Ruang Kerja */}
-      <div className="rounded-2xl border border-[var(--border-main)] bg-[var(--bg-card)] p-5 space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div>
-            <h3 className="text-base font-black text-[var(--text-main)] flex items-center gap-2">
-              <Wallet size={17} className="text-emerald-500" />
-              Buku Kas & Donasi Kegiatan Pimpinan
+            <h3 className="text-base sm:text-lg font-black text-[var(--text-main)] flex items-center gap-2">
+              <Wallet size={18} className="text-emerald-500 shrink-0" />
+              <span>Kebendaharaan, Buku Kas &amp; Donasi ({workspace.tingkatan} {workspace.banom})</span>
             </h3>
-            <p className="text-xs text-[var(--text-muted)]">
-              Terintegrasi langsung ke Bab V Kompilasi LPJ Akhir Masa Khidmat.
+            <p className="text-xs text-[var(--text-muted)] max-w-2xl">
+              {pedoman.tupoksiBendahara} Data kas terhubung langsung ke Bab V Kompilasi LPJ Akhir Masa Khidmat.
             </p>
           </div>
 
@@ -283,7 +253,7 @@ export const WorkspaceSecretariatFinance: React.FC<WorkspaceSecretariatFinancePr
                 });
                 setIsKasModalOpen(true);
               }}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Plus size={14} />
               <span>Catat Transaksi Kas</span>
@@ -291,26 +261,85 @@ export const WorkspaceSecretariatFinance: React.FC<WorkspaceSecretariatFinancePr
           )}
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/5 p-3.5">
+        {/* Ringkasan Saldo & Anggaran */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5">
+          <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/5 p-4">
             <p className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
-              Total Pemasukan
+              Total Pemasukan Kas
             </p>
-            <p className="text-lg font-black text-emerald-600 dark:text-emerald-400 mt-0.5">
+            <p className="text-lg font-black text-emerald-600 dark:text-emerald-400 mt-1 tabular-nums">
               {formatRupiah(financeSummary.masuk)}
             </p>
           </div>
-          <div className="rounded-xl border border-rose-500/25 bg-rose-500/5 p-3.5">
-            <p className="text-[11px] font-semibold text-rose-500">Total Pengeluaran</p>
-            <p className="text-lg font-black text-rose-500 mt-0.5">
+          <div className="rounded-xl border border-rose-500/25 bg-rose-500/5 p-4">
+            <p className="text-[11px] font-semibold text-rose-500">Total Pengeluaran Kas</p>
+            <p className="text-lg font-black text-rose-500 mt-1 tabular-nums">
               {formatRupiah(financeSummary.keluar)}
             </p>
           </div>
-          <div className="rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] p-3.5">
+          <div className="rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] p-4">
             <p className="text-[11px] font-semibold text-[var(--text-muted)]">Saldo Akhir Kas</p>
-            <p className="text-lg font-black text-[var(--text-main)] mt-0.5">
+            <p className="text-lg font-black text-[var(--text-main)] mt-1 tabular-nums">
               {formatRupiah(financeSummary.saldo)}
             </p>
+          </div>
+          <div className="rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] p-4">
+            <p className="text-[11px] font-semibold text-[var(--text-muted)]">
+              Rencana / Realisasi Proker
+            </p>
+            <p className="text-sm font-black text-[var(--text-main)] mt-1 tabular-nums">
+              {formatRupiah(financeSummary.totalRealisasiProgram)}
+            </p>
+            <p className="text-[11px] text-[var(--text-muted)] tabular-nums">
+              dari pagu {formatRupiah(financeSummary.totalEstimasiProgram)}
+            </p>
+          </div>
+        </div>
+
+        {/* Ketentuan Sumber Dana Sesuai PD/PRT */}
+        <div className="rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] px-4 py-3 text-[11px] text-[var(--text-muted)] leading-relaxed">
+          <span className="font-bold text-[var(--text-main)]">Sumber Keuangan Organisasi (PD/PRT PP {workspace.banom}): </span>
+          Iuran anggota/pengurus, hasil usaha lembaga ekonomi ({workspace.banom === 'IPPNU' ? 'LEK' : 'LEKAS'}), serta sumbangan/bantuan yang halal dan tidak mengikat. Setiap pengeluaran program kerja wajib sepengetahuan Ketua.
+        </div>
+      </div>
+
+      {/* Tabel Buku Kas Umum */}
+      <div className="rounded-2xl border border-[var(--border-main)] bg-[var(--bg-card)] p-5 sm:p-6 space-y-4">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            {([
+              { key: 'semua', label: `Semua (${transactions.length})` },
+              { key: 'masuk', label: 'Pemasukan' },
+              { key: 'keluar', label: 'Pengeluaran' },
+            ] as const).map((item) => (
+              <button
+                key={item.key}
+                type="button"
+                onClick={() => setJenisFilter(item.key)}
+                className={cn(
+                  'px-3.5 py-1.5 rounded-xl text-xs font-bold transition-colors cursor-pointer',
+                  jenisFilter === item.key
+                    ? 'bg-emerald-600 text-white'
+                    : 'bg-[var(--bg-app)] text-[var(--text-muted)] border border-[var(--border-main)]'
+                )}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="relative w-full md:w-72">
+            <Search
+              size={14}
+              className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)]"
+            />
+            <input
+              type="text"
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              placeholder="Cari uraian transaksi atau bidang..."
+              className="w-full pl-9 pr-3 py-2 rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] text-xs text-[var(--text-main)]"
+            />
           </div>
         </div>
 
@@ -320,7 +349,7 @@ export const WorkspaceSecretariatFinance: React.FC<WorkspaceSecretariatFinancePr
               <tr>
                 <th className="py-2.5 px-3">Tanggal</th>
                 <th className="py-2.5 px-3">Uraian Transaksi</th>
-                <th className="py-2.5 px-3">Bidang</th>
+                <th className="py-2.5 px-3">Bidang / Pos</th>
                 <th className="py-2.5 px-3">Jenis</th>
                 <th className="py-2.5 px-3 text-right">Nominal</th>
                 {capability.isDeveloperFullControl && (
@@ -329,19 +358,21 @@ export const WorkspaceSecretariatFinance: React.FC<WorkspaceSecretariatFinancePr
               </tr>
             </thead>
             <tbody className="divide-y divide-[var(--border-main)]">
-              {transactions.length === 0 ? (
+              {filteredTransactions.length === 0 ? (
                 <tr>
                   <td
                     colSpan={capability.isDeveloperFullControl ? 6 : 5}
                     className="py-8 text-center text-[var(--text-muted)]"
                   >
-                    Belum ada transaksi kas/donasi yang tercatat untuk ruang kerja ini.
+                    Belum ada transaksi kas/donasi yang sesuai filter untuk ruang kerja ini.
                   </td>
                 </tr>
               ) : (
-                transactions.map((t) => (
-                  <tr key={t.id}>
-                    <td className="py-2.5 px-3 whitespace-nowrap">{toReadableDateString(t.tanggal)}</td>
+                filteredTransactions.map((t) => (
+                  <tr key={t.id} className="hover:bg-[var(--bg-app)]/60 transition-colors">
+                    <td className="py-2.5 px-3 whitespace-nowrap tabular-nums">
+                      {toReadableDateString(t.tanggal)}
+                    </td>
                     <td className="py-2.5 px-3 font-semibold text-[var(--text-main)]">
                       {safeRenderText(t.uraian)}
                     </td>
@@ -351,17 +382,15 @@ export const WorkspaceSecretariatFinance: React.FC<WorkspaceSecretariatFinancePr
                     <td className="py-2.5 px-3">
                       <span
                         className={cn(
-                          'inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold',
-                          t.jenis === 'masuk'
-                            ? 'bg-emerald-500/10 text-emerald-500'
-                            : 'bg-rose-500/10 text-rose-500'
+                          'inline-flex items-center gap-1 text-[11px] font-bold',
+                          t.jenis === 'masuk' ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-500'
                         )}
                       >
-                        {t.jenis === 'masuk' ? <ArrowDownLeft size={11} /> : <ArrowUpRight size={11} />}
+                        {t.jenis === 'masuk' ? <ArrowDownLeft size={12} /> : <ArrowUpRight size={12} />}
                         {t.jenis === 'masuk' ? 'Masuk' : 'Keluar'}
                       </span>
                     </td>
-                    <td className="py-2.5 px-3 text-right font-bold">
+                    <td className="py-2.5 px-3 text-right font-bold tabular-nums">
                       {formatRupiah(Number(t.nominal || 0))}
                     </td>
                     {capability.isDeveloperFullControl && (
@@ -414,7 +443,7 @@ export const WorkspaceSecretariatFinance: React.FC<WorkspaceSecretariatFinancePr
             <div className="flex items-center justify-between border-b border-[var(--border-main)] pb-2.5">
               <h3 className="text-sm font-black text-[var(--text-main)] flex items-center gap-1.5">
                 <Banknote size={16} className="text-emerald-500" />
-                {editingKasId ? 'Edit Transaksi Kas (Developer)' : 'Catat Buku Kas Pimpinan'}
+                {editingKasId ? 'Edit Transaksi Kas' : 'Catat Buku Kas Pimpinan'}
               </h3>
               <button
                 type="button"
@@ -553,3 +582,5 @@ export const WorkspaceSecretariatFinance: React.FC<WorkspaceSecretariatFinancePr
     </div>
   );
 };
+
+export default WorkspaceFinance;

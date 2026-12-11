@@ -6,7 +6,11 @@ vi.mock('../safeDownload', () => ({
   triggerBlobDownload: (...args: unknown[]) => triggerBlobDownloadMock(...args),
 }));
 
-import { downloadOfficialLetterPdf, downloadSuratSummaryPdf } from '../letterPdfExport';
+import {
+  downloadOfficialLetterPdf,
+  downloadSuratSummaryPdf,
+  resolveKopContactEntries,
+} from '../letterPdfExport';
 
 describe('letterPdfExport', () => {
   beforeEach(() => {
@@ -110,5 +114,21 @@ describe('letterPdfExport', () => {
     expect(downloadedName).toBe(filename);
     expect(mimeType).toBe('application/pdf');
     expect((blob as Blob).size).toBeGreaterThan(1000);
+  });
+
+  it('splits address, email, website, and phone into strictly vertical stacked Kop entries', () => {
+    const entries = resolveKopContactEntries({
+      alamatSekretariat: 'Jl. R. Dewi Sartika No. 09 Sumber | Email: pcipnu@cirebon.or.id',
+      noHpKop: '0812-3456-7890',
+      kontakWebsite: 'Website: ipnucirebon.or.id Email: arsip@ipnucirebon.or.id',
+    });
+
+    expect(entries).toEqual([
+      { kind: 'address', text: 'Jl. R. Dewi Sartika No. 09 Sumber' },
+      { kind: 'email', text: 'Email: pcipnu@cirebon.or.id' },
+      { kind: 'email', text: 'Email: arsip@ipnucirebon.or.id' },
+      { kind: 'website', text: 'Website: ipnucirebon.or.id' },
+      { kind: 'phone', text: 'No. HP: 0812-3456-7890' },
+    ]);
   });
 });

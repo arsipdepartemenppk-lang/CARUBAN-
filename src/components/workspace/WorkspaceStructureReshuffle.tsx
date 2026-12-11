@@ -63,6 +63,7 @@ export const WorkspaceStructureReshuffle: React.FC<WorkspaceStructureReshufflePr
   const [knownUsers, setKnownUsers] = useState<UserAccountCandidate[]>([]);
   const [searchTerm, setSearchTerm] = useState('');
   const [viewMode, setViewMode] = useState<'active' | 'history'>('active');
+  const [structureFilter, setStructureFilter] = useState<'ALL' | 'PH' | 'DEPT' | 'BADAN' | 'LEMBAGA'>('ALL');
   const [editingTupoksiId, setEditingTupoksiId] = useState<string | null>(null);
   const [editingTupoksiText, setEditingTupoksiText] = useState('');
 
@@ -139,8 +140,19 @@ export const WorkspaceStructureReshuffle: React.FC<WorkspaceStructureReshufflePr
     [members]
   );
 
+  const matchesStructureGroup = (m: WorkspaceMember, group: typeof structureFilter): boolean => {
+    if (group === 'ALL') return true;
+    const unit = (m.unit_bidang || '').toLowerCase();
+    if (group === 'DEPT') return unit.includes('departemen');
+    if (group === 'BADAN') return /\b(badan|cbp|kpp|dkc|dkp|scc)\b/.test(unit);
+    if (group === 'LEMBAGA') return unit.includes('lembaga');
+    return !unit.includes('departemen') && !/\b(badan|cbp|kpp|dkc|dkp|scc)\b/.test(unit) && !unit.includes('lembaga');
+  };
+
   const filteredList = useMemo(() => {
-    const source = viewMode === 'active' ? activeMembers : archivedMembers;
+    const source = (viewMode === 'active' ? activeMembers : archivedMembers).filter((m) =>
+      matchesStructureGroup(m, structureFilter)
+    );
     const q = searchTerm.trim().toLowerCase();
     if (!q) return source;
     return source.filter(
@@ -150,7 +162,7 @@ export const WorkspaceStructureReshuffle: React.FC<WorkspaceStructureReshufflePr
         m.unit_bidang.toLowerCase().includes(q) ||
         (m.nia || '').toLowerCase().includes(q)
     );
-  }, [activeMembers, archivedMembers, searchTerm, viewMode]);
+  }, [activeMembers, archivedMembers, searchTerm, viewMode, structureFilter]);
 
   const handleSaveTupoksi = async (member: WorkspaceMember) => {
     if (!user?.uid) return;
@@ -461,6 +473,30 @@ export const WorkspaceStructureReshuffle: React.FC<WorkspaceStructureReshufflePr
             <History size={14} />
             <span>Riwayat Reshuffle / PAW ({archivedMembers.length})</span>
           </button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          {([
+            { key: 'ALL', label: 'Semua Unsur' },
+            { key: 'PH', label: 'Pengurus Harian' },
+            { key: 'DEPT', label: 'Departemen' },
+            { key: 'BADAN', label: workspace.banom === 'IPPNU' ? 'Badan / KPP' : 'Badan / CBP' },
+            { key: 'LEMBAGA', label: 'Lembaga' },
+          ] as const).map((grp) => (
+            <button
+              key={grp.key}
+              type="button"
+              onClick={() => setStructureFilter(grp.key)}
+              className={cn(
+                'px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition-colors cursor-pointer',
+                structureFilter === grp.key
+                  ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/40'
+                  : 'bg-[var(--bg-app)] text-[var(--text-muted)] border border-[var(--border-main)] hover:text-[var(--text-main)]'
+              )}
+            >
+              {grp.label}
+            </button>
+          ))}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">

@@ -15,6 +15,7 @@ export type WorkspaceMenuKey =
   | 'program'
   | 'core'
   | 'kesekretariatan'
+  | 'keuangan'
   | 'lpj';
 
 export interface WorkspaceGpsCoords {

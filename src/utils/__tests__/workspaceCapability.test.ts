@@ -5,6 +5,7 @@ import {
 } from '../../services/workspaceService';
 import { canPublishWorkspaceSk } from '../rbac';
 import { parseSkText } from '../skParser';
+import { getPedomanBanomProfile, resolveWorkspaceKopSpec } from '../pedomanIpnuIppnu';
 import type { Workspace, WorkspaceMember } from '../../types/workspace';
 
 const baseWorkspace: Workspace = {
@@ -227,6 +228,57 @@ Koordinator : Rekan Budi Santoso
     expect(resolved.entries[2].member_id).toBe('mem-budi');
     expect(resolved.entries[2].nia).toBe('3209.01.102');
     expect(resolved.entries[2].role_workspace).toBe('BPH_BIDANG');
+  });
+
+  it('resolves official PP IPNU (7354) and PP IPPNU (7455) pedoman profiles accurately by banom & tier', () => {
+    const pcIpnu = getPedomanBanomProfile('IPNU', 'PC');
+    expect(pcIpnu.kodeOrganisasi).toBe('7354');
+    expect(pcIpnu.masaKhidmatLabel).toBe('2 Tahun');
+    expect(pcIpnu.forumTertinggi).toContain('Konfercab');
+    expect(pcIpnu.semiOtonomLabel).toContain('CBP');
+    expect(pcIpnu.specialLetterCodes.some((c) => c.code === 'SI')).toBe(true);
+
+    const pkIppnu = getPedomanBanomProfile('IPPNU', 'PK');
+    expect(pkIppnu.kodeOrganisasi).toBe('7455');
+    expect(pkIppnu.masaKhidmatLabel).toBe('1 Tahun');
+    expect(pkIppnu.forumTertinggi).toContain('Rapat Anggota');
+    expect(pkIppnu.semiOtonomLabel).toContain('KPP');
+    expect(pkIppnu.specialLetterCodes.some((c) => c.code === 'S.Ins')).toBe(true);
+    expect(pkIppnu.tupoksiSekretaris).not.toEqual(pkIppnu.tupoksiBendahara);
+  });
+
+  it('resolves official single-banom LPJ Kop Surat strictly separated between IPNU and IPPNU (no gabungan)', () => {
+    const ipnuKop = resolveWorkspaceKopSpec({
+      banom: 'IPNU',
+      tingkatan: 'PC',
+      nama_lembaga: 'PC IPNU Kabupaten Cirebon',
+      zona_koorzon: 'Kabupaten Cirebon',
+      koordinat_gps: { lat: -6.7, lng: 108.5, alamat: 'Gedung PCNU Sumber' },
+    });
+    expect(ipnuKop.banom).toBe('IPNU');
+    expect(ipnuKop.organisasiNama).toBe('IKATAN PELAJAR NAHDLATUL ULAMA');
+    expect(ipnuKop.organisasiNama).not.toContain('PUTRI');
+    expect(ipnuKop.tingkatPimpinan).toBe('PIMPINAN CABANG');
+    expect(ipnuKop.namaWilayah).toBe('KABUPATEN CIREBON');
+    expect(ipnuKop.brandHex).toBe('#006633');
+    expect(ipnuKop.fontStyle).toBe('sans');
+    expect(ipnuKop.pdfFont).toBe('helvetica');
+
+    const ippnuKop = resolveWorkspaceKopSpec({
+      banom: 'IPPNU',
+      tingkatan: 'PAC',
+      nama_lembaga: 'PAC IPPNU Kecamatan Palimanan',
+      zona_koorzon: 'Zona 2',
+      koordinat_gps: { lat: -6.7, lng: 108.4, alamat: 'MWCNU Palimanan' },
+    });
+    expect(ippnuKop.banom).toBe('IPPNU');
+    expect(ippnuKop.organisasiNama).toBe('IKATAN PELAJAR PUTRI NAHDLATUL ULAMA');
+    expect(ippnuKop.tingkatPimpinan).toBe('PIMPINAN ANAK CABANG');
+    expect(ippnuKop.namaWilayah).toBe('KECAMATAN PALIMANAN');
+    expect(ippnuKop.brandHex).toBe('#00592e');
+    expect(ippnuKop.fontStyle).toBe('serif');
+    expect(ippnuKop.pdfFont).toBe('times');
+    expect(ippnuKop.logoUrl).not.toBe(ipnuKop.logoUrl);
   });
 });
 

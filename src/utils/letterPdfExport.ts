@@ -140,11 +140,126 @@ function drawFittedImage(
   doc.addImage(asset.dataUrl, asset.format, x, y, drawW, drawH);
 }
 
-function splitKopLines(raw: string): string[] {
+export type KopContactKind = 'address' | 'phone' | 'email' | 'website';
+
+export interface KopContactEntry {
+  kind: KopContactKind;
+  text: string;
+}
+
+function splitKopSegments(raw: string): string[] {
   return String(raw || '')
     .split(/\r?\n|\||;/)
-    .map((part) => part.trim())
+    .flatMap((segment) =>
+      segment
+        .split(/\s+(?=(?:Alamat|Sekretariat|Email|E-mail|No\.?\s*HP|No\.?\s*Telp\.?|Telp\.?|Telepon|HP|WA|WhatsApp|Website|Web)\s*[:.])/i)
+        .map((part) => part.trim())
+    )
     .filter(Boolean);
+}
+
+const INLINE_EMAIL_REGEX = /\b([A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,})\b/i;
+
+export function resolveKopContactEntries(input: {
+  alamatSekretariat: string;
+  noHpKop?: string;
+  kontakWebsite?: string;
+}): KopContactEntry[] {
+  const addresses: KopContactEntry[] = [];
+  const emails: KopContactEntry[] = [];
+  const phones: KopContactEntry[] = [];
+  const websites: KopContactEntry[] = [];
+
+  const pushClassified = (rawSeg: string, defaultKind: KopContactKind) => {
+    const seg = rawSeg.trim();
+    if (!seg) return;
+
+    if (/^(?:email|e-mail)\s*[:.]/i.test(seg)) {
+      emails.push({ kind: 'email', text: seg });
+      return;
+    }
+    if (/^(?:no\.?\s*hp|no\.?\s*telp\.?|hp|telp\.?|telepon|wa|whatsapp)\b/i.test(seg)) {
+      phones.push({ kind: 'phone', text: seg });
+      return;
+    }
+    if (/^(?:website|web)\s*[:.]/i.test(seg)) {
+      websites.push({ kind: 'website', text: seg });
+      return;
+    }
+
+    // Separate inline email if accidentally combined on the same line as an address
+    const emailMatch = seg.match(INLINE_EMAIL_REGEX);
+    if (emailMatch && defaultKind === 'address') {
+      const emailToken = emailMatch[1];
+      const addrPart = seg
+        .replace(emailMatch[0], '')
+        .replace(/[,;\-|\s]+$/g, '')
+        .replace(/^(?:,|;|\-|\|)+\s*/g, '')
+        .trim();
+      if (addrPart) {
+        addresses.push({ kind: 'address', text: addrPart });
+      }
+      emails.push({ kind: 'email', text: `Email: ${emailToken}` });
+      return;
+    }
+
+    if (defaultKind === 'phone') {
+      phones.push({ kind: 'phone', text: `No. HP: ${seg}` });
+      return;
+    }
+
+    if (defaultKind === 'website' && (emailMatch || seg.includes('@'))) {
+      emails.push({ kind: 'email', text: seg });
+      return;
+    }
+
+    if (defaultKind === 'address') {
+      addresses.push({ kind: 'address', text: seg });
+    } else if (defaultKind === 'email') {
+      emails.push({ kind: 'email', text: seg });
+    } else {
+      websites.push({ kind: 'website', text: seg });
+    }
+  };
+
+  splitKopSegments(input.alamatSekretariat).forEach((seg) => pushClassified(seg, 'address'));
+  splitKopSegments(input.noHpKop || '').forEach((seg) => pushClassified(seg, 'phone'));
+  splitKopSegments(input.kontakWebsite || '').forEach((seg) => pushClassified(seg, 'website'));
+
+  // Strictly vertical order (atas-bawah): Alamat -> Email -> Website -> No. Telp/HP
+  return [...addresses, ...emails, ...websites, ...phones];
+}
+
+function drawMiniKopIcon(
+  doc: jsPDF,
+  kind: KopContactKind,
+  x: number,
+  y: number,
+  color: [number, number, number]
+) {
+  const s = 1.9;
+  doc.setDrawColor(color[0], color[1], color[2]);
+  doc.setFillColor(color[0], color[1], color[2]);
+  doc.setLineWidth(0.2);
+
+  if (kind === 'address') {
+    doc.circle(x + s * 0.5, y + s * 0.35, s * 0.27, 'S');
+    doc.line(x + s * 0.25, y + s * 0.47, x + s * 0.5, y + s * 0.94);
+    doc.line(x + s * 0.75, y + s * 0.47, x + s * 0.5, y + s * 0.94);
+    doc.circle(x + s * 0.5, y + s * 0.35, s * 0.08, 'F');
+  } else if (kind === 'phone') {
+    doc.roundedRect(x + s * 0.24, y + s * 0.06, s * 0.52, s * 0.88, 0.2, 0.2, 'S');
+    doc.line(x + s * 0.4, y + s * 0.22, x + s * 0.6, y + s * 0.22);
+    doc.circle(x + s * 0.5, y + s * 0.77, s * 0.07, 'F');
+  } else if (kind === 'email') {
+    doc.rect(x + s * 0.06, y + s * 0.16, s * 0.88, s * 0.68, 'S');
+    doc.line(x + s * 0.06, y + s * 0.18, x + s * 0.5, y + s * 0.54);
+    doc.line(x + s * 0.94, y + s * 0.18, x + s * 0.5, y + s * 0.54);
+  } else {
+    doc.circle(x + s * 0.5, y + s * 0.5, s * 0.42, 'S');
+    doc.line(x + s * 0.08, y + s * 0.5, x + s * 0.92, y + s * 0.5);
+    doc.line(x + s * 0.5, y + s * 0.08, x + s * 0.5, y + s * 0.92);
+  }
 }
 
 /**
@@ -205,24 +320,25 @@ export async function downloadOfficialLetterPdf(options: OfficialLetterPdfOption
 
   // --- 1. KOP SURAT ---
   const logoStartY = y;
+  const logoBoxSize = options.organisasi === 'BERSAMA' ? 24 : 28;
   if (options.organisasi === 'BERSAMA') {
-    drawFittedImage(doc, logoIpnuAsset, marginX, logoStartY, 19, 19);
-    drawFittedImage(doc, logoIppnuAsset, marginX + 21, logoStartY, 19, 19);
+    drawFittedImage(doc, logoIpnuAsset, marginX, logoStartY, 24, 24);
+    drawFittedImage(doc, logoIppnuAsset, marginX + 25.5, logoStartY, 24, 24);
   } else if (options.organisasi === 'IPPNU') {
-    drawFittedImage(doc, logoIppnuAsset, marginX, logoStartY + 1, 22, 22);
+    drawFittedImage(doc, logoIppnuAsset, marginX, logoStartY, 28, 28);
   } else {
-    drawFittedImage(doc, logoIpnuAsset, marginX, logoStartY + 1, 22, 22);
+    drawFittedImage(doc, logoIpnuAsset, marginX, logoStartY, 28, 28);
   }
 
   const kopRightX = pageWidth - marginX;
-  const kopTextMaxWidth = options.organisasi === 'BERSAMA' ? contentWidth - 44 : contentWidth - 26;
-  let kopY = logoStartY + 3;
+  const kopTextMaxWidth = options.organisasi === 'BERSAMA' ? contentWidth - 53 : contentWidth - 32;
+  let kopY = logoStartY + 3.5;
 
   doc.setTextColor(brandColor[0], brandColor[1], brandColor[2]);
   doc.setFont(fontFamily, 'bold');
 
   if (options.isPanitiaMode) {
-    doc.setFontSize(10);
+    doc.setFontSize(10.5);
     const panTitle = sanitizePdfText(
       `PANITIA PELAKSANA ${(options.namaAcaraPanitia || 'KEGIATAN').toUpperCase()}`
     );
@@ -233,18 +349,18 @@ export async function downloadOfficialLetterPdf(options: OfficialLetterPdfOption
     });
   }
 
-  doc.setFontSize(10.5);
+  doc.setFontSize(11);
   doc.text(sanitizePdfText(options.tingkatPimpinan.toUpperCase()), kopRightX, kopY, { align: 'right' });
-  kopY += 5;
+  kopY += 4.8;
 
   if (options.organisasi === 'BERSAMA') {
-    doc.setFontSize(12);
+    doc.setFontSize(12.5);
     doc.text('IKATAN PELAJAR NAHDLATUL ULAMA', kopRightX, kopY, { align: 'right' });
     kopY += 4.8;
     doc.text('IKATAN PELAJAR PUTRI NAHDLATUL ULAMA', kopRightX, kopY, { align: 'right' });
     kopY += 4.8;
   } else {
-    doc.setFontSize(13.5);
+    doc.setFontSize(14);
     doc.text(
       options.organisasi === 'IPPNU'
         ? 'IKATAN PELAJAR PUTRI NAHDLATUL ULAMA'
@@ -256,34 +372,36 @@ export async function downloadOfficialLetterPdf(options: OfficialLetterPdfOption
     kopY += 5.2;
   }
 
-  doc.setFontSize(10.5);
+  doc.setFontSize(11);
   doc.text(sanitizePdfText(options.namaWilayah.toUpperCase()), kopRightX, kopY, { align: 'right' });
-  kopY += 4.2;
+  kopY += 4.0;
 
   doc.setFont(fontFamily, 'normal');
   doc.setTextColor(55, 65, 81);
-  doc.setFontSize(8.2);
+  doc.setFontSize(6.8);
 
-  const addrLines = splitKopLines(options.alamatSekretariat);
-  const phoneLines = splitKopLines(options.noHpKop || '').map((line) =>
-    /^(no\.?\s*hp|hp|telp|telepon|wa|whatsapp)\b/i.test(line) ? line : `No. HP: ${line}`
-  );
-  const webLines = splitKopLines(options.kontakWebsite || '').flatMap((segment) =>
-    segment
-      .split(/\s+(?=(?:Website|Web|Email|E-mail|No\.?\s*HP|Telp\.?|HP|WA)\s*[:.])/i)
-      .map((part) => part.trim())
-      .filter(Boolean)
-  );
+  const kopContactEntries = resolveKopContactEntries({
+    alamatSekretariat: options.alamatSekretariat,
+    noHpKop: options.noHpKop,
+    kontakWebsite: options.kontakWebsite,
+  });
 
-  [...addrLines, ...phoneLines, ...webLines].forEach((line) => {
-    const wrapped = doc.splitTextToSize(sanitizePdfText(line), kopTextMaxWidth) as string[];
-    wrapped.forEach((wl) => {
-      doc.text(wl, kopRightX, kopY, { align: 'right' });
-      kopY += 3.5;
+  const miniIconSize = 1.9;
+  const textRightX = kopRightX - miniIconSize - 1.2;
+  const contactWrapWidth = Math.max(40, kopTextMaxWidth - (miniIconSize + 1.8));
+  kopContactEntries.forEach((entry) => {
+    const wrapped = doc.splitTextToSize(sanitizePdfText(entry.text), contactWrapWidth) as string[];
+    wrapped.forEach((wl, idx) => {
+      doc.setTextColor(55, 65, 81);
+      doc.text(wl, textRightX, kopY, { align: 'right' });
+      if (idx === 0) {
+        drawMiniKopIcon(doc, entry.kind, kopRightX - miniIconSize, kopY - 1.7, brandColor);
+      }
+      kopY += 3.0;
     });
   });
 
-  y = Math.max(kopY, logoStartY + 25) + 1.5;
+  y = Math.max(kopY + 1, logoStartY + logoBoxSize + 1.5);
   doc.setDrawColor(brandColor[0], brandColor[1], brandColor[2]);
   doc.setLineWidth(0.7);
   doc.line(marginX, y, pageWidth - marginX, y);
@@ -293,8 +411,8 @@ export async function downloadOfficialLetterPdf(options: OfficialLetterPdfOption
 
   // --- 2. BODY SURAT ---
   doc.setTextColor(17, 24, 39);
-  const bodyFontSize = 10.5;
-  const lineH = 4.9;
+  const bodyFontSize = options.organisasi === 'IPPNU' ? 12 : 11;
+  const lineH = options.organisasi === 'IPPNU' ? 5.3 : 5.0;
   const paragraphs = sanitizePdfText(options.bodyText).split('\n\n');
 
   for (const rawPara of paragraphs) {
@@ -501,12 +619,20 @@ export async function downloadOfficialLetterPdf(options: OfficialLetterPdfOption
           lower.includes("wassalamu'alaikum") ||
           lower.includes('wallahul muwaffiq') ||
           lower.includes('bismillah');
+        const hasUnderline =
+          lower.includes("assalamu'alaikum") || lower.includes('wallahul muwaffiq');
         doc.setFont(fontFamily, isItalicLine ? 'bolditalic' : 'normal');
         doc.setFontSize(bodyFontSize);
         const wrapped = doc.splitTextToSize(tLine, contentWidth) as string[];
         wrapped.forEach((wl) => {
           ensureSpace(lineH);
           doc.text(wl, marginX, y);
+          if (hasUnderline) {
+            const tw = doc.getTextWidth(wl);
+            doc.setDrawColor(17, 24, 39);
+            doc.setLineWidth(0.28);
+            doc.line(marginX, y + 0.9, marginX + tw, y + 0.9);
+          }
           y += lineH;
         });
       });

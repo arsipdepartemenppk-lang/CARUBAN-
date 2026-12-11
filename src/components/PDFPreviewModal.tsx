@@ -1,6 +1,6 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { X, Printer, Download, Eye, CheckCircle2, ShieldCheck } from 'lucide-react';
+import { X, Printer, Download, Eye, ShieldCheck } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { cn } from '../lib/utils';
 import { resolveOfficialPaperSpec, type LetterPaperSpec } from '../utils/letterPaperRules';
@@ -19,6 +19,8 @@ interface PDFPreviewModalProps {
   paperSpec?: LetterPaperSpec;
 }
 
+const MM_TO_PX = 3.7795275591;
+
 export const PDFPreviewModal: React.FC<PDFPreviewModalProps> = ({
   isOpen,
   onClose,
@@ -32,7 +34,10 @@ export const PDFPreviewModal: React.FC<PDFPreviewModalProps> = ({
   isAuthorityViolated = false,
   paperSpec,
 }) => {
-  if (!isOpen) return null;
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const sheetRef = useRef<HTMLDivElement>(null);
+  const [scale, setScale] = useState(1);
+  const [sheetHeight, setSheetHeight] = useState(1123);
 
   const activePaperSpec =
     paperSpec ||
@@ -40,6 +45,35 @@ export const PDFPreviewModal: React.FC<PDFPreviewModalProps> = ({
       organisasi,
       templateName: letterTitle,
     });
+
+  const paperWidthPx = Math.round(activePaperSpec.widthMm * MM_TO_PX);
+  const paperHeightPx = Math.round(activePaperSpec.heightMm * MM_TO_PX);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const updateMetrics = () => {
+      const vp = viewportRef.current;
+      const sh = sheetRef.current;
+      if (vp) {
+        const availW = Math.max(280, vp.clientWidth - 32);
+        setScale(Math.min(1, availW / paperWidthPx));
+      }
+      if (sh) {
+        setSheetHeight(Math.max(paperHeightPx, sh.scrollHeight));
+      }
+    };
+    updateMetrics();
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updateMetrics) : null;
+    if (ro && viewportRef.current) ro.observe(viewportRef.current);
+    if (ro && sheetRef.current) ro.observe(sheetRef.current);
+    window.addEventListener('resize', updateMetrics);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', updateMetrics);
+    };
+  }, [isOpen, paperWidthPx, paperHeightPx]);
+
+  if (!isOpen) return null;
 
   const content = (
     <AnimatePresence>
@@ -112,31 +146,47 @@ export const PDFPreviewModal: React.FC<PDFPreviewModalProps> = ({
             </div>
           </div>
 
-          {/* Modal Sheet Preview Container */}
-          <div className="flex-1 overflow-y-auto overflow-x-hidden p-3 sm:p-6 md:p-8 bg-zinc-950 custom-scrollbar">
-            <div 
-              className={cn(
-                "mx-auto w-full bg-white text-black p-5 sm:p-10 md:p-12 shadow-2xl rounded-lg h-auto border border-gray-300 overflow-x-auto",
-                activePaperSpec.sheetWidthClass,
-                activePaperSpec.sheetAspectClass,
-                organisasi === 'IPPNU' ? "font-serif" : "font-sans"
-              )}
+          {/* Modal Sheet Preview Container (1:1 Official Paper Aspect & 20mm Margins) */}
+          <div
+            ref={viewportRef}
+            className="flex-1 overflow-y-auto overflow-x-hidden p-4 sm:p-6 bg-zinc-950 custom-scrollbar flex justify-center"
+          >
+            <div
+              className="mx-auto shrink-0"
               style={{
-                fontFamily: organisasi === 'IPPNU' 
-                  ? "'Times New Roman', Times, serif" 
-                  : 'Arial, Helvetica, sans-serif'
+                width: `${Math.round(paperWidthPx * scale)}px`,
+                height: `${Math.round(sheetHeight * scale)}px`,
               }}
             >
-              {letterContentRef.current ? (
-                <div 
-                  dangerouslySetInnerHTML={{ __html: letterContentRef.current.innerHTML }} 
-                  className="preview-sheet-rendered pb-2"
-                />
-              ) : (
-                <div className="text-center py-20 text-gray-400 text-sm">
-                  Sedang memuat pratinjau dokumen...
-                </div>
-              )}
+              <div
+                ref={sheetRef}
+                className={cn(
+                  "bg-white text-black shadow-2xl border border-gray-300 origin-top-left",
+                  organisasi === 'IPPNU' ? "font-serif" : "font-sans"
+                )}
+                style={{
+                  width: `${paperWidthPx}px`,
+                  minHeight: `${paperHeightPx}px`,
+                  padding: '53px 76px 68px 76px',
+                  transform: `scale(${scale})`,
+                  transformOrigin: 'top left',
+                  fontFamily:
+                    organisasi === 'IPPNU'
+                      ? "'Times New Roman', Times, serif"
+                      : 'Arial, Helvetica, sans-serif',
+                }}
+              >
+                {letterContentRef.current ? (
+                  <div
+                    dangerouslySetInnerHTML={{ __html: letterContentRef.current.innerHTML }}
+                    className="preview-sheet-rendered pb-2"
+                  />
+                ) : (
+                  <div className="text-center py-20 text-gray-400 text-sm">
+                    Sedang memuat pratinjau dokumen...
+                  </div>
+                )}
+              </div>
             </div>
           </div>
 

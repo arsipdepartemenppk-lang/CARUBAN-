@@ -2,7 +2,8 @@ import React, { useState, useEffect, useRef } from 'react';
 import { 
   FileText, Plus, Trash2, Edit3, Printer, Download, Copy, Check, Eye, 
   Shield, Search, Send, ChevronRight, ChevronLeft, ChevronDown, Star,
-  FileCheck, BookOpen, X, PenTool, AlertTriangle, CheckCircle2, Lock, ShieldCheck, History, Upload
+  FileCheck, BookOpen, X, PenTool, AlertTriangle, CheckCircle2, Lock, ShieldCheck, History, Upload,
+  MapPin, Mail, Phone, Globe
 } from 'lucide-react';
 import { collection, addDoc, deleteDoc, doc, onSnapshot, query, orderBy } from 'firebase/firestore';
 import { db } from '../firebase';
@@ -13,7 +14,7 @@ import { useFavorites } from '../hooks/useFavorites';
 import { cn } from '../lib/utils';
 import { motion, AnimatePresence } from 'framer-motion';
 import { LOGO_IPNU, LOGO_IPPNU } from '../utils/pdfUtils';
-import { downloadOfficialLetterPdf } from '../utils/letterPdfExport';
+import { downloadOfficialLetterPdf, resolveKopContactEntries, type KopContactKind } from '../utils/letterPdfExport';
 import { resolveOfficialPaperSpec } from '../utils/letterPaperRules';
 import {
   isTemplateAuthorizedForRole,
@@ -1925,6 +1926,9 @@ export const TemplateSurat: React.FC = () => {
   });
 
   const printRef = useRef<HTMLDivElement>(null);
+  const previewViewportRef = useRef<HTMLDivElement>(null);
+  const [previewScale, setPreviewScale] = useState(1);
+  const [previewSheetHeight, setPreviewSheetHeight] = useState(1123);
 
   // Auto-sync Hijriyah date when Masehi date changes (unless manually customized)
   useEffect(() => {
@@ -2179,40 +2183,34 @@ export const TemplateSurat: React.FC = () => {
 
   const sheetFontClass = selectedOrgChoice === 'IPPNU' ? 'font-serif' : 'font-sans';
 
-  const renderKopContactStack = (fontClass: string) => {
-    const splitLines = (raw: string) =>
-      raw
-        .split(/\r?\n|\||;/)
-        .map((part) => part.trim())
-        .filter(Boolean);
+  const renderKopContactIcon = (kind: KopContactKind) => {
+    const colorClass = selectedOrgChoice === 'IPPNU' ? 'text-[#00592e]' : 'text-[#006633]';
+    const cls = cn('w-[9px] h-[9px] shrink-0', colorClass);
+    if (kind === 'address') return <MapPin className={cls} aria-hidden="true" />;
+    if (kind === 'phone') return <Phone className={cls} aria-hidden="true" />;
+    if (kind === 'email') return <Mail className={cls} aria-hidden="true" />;
+    return <Globe className={cls} aria-hidden="true" />;
+  };
 
-    const addressLines = splitLines(alamatSekretariat);
-    const phoneLines = splitLines(noHpKop).map((line) =>
-      /^(no\.?\s*hp|hp|telp|telepon|wa|whatsapp)\b/i.test(line) ? line : `No. HP: ${line}`
-    );
-    const webLines = splitLines(kontakWebsite).flatMap((segment) =>
-      segment
-        .split(/\s+(?=(?:Website|Web|Email|E-mail|No\.?\s*HP|Telp\.?|HP|WA)\s*[:.])/i)
-        .map((part) => part.trim())
-        .filter(Boolean)
-    );
+  const renderKopContactStack = (fontClass: string) => {
+    const entries = resolveKopContactEntries({
+      alamatSekretariat,
+      noHpKop,
+      kontakWebsite,
+    });
 
     return (
-      <div className={cn("mt-1 space-y-0.5 flex flex-col items-end text-right", fontClass)}>
-        {addressLines.map((line, i) => (
-          <p key={`addr-${i}`} className="text-[11px] text-gray-700 leading-tight">
-            {line}
-          </p>
-        ))}
-        {phoneLines.map((line, i) => (
-          <p key={`hp-${i}`} className="text-[10px] text-gray-600 leading-tight">
-            {line}
-          </p>
-        ))}
-        {webLines.map((line, i) => (
-          <p key={`web-${i}`} className="text-[10px] text-gray-600 leading-tight">
-            {line}
-          </p>
+      <div className={cn("mt-1 flex flex-col items-end text-right gap-0.5", fontClass)}>
+        {entries.map((entry, i) => (
+          <div
+            key={`${entry.kind}-${i}`}
+            className="flex items-center justify-end gap-1 max-w-full"
+          >
+            <span className="text-[9px] leading-tight text-gray-700 break-words text-right">
+              {entry.text}
+            </span>
+            {renderKopContactIcon(entry.kind)}
+          </div>
         ))}
       </div>
     );
@@ -2231,6 +2229,32 @@ export const TemplateSurat: React.FC = () => {
     isKeputusanTemplate,
     bodyText: editableBodyText || selectedTemplate?.body,
   });
+  const paperWidthPx = Math.round(activePaperSpec.widthMm * 3.7795275591);
+  const paperHeightPx = Math.round(activePaperSpec.heightMm * 3.7795275591);
+
+  useEffect(() => {
+    const updatePreviewMetrics = () => {
+      const vp = previewViewportRef.current;
+      const sh = printRef.current;
+      if (vp) {
+        const availW = Math.max(260, vp.clientWidth - 24);
+        setPreviewScale(Math.min(1, availW / paperWidthPx));
+      }
+      if (sh) {
+        setPreviewSheetHeight(Math.max(paperHeightPx, sh.scrollHeight));
+      }
+    };
+    updatePreviewMetrics();
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updatePreviewMetrics) : null;
+    if (ro && previewViewportRef.current) ro.observe(previewViewportRef.current);
+    if (ro && printRef.current) ro.observe(printRef.current);
+    window.addEventListener('resize', updatePreviewMetrics);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', updatePreviewMetrics);
+    };
+  }, [paperWidthPx, paperHeightPx, editableBodyText, selectedOrgChoice, alamatSekretariat, noHpKop, kontakWebsite, isPanitiaMode]);
+
   const rapatTemplatesCount = templates.filter(
     (t) =>
       Boolean(t.isRapat) &&
@@ -2244,7 +2268,13 @@ export const TemplateSurat: React.FC = () => {
   const renderFormattedBody = (rawText: string) => {
     const paragraphs = rawText.split('\n\n');
     return (
-      <div className={cn("space-y-3.5 text-[12.5px] leading-relaxed text-gray-900", sheetFontClass)}>
+      <div
+        className={cn(
+          "space-y-3 text-gray-900",
+          selectedOrgChoice === 'IPPNU' ? "text-[15.5px] leading-[1.42]" : "text-[14.5px] leading-[1.42]",
+          sheetFontClass
+        )}
+      >
         {paragraphs.map((para, idx) => {
           const trimmed = para.trim();
           if (!trimmed) return null;
@@ -2265,12 +2295,12 @@ export const TemplateSurat: React.FC = () => {
                   {firstLineUpper}
                 </h3>
                 {hasCenteredNomor ? (
-                  <p className="text-[12.5px] font-semibold">
+                  <p className="text-[1em] font-semibold">
                     {lines[1].trim()}
                   </p>
                 ) : null}
                 {restLines.map((rl, rIdx) => (
-                  <p key={rIdx} className="text-[12.5px] font-bold uppercase tracking-wide">
+                  <p key={rIdx} className="text-[1em] font-bold uppercase tracking-wide">
                     {rl.trim()}
                   </p>
                 ))}
@@ -2286,7 +2316,7 @@ export const TemplateSurat: React.FC = () => {
                   <p
                     key={lIdx}
                     className={cn(
-                      "text-[12.5px]",
+                      "text-[1em]",
                       firstLineUpper === 'MEMUTUSKAN'
                         ? "font-bold uppercase tracking-widest"
                         : lIdx === 0
@@ -2368,7 +2398,7 @@ export const TemplateSurat: React.FC = () => {
 
             if (hasNomor || hasLampiran || hasPerihal) {
               return (
-                <div key={idx} className={cn("my-3 text-[12.5px] font-normal text-gray-900 space-y-1", sheetFontClass)}>
+                <div key={idx} className={cn("my-3 text-[1em] font-normal text-gray-900 space-y-1", sheetFontClass)}>
                   {hasNomor && (
                     <div className="flex items-start">
                       <span className="w-24 font-medium shrink-0">Nomor</span>
@@ -2403,7 +2433,7 @@ export const TemplateSurat: React.FC = () => {
           // 5. Recipient block (Yth.)
           if (trimmed.startsWith("Yth.") || trimmed.startsWith("Kepada Yth.")) {
             return (
-              <div key={idx} className={cn("my-2.5 space-y-0.5 text-[12.5px]", sheetFontClass)}>
+              <div key={idx} className={cn("my-2.5 space-y-0.5 text-[1em]", sheetFontClass)}>
                 {lines.map((line, lIdx) => (
                   <p key={lIdx} className={lIdx === 0 ? "font-semibold text-gray-900" : "text-gray-800 pl-4"}>
                     {line.trim()}
@@ -2529,13 +2559,13 @@ export const TemplateSurat: React.FC = () => {
                 {entries.map((entry, eIdx) => {
                   if (entry.heading && !entry.label) {
                     return (
-                      <p key={eIdx} className="font-bold text-[12.5px] text-gray-900">
+                      <p key={eIdx} className="font-bold text-[1em] text-gray-900">
                         {entry.heading}
                       </p>
                     );
                   }
                   return (
-                    <div key={eIdx} className="flex text-[12.5px] items-start">
+                    <div key={eIdx} className="flex text-[1em] items-start">
                       <span className={cn("font-medium text-gray-800 shrink-0", isSKBlock ? "w-32" : "w-36")}>
                         {entry.label}
                       </span>
@@ -3753,34 +3783,52 @@ export const TemplateSurat: React.FC = () => {
                         </div>
                       </div>
                       <div>
-                        <label className="text-[10.5px] font-medium text-[var(--text-muted)] block mb-1">Alamat Sekretariat</label>
-                        <input
-                          type="text"
-                          value={alamatSekretariat}
-                          onChange={(e) => setAlamatSekretariat(e.target.value)}
-                          placeholder="Contoh: Gedung PCNU Jl. R. Dewi Sartika No. 09 Sumber"
-                          className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-3 py-1.5 text-xs text-[var(--text-main)]"
-                        />
+                        <label className="text-[10.5px] font-medium text-[var(--text-muted)] flex items-center justify-between gap-1.5 mb-1">
+                          <span>Alamat Sekretariat</span>
+                          <MapPin size={11} className="text-emerald-500 shrink-0" />
+                        </label>
+                        <div className="relative">
+                          <input
+                            type="text"
+                            value={alamatSekretariat}
+                            onChange={(e) => setAlamatSekretariat(e.target.value)}
+                            placeholder="Contoh: Gedung PCNU Jl. R. Dewi Sartika No. 09 Sumber"
+                            className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl pl-3 pr-8 py-1.5 text-xs text-[var(--text-main)]"
+                          />
+                          <MapPin size={12} className="absolute right-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)] pointer-events-none" />
+                        </div>
                       </div>
                       <div>
-                        <label className="text-[10.5px] font-medium text-[var(--text-muted)] block mb-1">No. HP / Telp di Kop</label>
-                        <input
-                          type="text"
-                          value={noHpKop}
-                          onChange={(e) => setNoHpKop(e.target.value)}
-                          placeholder="Contoh: No. HP: 0812-3456-7890"
-                          className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-3 py-1.5 text-xs text-[var(--text-main)]"
-                        />
+                        <label className="text-[10.5px] font-medium text-[var(--text-muted)] flex items-center justify-between gap-1.5 mb-1">
+                          <span>Email / Website di Kop</span>
+                          <Mail size={11} className="text-emerald-500 shrink-0" />
+                        </label>
+                        <div className="relative">
+                          <input
+                            type="text"
+                            value={kontakWebsite}
+                            onChange={(e) => setKontakWebsite(e.target.value)}
+                            placeholder="Contoh: Email: pcipnucirebon@gmail.com"
+                            className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl pl-3 pr-8 py-1.5 text-xs text-[var(--text-main)]"
+                          />
+                          <Mail size={12} className="absolute right-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)] pointer-events-none" />
+                        </div>
                       </div>
                       <div>
-                        <label className="text-[10.5px] font-medium text-[var(--text-muted)] block mb-1">Website / Email di Kop</label>
-                        <input
-                          type="text"
-                          value={kontakWebsite}
-                          onChange={(e) => setKontakWebsite(e.target.value)}
-                          placeholder="Contoh: Website: ipnucirebon.or.id"
-                          className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-3 py-1.5 text-xs text-[var(--text-main)]"
-                        />
+                        <label className="text-[10.5px] font-medium text-[var(--text-muted)] flex items-center justify-between gap-1.5 mb-1">
+                          <span>No. Telp / HP di Kop</span>
+                          <Phone size={11} className="text-emerald-500 shrink-0" />
+                        </label>
+                        <div className="relative">
+                          <input
+                            type="text"
+                            value={noHpKop}
+                            onChange={(e) => setNoHpKop(e.target.value)}
+                            placeholder="Contoh: No. HP: 0812-3456-7890"
+                            className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl pl-3 pr-8 py-1.5 text-xs text-[var(--text-main)]"
+                          />
+                          <Phone size={12} className="absolute right-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)] pointer-events-none" />
+                        </div>
                       </div>
                     </div>
                   )}
@@ -4664,159 +4712,204 @@ export const TemplateSurat: React.FC = () => {
               </button>
             </div>
 
-            {/* Printable White Sheet Container */}
-            <div 
-              className={cn(
-                "p-6 md:p-10 bg-white text-black overflow-x-auto relative transition-all",
-                activePaperSpec.sheetAspectClass,
-                selectedOrgChoice === 'IPNU' ? "font-sans" : selectedOrgChoice === 'IPPNU' ? "font-serif" : "font-sans"
-              )} 
-              style={{
-                fontFamily: selectedOrgChoice === 'IPNU' 
-                  ? 'Arial, Helvetica, sans-serif' 
-                  : selectedOrgChoice === 'IPPNU' 
-                  ? "'Times New Roman', Times, serif" 
-                  : 'Arial, "Times New Roman", sans-serif'
-              }}
-              ref={printRef}
+            <style>{`
+              @media print {
+                @page {
+                  size: ${activePaperSpec.widthMm}mm ${activePaperSpec.heightMm}mm;
+                  margin: 0;
+                }
+                body * {
+                  visibility: hidden !important;
+                }
+                #official-letter-print-sheet,
+                #official-letter-print-sheet * {
+                  visibility: visible !important;
+                }
+                #official-letter-print-sheet {
+                  position: absolute !important;
+                  left: 0 !important;
+                  top: 0 !important;
+                  width: ${activePaperSpec.widthMm}mm !important;
+                  min-height: ${activePaperSpec.heightMm}mm !important;
+                  padding: 14mm 20mm 18mm 20mm !important;
+                  margin: 0 !important;
+                  transform: none !important;
+                  box-shadow: none !important;
+                  border: none !important;
+                }
+              }
+            `}</style>
+
+            {/* Printable White Sheet Container (1:1 Official Paper Dimensions & 20mm Side Margins) */}
+            <div
+              ref={previewViewportRef}
+              className="p-3 sm:p-4 bg-zinc-200/70 dark:bg-zinc-950/70 overflow-hidden flex justify-center"
             >
-              {/* Hierarchy Violation Watermark / Alert on Sheet */}
-              {isAuthorityViolated && (
-                <div className="mb-5 p-4 rounded-xl bg-red-50 border-2 border-red-500 text-red-900 font-sans shadow-sm">
-                  <div className="flex items-start gap-2.5">
-                    <AlertTriangle size={18} className="text-red-600 shrink-0 mt-0.5" />
-                    <div>
-                      <h5 className="font-black text-xs uppercase tracking-wide text-red-700">
-                        Dokumen Tidak Sah Secara Organisasi (Pelanggaran Kewenangan)
-                      </h5>
-                      <p className="text-[11px] text-red-800 mt-1 leading-snug">
-                        Sesuai Pedoman Administrasi PP IPNU-IPPNU (Konbes 2024), <strong>Pimpinan {kodeTingkat}</strong> tidak berwenang menerbitkan <strong>{selectedTemplate?.name}</strong>. Wewenang penerbitan surat ini berada pada: <strong>{selectedTemplate?.tingkatWewenang?.join(', ') || 'PC'}</strong>.
-                      </p>
-                      <p className="text-[10px] text-red-600 font-bold mt-1">
-                        * Fitur cetak dan ekspor otomatis diblokir sampai Anda memilih template yang sesuai atau beralih ke tingkatan yang berwenang.
-                      </p>
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              <div className="max-w-[680px] mx-auto space-y-5">
-                {/* 1. KOP SURAT RESMI */}
-                {selectedOrgChoice === 'IPNU' && (
-                  <div className="pb-2">
-                    <div className="flex items-center justify-between gap-4">
-                      <div className="w-24 h-24 shrink-0 flex items-center justify-center">
-                        <img 
-                          src={LOGO_IPNU} 
-                          alt="Logo Resmi IPNU" 
-                          className="w-full h-full object-contain filter drop-shadow-sm"
-                        />
-                      </div>
-                      <div className="flex-1 text-right">
-                        {isPanitiaMode && (
-                          <h2 className="text-[13px] md:text-[15px] font-bold tracking-wider text-[#006633] uppercase font-sans mb-0.5">
-                            PANITIA PELAKSANA {namaAcaraPanitia ? namaAcaraPanitia.toUpperCase() : agendaSurat ? agendaSurat.toUpperCase() : 'KEGIATAN'}
-                          </h2>
-                        )}
-                        <h2 className="text-[13px] md:text-[15px] font-bold tracking-wider text-[#006633] uppercase font-sans">
-                          {tingkatPimpinan}
-                        </h2>
-                        <h1 className="text-[18px] md:text-[22px] font-bold tracking-tight text-[#006633] uppercase font-sans leading-tight my-0.5">
-                          IKATAN PELAJAR NAHDLATUL ULAMA
-                        </h1>
-                        <h3 className="text-[13px] md:text-[15px] font-bold tracking-wider text-[#006633] uppercase font-sans">
-                          {namaWilayah}
-                        </h3>
-                        {renderKopContactStack('font-sans')}
-                      </div>
-                    </div>
-                    <div className="w-full mt-2.5">
-                      <div className="h-[2px] bg-[#006633] w-full"></div>
-                      <div className="h-[0.75px] bg-[#006633] w-full mt-[1.5px]"></div>
-                    </div>
-                  </div>
-                )}
-
-                {selectedOrgChoice === 'IPPNU' && (
-                  <div className="pb-2">
-                    <div className="flex items-center justify-between gap-4">
-                      <div className="w-24 h-24 shrink-0 flex items-center justify-center">
-                        <img 
-                          src={LOGO_IPPNU} 
-                          alt="Logo Resmi IPPNU" 
-                          className="w-full h-full object-contain filter drop-shadow-sm"
-                        />
-                      </div>
-                      <div className="flex-1 text-right font-serif">
-                        {isPanitiaMode && (
-                          <h2 className="text-[13px] md:text-[15px] font-bold tracking-wider text-[#00592e] uppercase font-serif mb-0.5">
-                            PANITIA PELAKSANA {namaAcaraPanitia ? namaAcaraPanitia.toUpperCase() : agendaSurat ? agendaSurat.toUpperCase() : 'KEGIATAN'}
-                          </h2>
-                        )}
-                        <h2 className="text-[13px] md:text-[15px] font-bold tracking-wider text-[#00592e] uppercase font-serif">
-                          {tingkatPimpinan}
-                        </h2>
-                        <h1 className="text-[18px] md:text-[22px] font-bold tracking-tight text-[#00592e] uppercase font-serif leading-tight my-0.5">
-                          IKATAN PELAJAR PUTRI NAHDLATUL ULAMA
-                        </h1>
-                        <h3 className="text-[13px] md:text-[15px] font-bold tracking-wider text-[#00592e] uppercase font-serif">
-                          {namaWilayah}
-                        </h3>
-                        {renderKopContactStack('font-serif')}
-                      </div>
-                    </div>
-                    <div className="w-full mt-2.5">
-                      <div className="h-[2px] bg-[#00592e] w-full"></div>
-                      <div className="h-[0.75px] bg-[#00592e] w-full mt-[1.5px]"></div>
-                    </div>
-                  </div>
-                )}
-
-                {selectedOrgChoice === 'BERSAMA' && (
-                  <div className="pb-2">
-                    <div className="flex items-center justify-between gap-4">
-                      <div className="flex items-center gap-2 shrink-0">
-                        <div className="w-20 h-20 flex items-center justify-center">
-                          <img 
-                            src={LOGO_IPNU} 
-                            alt="Logo Resmi IPNU" 
-                            className="w-full h-full object-contain filter drop-shadow-sm"
-                          />
-                        </div>
-                        <div className="w-20 h-20 flex items-center justify-center">
-                          <img 
-                            src={LOGO_IPPNU} 
-                            alt="Logo Resmi IPPNU" 
-                            className="w-full h-full object-contain filter drop-shadow-sm"
-                          />
+              <div
+                className="mx-auto shrink-0"
+                style={{
+                  width: `${Math.round(paperWidthPx * previewScale)}px`,
+                  height: `${Math.round(previewSheetHeight * previewScale)}px`,
+                }}
+              >
+                <div
+                  id="official-letter-print-sheet"
+                  className={cn(
+                    "bg-white text-black relative shadow-md border border-gray-300/80 origin-top-left",
+                    selectedOrgChoice === 'IPNU' ? "font-sans" : selectedOrgChoice === 'IPPNU' ? "font-serif" : "font-sans"
+                  )}
+                  style={{
+                    width: `${paperWidthPx}px`,
+                    minHeight: `${paperHeightPx}px`,
+                    padding: '53px 76px 68px 76px',
+                    transform: `scale(${previewScale})`,
+                    transformOrigin: 'top left',
+                    fontFamily:
+                      selectedOrgChoice === 'IPNU'
+                        ? 'Arial, Helvetica, sans-serif'
+                        : selectedOrgChoice === 'IPPNU'
+                        ? "'Times New Roman', Times, serif"
+                        : 'Arial, "Times New Roman", sans-serif',
+                  }}
+                  ref={printRef}
+                >
+                  {/* Hierarchy Violation Watermark / Alert on Sheet */}
+                  {isAuthorityViolated && (
+                    <div className="mb-5 p-4 rounded-xl bg-red-50 border-2 border-red-500 text-red-900 font-sans shadow-sm">
+                      <div className="flex items-start gap-2.5">
+                        <AlertTriangle size={18} className="text-red-600 shrink-0 mt-0.5" />
+                        <div>
+                          <h5 className="font-black text-xs uppercase tracking-wide text-red-700">
+                            Dokumen Tidak Sah Secara Organisasi (Pelanggaran Kewenangan)
+                          </h5>
+                          <p className="text-[11px] text-red-800 mt-1 leading-snug">
+                            Sesuai Pedoman Administrasi PP IPNU-IPPNU (Konbes 2024), <strong>Pimpinan {kodeTingkat}</strong> tidak berwenang menerbitkan <strong>{selectedTemplate?.name}</strong>. Wewenang penerbitan surat ini berada pada: <strong>{selectedTemplate?.tingkatWewenang?.join(', ') || 'PC'}</strong>.
+                          </p>
+                          <p className="text-[10px] text-red-600 font-bold mt-1">
+                            * Fitur cetak dan ekspor otomatis diblokir sampai Anda memilih template yang sesuai atau beralih ke tingkatan yang berwenang.
+                          </p>
                         </div>
                       </div>
+                    </div>
+                  )}
 
-                      <div className="flex-1 text-right">
-                        {isPanitiaMode && (
-                          <h2 className="text-[13px] md:text-[15px] font-bold tracking-wider text-[#006633] uppercase font-sans mb-0.5">
-                            PANITIA PELAKSANA {namaAcaraPanitia ? namaAcaraPanitia.toUpperCase() : agendaSurat ? agendaSurat.toUpperCase() : 'KEGIATAN'}
-                          </h2>
-                        )}
-                        <h2 className="text-[13px] md:text-[15px] font-bold tracking-wider text-[#006633] uppercase font-sans">
-                          {tingkatPimpinan}
-                        </h2>
-                        <h1 className="text-[16px] md:text-[19px] font-bold tracking-tight text-[#006633] uppercase font-sans leading-tight my-0.5">
-                          IKATAN PELAJAR NAHDLATUL ULAMA<br />
-                          IKATAN PELAJAR PUTRI NAHDLATUL ULAMA
-                        </h1>
-                        <h3 className="text-[13px] md:text-[15px] font-bold tracking-wider text-[#006633] uppercase font-sans">
-                          {namaWilayah}
-                        </h3>
-                        {renderKopContactStack('font-sans')}
+                  <div className="w-full space-y-5">
+                    {/* 1. KOP SURAT RESMI */}
+                    {selectedOrgChoice === 'IPNU' && (
+                      <div className="pb-2">
+                        <div className="flex items-center justify-between gap-4">
+                          <div className="w-[106px] h-[106px] shrink-0 flex items-center justify-center">
+                            <img 
+                              src={LOGO_IPNU} 
+                              alt="Logo Resmi IPNU" 
+                              className="w-full h-full object-contain filter drop-shadow-sm"
+                            />
+                          </div>
+                          <div className="flex-1 text-right">
+                            {isPanitiaMode && (
+                              <h2 className="text-[14px] font-bold tracking-wider text-[#006633] uppercase font-sans mb-0.5">
+                                PANITIA PELAKSANA {namaAcaraPanitia ? namaAcaraPanitia.toUpperCase() : agendaSurat ? agendaSurat.toUpperCase() : 'KEGIATAN'}
+                              </h2>
+                            )}
+                            <h2 className="text-[14.5px] font-bold tracking-wider text-[#006633] uppercase font-sans">
+                              {tingkatPimpinan}
+                            </h2>
+                            <h1 className="text-[18.5px] font-bold tracking-tight text-[#006633] uppercase font-sans leading-tight my-0.5">
+                              IKATAN PELAJAR NAHDLATUL ULAMA
+                            </h1>
+                            <h3 className="text-[14.5px] font-bold tracking-wider text-[#006633] uppercase font-sans">
+                              {namaWilayah}
+                            </h3>
+                            {renderKopContactStack('font-sans')}
+                          </div>
+                        </div>
+                        <div className="w-full mt-2">
+                          <div className="h-[2.5px] bg-[#006633] w-full"></div>
+                          <div className="h-[0.9px] bg-[#006633] w-full mt-[1.5px]"></div>
+                        </div>
                       </div>
-                    </div>
-                    <div className="w-full mt-2.5">
-                      <div className="h-[2px] bg-[#006633] w-full"></div>
-                      <div className="h-[0.75px] bg-[#006633] w-full mt-[1.5px]"></div>
-                    </div>
-                  </div>
-                )}
+                    )}
+
+                    {selectedOrgChoice === 'IPPNU' && (
+                      <div className="pb-2">
+                        <div className="flex items-center justify-between gap-4">
+                          <div className="w-[106px] h-[106px] shrink-0 flex items-center justify-center">
+                            <img 
+                              src={LOGO_IPPNU} 
+                              alt="Logo Resmi IPPNU" 
+                              className="w-full h-full object-contain filter drop-shadow-sm"
+                            />
+                          </div>
+                          <div className="flex-1 text-right font-serif">
+                            {isPanitiaMode && (
+                              <h2 className="text-[14px] font-bold tracking-wider text-[#00592e] uppercase font-serif mb-0.5">
+                                PANITIA PELAKSANA {namaAcaraPanitia ? namaAcaraPanitia.toUpperCase() : agendaSurat ? agendaSurat.toUpperCase() : 'KEGIATAN'}
+                              </h2>
+                            )}
+                            <h2 className="text-[14.5px] font-bold tracking-wider text-[#00592e] uppercase font-serif">
+                              {tingkatPimpinan}
+                            </h2>
+                            <h1 className="text-[18.5px] font-bold tracking-tight text-[#00592e] uppercase font-serif leading-tight my-0.5">
+                              IKATAN PELAJAR PUTRI NAHDLATUL ULAMA
+                            </h1>
+                            <h3 className="text-[14.5px] font-bold tracking-wider text-[#00592e] uppercase font-serif">
+                              {namaWilayah}
+                            </h3>
+                            {renderKopContactStack('font-serif')}
+                          </div>
+                        </div>
+                        <div className="w-full mt-2">
+                          <div className="h-[2.5px] bg-[#00592e] w-full"></div>
+                          <div className="h-[0.9px] bg-[#00592e] w-full mt-[1.5px]"></div>
+                        </div>
+                      </div>
+                    )}
+
+                    {selectedOrgChoice === 'BERSAMA' && (
+                      <div className="pb-2">
+                        <div className="flex items-center justify-between gap-4">
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <div className="w-[91px] h-[91px] flex items-center justify-center">
+                              <img 
+                                src={LOGO_IPNU} 
+                                alt="Logo Resmi IPNU" 
+                                className="w-full h-full object-contain filter drop-shadow-sm"
+                              />
+                            </div>
+                            <div className="w-[91px] h-[91px] flex items-center justify-center">
+                              <img 
+                                src={LOGO_IPPNU} 
+                                alt="Logo Resmi IPPNU" 
+                                className="w-full h-full object-contain filter drop-shadow-sm"
+                              />
+                            </div>
+                          </div>
+
+                          <div className="flex-1 text-right">
+                            {isPanitiaMode && (
+                              <h2 className="text-[14px] font-bold tracking-wider text-[#006633] uppercase font-sans mb-0.5">
+                                PANITIA PELAKSANA {namaAcaraPanitia ? namaAcaraPanitia.toUpperCase() : agendaSurat ? agendaSurat.toUpperCase() : 'KEGIATAN'}
+                              </h2>
+                            )}
+                            <h2 className="text-[14.5px] font-bold tracking-wider text-[#006633] uppercase font-sans">
+                              {tingkatPimpinan}
+                            </h2>
+                            <h1 className="text-[16.5px] font-bold tracking-tight text-[#006633] uppercase font-sans leading-tight my-0.5">
+                              IKATAN PELAJAR NAHDLATUL ULAMA<br />
+                              IKATAN PELAJAR PUTRI NAHDLATUL ULAMA
+                            </h1>
+                            <h3 className="text-[14.5px] font-bold tracking-wider text-[#006633] uppercase font-sans">
+                              {namaWilayah}
+                            </h3>
+                            {renderKopContactStack('font-sans')}
+                          </div>
+                        </div>
+                        <div className="w-full mt-2">
+                          <div className="h-[2.5px] bg-[#006633] w-full"></div>
+                          <div className="h-[0.9px] bg-[#006633] w-full mt-[1.5px]"></div>
+                        </div>
+                      </div>
+                    )}
 
                 {/* 2. BODY KONTEN SURAT RESMI */}
                 <div className="pt-2">
@@ -5194,6 +5287,8 @@ export const TemplateSurat: React.FC = () => {
                     </p>
                   </div>
                 )}
+                  </div>
+                </div>
               </div>
             </div>
           </div>

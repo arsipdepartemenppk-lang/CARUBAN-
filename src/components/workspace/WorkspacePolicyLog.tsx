@@ -5,6 +5,7 @@ import { useFirebase } from '../FirebaseProvider';
 import { useToast } from '../Toast';
 import { deleteWorkspacePolicy, saveWorkspacePolicy } from '../../services/workspaceService';
 import { safeRenderText, toReadableDateString } from '../../utils/timestampUtils';
+import { getPedomanBanomProfile } from '../../utils/pedomanIpnuIppnu';
 import type {
   Workspace,
   WorkspaceCapability,
@@ -33,10 +34,15 @@ export const WorkspacePolicyLog: React.FC<WorkspacePolicyLogProps> = ({
   const [confirmDeletePolicy, setConfirmDeletePolicy] = useState<WorkspacePolicy | null>(null);
   const [deletingPolicy, setDeletingPolicy] = useState(false);
 
+  const pedoman = useMemo(
+    () => getPedomanBanomProfile(workspace.banom, workspace.tingkatan),
+    [workspace.banom, workspace.tingkatan]
+  );
+
   const [formState, setFormState] = useState({
     nomor_keputusan: '',
     tanggal: new Date().toISOString().slice(0, 10),
-    forum_rapat: 'Rapat Pleno Pengurus',
+    forum_rapat: pedoman.forumRapatOptions[1] || 'Rapat Pleno Pengurus',
     judul: '',
     isi_kebijakan: '',
     unit_bidang: capability.unitBidang || 'Pengurus Harian',
@@ -337,11 +343,15 @@ export const WorkspacePolicyLog: React.FC<WorkspacePolicyLogProps> = ({
                   onChange={(e) => setFormState((p) => ({ ...p, forum_rapat: e.target.value }))}
                   className="w-full rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] px-3 py-2 text-xs"
                 >
-                  <option value="Rapat Pengurus Harian">Rapat Pengurus Harian</option>
-                  <option value="Rapat Pleno Pengurus">Rapat Pleno Pengurus</option>
-                  <option value="Rapat Kerja (RAKER)">Rapat Kerja (RAKER)</option>
-                  <option value="Rapat Pimpinan (RAPIM)">Rapat Pimpinan (RAPIM)</option>
-                  <option value="Musyawarah Kerja / Konferensi">Musyawarah Kerja / Konferensi</option>
+                  {pedoman.forumRapatOptions.map((forumOpt) => (
+                    <option key={forumOpt} value={forumOpt}>
+                      {forumOpt}
+                    </option>
+                  ))}
+                  {!pedoman.forumRapatOptions.includes(formState.forum_rapat) &&
+                    formState.forum_rapat && (
+                      <option value={formState.forum_rapat}>{formState.forum_rapat}</option>
+                    )}
                 </select>
               </div>
               <div>

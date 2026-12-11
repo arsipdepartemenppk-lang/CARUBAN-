@@ -1,15 +1,18 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  ArrowRight,
+  BookOpen,
   Building2,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   ClipboardList,
-  Clock,
   Compass,
   FileSpreadsheet,
   FileText,
   FolderKanban,
   Lock,
   Plus,
-  ShieldCheck,
   Users,
   Wallet,
 } from 'lucide-react';
@@ -21,16 +24,18 @@ import { useWorkspace } from './WorkspaceProvider';
 import { isAdminOrDeveloper } from '../../utils/rbac';
 import { decryptMemberRecord } from '../../utils/memberUserSync';
 import { getWorkspaceRoleLabel } from '../../services/workspaceService';
+import { getPedomanBanomProfile } from '../../utils/pedomanIpnuIppnu';
 import type { LookupMemberCandidate } from '../../utils/skParser';
 import { WorkspaceProfileLegality } from './WorkspaceProfileLegality';
 import { WorkspaceStructureReshuffle } from './WorkspaceStructureReshuffle';
 import { WorkspacePolicyLog } from './WorkspacePolicyLog';
 import { WorkspaceProgramKerja } from './WorkspaceProgramKerja';
 import { WorkspaceCoreCockpit } from './WorkspaceCoreCockpit';
+import { WorkspaceSecretariat } from './WorkspaceSecretariat';
 import {
-  WorkspaceSecretariatFinance,
+  WorkspaceFinance,
   type WorkspaceKasTransaction,
-} from './WorkspaceSecretariatFinance';
+} from './WorkspaceFinance';
 import { WorkspaceLpjCompiler } from './WorkspaceLpjCompiler';
 import { SkPublisherPanel } from './SkPublisherPanel';
 import type {
@@ -41,19 +46,62 @@ import type {
 } from '../../types/workspace';
 import { toReadableDateString } from '../../utils/timestampUtils';
 
-const WORKSPACE_TABS: Array<{
+interface WorkspaceNavItem {
   key: WorkspaceMenuKey;
   label: string;
-  shortLabel: string;
+  description: string;
   icon: React.ElementType;
-}> = [
-  { key: 'profil', label: 'Profil & Legalitas Pimpinan', shortLabel: 'Profil & SK', icon: Building2 },
-  { key: 'struktur', label: 'Struktur, Tupoksi, & Reshuffle', shortLabel: 'Struktur & SK', icon: Users },
-  { key: 'kebijakan', label: 'Log Kebijakan Pimpinan', shortLabel: 'Kebijakan', icon: FileText },
-  { key: 'program', label: 'Program Kerja End-to-End', shortLabel: 'Program Kerja', icon: ClipboardList },
-  { key: 'core', label: 'Kokpit CORE & Database Wilayah', shortLabel: 'Kokpit CORE', icon: Compass },
-  { key: 'kesekretariatan', label: 'Kesekretariatan & Keuangan', shortLabel: 'Surat & Kas', icon: Wallet },
-  { key: 'lpj', label: 'Kompilasi LPJ Otomatis', shortLabel: 'Kompilasi LPJ', icon: FileSpreadsheet },
+}
+
+const WORKSPACE_TABS: WorkspaceNavItem[] = [
+  {
+    key: 'profil',
+    label: 'Profil & Legalitas',
+    description: 'Identitas lembaga, pedoman PP, QR & masa berlaku SK',
+    icon: Building2,
+  },
+  {
+    key: 'struktur',
+    label: 'Struktur & Reshuffle',
+    description: 'Susunan pengurus baku, tupoksi & riwayat SK',
+    icon: Users,
+  },
+  {
+    key: 'kebijakan',
+    label: 'Log Kebijakan Pimpinan',
+    description: 'Ketetapan forum rapat resmi & keputusan organisasi',
+    icon: FileText,
+  },
+  {
+    key: 'program',
+    label: 'Program Kerja',
+    description: 'Rencana kerja per bidang, realisasi & dokumentasi',
+    icon: ClipboardList,
+  },
+  {
+    key: 'core',
+    label: 'Kokpit CORE & Wilayah',
+    description: 'Rapor 5 pilar, radar zona koorzon & visitasi',
+    icon: Compass,
+  },
+  {
+    key: 'kesekretariatan',
+    label: 'Kesekretariatan (Sekretaris)',
+    description: 'Persuratan terkunci, agenda & arsip resmi',
+    icon: BookOpen,
+  },
+  {
+    key: 'keuangan',
+    label: 'Kebendaharaan & Kas (Bendahara)',
+    description: 'Buku kas umum, donasi & realisasi anggaran',
+    icon: Wallet,
+  },
+  {
+    key: 'lpj',
+    label: 'Kompilasi LPJ Otomatis',
+    description: 'Rekapitulasi pertanggungjawaban akhir masa khidmat',
+    icon: FileSpreadsheet,
+  },
 ];
 
 export const WorkspaceShell: React.FC = () => {
@@ -69,6 +117,7 @@ export const WorkspaceShell: React.FC = () => {
   } = useWorkspace();
 
   const [activeTab, setActiveTab] = useState<WorkspaceMenuKey>('profil');
+  const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [wsMembers, setWsMembers] = useState<WorkspaceMember[]>([]);
   const [policies, setPolicies] = useState<WorkspacePolicy[]>([]);
   const [programs, setPrograms] = useState<WorkspaceProgram[]>([]);
@@ -187,17 +236,38 @@ export const WorkspaceShell: React.FC = () => {
     };
   }, [activeWorkspace?.id]);
 
-  // If user is Koorzon on PC, surface Kokpit CORE option nicely
-  useEffect(() => {
-    if (capability.isKoorzon && activeTab === 'profil') {
-      // keep default or allow user to navigate freely
-    }
-  }, [capability.isKoorzon]);
-
   const activeMemberCount = useMemo(
     () => wsMembers.filter((m) => m.is_active !== false).length,
     [wsMembers]
   );
+
+  const pedoman = useMemo(
+    () =>
+      activeWorkspace
+        ? getPedomanBanomProfile(activeWorkspace.banom, activeWorkspace.tingkatan)
+        : null,
+    [activeWorkspace]
+  );
+
+  const tabCounts = useMemo<Partial<Record<WorkspaceMenuKey, string>>>(
+    () => ({
+      struktur: `${activeMemberCount}`,
+      kebijakan: `${policies.length}`,
+      program: `${programs.length}`,
+      kesekretariatan: `${lettersOut.length + lettersInCount}`,
+      keuangan: `${transactions.length}`,
+    }),
+    [activeMemberCount, policies.length, programs.length, lettersOut.length, lettersInCount, transactions.length]
+  );
+
+  const activeTabIndex = WORKSPACE_TABS.findIndex((t) => t.key === activeTab);
+  const currentTabMeta = WORKSPACE_TABS[activeTabIndex >= 0 ? activeTabIndex : 0];
+  const CurrentTabIcon = currentTabMeta.icon;
+
+  const handleSelectTab = (key: WorkspaceMenuKey) => {
+    setActiveTab(key);
+    setIsMobileMenuOpen(false);
+  };
 
   if (!isGlobalAdmin && !canPublishSk && availableWorkspaces.length === 0) {
     return (
@@ -213,64 +283,56 @@ export const WorkspaceShell: React.FC = () => {
     );
   }
 
-  return (
-    <div className="space-y-5 text-[var(--text-main)]">
-      {/* Workspace Header Card */}
-      <div className="rounded-2xl border border-[var(--border-main)] bg-[var(--bg-card)] p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <div className="space-y-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[10px] font-bold uppercase tracking-wider">
-              <FolderKanban size={12} />
-              {activeWorkspace ? 'Ruang Kerja Kepengurusan Aktif' : 'Mode Akun Personal'}
-            </span>
-            {capability.isDeveloperFullControl && (
-              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-sky-500/15 text-sky-600 dark:text-sky-400 border border-sky-500/30 text-[10px] font-bold uppercase tracking-wider">
-                <ShieldCheck size={11} />
-                Developer · Kendali Penuh
-              </span>
-            )}
-            {activeWorkspace && activeMembership && !capability.isDeveloperFullControl && (
-              <span className="px-2.5 py-0.5 rounded-md bg-[var(--bg-app)] border border-[var(--border-main)] text-[10px] font-bold">
-                {getWorkspaceRoleLabel(activeMembership.role_workspace, activeMembership.is_koorzon)}
-              </span>
-            )}
-            {capability.isWakilAdmin && !capability.isDeveloperFullControl && (
-              <span
-                className={cn(
-                  'inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md text-[10px] font-bold',
-                  capability.isWakilAdminInWindow
-                    ? 'bg-emerald-500/10 text-emerald-500'
-                    : 'bg-amber-500/10 text-amber-500'
-                )}
-              >
-                <Clock size={11} />
-                {capability.isWakilAdminInWindow
-                  ? 'Jendela Wakil Admin Aktif'
-                  : 'Di luar jendela waktu Wakil Admin'}
-              </span>
-            )}
-          </div>
+  const contextMetadataItems = activeWorkspace
+    ? [
+        `${activeWorkspace.banom} · ${activeWorkspace.tingkatan}`,
+        pedoman ? `Kode ${pedoman.kodeOrganisasi}` : null,
+        capability.isDeveloperFullControl
+          ? 'Developer · Kendali Penuh'
+          : activeMembership
+            ? `${activeMembership.jabatan} · ${getWorkspaceRoleLabel(activeMembership.role_workspace, activeMembership.is_koorzon)}`
+            : null,
+        capability.isWakilAdmin && !capability.isDeveloperFullControl
+          ? capability.isWakilAdminInWindow
+            ? 'Jendela Wakil Admin Aktif'
+            : 'Di luar jendela waktu Wakil Admin'
+          : null,
+        `SK s.d. ${toReadableDateString(activeWorkspace.tgl_berakhir_sk)}`,
+      ].filter(Boolean)
+    : [
+        'Mode Akun Personal',
+        capability.isDeveloperFullControl ? 'Developer · Kendali Penuh' : null,
+      ].filter(Boolean);
 
-          <h1 className="text-xl sm:text-2xl font-black tracking-tight">
-            {activeWorkspace
-              ? activeWorkspace.nama_lembaga
-              : 'Ruang Kerja Kepengurusan'}
+  return (
+    <div className="space-y-6 text-[var(--text-main)]">
+      {/* Spacious Page Header (mirrors Manajemen Hak Akses Admin) */}
+      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 border-b border-[var(--border-main)] pb-5">
+        <div className="space-y-1.5 min-w-0">
+          <p className="text-xs font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+            {contextMetadataItems.join('  ·  ')}
+          </p>
+          <h1 className="text-2xl md:text-3xl font-black tracking-tight text-[var(--text-main)] flex items-center gap-3">
+            <FolderKanban className="text-emerald-500 shrink-0" size={26} />
+            <span className="truncate">
+              {activeWorkspace ? activeWorkspace.nama_lembaga : 'Ruang Kerja Kepengurusan'}
+            </span>
           </h1>
-          <p className="text-xs text-[var(--text-muted)]">
+          <p className="text-sm text-[var(--text-muted)] max-w-3xl">
             {activeWorkspace && (activeMembership || capability.isDeveloperFullControl)
-              ? `Anda masuk menggunakan akun personal (${userData?.displayName || user?.email}) sebagai ${capability.isDeveloperFullControl ? 'Developer (Kendali Penuh)' : `${activeMembership?.jabatan} (${activeMembership?.unit_bidang})`}. Setiap aksi tercatat di audit log.`
+              ? `Masuk sebagai ${userData?.displayName || user?.email} (${capability.isDeveloperFullControl ? 'Developer · Kendali Penuh' : `${activeMembership?.jabatan} — ${activeMembership?.unit_bidang}`}). Setiap aktivitas tercatat otomatis pada audit log.`
               : canPublishSk
-                ? 'Pilih Ruang Kerja Kepengurusan atau terbitkan & unggah SK Kepengurusan baru untuk mengaktifkan ruang kerja pengurus secara otomatis.'
-                : 'Pilih Ruang Kerja Kepengurusan aktif yang tertaut dengan SK Anda tanpa akun email/password terpisah.'}
+                ? 'Pilih ruang kerja kepengurusan aktif atau terbitkan SK kepengurusan baru untuk mengaktifkan akses pengurus secara otomatis.'
+                : 'Pilih ruang kerja kepengurusan aktif yang tertaut dengan SK Anda tanpa akun email atau kata sandi terpisah.'}
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
           {activeWorkspace && (
             <button
               type="button"
               onClick={() => switchWorkspace('personal')}
-              className="px-3.5 py-2 rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] hover:bg-[var(--bg-card)] text-xs font-semibold cursor-pointer"
+              className="px-4 py-2.5 rounded-xl border border-[var(--border-main)] bg-[var(--bg-card)] hover:bg-[var(--bg-app)] text-xs font-bold whitespace-nowrap shrink-0 transition-colors cursor-pointer"
             >
               Kembali ke Akun Personal
             </button>
@@ -279,9 +341,9 @@ export const WorkspaceShell: React.FC = () => {
             <button
               type="button"
               onClick={() => setIsPublishSkOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer"
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold whitespace-nowrap shrink-0 transition-colors cursor-pointer"
             >
-              <Plus size={14} />
+              <Plus size={15} />
               <span>Terbitkan &amp; Unggah SK Kepengurusan</span>
             </button>
           )}
@@ -290,15 +352,23 @@ export const WorkspaceShell: React.FC = () => {
 
       {/* When in Personal Mode: Workspace Selector + Pending SKs */}
       {!activeWorkspace || !capability.isWorkspaceMode ? (
-        <div className="space-y-4">
-          <div className="rounded-2xl border border-[var(--border-main)] bg-[var(--bg-card)] p-5 space-y-4">
-            <h2 className="text-sm font-black">
-              {isDeveloper
-                ? `Semua Ruang Kerja Pimpinan (${availableWorkspaces.length})`
-                : `Ruang Kerja Kepengurusan Tersedia (${availableWorkspaces.length})`}
-            </h2>
+        <div className="space-y-6">
+          <div className="rounded-2xl border border-[var(--border-main)] bg-[var(--bg-card)] p-5 sm:p-6 space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-main)] pb-3.5">
+              <div>
+                <h2 className="text-base font-black">
+                  {isDeveloper
+                    ? `Semua Ruang Kerja Pimpinan (${availableWorkspaces.length})`
+                    : `Ruang Kerja Kepengurusan Tersedia (${availableWorkspaces.length})`}
+                </h2>
+                <p className="text-xs text-[var(--text-muted)]">
+                  Klik salah satu pimpinan di bawah untuk masuk ke panel pengelolaan kepengurusan.
+                </p>
+              </div>
+            </div>
+
             {availableWorkspaces.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-[var(--border-main)] p-6 text-center space-y-3">
+              <div className="rounded-xl border border-dashed border-[var(--border-main)] p-8 text-center space-y-3">
                 <p className="text-sm font-bold">Belum Ada Ruang Kerja Kepengurusan Aktif</p>
                 <p className="text-xs text-[var(--text-muted)] max-w-lg mx-auto">
                   {canPublishSk
@@ -309,7 +379,7 @@ export const WorkspaceShell: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => setIsPublishSkOpen(true)}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer"
                   >
                     <Plus size={14} />
                     <span>Terbitkan &amp; Unggah SK Kepengurusan</span>
@@ -317,35 +387,39 @@ export const WorkspaceShell: React.FC = () => {
                 )}
               </div>
             ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
                 {availableWorkspaces.map(({ workspace, membership }) => (
                   <button
                     key={workspace.id}
                     type="button"
                     onClick={() => switchWorkspace(workspace.id)}
-                    className="text-left rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] hover:border-emerald-500/60 p-4 space-y-2 transition-colors cursor-pointer"
+                    className="group text-left rounded-2xl border border-[var(--border-main)] bg-[var(--bg-app)] hover:border-emerald-500/70 p-5 space-y-3 transition-all cursor-pointer flex flex-col justify-between"
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-1.5">
-                        <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[10px] font-bold">
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2 text-[11px] font-bold">
+                        <span className="text-emerald-600 dark:text-emerald-400 uppercase tracking-wider">
                           {workspace.banom} · {workspace.tingkatan}
+                          {workspace.status_sk !== 'active' ? ` · ${workspace.status_sk}` : ''}
                         </span>
-                        {workspace.status_sk !== 'active' && (
-                          <span className="px-2 py-0.5 rounded bg-amber-500/15 text-amber-500 text-[10px] font-bold uppercase">
-                            {workspace.status_sk}
-                          </span>
-                        )}
+                        <span className="text-[var(--text-muted)] font-medium tabular-nums">
+                          s.d. {toReadableDateString(workspace.tgl_berakhir_sk)}
+                        </span>
                       </div>
-                      <span className="text-[10px] text-[var(--text-muted)]">
-                        SK s.d. {toReadableDateString(workspace.tgl_berakhir_sk)}
-                      </span>
+                      <p className="text-base font-black leading-snug group-hover:text-emerald-600 dark:group-hover:text-emerald-400 transition-colors">
+                        {workspace.nama_lembaga}
+                      </p>
                     </div>
-                    <p className="text-sm font-black truncate">{workspace.nama_lembaga}</p>
-                    <p className="text-xs text-[var(--text-muted)]">
-                      {isDeveloper
-                        ? 'Developer (Kendali Penuh)'
-                        : `${membership.jabatan} · ${getWorkspaceRoleLabel(membership.role_workspace, membership.is_koorzon)}`}
-                    </p>
+                    <div className="pt-2 border-t border-[var(--border-main)] flex items-center justify-between gap-2 text-xs text-[var(--text-muted)]">
+                      <span className="truncate">
+                        {isDeveloper
+                          ? 'Developer · Kendali Penuh'
+                          : `${membership.jabatan} · ${getWorkspaceRoleLabel(membership.role_workspace, membership.is_koorzon)}`}
+                      </span>
+                      <ArrowRight
+                        size={15}
+                        className="shrink-0 text-[var(--text-muted)] group-hover:text-emerald-500 group-hover:translate-x-0.5 transition-all"
+                      />
+                    </div>
                   </button>
                 ))}
               </div>
@@ -353,33 +427,33 @@ export const WorkspaceShell: React.FC = () => {
           </div>
 
           {pendingWorkspaces.length > 0 && (
-            <div className="rounded-2xl border border-amber-500/30 bg-amber-500/5 p-4 space-y-2">
+            <div className="rounded-2xl border border-amber-500/30 bg-amber-500/5 p-5 space-y-3">
               <p className="text-xs font-black text-amber-500 uppercase tracking-wider">
                 Pengajuan SK Menunggu Moderasi Admin Utama ({pendingWorkspaces.length})
               </p>
-              <div className="space-y-1.5">
+              <div className="space-y-2">
                 {pendingWorkspaces.map((pw) => (
                   <div
                     key={pw.id}
-                    className="rounded-xl border border-[var(--border-main)] bg-[var(--bg-card)] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+                    className="rounded-xl border border-[var(--border-main)] bg-[var(--bg-card)] px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs"
                   >
                     <div>
-                      <p className="font-bold">{pw.nama_lembaga}</p>
-                      <p className="text-[11px] text-[var(--text-muted)]">
+                      <p className="font-bold text-sm">{pw.nama_lembaga}</p>
+                      <p className="text-xs text-[var(--text-muted)]">
                         SK: {pw.nomor_sk} · Diajukan {toReadableDateString(pw.created_at)}
                       </p>
                     </div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-3">
                       {isDeveloper && (
                         <button
                           type="button"
                           onClick={() => switchWorkspace(pw.id)}
-                          className="px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-bold cursor-pointer"
+                          className="px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold cursor-pointer"
                         >
                           Masuk &amp; Kelola (Developer)
                         </button>
                       )}
-                      <span className="px-2.5 py-0.5 rounded bg-amber-500/15 text-amber-500 text-[10px] font-bold">
+                      <span className="text-xs font-bold text-amber-500">
                         Menunggu Persetujuan
                       </span>
                     </div>
@@ -390,92 +464,275 @@ export const WorkspaceShell: React.FC = () => {
           )}
         </div>
       ) : (
-        /* Active Workspace Mode: 7 Navigation Menus */
-        <div className="space-y-4">
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar border-b border-[var(--border-main)]">
-            {WORKSPACE_TABS.map((tab, idx) => {
-              const Icon = tab.icon;
-              const isSelected = activeTab === tab.key;
-              return (
-                <button
-                  key={tab.key}
-                  type="button"
-                  onClick={() => setActiveTab(tab.key)}
-                  className={cn(
-                    'flex items-center gap-2 px-3.5 py-2.5 rounded-t-xl text-xs font-bold whitespace-nowrap transition-colors border-b-2 cursor-pointer',
-                    isSelected
-                      ? 'border-emerald-500 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
-                      : 'border-transparent text-[var(--text-muted)] hover:text-[var(--text-main)] hover:bg-[var(--bg-card)]'
-                  )}
-                >
-                  <span className="text-[10px] opacity-70">{idx + 1}.</span>
-                  <Icon size={14} />
-                  <span className="hidden sm:inline">{tab.label}</span>
-                  <span className="sm:hidden">{tab.shortLabel}</span>
-                </button>
-              );
-            })}
+        /* Active Workspace Mode: Spacious Vertical Menu Rail (Desktop) + Clean Collapsible Grid (Mobile/Tablet) */
+        <div className="grid grid-cols-1 lg:grid-cols-[280px_minmax(0,1fr)] gap-6 items-start">
+          {/* Mobile / Tablet Navigation Selector (replaces cramped horizontal overflow tabs) */}
+          <div className="lg:hidden rounded-2xl border border-[var(--border-main)] bg-[var(--bg-card)] overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setIsMobileMenuOpen((prev) => !prev)}
+              className="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left cursor-pointer hover:bg-[var(--bg-app)] transition-colors"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
+                  <CurrentTabIcon size={18} />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+                    Menu Ruang Kerja · {activeTabIndex + 1} dari {WORKSPACE_TABS.length}
+                  </p>
+                  <p className="text-sm font-black truncate">{currentTabMeta.label}</p>
+                </div>
+              </div>
+              <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] text-xs font-bold whitespace-nowrap shrink-0">
+                <span>{isMobileMenuOpen ? 'Tutup' : 'Pilih Menu'}</span>
+                <ChevronDown
+                  size={14}
+                  className={cn('transition-transform', isMobileMenuOpen && 'rotate-180')}
+                />
+              </span>
+            </button>
+
+            {isMobileMenuOpen && (
+              <div className="border-t border-[var(--border-main)] p-3 grid grid-cols-1 sm:grid-cols-2 gap-2.5 bg-[var(--bg-app)]/60">
+                {WORKSPACE_TABS.map((tab, idx) => {
+                  const Icon = tab.icon;
+                  const isSelected = activeTab === tab.key;
+                  const count = tabCounts[tab.key];
+                  return (
+                    <button
+                      key={tab.key}
+                      type="button"
+                      onClick={() => handleSelectTab(tab.key)}
+                      className={cn(
+                        'w-full text-left px-3.5 py-3 rounded-xl border transition-all flex items-start gap-3 cursor-pointer',
+                        isSelected
+                          ? 'bg-emerald-600 border-emerald-600 text-white shadow-md shadow-emerald-600/20'
+                          : 'bg-[var(--bg-card)] border-[var(--border-main)] text-[var(--text-main)] hover:border-emerald-500/50'
+                      )}
+                    >
+                      <div
+                        className={cn(
+                          'w-8 h-8 rounded-lg flex items-center justify-center shrink-0 mt-0.5',
+                          isSelected
+                            ? 'bg-white/20 text-white'
+                            : 'bg-[var(--bg-app)] text-[var(--text-muted)]'
+                        )}
+                      >
+                        <Icon size={16} />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-black leading-snug">
+                            {idx + 1}. {tab.label}
+                          </span>
+                          {count !== undefined && (
+                            <span
+                              className={cn(
+                                'text-[11px] font-bold tabular-nums shrink-0',
+                                isSelected ? 'text-white/90' : 'text-[var(--text-muted)]'
+                              )}
+                            >
+                              {count}
+                            </span>
+                          )}
+                        </div>
+                        <p
+                          className={cn(
+                            'text-[11px] leading-snug mt-0.5',
+                            isSelected ? 'text-emerald-50' : 'text-[var(--text-muted)]'
+                          )}
+                        >
+                          {tab.description}
+                        </p>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
-          {activeTab === 'profil' && (
-            <WorkspaceProfileLegality
-              workspace={activeWorkspace}
-              capability={capability}
-              activeMemberCount={activeMemberCount}
-            />
-          )}
-          {activeTab === 'struktur' && (
-            <WorkspaceStructureReshuffle
-              workspace={activeWorkspace}
-              members={wsMembers}
-              decryptedMembers={decryptedMembers}
-              capability={capability}
-            />
-          )}
-          {activeTab === 'kebijakan' && (
-            <WorkspacePolicyLog
-              workspace={activeWorkspace}
-              policies={policies}
-              capability={capability}
-            />
-          )}
-          {activeTab === 'program' && (
-            <WorkspaceProgramKerja
-              workspace={activeWorkspace}
-              members={wsMembers}
-              programs={programs}
-              agendas={agendas}
-              letters={lettersOut}
-              attendances={attendances}
-              capability={capability}
-            />
-          )}
-          {activeTab === 'core' && (
-            <WorkspaceCoreCockpit workspace={activeWorkspace} capability={capability} />
-          )}
-          {activeTab === 'kesekretariatan' && (
-            <WorkspaceSecretariatFinance
-              workspace={activeWorkspace}
-              capability={capability}
-              lettersOut={lettersOut}
-              lettersInCount={lettersInCount}
-              transactions={transactions}
-            />
-          )}
-          {activeTab === 'lpj' && (
-            <WorkspaceLpjCompiler
-              workspace={activeWorkspace}
-              members={wsMembers}
-              policies={policies}
-              programs={programs}
-              agendas={agendas}
-              lettersOut={lettersOut}
-              attendances={attendances}
-              transactions={transactions}
-              capability={capability}
-              onNavigateTab={setActiveTab}
-            />
-          )}
+          {/* Desktop Left Navigation Rail (spacious vertical cards, never squeezed horizontally) */}
+          <aside className="hidden lg:block rounded-2xl border border-[var(--border-main)] bg-[var(--bg-card)] p-3 space-y-2 sticky top-4">
+            <div className="px-2.5 pt-1 pb-2 border-b border-[var(--border-main)]">
+              <p className="text-[11px] font-black uppercase tracking-wider text-[var(--text-muted)]">
+                Navigasi Ruang Kerja
+              </p>
+            </div>
+            <nav className="space-y-1.5" aria-label="Menu Ruang Kerja Kepengurusan">
+              {WORKSPACE_TABS.map((tab, idx) => {
+                const Icon = tab.icon;
+                const isSelected = activeTab === tab.key;
+                const count = tabCounts[tab.key];
+                return (
+                  <button
+                    key={tab.key}
+                    type="button"
+                    onClick={() => setActiveTab(tab.key)}
+                    className={cn(
+                      'w-full text-left px-3.5 py-3 rounded-xl transition-all flex items-start gap-3 cursor-pointer',
+                      isSelected
+                        ? 'bg-emerald-600 text-white shadow-md shadow-emerald-600/20'
+                        : 'text-[var(--text-main)] hover:bg-[var(--bg-app)]'
+                    )}
+                  >
+                    <div
+                      className={cn(
+                        'w-9 h-9 rounded-xl flex items-center justify-center shrink-0 mt-0.5 transition-colors',
+                        isSelected
+                          ? 'bg-white/20 text-white'
+                          : 'bg-[var(--bg-app)] border border-[var(--border-main)] text-[var(--text-muted)]'
+                      )}
+                    >
+                      <Icon size={17} />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[13px] font-bold leading-snug">
+                          {idx + 1}. {tab.label}
+                        </span>
+                        {count !== undefined && (
+                          <span
+                            className={cn(
+                              'text-xs font-bold tabular-nums shrink-0',
+                              isSelected ? 'text-white/90' : 'text-[var(--text-muted)]'
+                            )}
+                          >
+                            {count}
+                          </span>
+                        )}
+                      </div>
+                      <p
+                        className={cn(
+                          'text-[11px] leading-snug mt-0.5 line-clamp-2',
+                          isSelected ? 'text-emerald-50/90' : 'text-[var(--text-muted)]'
+                        )}
+                      >
+                        {tab.description}
+                      </p>
+                    </div>
+                  </button>
+                );
+              })}
+            </nav>
+          </aside>
+
+          {/* Main Active Module Viewport */}
+          <section className="min-w-0 space-y-5">
+            {/* Clean Active Section Title Bar with Quick Prev/Next */}
+            <div className="rounded-2xl border border-[var(--border-main)] bg-[var(--bg-card)] px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start sm:items-center gap-3.5 min-w-0">
+                <div className="w-10 h-10 rounded-xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 flex items-center justify-center shrink-0">
+                  <CurrentTabIcon size={20} />
+                </div>
+                <div className="min-w-0">
+                  <h2 className="text-base sm:text-lg font-black tracking-tight truncate">
+                    {activeTabIndex + 1}. {currentTabMeta.label}
+                  </h2>
+                  <p className="text-xs text-[var(--text-muted)]">{currentTabMeta.description}</p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0 self-end sm:self-auto">
+                <button
+                  type="button"
+                  disabled={activeTabIndex <= 0}
+                  onClick={() => {
+                    if (activeTabIndex > 0) setActiveTab(WORKSPACE_TABS[activeTabIndex - 1].key);
+                  }}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] hover:bg-[var(--bg-card)] text-xs font-semibold disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition-colors"
+                  title="Menu Sebelumnya"
+                >
+                  <ChevronLeft size={14} />
+                  <span>Sebelumnya</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={activeTabIndex >= WORKSPACE_TABS.length - 1}
+                  onClick={() => {
+                    if (activeTabIndex < WORKSPACE_TABS.length - 1) {
+                      setActiveTab(WORKSPACE_TABS[activeTabIndex + 1].key);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] hover:bg-[var(--bg-card)] text-xs font-semibold disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition-colors"
+                  title="Menu Berikutnya"
+                >
+                  <span>Berikutnya</span>
+                  <ChevronRight size={14} />
+                </button>
+              </div>
+            </div>
+
+            {activeTab === 'profil' && (
+              <WorkspaceProfileLegality
+                workspace={activeWorkspace}
+                capability={capability}
+                activeMemberCount={activeMemberCount}
+              />
+            )}
+            {activeTab === 'struktur' && (
+              <WorkspaceStructureReshuffle
+                workspace={activeWorkspace}
+                members={wsMembers}
+                decryptedMembers={decryptedMembers}
+                capability={capability}
+              />
+            )}
+            {activeTab === 'kebijakan' && (
+              <WorkspacePolicyLog
+                workspace={activeWorkspace}
+                policies={policies}
+                capability={capability}
+              />
+            )}
+            {activeTab === 'program' && (
+              <WorkspaceProgramKerja
+                workspace={activeWorkspace}
+                members={wsMembers}
+                programs={programs}
+                agendas={agendas}
+                letters={lettersOut}
+                attendances={attendances}
+                capability={capability}
+              />
+            )}
+            {activeTab === 'core' && (
+              <WorkspaceCoreCockpit workspace={activeWorkspace} capability={capability} />
+            )}
+            {activeTab === 'kesekretariatan' && (
+              <WorkspaceSecretariat
+                workspace={activeWorkspace}
+                capability={capability}
+                lettersOut={lettersOut}
+                lettersInCount={lettersInCount}
+                agendas={agendas}
+                policies={policies}
+              />
+            )}
+            {activeTab === 'keuangan' && (
+              <WorkspaceFinance
+                workspace={activeWorkspace}
+                capability={capability}
+                transactions={transactions}
+                programs={programs}
+              />
+            )}
+            {activeTab === 'lpj' && (
+              <WorkspaceLpjCompiler
+                workspace={activeWorkspace}
+                members={wsMembers}
+                policies={policies}
+                programs={programs}
+                agendas={agendas}
+                lettersOut={lettersOut}
+                attendances={attendances}
+                transactions={transactions}
+                capability={capability}
+                onNavigateTab={setActiveTab}
+              />
+            )}
+          </section>
         </div>
       )}
 

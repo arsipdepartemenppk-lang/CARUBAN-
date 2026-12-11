@@ -21,6 +21,7 @@ import {
   saveWorkspaceProgram,
 } from '../../services/workspaceService';
 import { safeRenderText, toReadableDateString } from '../../utils/timestampUtils';
+import { getPedomanBanomProfile } from '../../utils/pedomanIpnuIppnu';
 import type {
   ProgramRealizationStatus,
   Workspace,
@@ -101,8 +102,21 @@ export const WorkspaceProgramKerja: React.FC<WorkspaceProgramKerjaProps> = ({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
+  const pedoman = useMemo(
+    () => getPedomanBanomProfile(workspace.banom, workspace.tingkatan),
+    [workspace.banom, workspace.tingkatan]
+  );
+
   const bidangOptions = useMemo(() => {
-    const set = new Set<string>(DEFAULT_BIDANG_OPTIONS);
+    const set = new Set<string>([
+      'Pengurus Harian (KSB)',
+      'Sekretaris (Kesekretariatan)',
+      'Bendahara (Kebendaharaan)',
+      ...pedoman.departemenBaku,
+      ...pedoman.lembagaBaku,
+      pedoman.semiOtonomLabel,
+      ...DEFAULT_BIDANG_OPTIONS,
+    ]);
     members.forEach((m) => {
       if (m.unit_bidang) set.add(m.unit_bidang);
     });
@@ -110,7 +124,7 @@ export const WorkspaceProgramKerja: React.FC<WorkspaceProgramKerjaProps> = ({
       if (p.unit_bidang) set.add(p.unit_bidang);
     });
     return Array.from(set);
-  }, [members, programs]);
+  }, [members, programs, pedoman]);
 
   const [formState, setFormState] = useState({
     unit_bidang: capability.unitBidang || 'Pengurus Harian',

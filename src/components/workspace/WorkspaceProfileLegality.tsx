@@ -28,6 +28,7 @@ import {
   safeRenderText,
   toReadableDateString,
 } from '../../utils/timestampUtils';
+import { getPedomanBanomProfile } from '../../utils/pedomanIpnuIppnu';
 import type {
   Workspace,
   WorkspaceBanom,
@@ -80,6 +81,7 @@ export const WorkspaceProfileLegality: React.FC<WorkspaceProfileLegalityProps> =
     lng: String(workspace.koordinat_gps?.lng ?? 108.5048),
   });
 
+  const pedoman = getPedomanBanomProfile(workspace.banom, workspace.tingkatan);
   const countdown = getSkCountdownInfo(workspace.tgl_berakhir_sk);
   const verifyUrl = `${window.location.origin}/verify?workspace=${encodeURIComponent(
     workspace.id
@@ -431,6 +433,32 @@ export const WorkspaceProfileLegality: React.FC<WorkspaceProfileLegalityProps> =
               <span>Buka Google Maps</span>
               <ExternalLink size={13} />
             </a>
+          </div>
+
+          {/* Pedoman PP IPNU / PP IPPNU */}
+          <div className="rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs font-black text-[var(--text-main)]">
+                Acuan Pedoman Resmi: {pedoman.pedomanTitle}
+              </p>
+              <span className="text-[11px] font-mono font-bold text-emerald-600 dark:text-emerald-400">
+                Kode Indeks {pedoman.kodeOrganisasi}
+              </span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+              <div>
+                <p className="text-[11px] text-[var(--text-muted)]">Masa Khidmat Baku</p>
+                <p className="font-bold text-[var(--text-main)] mt-0.5">{pedoman.masaKhidmatLabel}</p>
+              </div>
+              <div>
+                <p className="text-[11px] text-[var(--text-muted)]">Forum Permusyawaratan</p>
+                <p className="font-bold text-[var(--text-main)] mt-0.5">{pedoman.forumTertinggi}</p>
+              </div>
+              <div>
+                <p className="text-[11px] text-[var(--text-muted)]">Pengesah SK Tingkatan</p>
+                <p className="font-bold text-[var(--text-main)] mt-0.5">{pedoman.instansiPengesahSk}</p>
+              </div>
+            </div>
           </div>
         </div>
 
