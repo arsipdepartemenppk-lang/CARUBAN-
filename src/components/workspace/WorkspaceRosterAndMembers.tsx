@@ -17,9 +17,11 @@ import {
   UserCheck,
   Users,
   X,
+  Eye,
 } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import { useToast } from '../Toast';
+import { FilePreviewModal } from '../FilePreviewModal';
 import { getWorkspaceRoleLabel } from '../../services/workspaceService';
 import { safeRenderText, toReadableDateString } from '../../utils/timestampUtils';
 import {
@@ -30,6 +32,7 @@ import {
   matchWorkspaceMemberIdentity,
   normalizeTextToken,
 } from '../../utils/workspaceRosterUtils';
+import { resolveMemberDualNia } from '../../utils/niaGenerator';
 import type { Member } from '../../pages/DataAnggota';
 import type {
   Workspace,
@@ -85,6 +88,12 @@ export const WorkspaceRosterAndMembers: React.FC<WorkspaceRosterAndMembersProps>
 
   // Identity detail modal
   const [selectedIdentity, setSelectedIdentity] = useState<SelectedIdentityModalData | null>(null);
+  const [previewCert, setPreviewCert] = useState<{
+    url: string;
+    name?: string;
+    type?: string;
+    title: string;
+  } | null>(null);
 
   const activeWsMembers = useMemo(
     () => wsMembers.filter((m) => m.is_active !== false),
@@ -263,18 +272,14 @@ export const WorkspaceRosterAndMembers: React.FC<WorkspaceRosterAndMembersProps>
     }
     const rows = filteredPengurus.map(({ wsMember, matchedMember }, index) => {
       const isPatron = isNonCadrePatronPosition(wsMember.jabatan, wsMember.unit_bidang);
+      const memberDual = resolveMemberDualNia(matchedMember);
+      const wsDual = resolveMemberDualNia(wsMember);
       const niaCabangVal = isPatron
         ? 'Non-NIA (Eksternal)'
-        : matchedMember?.niaCabang ||
-          wsMember.nia_cabang ||
-          (matchedMember?.nomorIndukAnggota && matchedMember.nomorIndukAnggota !== matchedMember.niaPusat
-            ? matchedMember.nomorIndukAnggota
-            : '') ||
-          (wsMember.nia && wsMember.nia !== wsMember.nia_pusat ? wsMember.nia : '') ||
-          '-';
+        : memberDual.niaCabang || wsDual.niaCabang || '-';
       const niaPusatVal = isPatron
         ? 'Non-NIA (Eksternal)'
-        : matchedMember?.niaPusat || wsMember.nia_pusat || '-';
+        : memberDual.niaPusat || wsDual.niaPusat || '-';
 
       return {
         No: index + 1,
@@ -282,7 +287,7 @@ export const WorkspaceRosterAndMembers: React.FC<WorkspaceRosterAndMembersProps>
           ? `${getNonCadrePatronOriginLabel(wsMember.jabatan, wsMember.unit_bidang)} (Non-Kader)`
           : 'Pengurus Kader IPNU/IPPNU',
         'Nama Lengkap': isPatron ? wsMember.nama : matchedMember?.namaLengkap || wsMember.nama,
-        'NIA Cabang (Kab. Cirebon)': niaCabangVal,
+        'NIA Kab. Cirebon (Caruban Core)': niaCabangVal,
         'NIA Pusat (PP)': niaPusatVal,
         'Jabatan SK': wsMember.jabatan,
         'Unit / Bidang': wsMember.unit_bidang,
@@ -323,15 +328,14 @@ export const WorkspaceRosterAndMembers: React.FC<WorkspaceRosterAndMembersProps>
       showToast('Tidak ada data anggota untuk diekspor.', 'info');
       return;
     }
-    const rows = filteredAnggota.map(({ member, activePengurusPositions }, index) => ({
+    const rows = filteredAnggota.map(({ member, activePengurusPositions }, index) => {
+      const { niaCabang, niaPusat, primaryNia } = resolveMemberDualNia(member);
+      return {
       No: index + 1,
       'Nama Lengkap': member.namaLengkap,
-      'NIA Utama': member.nomorIndukAnggota || '-',
-      'NIA Cabang (Kab. Cirebon)':
-        member.niaCabang ||
-        (member.nomorIndukAnggota !== member.niaPusat ? member.nomorIndukAnggota : '-') ||
-        '-',
-      'NIA Pusat (PP)': member.niaPusat || '-',
+      'NIA Utama': primaryNia || '-',
+      'NIA Kab. Cirebon (Caruban Core)': niaCabang || '-',
+      'NIA Pusat (PP)': niaPusat || '-',
       Banom: member.organisasi || workspace.banom,
       Tingkatan: member.statusPimpinan || '-',
       'Status Keanggotaan': member.statusKeanggotaan || 'Aktif',
@@ -353,7 +357,8 @@ export const WorkspaceRosterAndMembers: React.FC<WorkspaceRosterAndMembersProps>
       'Minat & Bakat': Array.isArray(member.minatBakat)
         ? member.minatBakat.join(', ')
         : '-',
-    }));
+      };
+    });
 
     const ws = XLSX.utils.json_to_sheet(rows);
     const wb = XLSX.utils.book_new();
@@ -705,20 +710,15 @@ export const WorkspaceRosterAndMembers: React.FC<WorkspaceRosterAndMembersProps>
                   }
 
                   const displayName = matchedMember?.namaLengkap || wsMember.nama;
-                  const niaCabangDisplay =
-                    matchedMember?.niaCabang ||
-                    wsMember.nia_cabang ||
-                    (matchedMember?.nomorIndukAnggota &&
-                    matchedMember.nomorIndukAnggota !== matchedMember.niaPusat
-                      ? matchedMember.nomorIndukAnggota
-                      : '') ||
-                    (wsMember.nia && wsMember.nia !== wsMember.nia_pusat ? wsMember.nia : '');
-                  const niaPusatDisplay = matchedMember?.niaPusat || wsMember.nia_pusat || '';
+                  const memberDual = resolveMemberDualNia(matchedMember);
+                  const wsDual = resolveMemberDualNia(wsMember);
+                  const niaCabangDisplay = memberDual.niaCabang || wsDual.niaCabang;
+                  const niaPusatDisplay = memberDual.niaPusat || wsDual.niaPusat;
                   const displayNia =
                     niaCabangDisplay ||
                     niaPusatDisplay ||
-                    matchedMember?.nomorIndukAnggota ||
-                    wsMember.nia ||
+                    memberDual.primaryNia ||
+                    wsDual.primaryNia ||
                     'Belum ada NIA';
                   const displayPhone = matchedMember?.noHp || '-';
                   const displayEmail = matchedMember?.email || wsMember.email || '-';
@@ -768,17 +768,20 @@ export const WorkspaceRosterAndMembers: React.FC<WorkspaceRosterAndMembersProps>
                           <div className="flex flex-col items-end gap-1 shrink-0">
                             {niaCabangDisplay && niaPusatDisplay && niaCabangDisplay !== niaPusatDisplay ? (
                               <>
-                                <span className="text-[10px] font-mono font-bold text-emerald-500 bg-[var(--bg-card)] border border-emerald-500/30 px-2 py-0.5 rounded-md">
-                                  Cabang: {niaCabangDisplay}
+                                <span className="text-[10px] font-mono font-bold text-emerald-500 bg-[var(--bg-card)] border border-emerald-500/30 px-2 py-0.5 rounded-md" title="NIA Kab. Cirebon (Caruban Core)">
+                                  Kab. Cirebon: {niaCabangDisplay}
                                 </span>
-                                <span className="text-[10px] font-mono font-bold text-sky-400 bg-[var(--bg-card)] border border-sky-500/30 px-2 py-0.5 rounded-md">
-                                  Pusat: {niaPusatDisplay}
+                                <span className="text-[10px] font-mono font-bold text-sky-400 bg-[var(--bg-card)] border border-sky-500/30 px-2 py-0.5 rounded-md" title="NIA Resmi Pimpinan Pusat (PP)">
+                                  Pusat (PP): {niaPusatDisplay}
                                 </span>
                               </>
                             ) : (
-                              <span className="text-[11px] font-mono font-bold text-[var(--text-main)] bg-[var(--bg-card)] border border-[var(--border-main)] px-2.5 py-1 rounded-lg">
+                              <span
+                                className="text-[11px] font-mono font-bold text-[var(--text-main)] bg-[var(--bg-card)] border border-[var(--border-main)] px-2.5 py-1 rounded-lg"
+                                title={niaPusatDisplay && !niaCabangDisplay ? 'NIA Resmi Pimpinan Pusat (PP)' : 'NIA Kab. Cirebon (Caruban Core)'}
+                              >
                                 {niaPusatDisplay && !niaCabangDisplay
-                                  ? `Pusat: ${niaPusatDisplay}`
+                                  ? `Pusat (PP): ${niaPusatDisplay}`
                                   : safeRenderText(displayNia)}
                               </span>
                             )}
@@ -889,21 +892,15 @@ export const WorkspaceRosterAndMembers: React.FC<WorkspaceRosterAndMembersProps>
                                   {safeRenderText(member.namaLengkap)}
                                 </p>
                                 {(() => {
-                                  const cabangVal =
-                                    member.niaCabang ||
-                                    (member.nomorIndukAnggota &&
-                                    member.nomorIndukAnggota !== member.niaPusat
-                                      ? member.nomorIndukAnggota
-                                      : '');
-                                  const pusatVal = member.niaPusat || '';
+                                  const { niaCabang: cabangVal, niaPusat: pusatVal, primaryNia } = resolveMemberDualNia(member);
                                   if (cabangVal && pusatVal && cabangVal !== pusatVal) {
                                     return (
                                       <div className="flex flex-wrap gap-1.5 text-[10px] font-mono font-bold">
-                                        <span className="text-emerald-600 dark:text-emerald-400">
-                                          Cabang: {cabangVal}
+                                        <span className="text-emerald-600 dark:text-emerald-400" title="NIA Kab. Cirebon (Caruban Core)">
+                                          Kab. Cirebon: {cabangVal}
                                         </span>
-                                        <span className="text-sky-600 dark:text-sky-400">
-                                          Pusat: {pusatVal}
+                                        <span className="text-sky-600 dark:text-sky-400" title="NIA Resmi Pimpinan Pusat (PP)">
+                                          Pusat (PP): {pusatVal}
                                         </span>
                                       </div>
                                     );
@@ -911,9 +908,9 @@ export const WorkspaceRosterAndMembers: React.FC<WorkspaceRosterAndMembersProps>
                                   return (
                                     <p className="font-mono text-[11px] font-bold text-emerald-600 dark:text-emerald-400">
                                       {pusatVal && !cabangVal
-                                        ? `Pusat: ${pusatVal}`
+                                        ? `Pusat (PP): ${pusatVal}`
                                         : safeRenderText(
-                                            cabangVal || member.nomorIndukAnggota,
+                                            cabangVal || primaryNia,
                                             'Belum ada NIA'
                                           )}
                                     </p>
@@ -1019,19 +1016,10 @@ export const WorkspaceRosterAndMembers: React.FC<WorkspaceRosterAndMembersProps>
               selectedIdentity.wsMember.unit_bidang
             )
         );
-        const modalNiaCabang =
-          selectedIdentity.member?.niaCabang ||
-          selectedIdentity.wsMember?.nia_cabang ||
-          (selectedIdentity.member?.nomorIndukAnggota &&
-          selectedIdentity.member.nomorIndukAnggota !== selectedIdentity.member.niaPusat
-            ? selectedIdentity.member.nomorIndukAnggota
-            : '') ||
-          (selectedIdentity.wsMember?.nia &&
-          selectedIdentity.wsMember.nia !== selectedIdentity.wsMember.nia_pusat
-            ? selectedIdentity.wsMember.nia
-            : '');
-        const modalNiaPusat =
-          selectedIdentity.member?.niaPusat || selectedIdentity.wsMember?.nia_pusat || '';
+        const memberDual = resolveMemberDualNia(selectedIdentity.member);
+        const wsDual = resolveMemberDualNia(selectedIdentity.wsMember);
+        const modalNiaCabang = memberDual.niaCabang || wsDual.niaCabang;
+        const modalNiaPusat = memberDual.niaPusat || wsDual.niaPusat;
 
         return (
         <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
@@ -1160,17 +1148,17 @@ export const WorkspaceRosterAndMembers: React.FC<WorkspaceRosterAndMembersProps>
                   {modalNiaCabang && modalNiaPusat && modalNiaCabang !== modalNiaPusat ? (
                     <div className="flex flex-wrap gap-2 font-mono text-[11px] font-bold">
                       <span className="text-emerald-600 dark:text-emerald-400">
-                        NIA Cabang: {modalNiaCabang}
+                        NIA Kab. Cirebon (Caruban Core): {modalNiaCabang}
                       </span>
                       <span className="text-sky-600 dark:text-sky-400">
-                        NIA Pusat: {modalNiaPusat}
+                        NIA Pusat (PP): {modalNiaPusat}
                       </span>
                     </div>
                   ) : (
                     <p className="font-mono text-xs font-bold text-emerald-600 dark:text-emerald-400">
                       {modalNiaPusat && !modalNiaCabang
-                        ? `NIA Pusat: ${modalNiaPusat}`
-                        : `NIA: ${safeRenderText(
+                        ? `NIA Pusat (PP): ${modalNiaPusat}`
+                        : `NIA Kab. Cirebon (Caruban Core): ${safeRenderText(
                             modalNiaCabang ||
                               selectedIdentity.member?.nomorIndukAnggota ||
                               selectedIdentity.wsMember?.nia,
@@ -1286,13 +1274,32 @@ export const WorkspaceRosterAndMembers: React.FC<WorkspaceRosterAndMembersProps>
                       {badges.map((b) => (
                         <div
                           key={b.jenjang}
-                          className="rounded-xl border border-amber-500/25 bg-amber-500/5 p-3"
+                          className="rounded-xl border border-amber-500/25 bg-amber-500/5 p-3 space-y-1.5"
                         >
-                          <p className="font-black text-amber-600 dark:text-amber-400">
-                            {b.jenjang}
-                          </p>
+                          <div className="flex items-center justify-between gap-2">
+                            <p className="font-black text-amber-600 dark:text-amber-400">
+                              {b.jenjang}
+                            </p>
+                            {b.sertifikatUrl && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setPreviewCert({
+                                    url: b.sertifikatUrl!,
+                                    name: b.sertifikatName || `Sertifikat_${b.jenjang}`,
+                                    type: b.sertifikatType,
+                                    title: `Sertifikat ${b.jenjang} — ${selectedIdentity.title}`,
+                                  })
+                                }
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-[10px] font-bold text-amber-600 dark:text-amber-300 cursor-pointer"
+                              >
+                                <Eye size={11} />
+                                <span>Sertifikat</span>
+                              </button>
+                            )}
+                          </div>
                           {(b.waktu || b.tempat) && (
-                            <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
+                            <p className="text-[11px] text-[var(--text-muted)]">
                               {[b.waktu, b.tempat].filter(Boolean).join(' · ')}
                             </p>
                           )}
@@ -1373,6 +1380,15 @@ export const WorkspaceRosterAndMembers: React.FC<WorkspaceRosterAndMembersProps>
         </div>
         );
       })()}
+
+      <FilePreviewModal
+        isOpen={Boolean(previewCert)}
+        onClose={() => setPreviewCert(null)}
+        fileUrl={previewCert?.url || ''}
+        fileName={previewCert?.name}
+        fileType={previewCert?.type}
+        title={previewCert?.title || 'Pratinjau Sertifikat Pengkaderan'}
+      />
     </div>
   );
 };

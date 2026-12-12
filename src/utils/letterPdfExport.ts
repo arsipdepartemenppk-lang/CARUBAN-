@@ -3,6 +3,8 @@ import autoTable from 'jspdf-autotable';
 import { LOGO_IPNU, LOGO_IPPNU, addBrandedHeader } from './pdfUtils';
 import { triggerBlobDownload } from './safeDownload';
 import { resolveOfficialPaperSpec } from './letterPaperRules';
+import { toRomanNumeral, type LetterAttachmentSheet } from '../types/letterAttachment';
+import type { Workspace, WorkspaceNotulensi } from '../types/workspace';
 
 export interface OfficialLetterPdfOptions {
   organisasi: 'IPNU' | 'IPPNU' | 'BERSAMA';
@@ -45,6 +47,7 @@ export interface OfficialLetterPdfOptions {
   templateCategory?: string;
   templateIndeks?: string;
   kodeIndeksKhusus?: string;
+  attachments?: LetterAttachmentSheet[];
 }
 
 export interface SuratSummaryPdfOptions {
@@ -848,6 +851,194 @@ export async function downloadOfficialLetterPdf(options: OfficialLetterPdfOption
   doc.setTextColor(brandColor[0], brandColor[1], brandColor[2]);
   doc.text('Belajar, Berjuang, Bertakwa', marginX, y);
 
+  // --- 5. LEMBAR LAMPIRAN TAMBAHAN (MULTI-HALAMAN) ---
+  const attachments = Array.isArray(options.attachments) ? options.attachments : [];
+  if (attachments.length > 0) {
+    for (let attIdx = 0; attIdx < attachments.length; attIdx += 1) {
+      const att = attachments[attIdx];
+      doc.addPage();
+      y = 18;
+
+      const roman = toRomanNumeral(attIdx + 1);
+      const orgLabel = options.organisasi === 'BERSAMA' ? 'IPNU - IPPNU' : options.organisasi;
+
+      // Right-aligned official Lampiran meta header
+      const metaX = pageWidth - marginX - 78;
+      doc.setTextColor(17, 24, 39);
+      doc.setFont(fontFamily, 'bold');
+      doc.setFontSize(9.5);
+      doc.text(`LAMPIRAN ${roman}`, metaX, y);
+      y += 4.2;
+
+      doc.setFont(fontFamily, 'normal');
+      doc.setFontSize(9);
+      const docTitleLines = doc.splitTextToSize(
+        sanitizePdfText(
+          `Surat ${options.tingkatPimpinan} ${orgLabel} ${options.namaWilayah}`
+        ),
+        78
+      ) as string[];
+      docTitleLines.forEach((line) => {
+        doc.text(line, metaX, y);
+        y += 3.8;
+      });
+      doc.text(sanitizePdfText(`Nomor : ${options.letterNumber}`), metaX, y);
+      y += 3.8;
+      if (att.subtitle) {
+        const subLines = doc.splitTextToSize(sanitizePdfText(`Tentang : ${att.subtitle}`), 78) as string[];
+        subLines.forEach((line) => {
+          doc.text(line, metaX, y);
+          y += 3.8;
+        });
+      }
+
+      y += 2;
+      doc.setDrawColor(brandColor[0], brandColor[1], brandColor[2]);
+      doc.setLineWidth(0.5);
+      doc.line(marginX, y, pageWidth - marginX, y);
+      y += 7;
+
+      // Attachment Main Heading
+      if (att.title?.trim()) {
+        doc.setFont(fontFamily, 'bold');
+        doc.setFontSize(11.5);
+        doc.setTextColor(17, 24, 39);
+        const titleLines = doc.splitTextToSize(sanitizePdfText(att.title.trim().toUpperCase()), contentWidth) as string[];
+        titleLines.forEach((line) => {
+          ensureSpace(5.5);
+          doc.text(line, pageWidth / 2, y, { align: 'center' });
+          y += 5.2;
+        });
+        y += 2;
+      }
+
+      if (att.introText?.trim()) {
+        doc.setFont(fontFamily, 'normal');
+        doc.setFontSize(10.5);
+        doc.setTextColor(17, 24, 39);
+        const introLines = doc.splitTextToSize(sanitizePdfText(att.introText.trim()), contentWidth) as string[];
+        introLines.forEach((line) => {
+          ensureSpace(lineH);
+          doc.text(line, marginX, y);
+          y += lineH;
+        });
+        y += 3;
+      }
+
+      // Attachment Table
+      if (att.columns && att.columns.length > 0 && att.kind !== 'dokumen_teks') {
+        const cleanHead = att.columns.map((c) => sanitizePdfText(c));
+        const cleanBody = (att.rows || []).map((row) =>
+          cleanHead.map((_, colIdx) => sanitizePdfText(row[colIdx] ?? ''))
+        );
+        autoTable(doc, {
+          startY: y,
+          margin: { left: marginX, right: marginX, top: 18, bottom: 20 },
+          head: [cleanHead],
+          body: cleanBody.length > 0 ? cleanBody : [cleanHead.map(() => '-')],
+          theme: 'grid',
+          styles: {
+            font: fontFamily,
+            fontSize: 9.5,
+            textColor: [17, 24, 39],
+            lineColor: [55, 65, 81],
+            cellPadding: 2.5,
+          },
+          headStyles: {
+            fillColor: [243, 244, 246],
+            textColor: [17, 24, 39],
+            fontStyle: 'bold',
+          },
+          columnStyles:
+            cleanHead[0]?.toLowerCase() === 'no'
+              ? { 0: { cellWidth: 12, halign: 'center' } }
+              : undefined,
+        });
+        y = ((doc as any).lastAutoTable?.finalY || y + 20) + 6;
+      }
+
+      // Attachment Narrative Continuation Body
+      if (att.bodyText?.trim()) {
+        doc.setFont(fontFamily, 'normal');
+        doc.setFontSize(bodyFontSize);
+        doc.setTextColor(17, 24, 39);
+        const attParas = sanitizePdfText(att.bodyText).split('\n\n');
+        for (const para of attParas) {
+          const pLines = para.split('\n');
+          for (const pl of pLines) {
+            const wrapped = doc.splitTextToSize(pl.trim(), contentWidth) as string[];
+            wrapped.forEach((wl) => {
+              ensureSpace(lineH);
+              doc.text(wl, marginX, y);
+              y += lineH;
+            });
+          }
+          y += 2.5;
+        }
+      }
+
+      // Optional Signatory Block on Attachment Page
+      if (att.includeSignatory && !options.isDokumenTemplate) {
+        ensureSpace(46);
+        y += 3;
+        const hijri = sanitizePdfText(options.tanggalHijriyah);
+        const masehi = sanitizePdfText(`${options.tanggalMasehiLabel} M`);
+        const kotaPrefix = sanitizePdfText(`${options.kotaPenerbitan}, `);
+        doc.setFont(fontFamily, 'normal');
+        doc.setFontSize(9.5);
+        const dateW = Math.max(doc.getTextWidth(hijri), doc.getTextWidth(masehi));
+        const kotaW = doc.getTextWidth(kotaPrefix);
+        const startDateX = pageWidth - marginX - dateW;
+        doc.text(kotaPrefix, startDateX - kotaW, y);
+        doc.text(hijri, startDateX, y);
+        doc.setDrawColor(17, 24, 39);
+        doc.setLineWidth(0.28);
+        doc.line(startDateX, y + 1.1, startDateX + dateW, y + 1.1);
+        y += 4.3;
+        doc.text(masehi, startDateX, y);
+        y += 6;
+
+        const colLeftCenter = marginX + contentWidth * 0.25;
+        const colRightCenter = marginX + contentWidth * 0.75;
+        if (stempelAsset) {
+          drawFittedImage(doc, stempelAsset, pageWidth / 2 - 12, y - 1, 24, 24);
+        }
+        if (sigKetuaAsset) {
+          drawFittedImage(doc, sigKetuaAsset, colLeftCenter - 16, y, 32, 14);
+        }
+        if (options.organisasi === 'BERSAMA' ? sigKetuaIppnuAsset : sigSekAsset) {
+          drawFittedImage(
+            doc,
+            options.organisasi === 'BERSAMA' ? sigKetuaIppnuAsset : sigSekAsset,
+            colRightCenter - 16,
+            y,
+            32,
+            14
+          );
+        }
+        y += 16;
+
+        doc.setFont(fontFamily, 'bold');
+        doc.setFontSize(9.5);
+        const leftName = options.namaKetua || (options.organisasi === 'BERSAMA' ? '[NAMA KETUA IPNU]' : '[NAMA KETUA]');
+        const rightName =
+          options.organisasi === 'BERSAMA'
+            ? options.namaKetuaIppnu || '[NAMA KETUA IPPNU]'
+            : options.namaSekretaris || '[NAMA SEKRETARIS]';
+        const leftRole = options.organisasi === 'BERSAMA' ? 'Ketua IPNU' : 'Ketua';
+        const rightRole = options.organisasi === 'BERSAMA' ? 'Ketua IPPNU' : 'Sekretaris';
+
+        doc.text(sanitizePdfText(leftName.toUpperCase()), colLeftCenter, y, { align: 'center' });
+        doc.text(sanitizePdfText(rightName.toUpperCase()), colRightCenter, y, { align: 'center' });
+        y += 4;
+        doc.setFont(fontFamily, 'italic');
+        doc.setFontSize(9);
+        doc.text(leftRole, colLeftCenter, y, { align: 'center' });
+        doc.text(rightRole, colRightCenter, y, { align: 'center' });
+      }
+    }
+  }
+
   const safeNumber = (options.letterNumber || 'Surat_Resmi')
     .replace(/[^a-zA-Z0-9_-]+/g, '_')
     .replace(/^_+|_+$/g, '')
@@ -931,3 +1122,183 @@ export function downloadSuratSummaryPdf(options: SuratSummaryPdfOptions): string
   triggerBlobDownload(blob, filename, 'application/pdf');
   return filename;
 }
+
+export function downloadNotulensiPdf(params: {
+  workspace: Workspace;
+  notulensi: WorkspaceNotulensi;
+}): string {
+  const { workspace, notulensi } = params;
+  const doc = new jsPDF({
+    orientation: 'portrait',
+    unit: 'mm',
+    format: 'a4',
+  });
+
+  const subtitle = `${workspace.tingkatan} ${workspace.banom} ${workspace.nama_lembaga} · ${notulensi.jenis_rapat}`;
+  let y =
+    addBrandedHeader(doc, {
+      title: 'NOTULENSI RAPAT / DISKUSI',
+      subtitle: sanitizePdfText(subtitle),
+      date: sanitizePdfText(notulensi.tanggal || '-'),
+    }) + 4;
+
+  const waktuLabel =
+    notulensi.waktu_mulai || notulensi.waktu_selesai
+      ? `${notulensi.waktu_mulai || '--:--'} s.d. ${notulensi.waktu_selesai || 'Selesai'} WIB`
+      : '-';
+
+  const metaRows: string[][] = [
+    ['Judul Rapat / Diskusi', sanitizePdfText(notulensi.judul_rapat || '-')],
+    ['Jenis Forum', sanitizePdfText(notulensi.jenis_rapat || '-')],
+    ['Hari / Tanggal', sanitizePdfText(notulensi.tanggal || '-')],
+    ['Waktu', sanitizePdfText(waktuLabel)],
+    ['Tempat / Media', sanitizePdfText(notulensi.tempat || '-')],
+    ['Pimpinan Rapat', sanitizePdfText(notulensi.pimpinan_rapat || '-')],
+    ['Notulis', sanitizePdfText(notulensi.notulis_nama || '-')],
+    ['Status Dokumen', sanitizePdfText(notulensi.status || 'Draft')],
+  ];
+  if (notulensi.linked_agenda_title) {
+    metaRows.push(['Agenda Tertaut', sanitizePdfText(notulensi.linked_agenda_title)]);
+  }
+
+  autoTable(doc, {
+    startY: y,
+    margin: { left: 14, right: 14 },
+    head: [['Informasi Forum', 'Keterangan']],
+    body: metaRows,
+    theme: 'grid',
+    headStyles: { fillColor: [5, 150, 105], textColor: [255, 255, 255] },
+    columnStyles: {
+      0: { cellWidth: 50, fontStyle: 'bold' },
+      1: { cellWidth: 'auto' },
+    },
+    styles: { fontSize: 9.5, cellPadding: 3 },
+  });
+
+  y = ((doc as any).lastAutoTable?.finalY || y + 30) + 6;
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const ensurePage = (needed: number) => {
+    if (y + needed > pageHeight - 18) {
+      doc.addPage();
+      y = 18;
+    }
+  };
+
+  // Peserta Hadir
+  ensurePage(18);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10.5);
+  doc.setTextColor(17, 24, 39);
+  doc.text(`1. Daftar Peserta Hadir (${notulensi.peserta_hadir?.length || 0} Orang)`, 14, y);
+  y += 5;
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9.5);
+  const pesertaText =
+    notulensi.peserta_hadir && notulensi.peserta_hadir.length > 0
+      ? notulensi.peserta_hadir.map((p, idx) => `${idx + 1}. ${sanitizePdfText(p)}`).join('   |   ')
+      : 'Belum ada daftar hadir tercatat.';
+  const pesertaWrapped = doc.splitTextToSize(pesertaText, 182) as string[];
+  pesertaWrapped.forEach((line) => {
+    ensurePage(5);
+    doc.text(line, 14, y);
+    y += 4.5;
+  });
+  y += 4;
+
+  // Pembahasan
+  ensurePage(18);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10.5);
+  doc.text('2. Pokok Pembahasan & Dinamika Diskusi', 14, y);
+  y += 5;
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9.5);
+  const discussionLines = doc.splitTextToSize(
+    sanitizePdfText(notulensi.pembahasan || '-'),
+    182
+  ) as string[];
+  discussionLines.forEach((line) => {
+    ensurePage(5);
+    doc.text(line, 14, y);
+    y += 4.5;
+  });
+  y += 4;
+
+  // Keputusan Rapat
+  ensurePage(18);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10.5);
+  doc.text('3. Poin Keputusan / Kesimpulan Rapat', 14, y);
+  y += 5;
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9.5);
+  if (notulensi.keputusan_rapat && notulensi.keputusan_rapat.length > 0) {
+    notulensi.keputusan_rapat.forEach((dec, idx) => {
+      const wrapped = doc.splitTextToSize(`${idx + 1}. ${sanitizePdfText(dec)}`, 180) as string[];
+      wrapped.forEach((line) => {
+        ensurePage(5);
+        doc.text(line, 15, y);
+        y += 4.5;
+      });
+    });
+  } else {
+    doc.text('Tidak ada poin keputusan terpisah.', 14, y);
+    y += 5;
+  }
+  y += 4;
+
+  // Rencana Tindak Lanjut
+  if (notulensi.tindak_lanjut && notulensi.tindak_lanjut.length > 0) {
+    ensurePage(24);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(10.5);
+    doc.text('4. Rencana Tindak Lanjut (RTL)', 14, y);
+    y += 4;
+    autoTable(doc, {
+      startY: y,
+      margin: { left: 14, right: 14 },
+      head: [['No', 'Agenda Tindak Lanjut', 'Penanggung Jawab', 'Tenggat', 'Status']],
+      body: notulensi.tindak_lanjut.map((rtl, idx) => [
+        String(idx + 1),
+        sanitizePdfText(rtl.tugas),
+        sanitizePdfText(rtl.penanggung_jawab || '-'),
+        sanitizePdfText(rtl.tenggat || '-'),
+        sanitizePdfText(rtl.status || 'Belum'),
+      ]),
+      theme: 'grid',
+      headStyles: { fillColor: [15, 23, 42], textColor: [255, 255, 255] },
+      columnStyles: {
+        0: { cellWidth: 10, halign: 'center' },
+        3: { cellWidth: 26 },
+        4: { cellWidth: 22 },
+      },
+      styles: { fontSize: 9, cellPadding: 2.5 },
+    });
+    y = ((doc as any).lastAutoTable?.finalY || y + 20) + 10;
+  } else {
+    y += 6;
+  }
+
+  // Signature Footer
+  ensurePage(28);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9.5);
+  doc.text('Pimpinan Rapat,', 45, y, { align: 'center' });
+  doc.text('Notulis,', 160, y, { align: 'center' });
+  y += 16;
+  doc.setFont('helvetica', 'bold');
+  doc.text(sanitizePdfText(notulensi.pimpinan_rapat || '-'), 45, y, { align: 'center' });
+  doc.text(sanitizePdfText(notulensi.notulis_nama || '-'), 160, y, { align: 'center' });
+
+  const safeTitle = (notulensi.judul_rapat || 'Notulensi')
+    .replace(/[^a-zA-Z0-9_-]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 48);
+  const safeDate = (notulensi.tanggal || 'Rapat').replace(/[^0-9-]+/g, '');
+  const filename = `Notulensi_${safeTitle || 'Rapat'}_${safeDate || 'Doc'}.pdf`;
+
+  const blob = doc.output('blob');
+  triggerBlobDownload(blob, filename, 'application/pdf');
+  return filename;
+}
+

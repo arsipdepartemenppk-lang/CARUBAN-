@@ -34,7 +34,9 @@ import {
   computeDefaultSkEndDate,
   getMasaKhidmatYearsByTingkatan,
 } from '../../utils/pedomanIpnuIppnu';
+import { toISODateString } from '../../utils/dateUtils';
 import { uploadDocumentFile } from '../../utils/uploadUtils';
+import { validateSkKepengurusanFile } from '../../utils/documentValidation';
 import { isNonCadrePatronPosition } from '../../utils/workspaceRosterUtils';
 import type {
   WorkspaceBanom,
@@ -42,9 +44,21 @@ import type {
   WorkspaceTingkatan,
 } from '../../types/workspace';
 
+export interface SkPublisherPreset {
+  master_pk_id?: string;
+  banom?: WorkspaceBanom;
+  tingkatan?: WorkspaceTingkatan;
+  nama_lembaga?: string;
+  zona_koorzon?: string;
+  alamat?: string;
+  lat?: number;
+  lng?: number;
+}
+
 interface SkPublisherPanelProps {
   users?: UserAccountCandidate[];
   decryptedMembers?: LookupMemberCandidate[];
+  initialPreset?: SkPublisherPreset | null;
   onPublished?: (workspaceId: string, namaLembaga: string) => void;
   onCancel?: () => void;
   compactHeader?: boolean;
@@ -53,6 +67,7 @@ interface SkPublisherPanelProps {
 export const SkPublisherPanel: React.FC<SkPublisherPanelProps> = ({
   users: propUsers,
   decryptedMembers: propMembers,
+  initialPreset = null,
   onPublished,
   onCancel,
   compactHeader = false,
@@ -66,7 +81,7 @@ export const SkPublisherPanel: React.FC<SkPublisherPanelProps> = ({
     Array<{ nama: string; banom?: string; tingkatan?: string; zona?: string; alamat?: string; lat?: number; lng?: number }>
   >([]);
 
-  const todayIso = new Date().toISOString().slice(0, 10);
+  const todayIso = toISODateString(new Date());
   const [wsForm, setWsForm] = useState({
     banom: 'IPNU' as WorkspaceBanom,
     tingkatan: 'PAC' as WorkspaceTingkatan,
@@ -91,6 +106,31 @@ export const SkPublisherPanel: React.FC<SkPublisherPanelProps> = ({
   const isGlobalAdmin = isAdminOrDeveloper(role);
   const effectiveUsers = propUsers ?? fetchedUsers;
   const effectiveMembers = propMembers ?? fetchedMembers;
+
+  useEffect(() => {
+    if (!initialPreset) return;
+    setIsEndDateManual(false);
+    setWsForm((prev) => {
+      const nextTingkatan = initialPreset.tingkatan || prev.tingkatan;
+      return {
+        ...prev,
+        banom: initialPreset.banom || prev.banom,
+        tingkatan: nextTingkatan,
+        nama_lembaga: initialPreset.nama_lembaga || prev.nama_lembaga,
+        zona_koorzon: initialPreset.zona_koorzon || prev.zona_koorzon,
+        alamat: initialPreset.alamat || prev.alamat,
+        lat:
+          typeof initialPreset.lat === 'number'
+            ? String(initialPreset.lat)
+            : prev.lat,
+        lng:
+          typeof initialPreset.lng === 'number'
+            ? String(initialPreset.lng)
+            : prev.lng,
+        tgl_berakhir_sk: computeDefaultSkEndDate(prev.tgl_mulai_sk, nextTingkatan),
+      };
+    });
+  }, [initialPreset]);
 
   useEffect(() => {
     if (!user?.uid || propUsers) return;
@@ -250,17 +290,24 @@ export const SkPublisherPanel: React.FC<SkPublisherPanelProps> = ({
         tgl_berakhir_sk: nextEnd,
       };
     });
-    setIsEndDateManual(Boolean(parsed.metadata.tgl_berakhir_sk));
+    setIsEndDateManual(Boolean(parsed.metadata.hasExplicitEndDate));
     return resolved;
   };
 
   const handleSkPdfUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
-    setSelectedSkPdfFile(file);
     setParsingPdf(true);
     try {
-      const text = await extractPdfText(file);
+      const check = await validateSkKepengurusanFile(file);
+      if (!check.valid) {
+        setSelectedSkPdfFile(null);
+        showToast(check.error || 'File ditolak: bukan PDF SK Kepengurusan yang sah.', 'error');
+        return;
+      }
+      setSelectedSkPdfFile(file);
+      const text = check.extractedText ?? (await extractPdfText(file));
       setRawSkText(text);
       const resolved = runParseAndAutoMatch(text);
       showToast(
@@ -268,6 +315,7 @@ export const SkPublisherPanel: React.FC<SkPublisherPanelProps> = ({
         'success'
       );
     } catch (err: any) {
+      setSelectedSkPdfFile(null);
       showToast('Gagal membaca file PDF SK: ' + (err?.message || 'error'), 'error');
     } finally {
       setParsingPdf(false);
@@ -417,6 +465,7 @@ export const SkPublisherPanel: React.FC<SkPublisherPanelProps> = ({
         },
         sk_file_url: skFileUrl,
         sk_file_name: skFileName,
+        master_pk_id: initialPreset?.master_pk_id,
         autoActivate: true,
         syncPcSekretarisFlag: isGlobalAdmin,
         actor: {
@@ -827,12 +876,12 @@ export const SkPublisherPanel: React.FC<SkPublisherPanelProps> = ({
                                 prev.map((it, i) => (i === idx ? { ...it, nia: val } : it))
                               );
                             }}
-                            placeholder="Opsional (bisa tanpa NIA)"
+                            placeholder="NIA Caruban Core / Pusat"
                             className="w-28 rounded border border-[var(--border-main)] bg-[var(--bg-app)] px-1.5 py-1 font-mono text-[11px]"
                           />
                           {entry.nia_cabang && entry.nia_pusat && entry.nia_cabang !== entry.nia_pusat && (
                             <p className="text-[9px] font-mono text-sky-400">
-                              Pusat: {entry.nia_pusat}
+                              Pusat (PP): {entry.nia_pusat}
                             </p>
                           )}
                         </div>

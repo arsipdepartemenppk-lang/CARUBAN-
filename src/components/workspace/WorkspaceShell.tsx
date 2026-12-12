@@ -18,7 +18,7 @@ import {
   Users,
   Wallet,
 } from 'lucide-react';
-import { collection, limit, onSnapshot, query, where } from 'firebase/firestore';
+import { collection, doc, getDoc, limit, onSnapshot, query, where } from 'firebase/firestore';
 import { db } from '../../firebase';
 import { cn } from '../../lib/utils';
 import { useFirebase } from '../FirebaseProvider';
@@ -48,10 +48,11 @@ import {
   type WorkspaceKasTransaction,
 } from './WorkspaceFinance';
 import { WorkspaceLpjCompiler } from './WorkspaceLpjCompiler';
-import { SkPublisherPanel } from './SkPublisherPanel';
+import { SkPublisherPanel, type SkPublisherPreset } from './SkPublisherPanel';
 import type {
   WorkspaceMember,
   WorkspaceMenuKey,
+  WorkspaceNotulensi,
   WorkspacePolicy,
   WorkspaceProgram,
 } from '../../types/workspace';
@@ -104,7 +105,7 @@ const WORKSPACE_TABS: WorkspaceNavItem[] = [
   {
     key: 'kesekretariatan',
     label: 'Kesekretariatan (Sekretaris)',
-    description: 'Persuratan terkunci, agenda & arsip resmi',
+    description: 'Persuratan terkunci, agenda, notulensi rapat & arsip resmi',
     icon: BookOpen,
   },
   {
@@ -149,10 +150,12 @@ export const WorkspaceShell: React.FC = () => {
   const [lettersInCount, setLettersInCount] = useState(0);
   const [attendances, setAttendances] = useState<any[]>([]);
   const [transactions, setTransactions] = useState<WorkspaceKasTransaction[]>([]);
+  const [notulensiList, setNotulensiList] = useState<WorkspaceNotulensi[]>([]);
   const [fullMembers, setFullMembers] = useState<Member[]>([]);
 
   // Exclusive SK Publisher Modal (only Admin, Developer, Sekjen / Sekretaris PC)
   const [isPublishSkOpen, setIsPublishSkOpen] = useState(false);
+  const [skPreset, setSkPreset] = useState<SkPublisherPreset | null>(null);
 
   const isGlobalAdmin = isAdminOrDeveloper(role);
   const isDeveloper = role === 'developer';
@@ -174,6 +177,63 @@ export const WorkspaceShell: React.FC = () => {
       }
     }
   }, [requestedTab, visibleTabs, activeTab, canViewKoorzonCockpit, setSearchParams]);
+
+  // Deep link support from Master PK: ?workspaceId=... or ?createPkId=...
+  const requestedWorkspaceId = searchParams.get('workspaceId');
+  const requestedCreatePkId = searchParams.get('createPkId');
+
+  useEffect(() => {
+    if (!requestedWorkspaceId) return;
+    const existsInAvailable = availableWorkspaces.some(
+      (opt) => opt.workspace.id === requestedWorkspaceId
+    );
+    if (!existsInAvailable) return;
+
+    if (activeWorkspace?.id !== requestedWorkspaceId) {
+      void switchWorkspace(requestedWorkspaceId);
+    }
+    const nextParams = new URLSearchParams(searchParams);
+    nextParams.delete('workspaceId');
+    setSearchParams(nextParams, { replace: true });
+  }, [
+    requestedWorkspaceId,
+    availableWorkspaces,
+    activeWorkspace?.id,
+    switchWorkspace,
+    searchParams,
+    setSearchParams,
+  ]);
+
+  useEffect(() => {
+    if (!requestedCreatePkId || !canPublishSk || !user?.uid) return;
+    let cancelled = false;
+    getDoc(doc(db, 'pks', requestedCreatePkId))
+      .then((snap) => {
+        if (cancelled || !snap.exists()) return;
+        const pkData = snap.data() as any;
+        setSkPreset({
+          master_pk_id: snap.id,
+          banom: pkData.organisasi === 'IPPNU' ? 'IPPNU' : 'IPNU',
+          tingkatan: 'PK',
+          nama_lembaga: pkData.namaPK || '',
+          zona_koorzon: pkData.zona || 'Zona 1',
+          alamat: pkData.alamat || '',
+          lat: typeof pkData.lat === 'number' ? pkData.lat : undefined,
+          lng: typeof pkData.lng === 'number' ? pkData.lng : undefined,
+        });
+        setIsPublishSkOpen(true);
+        const nextParams = new URLSearchParams(searchParams);
+        nextParams.delete('createPkId');
+        setSearchParams(nextParams, { replace: true });
+      })
+      .catch((err) => {
+        console.warn('Prefill Master PK notice:', err?.message || err);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [requestedCreatePkId, canPublishSk, user?.uid, searchParams, setSearchParams]);
 
   // Subscribe to decrypted members once for NIA auto-lookup & full identity directory
   useEffect(() => {
@@ -219,6 +279,7 @@ export const WorkspaceShell: React.FC = () => {
       setLettersOut([]);
       setLettersInCount(0);
       setTransactions([]);
+      setNotulensiList([]);
       return;
     }
 
@@ -306,6 +367,18 @@ export const WorkspaceShell: React.FC = () => {
       }
     );
 
+    const unsubNotulensi = onSnapshot(
+      query(collection(db, 'workspace_notulensi'), where('workspace_id', '==', wsId), limit(200)),
+      (snap) => {
+        setNotulensiList(
+          snap.docs.map((d) => ({ id: d.id, ...d.data() } as WorkspaceNotulensi))
+        );
+      },
+      (err) => {
+        console.warn('WorkspaceShell notulensi notice:', err?.message || err);
+      }
+    );
+
     return () => {
       unsubMembers();
       unsubPolicies();
@@ -315,6 +388,7 @@ export const WorkspaceShell: React.FC = () => {
       unsubLettersIn();
       unsubKas();
       unsubAtt();
+      unsubNotulensi();
     };
   }, [activeWorkspace?.id]);
 
@@ -350,7 +424,7 @@ export const WorkspaceShell: React.FC = () => {
       kepengurusan_anggota: `${activeMemberCount}/${scopedAnggotaCount}`,
       kebijakan: `${policies.length}`,
       program: `${programs.length}`,
-      kesekretariatan: `${lettersOut.length + lettersInCount}`,
+      kesekretariatan: `${lettersOut.length + lettersInCount + notulensiList.length}`,
       keuangan: `${transactions.length}`,
     }),
     [
@@ -360,6 +434,7 @@ export const WorkspaceShell: React.FC = () => {
       programs.length,
       lettersOut.length,
       lettersInCount,
+      notulensiList.length,
       transactions.length,
     ]
   );
@@ -461,7 +536,10 @@ export const WorkspaceShell: React.FC = () => {
           {canPublishSk && (
             <button
               type="button"
-              onClick={() => setIsPublishSkOpen(true)}
+              onClick={() => {
+                setSkPreset(null);
+                setIsPublishSkOpen(true);
+              }}
               className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold whitespace-nowrap shrink-0 transition-colors cursor-pointer"
             >
               <Plus size={15} />
@@ -844,6 +922,8 @@ export const WorkspaceShell: React.FC = () => {
                 lettersInCount={lettersInCount}
                 agendas={agendas}
                 policies={policies}
+                notulensiList={notulensiList}
+                wsMembers={wsMembers}
               />
             )}
             {activeTab === 'keuangan' && (
@@ -878,13 +958,18 @@ export const WorkspaceShell: React.FC = () => {
           <div className="w-full max-w-5xl rounded-2xl border border-[var(--border-main)] bg-[var(--bg-card)] p-5 max-h-[92dvh] overflow-y-auto shadow-2xl">
             <SkPublisherPanel
               decryptedMembers={decryptedMembers}
+              initialPreset={skPreset}
               onPublished={(wsId) => {
                 setIsPublishSkOpen(false);
+                setSkPreset(null);
                 if (isGlobalAdmin) {
                   setTimeout(() => switchWorkspace(wsId), 350);
                 }
               }}
-              onCancel={() => setIsPublishSkOpen(false)}
+              onCancel={() => {
+                setIsPublishSkOpen(false);
+                setSkPreset(null);
+              }}
             />
           </div>
         </div>

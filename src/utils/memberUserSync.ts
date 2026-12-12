@@ -195,8 +195,11 @@ export async function linkUserAndMember(options: {
     userPatch.memberId = memberDocId;
     userPatch.linkedAt = now;
   }
-  if (memberData?.nomorIndukAnggota && (isAdminActor || !userData?.nomorIndukAnggota)) {
-    userPatch.nomorIndukAnggota = String(memberData.nomorIndukAnggota).slice(0, 80);
+  const resolvedPrimaryNia = String(
+    memberData?.nomorIndukAnggota || memberData?.niaCabang || memberData?.niaPusat || ''
+  ).trim();
+  if (resolvedPrimaryNia && (isAdminActor || !userData?.nomorIndukAnggota)) {
+    userPatch.nomorIndukAnggota = resolvedPrimaryNia.slice(0, 80);
   }
   if (validBanom && (isAdminActor || !userData?.banom)) {
     userPatch.banom = validBanom;
@@ -309,6 +312,8 @@ export async function syncMemberToLinkedUser(options: {
     noHp?: string;
     email?: string;
     nomorIndukAnggota?: string;
+    niaCabang?: string;
+    niaPusat?: string;
     organisasi?: string;
     statusPimpinan?: string;
     namaSekolah?: string;
@@ -353,8 +358,11 @@ export async function syncMemberToLinkedUser(options: {
       memberId,
       updatedAt: new Date().toISOString(),
     };
-    if (memberPlainData.nomorIndukAnggota) {
-      patch.nomorIndukAnggota = String(memberPlainData.nomorIndukAnggota).slice(0, 80);
+    const primaryNia = String(
+      memberPlainData.nomorIndukAnggota || memberPlainData.niaCabang || memberPlainData.niaPusat || ''
+    ).trim();
+    if (primaryNia) {
+      patch.nomorIndukAnggota = primaryNia.slice(0, 80);
     }
     if (memberPlainData.namaLengkap) {
       patch.displayName = String(memberPlainData.namaLengkap).slice(0, 160);
@@ -426,6 +434,8 @@ export async function createMemberFromUser(options: {
   const encryptedPayload = encryptMemberRecord({
     namaLengkap: targetUser.displayName || targetUser.email?.split('@')[0] || 'Anggota',
     nomorIndukAnggota: generatedNia,
+    niaCabang: generatedNia,
+    niaPusat: '',
     noHp: targetUser.phoneNumber || '',
     email: targetUser.email || '',
     namaSekolah: targetUser.asalPimpinan || targetUser.namaSekolah || 'PC IPNU IPPNU Kab. Cirebon',

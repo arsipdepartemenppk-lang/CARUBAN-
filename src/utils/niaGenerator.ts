@@ -1,11 +1,12 @@
 /**
- * Generator NIA (Nomor Induk Anggota) Otomatis
- * Sesuai Standar Administrasi PC IPNU Kabupaten Cirebon & PP IPNU
- * 
+ * Generator NIA Kab. Cirebon Otomatis (Caruban Core)
+ * Digunakan sebagai identitas internal resmi PC IPNU/IPPNU Kab. Cirebon yang dibuat
+ * otomatis oleh aplikasi Caruban Core, terpisah dari NIA Pusat (PP/SIPP) yang bersifat opsional.
+ *
  * Format: [Kode Wilayah].[Kode Cabang].[Kode Status/Tingkat].[Tahun Registrasi].[Nomor Urut 4 Digit]
  * Contoh: 10.20.03.26.0042
- * - 10: PW IPNU Jawa Barat
- * - 20: PC IPNU Kabupaten Cirebon
+ * - 10: PW IPNU/IPPNU Jawa Barat
+ * - 20: PC IPNU/IPPNU Kabupaten Cirebon
  * - 01/02/03/04/05: Tingkatan Kepengurusan
  * - 26: Tahun Angkatan / Registrasi (2026)
  * - 0042: Nomor Urut Kader/Anggota Terdaftar
@@ -144,3 +145,41 @@ export function parseNIADescription(nia: string): {
     urutan: '-'
   };
 }
+
+/**
+ * Resolves Dual-NIA fields consistently for display, matching, and exports:
+ * - niaCabang: NIA Kab. Cirebon (otomatis dibuat oleh Caruban Core)
+ * - niaPusat: NIA Pusat / PP (opsional, dari SIPP Pimpinan Pusat)
+ * - primaryNia: Identifier utama untuk lookup/QR (niaCabang || niaPusat)
+ */
+export function resolveMemberDualNia(
+  record?: {
+    nomorIndukAnggota?: string | null;
+    niaCabang?: string | null;
+    niaPusat?: string | null;
+    nia?: string | null;
+    nia_cabang?: string | null;
+    nia_pusat?: string | null;
+  } | null
+): {
+  niaCabang: string;
+  niaPusat: string;
+  primaryNia: string;
+} {
+  if (!record) {
+    return { niaCabang: '', niaPusat: '', primaryNia: '' };
+  }
+  const clean = (val?: string | null) => String(val || '').trim();
+  const explicitPusat = clean(record.niaPusat) || clean(record.nia_pusat);
+  const explicitCabang = clean(record.niaCabang) || clean(record.nia_cabang);
+  const fallbackPrimary = clean(record.nomorIndukAnggota) || clean(record.nia);
+
+  const niaCabang =
+    explicitCabang ||
+    (fallbackPrimary && fallbackPrimary !== explicitPusat ? fallbackPrimary : '');
+  const niaPusat = explicitPusat;
+  const primaryNia = niaCabang || niaPusat || fallbackPrimary;
+
+  return { niaCabang, niaPusat, primaryNia };
+}
+

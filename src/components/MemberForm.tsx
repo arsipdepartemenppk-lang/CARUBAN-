@@ -2,18 +2,23 @@ import React, { useState, useRef, useEffect } from 'react';
 import { 
   UserPlus, Upload, X, Camera, RefreshCw, CheckCircle2, 
   AlertCircle, Trash2, ShieldCheck, UserCheck, Eye, EyeOff, GraduationCap, Building2,
-  MapPin, Navigation, Loader2
+  MapPin, Navigation, Loader2, FileCheck2, FileText
 } from 'lucide-react';
 import { collection, limit, onSnapshot, query, orderBy } from 'firebase/firestore';
 import { db } from '../firebase';
 import { cn } from '../lib/utils';
 import { useToast } from './Toast';
+import { useFirebase } from './FirebaseProvider';
+import { uploadDocumentFile } from '../utils/uploadUtils';
+import { validateKaderisasiCertificateFile } from '../utils/documentValidation';
+import { FilePreviewModal } from './FilePreviewModal';
 import { 
   generateAutomaticNIA, 
   TINGKAT_CODES, 
   TINGKAT_LABELS, 
   parseNIADescription, 
-  isNIAUnique 
+  isNIAUnique,
+  resolveMemberDualNia,
 } from '../utils/niaGenerator';
 import { processAndUploadMemberPhoto } from '../utils/memberPhotoUtils';
 import MapPicker from './MapPicker';
@@ -55,8 +60,17 @@ export const MemberForm: React.FC<MemberFormProps> = ({
   submitting = false,
 }) => {
   const { showToast } = useToast();
+  const { user } = useFirebase();
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [isPhotoProcessing, setIsPhotoProcessing] = useState(false);
+  const [uploadingCertStage, setUploadingCertStage] = useState<string | null>(null);
+  const [certErrors, setCertErrors] = useState<Record<string, string>>({});
+  const [previewCert, setPreviewCert] = useState<{
+    url: string;
+    name?: string;
+    type?: string;
+    title: string;
+  } | null>(null);
   const [isCameraActive, setIsCameraActive] = useState(false);
   const [isStartingCamera, setIsStartingCamera] = useState(false);
   const [isVideoReady, setIsVideoReady] = useState(false);
@@ -475,8 +489,9 @@ export const MemberForm: React.FC<MemberFormProps> = ({
   };
 
   const currentFoto = formData.foto || formData.fotoUrl;
-  const currentCabangNia = formData.niaCabang ?? (formData.nomorIndukAnggota !== formData.niaPusat ? formData.nomorIndukAnggota : '') ?? '';
-  const niaParsed = parseNIADescription(currentCabangNia || formData.nomorIndukAnggota);
+  const dualNia = resolveMemberDualNia(formData);
+  const currentCabangNia = formData.niaCabang ?? dualNia.niaCabang;
+  const niaParsed = parseNIADescription(currentCabangNia || dualNia.primaryNia);
 
   return (
     <form onSubmit={handleSubmit} className="space-y-6 text-[var(--text-main)]">
@@ -719,7 +734,7 @@ export const MemberForm: React.FC<MemberFormProps> = ({
       </div>
 
       {/* ============================================================== */}
-      {/* 2. NOMOR INDUK ANGGOTA DUAL-NIA (KAB. CIREBON & PUSAT / PP)     */}
+      {/* 2. NOMOR INDUK ANGGOTA DUAL-NIA (CARUBAN CORE & PUSAT / PP)    */}
       {/* ============================================================== */}
       <div className="bg-[var(--bg-app)]/60 border border-[var(--border-main)] rounded-2xl p-5 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-[var(--border-main)] pb-3">
@@ -731,7 +746,7 @@ export const MemberForm: React.FC<MemberFormProps> = ({
               </h3>
             </div>
             <p className="text-[11px] text-[var(--text-muted)] mt-1">
-              Cukup isi salah satu jika hanya memiliki 1 jenis NIA; isi keduanya jika sudah terbit dari PP maupun PC.
+              NIA Kab. Cirebon dibuat otomatis oleh aplikasi Caruban Core. Jika kader sudah memiliki NIA resmi dari Pimpinan Pusat (PP/SIPP), isi juga di kolom sebelah kanan agar tersimpan bersamaan.
             </p>
           </div>
 
@@ -741,16 +756,16 @@ export const MemberForm: React.FC<MemberFormProps> = ({
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 text-[11px] font-bold transition-all w-fit shrink-0"
           >
             <RefreshCw size={12} className={cn(autoNiaGenerated && "rotate-180 transition-transform")} />
-            <span>Generate NIA Kab. Cirebon</span>
+            <span>Generate Otomatis (Caruban Core)</span>
           </button>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-          {/* NIA Khusus Kabupaten Cirebon */}
+          {/* NIA Kab. Cirebon (Otomatis Caruban Core) */}
           <div className="space-y-1.5">
-            <label htmlFor="niaCabang" className="text-[11px] font-bold text-[var(--text-main)] flex items-center justify-between">
-              <span>NIA Kab. Cirebon (Daerah)</span>
-              <span className="text-[10px] font-semibold text-emerald-400">Format PC (10.20...)</span>
+            <label htmlFor="niaCabang" className="text-[11px] font-bold text-[var(--text-main)] flex items-center justify-between gap-2">
+              <span>NIA Kab. Cirebon (Caruban Core)</span>
+              <span className="text-[10px] font-semibold text-emerald-400">Otomatis · 10.20...</span>
             </label>
             <div className="relative">
               <input
@@ -774,7 +789,7 @@ export const MemberForm: React.FC<MemberFormProps> = ({
               />
               {autoNiaGenerated && (
                 <span className="absolute right-3 top-1/2 -translate-y-1/2 flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/10 text-emerald-400 text-[10px] font-bold border border-emerald-500/20">
-                  <CheckCircle2 size={11} /> Otomatis
+                  <CheckCircle2 size={11} /> Caruban Core
                 </span>
               )}
             </div>
@@ -787,9 +802,9 @@ export const MemberForm: React.FC<MemberFormProps> = ({
 
           {/* NIA Pusat / PP (SIPP) */}
           <div className="space-y-1.5">
-            <label htmlFor="niaPusat" className="text-[11px] font-bold text-[var(--text-main)] flex items-center justify-between">
+            <label htmlFor="niaPusat" className="text-[11px] font-bold text-[var(--text-main)] flex items-center justify-between gap-2">
               <span>NIA Pusat / PP (SIPP)</span>
-              <span className="text-[10px] font-semibold text-sky-400">Opsional</span>
+              <span className="text-[10px] font-semibold text-sky-400">Opsional (Dari PP)</span>
             </label>
             <input
               id="niaPusat"
@@ -1448,32 +1463,181 @@ export const MemberForm: React.FC<MemberFormProps> = ({
                   </label>
                 </div>
 
-                {/* Kolom Waktu & Tempat yang aktif jika dicentang */}
+                {/* Kolom Waktu, Tempat & Bukti Sertifikat yang aktif jika dicentang */}
                 {isChecked && (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-[var(--border-main)]">
-                    <div className="space-y-1">
-                      <label className="text-[10px] font-bold text-[var(--text-muted)] uppercase tracking-wider block">
-                        Waktu Pelaksanaan {stage.level}
-                      </label>
-                      <input 
-                        type="text"
-                        value={stageData.waktu || ''}
-                        onChange={(e) => handleFieldChange('waktu', e.target.value)}
-                        placeholder="Contoh: 12-14 Oktober 2023"
-                        className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-xs text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-emerald-500"
-                      />
+                  <div className="space-y-3 pt-2 border-t border-[var(--border-main)]">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="space-y-1">
+                        <label className="text-[10px] font-bold text-[var(--text-muted)] uppercase tracking-wider block">
+                          Waktu Pelaksanaan {stage.level}
+                        </label>
+                        <input 
+                          type="text"
+                          value={stageData.waktu || ''}
+                          onChange={(e) => handleFieldChange('waktu', e.target.value)}
+                          placeholder="Contoh: 12-14 Oktober 2023"
+                          className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-xs text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-[10px] font-bold text-[var(--text-muted)] uppercase tracking-wider block">
+                          Tempat / Penyelenggara {stage.level}
+                        </label>
+                        <input 
+                          type="text"
+                          value={stageData.tempat || ''}
+                          onChange={(e) => handleFieldChange('tempat', e.target.value)}
+                          placeholder="Contoh: Ponpes Babakan Ciwaringin / PAC Weru"
+                          className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-xs text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                        />
+                      </div>
                     </div>
-                    <div className="space-y-1">
-                      <label className="text-[10px] font-bold text-[var(--text-muted)] uppercase tracking-wider block">
-                        Tempat / Penyelenggara {stage.level}
-                      </label>
-                      <input 
-                        type="text"
-                        value={stageData.tempat || ''}
-                        onChange={(e) => handleFieldChange('tempat', e.target.value)}
-                        placeholder="Contoh: Ponpes Babakan Ciwaringin / PAC Weru"
-                        className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-xs text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-emerald-500"
-                      />
+
+                    {/* Bukti Sertifikat Pengkaderan */}
+                    <div className="rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)]/70 p-2.5 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5">
+                          <FileCheck2 size={13} className={stageData.sertifikatUrl ? 'text-emerald-500' : 'text-[var(--text-muted)]'} />
+                          <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--text-main)]">
+                            Bukti Sertifikat {stage.level}
+                          </span>
+                        </div>
+                        <label
+                          className={cn(
+                            'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[10px] font-bold border transition-all cursor-pointer',
+                            uploadingCertStage === stage.key
+                              ? 'bg-emerald-500/20 border-emerald-500/30 text-emerald-400 opacity-70 cursor-wait'
+                              : 'bg-[var(--bg-card)] hover:border-emerald-500/50 border-[var(--border-main)] text-[var(--text-main)]'
+                          )}
+                        >
+                          {uploadingCertStage === stage.key ? (
+                            <Loader2 size={11} className="animate-spin text-emerald-500" />
+                          ) : (
+                            <Upload size={11} className="text-emerald-500" />
+                          )}
+                          <span>
+                            {uploadingCertStage === stage.key
+                              ? 'Memvalidasi & Mengunggah...'
+                              : stageData.sertifikatUrl
+                                ? 'Ganti Sertifikat'
+                                : 'Upload Sertifikat'}
+                          </span>
+                          <input
+                            type="file"
+                            accept=".pdf,image/jpeg,image/png,image/webp"
+                            disabled={uploadingCertStage === stage.key}
+                            onChange={async (e) => {
+                              const file = e.target.files?.[0];
+                              e.target.value = '';
+                              if (!file) return;
+                              setCertErrors((prev) => {
+                                const next = { ...prev };
+                                delete next[stage.key];
+                                return next;
+                              });
+                              setUploadingCertStage(stage.key);
+                              try {
+                                const check = await validateKaderisasiCertificateFile(file, stage.level);
+                                if (!check.valid) {
+                                  const msg = check.error || 'File ditolak karena tidak sesuai format sertifikat.';
+                                  setCertErrors((prev) => ({ ...prev, [stage.key]: msg }));
+                                  showToast(msg, 'error');
+                                  return;
+                                }
+                                const uploaded = await uploadDocumentFile(
+                                  file,
+                                  `sertifikat-kaderisasi/${stage.key}`,
+                                  user?.uid || 'member-cert'
+                                );
+                                setFormData((prev: any) => ({
+                                  ...prev,
+                                  riwayatKaderisasi: {
+                                    ...(prev.riwayatKaderisasi || {}),
+                                    [stage.key]: {
+                                      ...(prev.riwayatKaderisasi?.[stage.key] || stageData),
+                                      diikuti: true,
+                                      sertifikatUrl: uploaded.url,
+                                      sertifikatName: uploaded.fileName,
+                                      sertifikatType: uploaded.fileType,
+                                      sertifikatUploadedAt: new Date().toISOString(),
+                                    },
+                                  },
+                                }));
+                                showToast(`Sertifikat ${stage.level} tervalidasi & berhasil diunggah.`, 'success');
+                              } catch (err: any) {
+                                const msg = err?.message || `Gagal mengunggah sertifikat ${stage.level}.`;
+                                setCertErrors((prev) => ({ ...prev, [stage.key]: msg }));
+                                showToast(msg, 'error');
+                              } finally {
+                                setUploadingCertStage(null);
+                              }
+                            }}
+                            className="hidden"
+                          />
+                        </label>
+                      </div>
+
+                      {stageData.sertifikatUrl ? (
+                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-emerald-500/10 border border-emerald-500/25 px-2.5 py-1.5">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <FileText size={12} className="text-emerald-400 shrink-0" />
+                            <span className="text-[11px] font-semibold text-emerald-400 truncate max-w-[180px]">
+                              {stageData.sertifikatName || `Sertifikat ${stage.level}`}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPreviewCert({
+                                  url: stageData.sertifikatUrl,
+                                  name: stageData.sertifikatName || `Sertifikat_${stage.level}`,
+                                  type: stageData.sertifikatType,
+                                  title: `Sertifikat ${stage.level}`,
+                                })
+                              }
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 text-[10px] font-bold"
+                            >
+                              <Eye size={11} />
+                              <span>Lihat</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setFormData((prev: any) => ({
+                                  ...prev,
+                                  riwayatKaderisasi: {
+                                    ...(prev.riwayatKaderisasi || {}),
+                                    [stage.key]: {
+                                      ...(prev.riwayatKaderisasi?.[stage.key] || stageData),
+                                      sertifikatUrl: '',
+                                      sertifikatName: '',
+                                      sertifikatType: '',
+                                      sertifikatUploadedAt: '',
+                                    },
+                                  },
+                                }));
+                                showToast(`Lampiran sertifikat ${stage.level} dihapus.`, 'info');
+                              }}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-500/15 hover:bg-rose-500/25 text-rose-400 text-[10px] font-bold"
+                            >
+                              <Trash2 size={11} />
+                              <span>Hapus</span>
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <p className="text-[10px] text-[var(--text-muted)] leading-snug">
+                          Hanya menerima file Sertifikat/Syahadah asli (PDF maks. 4 hal atau JPG/PNG/WEBP). File SK, proposal, struk, atau dokumen lain otomatis ditolak.
+                        </p>
+                      )}
+
+                      {certErrors[stage.key] && (
+                        <p className="text-[10px] text-rose-400 font-semibold flex items-start gap-1">
+                          <AlertCircle size={12} className="shrink-0 mt-0.5" />
+                          <span>{certErrors[stage.key]}</span>
+                        </p>
+                      )}
                     </div>
                   </div>
                 )}
@@ -1494,13 +1658,23 @@ export const MemberForm: React.FC<MemberFormProps> = ({
         </button>
         <button
           type="submit"
-          disabled={isPhotoProcessing || externalUploading || submitting}
+          disabled={isPhotoProcessing || externalUploading || submitting || Boolean(uploadingCertStage)}
           className="flex-1 py-3 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black uppercase tracking-wider shadow-lg shadow-emerald-600/30 active:scale-95 transition-all flex items-center justify-center gap-2 disabled:opacity-50"
         >
           <CheckCircle2 size={16} />
           <span>{submitting ? 'Menyimpan...' : editingId ? 'Simpan Perubahan' : 'Daftarkan Anggota'}</span>
         </button>
       </div>
+
+      <FilePreviewModal
+        isOpen={Boolean(previewCert)}
+        onClose={() => setPreviewCert(null)}
+        fileUrl={previewCert?.url || ''}
+        fileName={previewCert?.name}
+        fileType={previewCert?.type}
+        title={previewCert?.title || 'Pratinjau Sertifikat Pengkaderan'}
+        subtitle={formData.namaLengkap || undefined}
+      />
     </form>
   );
 };

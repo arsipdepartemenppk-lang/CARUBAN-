@@ -15,6 +15,7 @@ import { useFirebase } from '../FirebaseProvider';
 import { useWorkspace } from './WorkspaceProvider';
 import { isAdminOrDeveloper } from '../../utils/rbac';
 import { getWorkspaceRoleLabel } from '../../services/workspaceService';
+import { resolveEffectiveWorkspaceSkDates } from '../../utils/pedomanIpnuIppnu';
 import { toReadableDateString } from '../../utils/timestampUtils';
 
 export const WorkspaceSwitcher: React.FC<{ compact?: boolean }> = ({ compact = false }) => {
@@ -211,7 +212,16 @@ export const WorkspaceSwitcher: React.FC<{ compact?: boolean }> = ({ compact = f
                             : `${membership.jabatan} · ${getWorkspaceRoleLabel(membership.role_workspace, membership.is_koorzon)}`}
                         </p>
                         <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-[var(--text-muted)]">
-                          <span>SK s.d. {toReadableDateString(workspace.tgl_berakhir_sk)}</span>
+                          <span>
+                            SK s.d.{' '}
+                            {toReadableDateString(
+                              resolveEffectiveWorkspaceSkDates({
+                                tglMulaiSk: workspace.tgl_mulai_sk,
+                                tglBerakhirSk: workspace.tgl_berakhir_sk,
+                                tingkatan: workspace.tingkatan,
+                              }).effectiveEndDate
+                            )}
+                          </span>
                           {membership.is_koorzon && !isDeveloper && (
                             <span className="inline-flex items-center gap-0.5 text-amber-500 font-semibold">
                               <Compass size={10} /> {membership.assigned_zona || 'Koorzon'}

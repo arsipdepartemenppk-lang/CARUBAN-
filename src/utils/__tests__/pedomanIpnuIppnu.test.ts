@@ -6,6 +6,7 @@ import {
   evaluateSkDurationVsPedoman,
   getMasaKhidmatYearsByTingkatan,
   getPedomanBanomProfile,
+  resolveEffectiveWorkspaceSkDates,
 } from '../pedomanIpnuIppnu';
 import { extractSkMetadata } from '../skParser';
 
@@ -46,13 +47,21 @@ describe('pedomanIpnuIppnu (Masa Khidmat & SK Duration Rules)', () => {
     expect(deriveMasaKhidmatFromDates('2025-10-01', undefined, 'PAC')).toBe('2025-2027');
   });
 
-  it('derives 1-year SK end date when parsing single-date PK SK text vs 2-year for PAC', () => {
+  it('derives 1-year SK end date when parsing single-date or same-week PK SK text vs 2-year for PAC', () => {
     const pkMeta = extractSkMetadata(
       'PIMPINAN KOMISARIAT IPNU MAN 1 CIREBON\nNomor: 05/PC/SK/7354/2025\nDitetapkan tanggal 15 Oktober 2025'
     );
     expect(pkMeta.tingkatan).toBe('PK');
     expect(pkMeta.tgl_mulai_sk).toBe('2025-10-15');
     expect(pkMeta.tgl_berakhir_sk).toBe('2026-10-15');
+    expect(pkMeta.hasExplicitEndDate).toBe(false);
+
+    // Conference date + issue date in the same week should still default to statutory 1-year end date
+    const pkTwoNearDates = extractSkMetadata(
+      'PIMPINAN KOMISARIAT IPNU MAN 1 CIREBON\nRapat Anggota 10 Oktober 2025\nDitetapkan tanggal 15 Oktober 2025'
+    );
+    expect(pkTwoNearDates.tgl_berakhir_sk).toBe('2026-10-10');
+    expect(pkTwoNearDates.hasExplicitEndDate).toBe(false);
 
     const pacMeta = extractSkMetadata(
       'PIMPINAN ANAK CABANG IPNU KECAMATAN PALIMANAN\nNomor: 12/PC/SK/7354/2025\nDitetapkan tanggal 15 Oktober 2025'
@@ -62,7 +71,7 @@ describe('pedomanIpnuIppnu (Masa Khidmat & SK Duration Rules)', () => {
     expect(pacMeta.tgl_berakhir_sk).toBe('2027-10-15');
   });
 
-  it('flags when a PK workspace accidentally holds a 2-year SK duration instead of 1 year', () => {
+  it('flags and normalizes legacy >1-year or Timestamp/Indonesian PK/PAR SK durations to 1 year', () => {
     const pkWithTwoYears = evaluateSkDurationVsPedoman('2024-11-07', '2026-11-07', 'PK');
     expect(pkWithTwoYears.expectedYears).toBe(1);
     expect(pkWithTwoYears.actualMonthsApprox).toBe(24);
@@ -77,5 +86,21 @@ describe('pedomanIpnuIppnu (Masa Khidmat & SK Duration Rules)', () => {
     const pacWithTwoYears = evaluateSkDurationVsPedoman('2024-11-07', '2026-11-07', 'PAC');
     expect(pacWithTwoYears.expectedYears).toBe(2);
     expect(pacWithTwoYears.isMismatch).toBe(false);
+
+    const missingEndPk = resolveEffectiveWorkspaceSkDates({
+      tglMulaiSk: '17 November 2026',
+      tglBerakhirSk: '',
+      tingkatan: 'PK',
+    });
+    expect(missingEndPk.wasCorrectedToPedoman).toBe(true);
+    expect(missingEndPk.effectiveEndDate).toBe('2027-11-17');
+
+    const sixteenMonthsPar = resolveEffectiveWorkspaceSkDates({
+      tglMulaiSk: '2026-01-10',
+      tglBerakhirSk: '2027-05-10',
+      tingkatan: 'PAR',
+    });
+    expect(sixteenMonthsPar.wasCorrectedToPedoman).toBe(true);
+    expect(sixteenMonthsPar.effectiveEndDate).toBe('2027-01-10');
   });
 });

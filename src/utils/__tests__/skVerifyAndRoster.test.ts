@@ -250,14 +250,33 @@ describe('Workspace roster identity & scope utils', () => {
 });
 
 describe('Statutory 1-year countdown & SK letter document payload', () => {
-  it('computes calendar-exact remaining months and days instead of rough 30-day division', () => {
-    const exactOneYear = getSkCountdownInfo('2027-12-11', new Date('2026-12-11T08:00:00Z'));
+  it('computes calendar-exact remaining years, months, and days for 1-year and multi-year SKs', () => {
+    const exactOneYear = getSkCountdownInfo('2027-12-11', new Date(2026, 11, 11, 8, 0, 0));
     expect(exactOneYear.status).toBe('active');
-    expect(exactOneYear.label).toBe('12 bulan lagi');
+    expect(exactOneYear.daysRemaining).toBe(365);
+    expect(exactOneYear.label).toBe('1 tahun lagi');
 
-    const elevenMonthsSixDays = getSkCountdownInfo('2027-11-17', new Date('2026-12-11T08:00:00Z'));
+    const oneYearSixDays = getSkCountdownInfo('2027-12-17', new Date(2026, 11, 11, 8, 0, 0));
+    expect(oneYearSixDays.status).toBe('active');
+    expect(oneYearSixDays.label).toBe('1 tahun 6 hari lagi');
+
+    const elevenMonthsSixDays = getSkCountdownInfo('2027-11-17', new Date(2026, 11, 11, 8, 0, 0));
     expect(elevenMonthsSixDays.status).toBe('active');
     expect(elevenMonthsSixDays.label).toBe('11 bulan 6 hari lagi');
+
+    const exactToday = getSkCountdownInfo('2026-12-11', new Date(2026, 11, 11, 8, 0, 0));
+    expect(exactToday.status).toBe('expiring_soon');
+    expect(exactToday.daysRemaining).toBe(0);
+    expect(exactToday.label).toBe('Berakhir hari ini');
+
+    const yesterday = getSkCountdownInfo('2026-12-10', new Date(2026, 11, 11, 8, 0, 0));
+    expect(yesterday.status).toBe('expired');
+    expect(yesterday.daysRemaining).toBe(-1);
+    expect(yesterday.label).toBe('Kedaluwarsa 1 hari lalu');
+
+    const invalidDate = getSkCountdownInfo('bukan-tanggal', new Date(2026, 11, 11, 8, 0, 0));
+    expect(invalidDate.status).toBe('unknown');
+    expect(invalidDate.daysRemaining).toBeNull();
   });
 
   it('auto-normalizes legacy 2-year PK/PAR end dates so countdown reflects 1-year pedoman instead of ~23 months', () => {

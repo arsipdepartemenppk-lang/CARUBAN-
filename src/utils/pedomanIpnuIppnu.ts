@@ -1,6 +1,7 @@
 import type { Workspace, WorkspaceBanom, WorkspaceTingkatan } from '../types/workspace';
 import { OFFICIAL_SPECIAL_INDEX_CODES, type SpecialIndexOption } from './letterNumbering';
 import { LOGO_IPNU, LOGO_IPPNU } from './pdfUtils';
+import { parseDateSafe, toISODateString } from './dateUtils';
 
 export interface WorkspaceKopSpec {
   banom: WorkspaceBanom;
@@ -171,16 +172,29 @@ export interface SkDurationEvaluation {
   summaryLabel: string;
 }
 
+function normalizeDateInputToIso(value: unknown): string {
+  if (value === null || value === undefined || value === '') return '';
+  if (typeof value === 'string') {
+    const isoPrefix = value.trim().match(/^(\d{4}-\d{2}-\d{2})/);
+    if (isoPrefix) return isoPrefix[1];
+  }
+  const parsed = parseDateSafe(value);
+  if (!parsed) return '';
+  return toISODateString(parsed);
+}
+
 export function evaluateSkDurationVsPedoman(
-  tglMulai?: string | null,
-  tglBerakhir?: string | null,
+  tglMulai?: unknown,
+  tglBerakhir?: unknown,
   tingkatan?: string | null
 ): SkDurationEvaluation {
   const expectedYears = getMasaKhidmatYearsByTingkatan(tingkatan);
   const expectedMonths = expectedYears * 12;
 
-  const sMatch = String(tglMulai || '').trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
-  const eMatch = String(tglBerakhir || '').trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
+  const startIso = normalizeDateInputToIso(tglMulai);
+  const endIso = normalizeDateInputToIso(tglBerakhir);
+  const sMatch = startIso.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  const eMatch = endIso.match(/^(\d{4})-(\d{2})-(\d{2})$/);
   if (!sMatch || !eMatch) {
     return { expectedYears, actualMonthsApprox: null, isMismatch: false, summaryLabel: '' };
   }
@@ -231,32 +245,35 @@ export interface EffectiveWorkspaceSkDates {
 /**
  * Resolves effective SK start/end dates according to PP IPNU-IPPNU statutory tenure.
  * Specifically corrects legacy PK/PAR workspaces whose DB `tgl_berakhir_sk` was still
- * stored as 2 years (~24 months) before the 1-year rule was enforced.
+ * stored as > 1 year (e.g. ~24 months) or missing before the 1-year rule was enforced.
  */
 export function resolveEffectiveWorkspaceSkDates(params: {
-  tglMulaiSk?: string | null;
-  tglBerakhirSk?: string | null;
+  tglMulaiSk?: unknown;
+  tglBerakhirSk?: unknown;
   tingkatan?: string | null;
 }): EffectiveWorkspaceSkDates {
-  const startRaw = String(params.tglMulaiSk || '').trim();
-  const endRaw = String(params.tglBerakhirSk || '').trim();
+  const startIso = normalizeDateInputToIso(params.tglMulaiSk);
+  const endIso = normalizeDateInputToIso(params.tglBerakhirSk);
+  const startRaw = startIso || (typeof params.tglMulaiSk === 'string' ? params.tglMulaiSk.trim() : '');
+  const endRaw = endIso || (typeof params.tglBerakhirSk === 'string' ? params.tglBerakhirSk.trim() : '');
   const normalizedTier = String(params.tingkatan || '').trim().toUpperCase();
-  const durationEval = evaluateSkDurationVsPedoman(startRaw, endRaw, normalizedTier);
+  const durationEval = evaluateSkDurationVsPedoman(startIso || startRaw, endIso || endRaw, normalizedTier);
 
   const isOneYearTier = normalizedTier === 'PK' || normalizedTier === 'PAR';
-  const hasStartIso = /^\d{4}-\d{2}-\d{2}/.test(startRaw);
+  const hasStartIso = /^\d{4}-\d{2}-\d{2}$/.test(startIso);
 
   if (
     isOneYearTier &&
     hasStartIso &&
-    durationEval.isMismatch &&
-    durationEval.actualMonthsApprox !== null &&
-    durationEval.actualMonthsApprox >= 18
+    (!endIso ||
+      (durationEval.isMismatch &&
+        durationEval.actualMonthsApprox !== null &&
+        durationEval.actualMonthsApprox >= 15))
   ) {
     return {
-      tglMulaiSk: startRaw,
+      tglMulaiSk: startIso,
       storedEndDate: endRaw,
-      effectiveEndDate: computeDefaultSkEndDate(startRaw, normalizedTier),
+      effectiveEndDate: computeDefaultSkEndDate(startIso, normalizedTier),
       wasCorrectedToPedoman: true,
       durationEval,
     };

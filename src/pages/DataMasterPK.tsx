@@ -4,9 +4,9 @@ import {
   Building2, Plus, Search, Filter, Download, Trash2, Edit2, 
   MapPin, Phone, Mail, Award, CheckCircle, X, ChevronRight, Eye, RefreshCw,
   BarChart3, PieChart as PieIcon, TrendingUp, Layers, Users, School, CheckCircle2,
-  Navigation, Loader2
+  Navigation, Loader2, FolderKanban, ShieldCheck
 } from 'lucide-react';
-import { onSnapshot, query, collection, limit, orderBy } from 'firebase/firestore';
+import { onSnapshot, query, collection, limit, orderBy, where } from 'firebase/firestore';
 import { db } from '../firebase';
 import { pkService, MasterPK } from '../services/pkService';
 import { syncAllData, SyncReport } from '../services/dataSyncService';
@@ -35,6 +35,8 @@ import {
 } from '../utils/coordinateSync';
 import { useWorkspace } from '../components/workspace/WorkspaceProvider';
 import { proposePendingUpdate } from '../services/workspaceService';
+import { evaluatePkCompleteness, matchPkToWorkspace } from '../utils/pkWorkspaceSync';
+import type { Workspace } from '../types/workspace';
 
 const INITIAL_PK_DATA = {
   pkId: '',
@@ -46,6 +48,8 @@ const INITIAL_PK_DATA = {
   organisasi: 'IPNU' as const,
   kecamatan: '',
   namaKetua: '',
+  namaSekretaris: '',
+  namaPembina: '',
   noHp: '',
   emailKomisariat: '',
   tanggalBerdiri: '2020-01-01',
@@ -60,7 +64,7 @@ const INITIAL_PK_DATA = {
 export const DataMasterPK: React.FC = () => {
   const { user, userData, role } = useFirebase();
   const { showToast } = useToast();
-  const { activeWorkspace, capability } = useWorkspace();
+  const { activeWorkspace, availableWorkspaces, canPublishSk, capability } = useWorkspace();
   const canEditDatabase = isAdminOrDeveloper(role);
   const canProposePKUpdate =
     !canEditDatabase &&
@@ -100,6 +104,7 @@ export const DataMasterPK: React.FC = () => {
   const [isSyncModalOpen, setIsSyncModalOpen] = useState(false);
 
   const [members, setMembers] = useState<any[]>([]);
+  const [pkWorkspaces, setPkWorkspaces] = useState<Workspace[]>([]);
   const [chartView, setChartView] = useState<'bar' | 'pie' | 'zona'>('bar');
   const [selectedTingkatHover, setSelectedTingkatHover] = useState<string | null>(null);
 
@@ -109,12 +114,15 @@ export const DataMasterPK: React.FC = () => {
       return;
     }
     setIsSyncing(true);
-    showToast('Menyelaraskan data Anggota, Master PK, dan Pimpinan...', 'info');
+    showToast('Menyelaraskan data Anggota, Master PK, Pimpinan, dan Ruang Kerja PK...', 'info');
     try {
       const report = await syncAllData({ uid: user?.uid, email: user?.email || undefined });
       setSyncReport(report);
       setIsSyncModalOpen(true);
-      showToast(`Sinkronisasi berhasil! Rekonsiliasi ${report.memberCountsUpdated} data kader.`, 'success');
+      showToast(
+        `Sinkronisasi berhasil! Rekonsiliasi ${report.memberCountsUpdated} data kader & ${report.pkWorkspaceLinksUpdated} koneksi Ruang Kerja PK.`,
+        'success'
+      );
     } catch (err: any) {
       console.error('Error synchronizing:', err);
       showToast('Gagal melakukan sinkronisasi: ' + err.message, 'error');
@@ -142,9 +150,20 @@ export const DataMasterPK: React.FC = () => {
       console.warn('Error fetching members for distribution chart:', err);
     });
 
+    const unsubPkWorkspaces = onSnapshot(
+      query(collection(db, 'workspaces'), where('tingkatan', '==', 'PK'), limit(300)),
+      (snapshot) => {
+        setPkWorkspaces(snapshot.docs.map((d) => ({ id: d.id, ...d.data() } as Workspace)));
+      },
+      (err) => {
+        console.warn('Error fetching PK workspaces:', err);
+      }
+    );
+
     return () => {
       unsub();
       unsubMembers();
+      unsubPkWorkspaces();
     };
   }, []);
 
@@ -319,6 +338,8 @@ export const DataMasterPK: React.FC = () => {
       organisasi: pk.organisasi || 'IPNU',
       kecamatan: pk.kecamatan || '',
       namaKetua: pk.namaKetua || '',
+      namaSekretaris: pk.namaSekretaris || '',
+      namaPembina: pk.namaPembina || '',
       noHp: pk.noHp || '',
       emailKomisariat: pk.emailKomisariat || '',
       tanggalBerdiri: pk.tanggalBerdiri || '2020-01-01',
@@ -516,7 +537,12 @@ export const DataMasterPK: React.FC = () => {
       'Zona': p.zona,
       'Koordinator Zona': p.koorzon,
       'Nama Ketua': p.namaKetua,
+      'Nama Sekretaris': p.namaSekretaris || '-',
+      'Nama Pembina': p.namaPembina || '-',
       'No. Telepon / WA': p.noHp,
+      'Email Komisariat': p.emailKomisariat || '-',
+      'Nomor SK': p.nomor_sk || '-',
+      'Status SK': p.status_sk || '-',
       'Status': p.status,
       'Status Visitasi': p.statusVisitasi,
       'Jumlah Anggota': p.jumlahAnggota || 0,
@@ -866,7 +892,19 @@ export const DataMasterPK: React.FC = () => {
                   </td>
                 </tr>
               ) : (
-                filteredPks.map((p) => (
+                filteredPks.map((p) => {
+                  const linkedWs = matchPkToWorkspace(p, pkWorkspaces);
+                  const completeness = evaluatePkCompleteness(p, linkedWs);
+                  const allGaps = [
+                    ...completeness.missingMasterFields,
+                    ...completeness.missingWorkspaceFields,
+                  ];
+                  const canEnterWs =
+                    Boolean(linkedWs) &&
+                    (canEditDatabase ||
+                      availableWorkspaces.some((opt) => opt.workspace.id === linkedWs?.id));
+
+                  return (
                   <tr key={p.id} className="hover:bg-[var(--bg-app)]/40 transition-colors group">
                     <td className="py-4 px-6">
                       <div className="flex items-center gap-3">
@@ -891,6 +929,11 @@ export const DataMasterPK: React.FC = () => {
 
                     <td className="py-4 px-6">
                       <p className="font-bold text-[var(--text-main)]">{p.namaKetua || '-'}</p>
+                      {p.namaSekretaris && (
+                        <p className="text-[10px] text-[var(--text-muted)]">
+                          Sek: {p.namaSekretaris}
+                        </p>
+                      )}
                       <p className="text-[11px] text-[var(--text-muted)] flex items-center gap-1 mt-0.5">
                         <Phone size={11} /> {p.noHp || '-'}
                       </p>
@@ -898,7 +941,7 @@ export const DataMasterPK: React.FC = () => {
 
                     <td className="py-4 px-6">
                       <div className="flex flex-col gap-1.5">
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-2 flex-wrap">
                           <span className={cn(
                             "px-2.5 py-0.5 rounded-md text-[10px] font-bold uppercase",
                             p.status === 'Aktif' ? "bg-emerald-500/10 text-emerald-400 border border-emerald-500/20" :
@@ -907,11 +950,34 @@ export const DataMasterPK: React.FC = () => {
                           )}>
                             {p.status}
                           </span>
-                          <span className="text-[11px] font-mono font-bold text-teal-400 bg-teal-500/10 px-2 py-0.5 rounded border border-teal-500/20">
+                          <span className="text-[11px] font-mono font-bold text-teal-400 bg-teal-500/10 px-2 py-0.5 rounded border border-teal-500/20 tabular-nums">
                             {p.jumlahAnggota || 0} Kader
                           </span>
+                          <span
+                            title={
+                              allGaps.length > 0
+                                ? `Perlu dilengkapi: ${allGaps.join(', ')}`
+                                : 'Data Master PK & Ruang Kerja PK sudah lengkap'
+                            }
+                            className={cn(
+                              'px-2 py-0.5 rounded text-[10px] font-bold tabular-nums border',
+                              completeness.statusLabel === 'Lengkap'
+                                ? 'bg-emerald-500/10 text-emerald-500 border-emerald-500/20'
+                                : completeness.statusLabel === 'Perlu Dilengkapi'
+                                  ? 'bg-amber-500/10 text-amber-500 border-amber-500/20'
+                                  : 'bg-rose-500/10 text-rose-500 border-rose-500/20'
+                            )}
+                          >
+                            {completeness.score}% Lengkap
+                          </span>
                         </div>
-                        <div className="flex items-center gap-2">
+                        {allGaps.length > 0 && (
+                          <p className="text-[10px] text-[var(--text-muted)] line-clamp-1">
+                            Kurang: {allGaps.slice(0, 2).join(', ')}
+                            {allGaps.length > 2 ? ` (+${allGaps.length - 2} lagi)` : ''}
+                          </p>
+                        )}
+                        <div className="flex items-center gap-2 flex-wrap">
                           <Link
                             to={`/anggota?search=${encodeURIComponent(p.namaPK)}`}
                             className="text-[10px] text-zinc-400 hover:text-teal-400 flex items-center gap-1 font-medium hover:underline"
@@ -920,9 +986,33 @@ export const DataMasterPK: React.FC = () => {
                             <Users size={11} className="text-teal-400" /> Lihat Anggota
                           </Link>
                           <span className="text-[9px] text-zinc-600">•</span>
-                          <span className="text-[9px] text-emerald-500 flex items-center gap-0.5 font-medium">
-                            <CheckCircle2 size={10} /> Pimpinan
-                          </span>
+                          {linkedWs ? (
+                            canEnterWs ? (
+                              <Link
+                                to={`/ruang-kerja?workspaceId=${encodeURIComponent(linkedWs.id)}&tab=profil`}
+                                className="text-[10px] text-emerald-500 hover:text-emerald-400 flex items-center gap-1 font-bold hover:underline"
+                                title={`Buka Ruang Kerja PK (${linkedWs.nomor_sk})`}
+                              >
+                                <FolderKanban size={11} /> Ruang Kerja ({linkedWs.status_sk === 'active' ? 'SK Aktif' : linkedWs.status_sk})
+                              </Link>
+                            ) : (
+                              <span className="text-[10px] text-emerald-500 flex items-center gap-1 font-medium">
+                                <ShieldCheck size={11} /> Terhubung SK
+                              </span>
+                            )
+                          ) : canPublishSk ? (
+                            <Link
+                              to={`/ruang-kerja?createPkId=${encodeURIComponent(p.id)}`}
+                              className="text-[10px] text-amber-500 hover:text-amber-400 flex items-center gap-1 font-bold hover:underline"
+                              title="Terbitkan SK Kepengurusan & buat Ruang Kerja PK untuk komisariat ini"
+                            >
+                              <FolderKanban size={11} /> Buat SK / Ruang Kerja
+                            </Link>
+                          ) : (
+                            <span className="text-[10px] text-zinc-500 flex items-center gap-1 font-medium">
+                              Belum ada SK
+                            </span>
+                          )}
                         </div>
                       </div>
                     </td>
@@ -950,7 +1040,7 @@ export const DataMasterPK: React.FC = () => {
                       </td>
                     )}
                   </tr>
-                ))
+                );})
               )}
             </tbody>
           </table>
@@ -1056,12 +1146,45 @@ export const DataMasterPK: React.FC = () => {
                   </div>
 
                   <div>
+                    <label className="text-[11px] font-bold text-[var(--text-muted)] block mb-1">Nama Sekretaris</label>
+                    <input
+                      type="text"
+                      value={formData.namaSekretaris || ''}
+                      onChange={(e) => setFormData({ ...formData, namaSekretaris: e.target.value })}
+                      placeholder="Nama Sekretaris PK"
+                      className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-xs text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-teal-500"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="text-[11px] font-bold text-[var(--text-muted)] block mb-1">Pembina / Kepala Sekolah</label>
+                    <input
+                      type="text"
+                      value={formData.namaPembina || ''}
+                      onChange={(e) => setFormData({ ...formData, namaPembina: e.target.value })}
+                      placeholder="Nama Pembina / Kamabik"
+                      className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-xs text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-teal-500"
+                    />
+                  </div>
+
+                  <div>
                     <label className="text-[11px] font-bold text-[var(--text-muted)] block mb-1">No. WhatsApp / HP</label>
                     <input
                       type="text"
                       value={formData.noHp}
                       onChange={(e) => setFormData({ ...formData, noHp: e.target.value })}
                       placeholder="08xxxxxxxxxx"
+                      className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-xs text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-teal-500"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="text-[11px] font-bold text-[var(--text-muted)] block mb-1">Email Komisariat</label>
+                    <input
+                      type="email"
+                      value={formData.emailKomisariat || ''}
+                      onChange={(e) => setFormData({ ...formData, emailKomisariat: e.target.value })}
+                      placeholder="pk.ipnu@sekolah.sch.id"
                       className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-xs text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-teal-500"
                     />
                   </div>
@@ -1233,6 +1356,13 @@ export const DataMasterPK: React.FC = () => {
                     Jumlah anggota direkonsiliasi:
                   </span>
                   <span className="font-bold text-[var(--text-main)] font-mono shrink-0">{syncReport.memberCountsUpdated} lembaga</span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[var(--text-muted)] flex items-center gap-2">
+                    <CheckCircle2 size={14} className="text-emerald-400 shrink-0" />
+                    Master PK ↔ Ruang Kerja PK tersinkron:
+                  </span>
+                  <span className="font-bold text-[var(--text-main)] font-mono shrink-0">{syncReport.pkWorkspaceLinksUpdated} lembaga</span>
                 </div>
               </div>
 

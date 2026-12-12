@@ -1,4 +1,4 @@
-import { formatDisplayDate, toJSDate } from './dateUtils';
+import { formatDisplayDate, isDateOnlyValue, parseDateSafe } from './dateUtils';
 import { toSafeText } from './safeRender';
 
 /**
@@ -11,6 +11,10 @@ export function toReadableDateString(
   options: Intl.DateTimeFormatOptions = { day: 'numeric', month: 'short', year: 'numeric' }
 ): string {
   if (value === null || value === undefined || value === '') return fallback;
+  if (!parseDateSafe(value)) {
+    const safe = toSafeText(value, fallback);
+    return safe || fallback;
+  }
   const formatted = formatDisplayDate(value, options);
   if (formatted) return formatted;
   const safe = toSafeText(value, fallback);
@@ -19,7 +23,7 @@ export function toReadableDateString(
 
 export function toReadableDateTimeString(value: unknown, fallback = '-'): string {
   if (value === null || value === undefined || value === '') return fallback;
-  const d = toJSDate(value);
+  const d = parseDateSafe(value);
   if (d && !Number.isNaN(d.getTime())) {
     try {
       return d.toLocaleString('id-ID', {
@@ -50,16 +54,15 @@ export function isWithinAccessWindow(
   now: Date = new Date()
 ): boolean {
   if (!accessFrom || !accessUntil) return false;
-  const start = toJSDate(accessFrom);
-  const end = toJSDate(accessUntil);
+  const start = parseDateSafe(accessFrom);
+  const end = parseDateSafe(accessUntil);
   if (!start || !end) return false;
 
-  // If accessUntil is a plain YYYY-MM-DD date string, extend through end of that local day
-  if (typeof accessUntil === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(accessUntil.trim())) {
-    end.setHours(23, 59, 59, 999);
-  }
-  if (typeof accessFrom === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(accessFrom.trim())) {
+  if (isDateOnlyValue(accessFrom)) {
     start.setHours(0, 0, 0, 0);
+  }
+  if (isDateOnlyValue(accessUntil)) {
+    end.setHours(23, 59, 59, 999);
   }
 
   const nowMs = now.getTime();
@@ -79,16 +82,26 @@ export function getSkCountdownInfo(
   if (!tglBerakhirSk) {
     return { status: 'unknown', daysRemaining: null, label: 'Tanggal berakhir SK belum diatur' };
   }
-  const end = toJSDate(tglBerakhirSk);
+  const end = parseDateSafe(tglBerakhirSk);
   if (!end) {
     return { status: 'unknown', daysRemaining: null, label: 'Format tanggal SK tidak valid' };
   }
-  if (typeof tglBerakhirSk === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(tglBerakhirSk.trim())) {
-    end.setHours(23, 59, 59, 999);
-  }
 
-  const diffMs = end.getTime() - now.getTime();
-  const daysRemaining = Math.ceil(diffMs / (1000 * 60 * 60 * 24));
+  const startDay = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const endDay = new Date(end.getFullYear(), end.getMonth(), end.getDate());
+
+  const startUtc = Date.UTC(startDay.getFullYear(), startDay.getMonth(), startDay.getDate());
+  const endUtc = Date.UTC(endDay.getFullYear(), endDay.getMonth(), endDay.getDate());
+  const daysRemaining = Math.round((endUtc - startUtc) / (1000 * 60 * 60 * 24));
+
+  // If a full timestamp (with time) is on today's date and the time has already passed
+  if (daysRemaining === 0 && !isDateOnlyValue(tglBerakhirSk) && end.getTime() < now.getTime()) {
+    return {
+      status: 'expired',
+      daysRemaining: 0,
+      label: 'Kedaluwarsa hari ini',
+    };
+  }
 
   if (daysRemaining < 0) {
     return {
@@ -111,10 +124,8 @@ export function getSkCountdownInfo(
       label: `${daysRemaining} hari lagi berakhir`,
     };
   }
-  // Compute calendar-exact remaining months & days between start-of-day now and start-of-day end
-  const startDay = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  const endDay = new Date(end.getFullYear(), end.getMonth(), end.getDate());
 
+  // Compute calendar-exact remaining years, months & days between startDay and endDay
   const addMonthsClamped = (base: Date, monthsToAdd: number): Date => {
     const targetMonthIndex = base.getMonth() + monthsToAdd;
     const targetYear = base.getFullYear() + Math.floor(targetMonthIndex / 12);
@@ -133,13 +144,22 @@ export function getSkCountdownInfo(
   }
   const remDays = Math.max(
     0,
-    Math.round((endDay.getTime() - anchor.getTime()) / (1000 * 60 * 60 * 24))
+    Math.round(
+      (Date.UTC(endDay.getFullYear(), endDay.getMonth(), endDay.getDate()) -
+        Date.UTC(anchor.getFullYear(), anchor.getMonth(), anchor.getDate())) /
+        (1000 * 60 * 60 * 24)
+    )
   );
 
-  let label = `${daysRemaining} hari lagi`;
-  if (months > 0) {
-    label = remDays > 0 ? `${months} bulan ${remDays} hari lagi` : `${months} bulan lagi`;
-  }
+  const years = Math.floor(months / 12);
+  const remMonths = months % 12;
+
+  const parts: string[] = [];
+  if (years > 0) parts.push(`${years} tahun`);
+  if (remMonths > 0) parts.push(`${remMonths} bulan`);
+  if (remDays > 0) parts.push(`${remDays} hari`);
+
+  const label = parts.length > 0 ? `${parts.join(' ')} lagi` : `${daysRemaining} hari lagi`;
 
   return {
     status: 'active',
@@ -147,3 +167,4 @@ export function getSkCountdownInfo(
     label,
   };
 }
+

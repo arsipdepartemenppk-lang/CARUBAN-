@@ -43,6 +43,7 @@ import { isAdminOrDeveloper } from '../utils/rbac';
 import { normalizeWhatsAppNumber } from '../utils/whatsappUtils';
 import { copyToClipboard } from '../utils/clipboardUtils';
 import { toSafeText } from '../utils/safeRender';
+import { resolveMemberDualNia } from '../utils/niaGenerator';
 
 export default function ProfilPengguna() {
   const { user, userData, loading: firebaseLoading, role } = useFirebase();
@@ -373,8 +374,9 @@ export default function ProfilPengguna() {
   const canEditOrgIdentity = isAdminOrDeveloper(role || userData?.role) || !resolvedOrigin.isComplete;
   const effectiveBanom = toSafeText(resolvedOrigin.banom || formData.banom, 'IPNU');
   const effectiveTingkatan = toSafeText(resolvedOrigin.tingkatanPimpinan, '');
+  const dualNia = resolveMemberDualNia(memberData || userData);
   const effectiveNia = toSafeText(
-    memberData?.nomorIndukAnggota || userData?.nomorIndukAnggota || userData?.nia || user?.uid?.slice(0, 10).toUpperCase(),
+    dualNia.primaryNia || userData?.nomorIndukAnggota || userData?.nia || user?.uid?.slice(0, 10).toUpperCase(),
     'IPNU-MEMBER'
   );
   const effectiveName = toSafeText(
@@ -519,11 +521,38 @@ export default function ProfilPengguna() {
               </div>
 
               <div className="pt-3 border-t border-[var(--border-main)] flex items-center justify-between gap-2 text-xs">
-                <div className="min-w-0">
-                  <span className="text-[11px] text-[var(--text-muted)] block">Nomor Induk (NIA)</span>
-                  <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400 truncate block">
-                    {effectiveNia}
-                  </span>
+                <div className="min-w-0 space-y-1">
+                  {dualNia.niaCabang && dualNia.niaPusat && dualNia.niaCabang !== dualNia.niaPusat ? (
+                    <>
+                      <div>
+                        <span className="text-[11px] text-[var(--text-muted)] block">
+                          NIA Kab. Cirebon (Caruban Core)
+                        </span>
+                        <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400 truncate block">
+                          {dualNia.niaCabang}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[11px] text-[var(--text-muted)] block">
+                          NIA Pusat (PP)
+                        </span>
+                        <span className="font-mono font-bold text-sky-600 dark:text-sky-400 truncate block">
+                          {dualNia.niaPusat}
+                        </span>
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <span className="text-[11px] text-[var(--text-muted)] block">
+                        {dualNia.niaPusat && !dualNia.niaCabang
+                          ? 'NIA Pusat (PP)'
+                          : 'NIA Kab. Cirebon (Caruban Core)'}
+                      </span>
+                      <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400 truncate block">
+                        {effectiveNia}
+                      </span>
+                    </>
+                  )}
                 </div>
                 <button
                   type="button"
@@ -641,7 +670,7 @@ export default function ProfilPengguna() {
                       type="text"
                       value={niaToLink}
                       onChange={(e) => setNiaToLink(e.target.value)}
-                      placeholder="Masukkan NIA (cth: 32.09.26...)"
+                      placeholder="Masukkan NIA Kab. Cirebon (Caruban Core) atau NIA Pusat"
                       className="w-full h-10 bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl pl-9 pr-3 text-xs font-mono text-[var(--text-main)] focus:border-emerald-500 outline-none"
                     />
                   </div>

@@ -157,7 +157,13 @@ export const AdminUserManagement: React.FC = () => {
     const byUid = membersList.find((m) => m.userId === u.id);
     if (byUid) return byUid;
     if (u.nomorIndukAnggota) {
-      return membersList.find((m) => m.nomorIndukAnggota === u.nomorIndukAnggota);
+      const targetNia = String(u.nomorIndukAnggota).trim();
+      return membersList.find((m) =>
+        [m.nomorIndukAnggota, m.niaCabang, m.niaPusat]
+          .map((val) => String(val || '').trim())
+          .filter(Boolean)
+          .includes(targetNia)
+      );
     }
     return undefined;
   };
@@ -202,11 +208,13 @@ export const AdminUserManagement: React.FC = () => {
     try {
       const { nia } = await createMemberFromUser({
         targetUser: linkTargetUser,
-        existingNias: membersList.map((m) => m.nomorIndukAnggota).filter(Boolean),
+        existingNias: membersList
+          .flatMap((m) => [m.nomorIndukAnggota, m.niaCabang, m.niaPusat])
+          .filter(Boolean),
         adminUid: currentUser?.uid,
       });
       showToast(
-        `Data anggota baru dibuat (NIA ${nia}) & langsung terhubung dengan ${linkTargetUser.displayName || linkTargetUser.email}!`,
+        `Data anggota baru dibuat dengan NIA Kab. Cirebon otomatis Caruban Core (${nia}) & langsung terhubung ke ${linkTargetUser.displayName || linkTargetUser.email}!`,
         'success'
       );
       setIsLinkModalOpen(false);

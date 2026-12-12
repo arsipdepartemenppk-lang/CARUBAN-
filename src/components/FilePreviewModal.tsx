@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { downloadAuthenticatedFile } from '../utils/safeDownload';
+import { normalizePreviewUrl } from '../utils/favoriteNavigation';
 
 interface FilePreviewModalProps {
   isOpen: boolean;
@@ -67,6 +68,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
 
   if (!isOpen || !fileUrl) return null;
 
+  const previewTarget = normalizePreviewUrl(fileUrl);
   const category = detectFileCategory(fileUrl, fileName, fileType);
   const downloadHref = getDownloadHref(fileUrl);
   const displayName = fileName || fileUrl.split('/').pop()?.split('?')[0] || 'Lampiran Surat';
@@ -150,7 +152,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
               )}
 
               <a
-                href={fileUrl}
+                href={previewTarget.externalUrl || fileUrl}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="px-3 py-2 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] hover:border-teal-500/40 text-[var(--text-main)] font-bold text-xs flex items-center gap-1.5 transition-all"
@@ -202,15 +204,15 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
                   className="max-w-full max-h-full object-contain rounded-xl shadow-2xl transition-transform duration-150"
                 />
               </div>
-            ) : category === 'pdf' ? (
+            ) : category === 'pdf' && previewTarget.isEmbeddableIframe ? (
               <div className="w-full h-full flex flex-col gap-3">
                 <iframe
-                  src={fileUrl}
+                  src={previewTarget.embedUrl || fileUrl}
                   title={displayName}
                   className="w-full flex-1 rounded-2xl bg-white border border-zinc-800 shadow-2xl min-h-[400px]"
                 />
                 <p className="text-[11px] text-zinc-400 text-center">
-                  Jika PDF tidak tampil di browser mobile, gunakan tombol{' '}
+                  Jika pratinjau tidak tampil langsung, gunakan tombol{' '}
                   <button
                     type="button"
                     onClick={handleDownload}
@@ -219,7 +221,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
                     Unduh
                   </button>{' '}
                   atau{' '}
-                  <a href={fileUrl} target="_blank" rel="noopener noreferrer" className="text-teal-400 underline font-bold">
+                  <a href={previewTarget.externalUrl || fileUrl} target="_blank" rel="noopener noreferrer" className="text-teal-400 underline font-bold">
                     Buka di Tab Baru
                   </a>.
                 </p>
@@ -236,20 +238,24 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
                   <p className="text-xs text-[var(--text-muted)] leading-relaxed">
                     {imgError
                       ? 'Pratinjau gambar gagal dimuat langsung, silakan unduh atau buka di tab baru.'
+                      : previewTarget.isGoogleDriveLink
+                      ? 'Dokumen atau folder Google Drive ini tidak dapat disematkan langsung di jendela pratinjau. Klik Buka Langsung untuk membukanya di tab baru atau buka melalui Perpustakaan AI.'
                       : 'Format berkas dokumen ini (.doc / .docx / arsip) dapat langsung diunduh atau dibuka dengan aplikasi pembaca dokumen Anda.'}
                   </p>
                 </div>
                 <div className="flex flex-col sm:flex-row gap-2.5 pt-2">
-                  <button
-                    type="button"
-                    onClick={handleDownload}
-                    disabled={downloading}
-                    className="flex-1 py-3 px-4 rounded-2xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white font-black text-xs flex items-center justify-center gap-2 transition-all cursor-pointer"
-                  >
-                    {downloading ? <Loader2 size={16} className="animate-spin" /> : <Download size={16} />} Unduh Berkas
-                  </button>
+                  {!previewTarget.isGoogleDriveLink && (
+                    <button
+                      type="button"
+                      onClick={handleDownload}
+                      disabled={downloading}
+                      className="flex-1 py-3 px-4 rounded-2xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white font-black text-xs flex items-center justify-center gap-2 transition-all cursor-pointer"
+                    >
+                      {downloading ? <Loader2 size={16} className="animate-spin" /> : <Download size={16} />} Unduh Berkas
+                    </button>
+                  )}
                   <a
-                    href={fileUrl}
+                    href={previewTarget.externalUrl || fileUrl}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="flex-1 py-3 px-4 rounded-2xl bg-[var(--bg-app)] border border-[var(--border-main)] hover:border-teal-500/50 text-[var(--text-main)] font-bold text-xs flex items-center justify-center gap-2 transition-all"

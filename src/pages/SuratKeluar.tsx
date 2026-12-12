@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { 
   Plus, Search, Download, Trash2, Edit2, 
   Calendar, CheckCircle, X, Send, Eye, Camera, Upload, Star
@@ -21,6 +22,7 @@ import { ReadOnlyBanner } from '../components/ReadOnlyBanner';
 import { useFavorites } from '../hooks/useFavorites';
 import { downloadAuthenticatedFile } from '../utils/safeDownload';
 import { downloadSuratSummaryPdf } from '../utils/letterPdfExport';
+import { buildFavoriteRoute } from '../utils/favoriteNavigation';
 
 export interface SuratKeluarItem {
   id: string;
@@ -37,6 +39,7 @@ export interface SuratKeluarItem {
 }
 
 export const SuratKeluar: React.FC = () => {
+  const [searchParams, setSearchParams] = useSearchParams();
   const { user, role } = useFirebase();
   const { activeWorkspace, capability, recordWorkspaceAudit } = useWorkspace();
   const { showToast } = useToast();
@@ -53,6 +56,7 @@ export const SuratKeluar: React.FC = () => {
   const [isScannerOpen, setIsScannerOpen] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
+  const [detailSurat, setDetailSurat] = useState<SuratKeluarItem | null>(null);
   const [previewDoc, setPreviewDoc] = useState<{
     fileUrl: string;
     fileName?: string;
@@ -103,6 +107,29 @@ export const SuratKeluar: React.FC = () => {
     });
     return () => unsub();
   }, [role, activeWorkspace?.id, capability.isWorkspaceMode, isGlobalAdmin]);
+
+  // Auto-open starred or deep-linked surat keluar (?open=<id>)
+  useEffect(() => {
+    const openId = searchParams.get('open');
+    if (!openId || loading || suratList.length === 0) return;
+    const found = suratList.find((item) => item.id === openId);
+    if (found) {
+      if (found.fileUrl) {
+        setPreviewDoc({
+          fileUrl: found.fileUrl,
+          fileName: found.fileName,
+          fileType: found.fileType,
+          title: `Surat Keluar • ${found.nomorSurat}`,
+          subtitle: found.tujuanSurat,
+        });
+      } else {
+        setDetailSurat(found);
+      }
+      const nextParams = new URLSearchParams(searchParams);
+      nextParams.delete('open');
+      setSearchParams(nextParams, { replace: true });
+    }
+  }, [searchParams, setSearchParams, suratList, loading]);
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -442,7 +469,7 @@ export const SuratKeluar: React.FC = () => {
                               type: 'surat_keluar',
                               title: s.perihal || s.nomorSurat,
                               subtitle: `${s.nomorSurat} • ${s.tujuanSurat}`,
-                              route: '/surat-keluar',
+                              route: buildFavoriteRoute('/surat-keluar', s.id),
                               fileUrl: s.fileUrl,
                               fileName: s.fileName,
                               fileType: s.fileType,
@@ -518,30 +545,41 @@ export const SuratKeluar: React.FC = () => {
                             </button>
                           </>
                         ) : (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const fname = downloadSuratSummaryPdf({
-                                jenis: 'Surat Keluar',
-                                nomorSurat: s.nomorSurat,
-                                tanggalUtamaLabel: 'Tanggal Kirim',
-                                tanggalUtamaValue: s.tanggalKirim || '-',
-                                pihakLabel: 'Tujuan Surat',
-                                pihakValue: s.tujuanSurat,
-                                perihal: s.perihal,
-                                status: s.status,
-                                keteranganLabel: 'Penandatangan',
-                                keteranganValue: s.penandatangan || '-',
-                              });
-                              showToast(`Berhasil mengunduh ${fname}`, 'success');
-                            }}
-                            className="px-2.5 py-1.5 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] hover:border-rose-500/40 hover:text-rose-400 text-[10px] font-bold text-[var(--text-main)] flex items-center gap-1 transition-colors cursor-pointer"
-                            title="Unduh Lembar Arsip Surat (PDF)"
-                            aria-label="Unduh Lembar Arsip Surat"
-                          >
-                            <Download size={13} />
-                            <span className="hidden sm:inline">Unduh PDF</span>
-                          </button>
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => setDetailSurat(s)}
+                              className="px-2.5 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-400 text-[10px] font-bold flex items-center gap-1 transition-colors cursor-pointer"
+                              title="Lihat Detail Surat Keluar"
+                            >
+                              <Eye size={13} />
+                              <span className="hidden sm:inline">Detail</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const fname = downloadSuratSummaryPdf({
+                                  jenis: 'Surat Keluar',
+                                  nomorSurat: s.nomorSurat,
+                                  tanggalUtamaLabel: 'Tanggal Kirim',
+                                  tanggalUtamaValue: s.tanggalKirim || '-',
+                                  pihakLabel: 'Tujuan Surat',
+                                  pihakValue: s.tujuanSurat,
+                                  perihal: s.perihal,
+                                  status: s.status,
+                                  keteranganLabel: 'Penandatangan',
+                                  keteranganValue: s.penandatangan || '-',
+                                });
+                                showToast(`Berhasil mengunduh ${fname}`, 'success');
+                              }}
+                              className="px-2.5 py-1.5 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] hover:border-rose-500/40 hover:text-rose-400 text-[10px] font-bold text-[var(--text-main)] flex items-center gap-1 transition-colors cursor-pointer"
+                              title="Unduh Lembar Arsip Surat (PDF)"
+                              aria-label="Unduh Lembar Arsip Surat"
+                            >
+                              <Download size={13} />
+                              <span className="hidden sm:inline">Unduh PDF</span>
+                            </button>
+                          </>
                         )}
                         {canEditDatabase && (
                           <>
@@ -806,6 +844,79 @@ export const SuratKeluar: React.FC = () => {
         title={previewDoc?.title}
         subtitle={previewDoc?.subtitle}
       />
+
+      {detailSurat && (
+        <div className="fixed inset-0 z-[840] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-lg rounded-2xl bg-[var(--bg-card)] border border-[var(--border-main)] p-5 space-y-4 shadow-2xl">
+            <div className="flex items-start justify-between gap-3 border-b border-[var(--border-main)] pb-3">
+              <div>
+                <span className="font-mono text-[11px] font-bold text-rose-400 bg-rose-500/10 px-2 py-0.5 rounded">
+                  {detailSurat.nomorSurat}
+                </span>
+                <h3 className="text-base font-black text-[var(--text-main)] mt-1.5">
+                  {detailSurat.perihal}
+                </h3>
+                <p className="text-xs text-[var(--text-muted)]">
+                  Tujuan: {detailSurat.tujuanSurat}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDetailSurat(null)}
+                className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-main)] cursor-pointer"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3 text-xs bg-[var(--bg-app)] p-3.5 rounded-xl border border-[var(--border-main)]">
+              <div>
+                <p className="text-[10px] text-[var(--text-muted)] uppercase font-bold">Tanggal Kirim</p>
+                <p className="font-semibold text-[var(--text-main)]">{detailSurat.tanggalKirim || '-'}</p>
+              </div>
+              <div>
+                <p className="text-[10px] text-[var(--text-muted)] uppercase font-bold">Status</p>
+                <p className="font-semibold text-emerald-400">{detailSurat.status}</p>
+              </div>
+              <div className="col-span-2">
+                <p className="text-[10px] text-[var(--text-muted)] uppercase font-bold">Penandatangan</p>
+                <p className="font-semibold text-[var(--text-main)]">{detailSurat.penandatangan || '-'}</p>
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-[var(--border-main)]">
+              <button
+                type="button"
+                onClick={() => setDetailSurat(null)}
+                className="px-4 py-2 rounded-xl border border-[var(--border-main)] text-xs font-bold text-[var(--text-muted)] cursor-pointer"
+              >
+                Tutup
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const fname = downloadSuratSummaryPdf({
+                    jenis: 'Surat Keluar',
+                    nomorSurat: detailSurat.nomorSurat,
+                    tanggalUtamaLabel: 'Tanggal Kirim',
+                    tanggalUtamaValue: detailSurat.tanggalKirim || '-',
+                    pihakLabel: 'Tujuan Surat',
+                    pihakValue: detailSurat.tujuanSurat,
+                    perihal: detailSurat.perihal,
+                    status: detailSurat.status,
+                    keteranganLabel: 'Penandatangan',
+                    keteranganValue: detailSurat.penandatangan || '-',
+                  });
+                  showToast(`Berhasil mengunduh ${fname}`, 'success');
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold cursor-pointer"
+              >
+                <Download size={14} /> Unduh Lembar Arsip PDF
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

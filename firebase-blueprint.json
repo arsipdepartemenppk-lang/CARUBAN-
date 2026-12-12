@@ -18,7 +18,15 @@
         "logoUrl": { "type": "string", "format": "uri" },
         "excellentRating": { "type": "number", "description": "Rata-rata skor visitasi" },
         "lat": { "type": "number" },
-        "lng": { "type": "number" }
+        "lng": { "type": "number" },
+        "workspace_id": { "type": "string" },
+        "nomor_sk": { "type": "string" },
+        "status_sk": { "type": "string" },
+        "tgl_mulai_sk": { "type": "string" },
+        "tgl_berakhir_sk": { "type": "string" },
+        "namaPembina": { "type": "string" },
+        "namaSekretaris": { "type": "string" },
+        "emailKomisariat": { "type": "string" }
       },
       "required": ["idPK", "namaPK", "kecamatan", "zona", "status", "organisasi"]
     },
@@ -397,6 +405,10 @@
         "status_sk": { "type": "string", "enum": ["pending", "active", "expired", "rejected"] },
         "sk_version": { "type": "number" },
         "sk_history": { "type": "array", "items": { "type": "object" } },
+        "sk_file_url": { "type": "string", "maxLength": 1000 },
+        "sk_file_name": { "type": "string", "maxLength": 260 },
+        "sk_susunan_ringkas": { "type": "array", "items": { "type": "object" } },
+        "master_pk_id": { "type": "string", "maxLength": 160 },
         "approved_by": { "type": "string" },
         "approved_by_name": { "type": "string" },
         "approved_at": { "type": "string", "format": "date-time" },
@@ -530,6 +542,34 @@
         "updated_at": { "type": "string", "format": "date-time" }
       },
       "required": ["workspace_id", "unit_bidang", "nama_program", "target_output", "status_realisasi", "created_by", "created_at"]
+    },
+    "WorkspaceNotulensi": {
+      "title": "WorkspaceNotulensi",
+      "description": "Notulensi rapat dan diskusi pada menu Sekretaris Ruang Kerja Pimpinan",
+      "type": "object",
+      "properties": {
+        "workspace_id": { "type": "string" },
+        "judul_rapat": { "type": "string", "maxLength": 240 },
+        "jenis_rapat": { "type": "string", "maxLength": 120 },
+        "tanggal": { "type": "string", "maxLength": 40 },
+        "waktu_mulai": { "type": "string", "maxLength": 20 },
+        "waktu_selesai": { "type": "string", "maxLength": 20 },
+        "tempat": { "type": "string", "maxLength": 240 },
+        "pimpinan_rapat": { "type": "string", "maxLength": 160 },
+        "notulis_nama": { "type": "string", "maxLength": 160 },
+        "linked_agenda_id": { "type": "string", "maxLength": 160 },
+        "linked_agenda_title": { "type": "string", "maxLength": 240 },
+        "peserta_hadir": { "type": "array", "items": { "type": "string" } },
+        "pembahasan": { "type": "string", "maxLength": 15000 },
+        "keputusan_rapat": { "type": "array", "items": { "type": "string" } },
+        "tindak_lanjut": { "type": "array", "items": { "type": "object" } },
+        "status": { "type": "string", "enum": ["Draft", "Final"] },
+        "created_by": { "type": "string" },
+        "created_by_name": { "type": "string", "maxLength": 200 },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspace_id", "judul_rapat", "jenis_rapat", "tanggal", "pimpinan_rapat", "notulis_nama", "pembahasan", "status", "created_by", "created_at"]
     }
   },
   "firestore": {
@@ -576,6 +616,7 @@
     "/pending_updates/{updateId}": { "schema": "PendingUpdate", "description": "Antrean moderasi perubahan data induk dari Wakil Admin dan Koorzon" },
     "/audit_logs/{logId}": { "schema": "AuditLog", "description": "Rekam jejak audit aksi pribadi di dalam Ruang Kerja Pimpinan" },
     "/workspace_policies/{policyId}": { "schema": "WorkspacePolicy", "description": "Log kebijakan pimpinan per Ruang Kerja" },
-    "/workspace_programs/{programId}": { "schema": "WorkspaceProgram", "description": "Program kerja end-to-end per bidang untuk kompilasi LPJ" }
+    "/workspace_programs/{programId}": { "schema": "WorkspaceProgram", "description": "Program kerja end-to-end per bidang untuk kompilasi LPJ" },
+    "/workspace_notulensi/{notulensiId}": { "schema": "WorkspaceNotulensi", "description": "Notulensi rapat & diskusi pada Kesekretariatan Ruang Kerja Pimpinan" }
   }
 }

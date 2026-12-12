@@ -18,6 +18,7 @@ import { toJSDate, formatDisplayDate } from '../utils/dateUtils';
 import { isAdminOrDeveloper, isPKOrAbove, isPROrAbove } from '../utils/rbac';
 import { useFavorites, type FavoriteDocument } from '../hooks/useFavorites';
 import { FilePreviewModal } from '../components/FilePreviewModal';
+import { resolveFavoriteOpenRoute } from '../utils/favoriteNavigation';
 import { useToast } from '../components/Toast';
 
 export const Beranda: React.FC = () => {
@@ -25,6 +26,7 @@ export const Beranda: React.FC = () => {
   const { showToast } = useToast();
   const { favorites, removeFavoriteById } = useFavorites();
   const [previewFavorite, setPreviewFavorite] = useState<FavoriteDocument | null>(null);
+  const [detailFavorite, setDetailFavorite] = useState<FavoriteDocument | null>(null);
   const [stats, setStats] = useState({
     members: 0,
     pks: 0,
@@ -523,23 +525,29 @@ export const Beranda: React.FC = () => {
 
                   <div className="flex items-center justify-between gap-2 pt-2 border-t border-[var(--border-main)]">
                     <Link
-                      to={fav.route}
+                      to={resolveFavoriteOpenRoute(fav)}
                       className="text-xs font-bold text-emerald-700 dark:text-emerald-400 hover:underline inline-flex items-center gap-1"
                     >
-                      <span>Buka Menu</span>
+                      <span>Buka Langsung</span>
                       <ChevronRight size={13} />
                     </Link>
 
-                    {fav.fileUrl && (
-                      <button
-                        type="button"
-                        onClick={() => setPreviewFavorite(fav)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold hover:bg-emerald-500/20 transition-colors cursor-pointer"
-                      >
-                        <Eye size={12} />
-                        <span>Pratinjau</span>
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (fav.fileUrl && fav.type !== 'dokumen_perpustakaan') {
+                          setPreviewFavorite(fav);
+                        } else if (fav.fileUrl && fav.type === 'dokumen_perpustakaan' && /\.pdf(\?|$)/i.test(fav.fileUrl)) {
+                          setPreviewFavorite(fav);
+                        } else {
+                          setDetailFavorite(fav);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold hover:bg-emerald-500/20 transition-colors cursor-pointer"
+                    >
+                      <Eye size={12} />
+                      <span>Pratinjau</span>
+                    </button>
                   </div>
                 </div>
               );
@@ -558,6 +566,60 @@ export const Beranda: React.FC = () => {
           title={previewFavorite.title}
           subtitle={previewFavorite.subtitle}
         />
+      )}
+
+      {detailFavorite && (
+        <div className="fixed inset-0 z-[840] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-md rounded-2xl bg-[var(--bg-card)] border border-[var(--border-main)] p-5 space-y-4 shadow-2xl">
+            <div className="flex items-start justify-between gap-3 border-b border-[var(--border-main)] pb-3">
+              <div className="min-w-0">
+                <span className="inline-flex items-center gap-1 text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-500 border border-amber-500/25 mb-1.5">
+                  <Star size={10} className="fill-amber-500" />
+                  Item Favorite
+                </span>
+                <h3 className="text-base font-black text-[var(--text-main)] leading-snug">
+                  {detailFavorite.title}
+                </h3>
+                {detailFavorite.subtitle && (
+                  <p className="text-xs text-[var(--text-muted)] mt-0.5">
+                    {detailFavorite.subtitle}
+                  </p>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setDetailFavorite(null)}
+                className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-main)] cursor-pointer"
+                aria-label="Tutup detail favorit"
+              >
+                <Trash2 size={15} className="hidden" />
+                <span className="text-sm font-bold px-1">✕</span>
+              </button>
+            </div>
+
+            <p className="text-xs text-[var(--text-muted)] leading-relaxed">
+              Klik <strong>Buka di Halaman Asli</strong> untuk membaca, mengedit, atau mengunduh dokumen ini langsung pada menu aslinya.
+            </p>
+
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-[var(--border-main)]">
+              <button
+                type="button"
+                onClick={() => setDetailFavorite(null)}
+                className="px-3.5 py-2 rounded-xl border border-[var(--border-main)] text-xs font-semibold text-[var(--text-muted)] cursor-pointer"
+              >
+                Tutup
+              </button>
+              <Link
+                to={resolveFavoriteOpenRoute(detailFavorite)}
+                onClick={() => setDetailFavorite(null)}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold"
+              >
+                <span>Buka di Halaman Asli</span>
+                <ChevronRight size={14} />
+              </Link>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

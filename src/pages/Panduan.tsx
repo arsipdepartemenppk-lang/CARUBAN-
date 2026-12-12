@@ -903,6 +903,7 @@ export default function Panduan() {
                     className="bg-[var(--bg-card)] border border-[var(--border-main)] rounded-xl px-3 py-2.5 text-xs text-[var(--text-main)] focus:outline-none focus:border-emerald-500"
                   >
                     <option value="/panduan">Menu: Panduan Penggunaan</option>
+                    <option value="/ruang-kerja">Menu: Ruang Kerja Kepengurusan</option>
                     <option value="/agenda">Menu: Agenda & Presensi</option>
                     <option value="/templates">Menu: Template Surat</option>
                     <option value="/surat-masuk">Menu: Surat Masuk</option>

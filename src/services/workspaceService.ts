@@ -32,6 +32,7 @@ import type {
   WorkspaceBanom,
   WorkspaceCapability,
   WorkspaceMember,
+  WorkspaceNotulensi,
   WorkspacePolicy,
   WorkspaceProgram,
   WorkspaceRole,
@@ -39,6 +40,11 @@ import type {
   WorkspaceTingkatan,
 } from '../types/workspace';
 import { computeDefaultSkEndDate } from '../utils/pedomanIpnuIppnu';
+import {
+  buildMasterPkPatchFromWorkspace,
+  buildWorkspacePatchFromMasterPk,
+} from '../utils/pkWorkspaceSync';
+import type { MasterPK } from './pkService';
 
 export function buildSkSusunanRingkas(
   members: Array<{
@@ -510,6 +516,7 @@ export interface CreateWorkspaceInput {
   koordinat_gps: { lat: number; lng: number; alamat?: string };
   sk_file_url?: string;
   sk_file_name?: string;
+  master_pk_id?: string;
   autoActivate?: boolean;
   syncPcSekretarisFlag?: boolean;
   actor: WorkspaceActorInfo;
@@ -543,6 +550,7 @@ export async function createWorkspaceWithMembers(
     sk_susunan_ringkas: buildSkSusunanRingkas(input.members),
     ...(input.sk_file_url ? { sk_file_url: input.sk_file_url } : {}),
     ...(input.sk_file_name ? { sk_file_name: input.sk_file_name } : {}),
+    ...(input.master_pk_id ? { master_pk_id: input.master_pk_id.trim() } : {}),
     sk_history: [
       {
         sk_version: 1,
@@ -640,6 +648,22 @@ export async function createWorkspaceWithMembers(
         } catch {
           // Non-fatal if caller doesn't have direct user-profile write permission
         }
+      }
+    }
+
+    // If created from Master PK, backfill workspace reference & SK metadata on pks/{master_pk_id} when permitted
+    if (input.master_pk_id && input.tingkatan === 'PK') {
+      try {
+        await updateDoc(doc(db, 'pks', input.master_pk_id.trim()), {
+          workspace_id: workspaceId,
+          nomor_sk: input.nomor_sk.trim(),
+          status_sk,
+          tgl_mulai_sk: input.tgl_mulai_sk,
+          tgl_berakhir_sk: input.tgl_berakhir_sk,
+          lastSyncedAt: now,
+        });
+      } catch {
+        // Non-fatal if publisher is Sekretaris PC without direct pks write role; syncAllData will reconcile
       }
     }
 
@@ -1205,6 +1229,7 @@ export async function updateWorkspaceDirect(params: {
       | 'sk_file_url'
       | 'sk_file_name'
       | 'sk_susunan_ringkas'
+      | 'master_pk_id'
     >
   >;
   actor: WorkspaceActorInfo;
@@ -1216,6 +1241,43 @@ export async function updateWorkspaceDirect(params: {
       ...params.updates,
       updated_at: now,
     });
+
+    const nextStart = params.updates.tgl_mulai_sk ?? params.workspace.tgl_mulai_sk;
+    const nextEnd = params.updates.tgl_berakhir_sk ?? params.workspace.tgl_berakhir_sk;
+    const datesChanged =
+      (params.updates.tgl_mulai_sk !== undefined &&
+        params.updates.tgl_mulai_sk !== params.workspace.tgl_mulai_sk) ||
+      (params.updates.tgl_berakhir_sk !== undefined &&
+        params.updates.tgl_berakhir_sk !== params.workspace.tgl_berakhir_sk);
+
+    if (datesChanged && nextStart && nextEnd) {
+      const fromDate = toJSDate(nextStart) || new Date();
+      fromDate.setHours(0, 0, 0, 0);
+      const untilDate = toJSDate(nextEnd) || new Date();
+      untilDate.setHours(23, 59, 59, 999);
+
+      const memSnap = await getDocs(
+        query(collection(db, 'workspace_members'), where('workspace_id', '==', params.workspace.id))
+      );
+      const activeMembers = memSnap.docs
+        .map((d) => ({ id: d.id, ...(d.data() as any) } as WorkspaceMember))
+        .filter((m) => m.is_active !== false);
+
+      if (activeMembers.length > 0) {
+        const batch = writeBatch(db);
+        activeMembers.forEach((m) => {
+          batch.update(doc(db, 'workspace_members', m.id), {
+            access_valid_from: nextStart,
+            access_valid_until: nextEnd,
+            access_valid_from_ts: Timestamp.fromDate(fromDate),
+            access_valid_until_ts: Timestamp.fromDate(untilDate),
+            updated_at: now,
+          });
+        });
+        await batch.commit();
+      }
+    }
+
     await logWorkspaceAudit({
       workspaceId: params.workspace.id,
       workspaceName: params.updates.nama_lembaga || params.workspace.nama_lembaga,
@@ -1237,10 +1299,13 @@ export async function syncWorkspaceStatutoryEndDate(params: {
   roleWorkspace?: string;
 }): Promise<string> {
   const now = new Date().toISOString();
+  const startBase = params.workspace.tgl_mulai_sk || now.slice(0, 10);
   const nextEndDate = computeDefaultSkEndDate(
-    params.workspace.tgl_mulai_sk || now.slice(0, 10),
+    startBase,
     params.workspace.tingkatan
   );
+  const fromDate = toJSDate(startBase) || new Date();
+  fromDate.setHours(0, 0, 0, 0);
   const untilDate = toJSDate(nextEndDate) || new Date();
   untilDate.setHours(23, 59, 59, 999);
 
@@ -1254,6 +1319,7 @@ export async function syncWorkspaceStatutoryEndDate(params: {
 
     const batch = writeBatch(db);
     batch.update(doc(db, 'workspaces', params.workspace.id), {
+      tgl_mulai_sk: startBase,
       tgl_berakhir_sk: nextEndDate,
       sk_susunan_ringkas: buildSkSusunanRingkas(activeMembers),
       updated_at: now,
@@ -1261,7 +1327,9 @@ export async function syncWorkspaceStatutoryEndDate(params: {
 
     activeMembers.forEach((m) => {
       batch.update(doc(db, 'workspace_members', m.id), {
+        access_valid_from: startBase,
         access_valid_until: nextEndDate,
+        access_valid_from_ts: Timestamp.fromDate(fromDate),
         access_valid_until_ts: Timestamp.fromDate(untilDate),
         updated_at: now,
       });
@@ -1550,3 +1618,193 @@ export async function deleteWorkspaceKasTransaction(params: {
     handleFirestoreError(error, OperationType.DELETE, `kas_transaksi/${params.transaction.id}`);
   }
 }
+
+function sanitizeNotulensiPayload(
+  data: Omit<WorkspaceNotulensi, 'id' | 'workspace_id' | 'created_by' | 'created_by_name' | 'created_at' | 'updated_at'>
+) {
+  return {
+    judul_rapat: String(data.judul_rapat || '').trim().slice(0, 240),
+    jenis_rapat: String(data.jenis_rapat || 'Rapat Harian').trim().slice(0, 120),
+    tanggal: String(data.tanggal || new Date().toISOString().slice(0, 10)).trim().slice(0, 40),
+    waktu_mulai: String(data.waktu_mulai || '').trim().slice(0, 20),
+    waktu_selesai: String(data.waktu_selesai || '').trim().slice(0, 20),
+    tempat: String(data.tempat || '').trim().slice(0, 240),
+    pimpinan_rapat: String(data.pimpinan_rapat || '').trim().slice(0, 160),
+    notulis_nama: String(data.notulis_nama || '').trim().slice(0, 160),
+    linked_agenda_id: String(data.linked_agenda_id || '').trim().slice(0, 160),
+    linked_agenda_title: String(data.linked_agenda_title || '').trim().slice(0, 240),
+    peserta_hadir: (Array.isArray(data.peserta_hadir) ? data.peserta_hadir : [])
+      .map((item) => String(item || '').trim().slice(0, 160))
+      .filter(Boolean)
+      .slice(0, 200),
+    pembahasan: String(data.pembahasan || '').trim().slice(0, 15000),
+    keputusan_rapat: (Array.isArray(data.keputusan_rapat) ? data.keputusan_rapat : [])
+      .map((item) => String(item || '').trim().slice(0, 500))
+      .filter(Boolean)
+      .slice(0, 100),
+    tindak_lanjut: (Array.isArray(data.tindak_lanjut) ? data.tindak_lanjut : [])
+      .filter((item) => item && String(item.tugas || '').trim())
+      .slice(0, 100)
+      .map((item) => ({
+        tugas: String(item.tugas || '').trim().slice(0, 400),
+        penanggung_jawab: String(item.penanggung_jawab || '-').trim().slice(0, 160),
+        tenggat: String(item.tenggat || '').trim().slice(0, 40),
+        status: (item.status === 'Proses' || item.status === 'Selesai' ? item.status : 'Belum') as
+          | 'Belum'
+          | 'Proses'
+          | 'Selesai',
+      })),
+    status: (data.status === 'Final' ? 'Final' : 'Draft') as 'Draft' | 'Final',
+  };
+}
+
+export async function createWorkspaceNotulensi(params: {
+  workspace: Workspace;
+  roleWorkspace: string;
+  actor: WorkspaceActorInfo;
+  data: Omit<WorkspaceNotulensi, 'id' | 'workspace_id' | 'created_by' | 'created_by_name' | 'created_at' | 'updated_at'>;
+}): Promise<string> {
+  const now = new Date().toISOString();
+  const id = makeDocId('notulensi');
+  const clean = sanitizeNotulensiPayload(params.data);
+
+  try {
+    await setDoc(doc(db, 'workspace_notulensi', id), {
+      ...clean,
+      workspace_id: params.workspace.id,
+      created_by: params.actor.uid,
+      created_by_name: params.actor.actorName.slice(0, 200),
+      created_at: now,
+      updated_at: now,
+    });
+
+    await logWorkspaceAudit({
+      workspaceId: params.workspace.id,
+      workspaceName: params.workspace.nama_lembaga,
+      actor: params.actor,
+      roleWorkspace: params.roleWorkspace,
+      action: 'NOTULENSI_CREATED',
+      targetCollection: 'workspace_notulensi',
+      targetId: id,
+      summary: `Mencatat notulensi ${clean.jenis_rapat} "${clean.judul_rapat}" (${clean.tanggal}) · Status: ${clean.status}.`,
+    });
+
+    return id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `workspace_notulensi/${id}`);
+  }
+}
+
+export async function updateWorkspaceNotulensi(params: {
+  workspace: Workspace;
+  roleWorkspace: string;
+  actor: WorkspaceActorInfo;
+  notulensiId: string;
+  data: Omit<WorkspaceNotulensi, 'id' | 'workspace_id' | 'created_by' | 'created_by_name' | 'created_at' | 'updated_at'>;
+}): Promise<void> {
+  const now = new Date().toISOString();
+  const clean = sanitizeNotulensiPayload(params.data);
+
+  try {
+    await updateDoc(doc(db, 'workspace_notulensi', params.notulensiId), {
+      ...clean,
+      updated_at: now,
+    });
+
+    await logWorkspaceAudit({
+      workspaceId: params.workspace.id,
+      workspaceName: params.workspace.nama_lembaga,
+      actor: params.actor,
+      roleWorkspace: params.roleWorkspace,
+      action: 'NOTULENSI_UPDATED',
+      targetCollection: 'workspace_notulensi',
+      targetId: params.notulensiId,
+      summary: `Memperbarui notulensi "${clean.judul_rapat}" (${clean.tanggal}) · Status: ${clean.status}.`,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `workspace_notulensi/${params.notulensiId}`);
+  }
+}
+
+export async function deleteWorkspaceNotulensi(params: {
+  workspace: Workspace;
+  roleWorkspace: string;
+  actor: WorkspaceActorInfo;
+  notulensi: WorkspaceNotulensi;
+}): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'workspace_notulensi', params.notulensi.id));
+    await logWorkspaceAudit({
+      workspaceId: params.workspace.id,
+      workspaceName: params.workspace.nama_lembaga,
+      actor: params.actor,
+      roleWorkspace: params.roleWorkspace,
+      action: 'NOTULENSI_DELETED',
+      targetCollection: 'workspace_notulensi',
+      targetId: params.notulensi.id,
+      summary: `Menghapus notulensi "${params.notulensi.judul_rapat}" (${params.notulensi.tanggal}).`,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `workspace_notulensi/${params.notulensi.id}`);
+  }
+}
+
+export async function syncSinglePkAndWorkspace(params: {
+  pk: MasterPK;
+  workspace: Workspace;
+  actor: WorkspaceActorInfo;
+  roleWorkspace?: string;
+}): Promise<{ updatedPk: boolean; updatedWorkspace: boolean }> {
+  const now = new Date().toISOString();
+  let updatedPk = false;
+  let updatedWorkspace = false;
+
+  const memSnap = await getDocs(
+    query(collection(db, 'workspace_members'), where('workspace_id', '==', params.workspace.id))
+  );
+  const wsMembers = memSnap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as WorkspaceMember));
+
+  const pkPatch = buildMasterPkPatchFromWorkspace(params.pk, params.workspace, wsMembers);
+  if (Object.keys(pkPatch).length > 0) {
+    try {
+      await updateDoc(doc(db, 'pks', params.pk.id), {
+        ...pkPatch,
+        lastSyncedAt: now,
+        updatedBy: params.actor.uid,
+      });
+      updatedPk = true;
+    } catch (err) {
+      console.warn('Direct Master PK sync skipped (requires admin permission):', err);
+    }
+  }
+
+  const wsPatch = buildWorkspacePatchFromMasterPk(params.workspace, params.pk);
+  if (Object.keys(wsPatch).length > 0) {
+    try {
+      await updateDoc(doc(db, 'workspaces', params.workspace.id), {
+        ...wsPatch,
+        updated_at: now,
+      });
+      updatedWorkspace = true;
+    } catch (err) {
+      console.warn('Direct Workspace PK sync skipped:', err);
+    }
+  }
+
+  if (updatedPk || updatedWorkspace) {
+    await logWorkspaceAudit({
+      workspaceId: params.workspace.id,
+      workspaceName: params.workspace.nama_lembaga,
+      actor: params.actor,
+      roleWorkspace: params.roleWorkspace || 'ADMIN_UTAMA',
+      action: 'PK_WORKSPACE_SYNCED',
+      targetCollection: 'pks',
+      targetId: params.pk.id,
+      summary: `Menyinkronkan data Master PK "${params.pk.namaPK}" dengan Ruang Kerja PK "${params.workspace.nama_lembaga}".`,
+    });
+  }
+
+  return { updatedPk, updatedWorkspace };
+}
+
+

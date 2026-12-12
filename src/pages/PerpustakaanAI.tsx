@@ -1,4 +1,5 @@
 import React, { Suspense, useState, useRef, useEffect, useMemo, useDeferredValue } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { lazyWithRetry } from '../components/LazyRoute';
 import {
   Send,
@@ -26,6 +27,7 @@ import { useFavorites } from '../hooks/useFavorites';
 import { useToast } from '../components/Toast';
 import { authFetch } from '../utils/authFetch';
 import { downloadBookPdfWithFallback } from '../utils/archivePdfLoader';
+import { buildFavoriteRoute } from '../utils/favoriteNavigation';
 
 import {
   DIGITAL_BOOKS,
@@ -531,6 +533,7 @@ const retrieveRelevantChapters = (
 const CATALOG_PAGE_SIZE = 40;
 
 const PerpustakaanAI: React.FC = () => {
+  const [searchParams, setSearchParams] = useSearchParams();
   const { showToast } = useToast();
   const { favorites, isFavorite, toggleFavorite } = useFavorites();
   const [activeTab, setActiveTab] = useState<'koleksi' | 'chat'>('koleksi');
@@ -547,6 +550,7 @@ const PerpustakaanAI: React.FC = () => {
   const [selectedBook, setSelectedBook] = useState<DigitalBook | null>(null);
   const [nonPdfBook, setNonPdfBook] = useState<DigitalBook | null>(null);
   const [downloadingNonPdf, setDownloadingNonPdf] = useState(false);
+  const handledOpenBookIdRef = useRef<string | null>(null);
 
   // Google Drive Library state (access token cached in memory only)
   const [driveToken, setDriveToken] = useState<string | null>(() => getDriveAccessToken());
@@ -1000,7 +1004,7 @@ ${catalogIndex}${contextStr}`;
       type: 'dokumen_perpustakaan',
       title: book.title,
       subtitle: `${book.category} · ${book.author}`,
-      route: '/perpustakaan',
+      route: buildFavoriteRoute('/perpustakaan', book.id),
       fileUrl: book.pdfUrl || book.driveWebViewLink || book.sourceUrl || undefined,
       fileName: book.driveFileName || book.title,
       fileType: resolvedFileType,
@@ -1095,6 +1099,27 @@ ${catalogIndex}${contextStr}`;
     }
     setSelectedBook(book);
   };
+
+  useEffect(() => {
+    const openBookId = searchParams.get('open');
+    if (!openBookId) {
+      handledOpenBookIdRef.current = null;
+      return;
+    }
+    if (handledOpenBookIdRef.current === openBookId) return;
+
+    const pool = [...driveBooks, ...allLocalBooks];
+    const targetBook = pool.find((b) => b.id === openBookId);
+    if (!targetBook) return;
+
+    handledOpenBookIdRef.current = openBookId;
+    setActiveTab('koleksi');
+    handleOpenBook(targetBook);
+
+    const nextParams = new URLSearchParams(searchParams);
+    nextParams.delete('open');
+    setSearchParams(nextParams, { replace: true });
+  }, [searchParams, setSearchParams, driveBooks, allLocalBooks]);
 
   const handleDownloadNonPdf = async () => {
     if (!nonPdfBook?.driveFileId || downloadingNonPdf) return;

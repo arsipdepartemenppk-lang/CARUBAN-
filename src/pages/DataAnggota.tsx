@@ -25,7 +25,7 @@ import {
   ResponsiveContainer, Cell, AreaChart, Area 
 } from 'recharts';
 import { where, getDocs, limit as firestoreLimit } from 'firebase/firestore';
-import { generateAutomaticNIA } from '../utils/niaGenerator';
+import { generateAutomaticNIA, resolveMemberDualNia } from '../utils/niaGenerator';
 import { handleFirestoreError, OperationType } from '../utils/firebaseUtils';
 import { auth } from '../firebase';
 import {
@@ -47,6 +47,17 @@ import {
 } from '../utils/coordinateSync';
 import { useWorkspace } from '../components/workspace/WorkspaceProvider';
 import { proposePendingUpdate } from '../services/workspaceService';
+import { FilePreviewModal } from '../components/FilePreviewModal';
+
+export interface MemberKaderisasiEntry {
+  diikuti?: boolean;
+  waktu?: string;
+  tempat?: string;
+  sertifikatUrl?: string;
+  sertifikatName?: string;
+  sertifikatType?: string;
+  sertifikatUploadedAt?: string;
+}
 
 export interface Member {
   id: string;
@@ -64,7 +75,7 @@ export interface Member {
   jenjangKaderisasi?: 'MAKESTA' | 'LAKMUD' | 'LAKUT' | 'LAKNAS' | 'LATIN' | 'Belum Kaderisasi';
   waktuKaderisasi?: string;
   tempatKaderisasi?: string;
-  riwayatKaderisasi?: Record<string, { diikuti?: boolean; waktu?: string; tempat?: string }>;
+  riwayatKaderisasi?: Record<string, MemberKaderisasiEntry>;
   kelasTingkat: string;
   tanggalLahir: string;
   minatBakat?: string[];
@@ -93,11 +104,11 @@ const INITIAL_FORM_DATA = {
   waktuKaderisasi: '',
   tempatKaderisasi: '',
   riwayatKaderisasi: {
-    makesta: { diikuti: false, waktu: '', tempat: '' },
-    lakmud: { diikuti: false, waktu: '', tempat: '' },
-    lakut: { diikuti: false, waktu: '', tempat: '' },
-    laknas: { diikuti: false, waktu: '', tempat: '' },
-    latin: { diikuti: false, waktu: '', tempat: '' }
+    makesta: { diikuti: false, waktu: '', tempat: '', sertifikatUrl: '', sertifikatName: '', sertifikatType: '' },
+    lakmud: { diikuti: false, waktu: '', tempat: '', sertifikatUrl: '', sertifikatName: '', sertifikatType: '' },
+    lakut: { diikuti: false, waktu: '', tempat: '', sertifikatUrl: '', sertifikatName: '', sertifikatType: '' },
+    laknas: { diikuti: false, waktu: '', tempat: '', sertifikatUrl: '', sertifikatName: '', sertifikatType: '' },
+    latin: { diikuti: false, waktu: '', tempat: '', sertifikatUrl: '', sertifikatName: '', sertifikatType: '' }
   },
   kelasTingkat: '',
   tanggalLahir: '',
@@ -150,6 +161,12 @@ export const DataAnggota: React.FC = () => {
   const [activeDetailTab, setActiveDetailTab] = useState<'kta' | 'aktivitas'>('kta');
   const [activityData, setActivityData] = useState<any[]>([]);
   const [isActivityLoading, setIsActivityLoading] = useState(false);
+  const [previewCert, setPreviewCert] = useState<{
+    url: string;
+    name?: string;
+    type?: string;
+    title: string;
+  } | null>(null);
 
   useEffect(() => {
     const q = searchParams.get('search');
@@ -311,7 +328,7 @@ export const DataAnggota: React.FC = () => {
         : activeWorkspace?.tingkatan || 'PK';
     const autoNia = generateAutomaticNIA({
       statusPimpinan: defaultStatusPimpinan as any,
-      existingNias: members.map(m => m.nomorIndukAnggota)
+      existingNias: members.flatMap(m => [m.nomorIndukAnggota, m.niaCabang, m.niaPusat]).filter(Boolean) as string[]
     });
     setEditingId(null);
     setInitialMemberAddress('');
@@ -320,7 +337,9 @@ export const DataAnggota: React.FC = () => {
       ...INITIAL_FORM_DATA,
       statusPimpinan: defaultStatusPimpinan,
       organisasi: activeWorkspace?.banom || 'IPNU',
-      nomorIndukAnggota: autoNia
+      nomorIndukAnggota: autoNia,
+      niaCabang: autoNia,
+      niaPusat: '',
     });
     setIsFormOpen(true);
   };
@@ -529,24 +548,27 @@ export const DataAnggota: React.FC = () => {
   };
 
   const handleExportExcel = () => {
-    const exportData = members.map(m => ({
-      'Nama Lengkap': m.namaLengkap,
-      'Organisasi': m.organisasi || 'IPNU',
-      'Nomor Induk Anggota (NIA Utama)': m.nomorIndukAnggota || '-',
-      'NIA Cabang (Kab. Cirebon)': m.niaCabang || (m.nomorIndukAnggota !== m.niaPusat ? m.nomorIndukAnggota : '-') || '-',
-      'NIA Pusat (PP)': m.niaPusat || '-',
-      'Jenjang Kaderisasi': m.jenjangKaderisasi || 'Belum Kaderisasi',
-      'Waktu Pelaksanaan': m.waktuKaderisasi || '-',
-      'Tempat Pelaksanaan': m.tempatKaderisasi || '-',
-      'No. Telepon / WA': m.noHp,
-      'Email': m.email,
-      'Sekolah / Madrasah / Pesantren': m.namaSekolah,
-      'Tingkat / Kelas': m.kelasTingkat,
-      'Status Pimpinan': m.statusPimpinan,
-      'Alamat Domisili': m.alamatLengkap,
-      'Minat & Bakat': (m.minatBakat || []).join(', '),
-      'Status': m.statusKeanggotaan || 'Aktif'
-    }));
+    const exportData = members.map(m => {
+      const { niaCabang, niaPusat, primaryNia } = resolveMemberDualNia(m);
+      return {
+        'Nama Lengkap': m.namaLengkap,
+        'Organisasi': m.organisasi || 'IPNU',
+        'Nomor Induk Anggota (NIA Utama)': primaryNia || '-',
+        'NIA Kab. Cirebon (Caruban Core)': niaCabang || '-',
+        'NIA Pusat (PP)': niaPusat || '-',
+        'Jenjang Kaderisasi': m.jenjangKaderisasi || 'Belum Kaderisasi',
+        'Waktu Pelaksanaan': m.waktuKaderisasi || '-',
+        'Tempat Pelaksanaan': m.tempatKaderisasi || '-',
+        'No. Telepon / WA': m.noHp,
+        'Email': m.email,
+        'Sekolah / Madrasah / Pesantren': m.namaSekolah,
+        'Tingkat / Kelas': m.kelasTingkat,
+        'Status Pimpinan': m.statusPimpinan,
+        'Alamat Domisili': m.alamatLengkap,
+        'Minat & Bakat': (m.minatBakat || []).join(', '),
+        'Status': m.statusKeanggotaan || 'Aktif'
+      };
+    });
 
     const worksheet = XLSX.utils.json_to_sheet(exportData);
     const workbook = XLSX.utils.book_new();
@@ -778,23 +800,25 @@ export const DataAnggota: React.FC = () => {
                       <td className="py-4 px-6">
                         <div className="flex items-center gap-1.5 flex-wrap">
                           {(() => {
-                            const cabangVal = m.niaCabang || (m.nomorIndukAnggota && m.nomorIndukAnggota !== m.niaPusat ? m.nomorIndukAnggota : '');
-                            const pusatVal = m.niaPusat || '';
+                            const { niaCabang: cabangVal, niaPusat: pusatVal, primaryNia } = resolveMemberDualNia(m);
                             if (cabangVal && pusatVal && cabangVal !== pusatVal) {
                               return (
                                 <>
-                                  <span className="font-mono font-bold text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-md text-[10px]" title="NIA Khusus Kab. Cirebon">
-                                    Cabang: {cabangVal}
+                                  <span className="font-mono font-bold text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-md text-[10px]" title="NIA Kab. Cirebon (Otomatis Caruban Core)">
+                                    Kab. Cirebon: {cabangVal}
                                   </span>
-                                  <span className="font-mono font-bold text-sky-400 bg-sky-500/10 px-2 py-0.5 rounded-md text-[10px]" title="NIA Pimpinan Pusat">
-                                    Pusat: {pusatVal}
+                                  <span className="font-mono font-bold text-sky-400 bg-sky-500/10 px-2 py-0.5 rounded-md text-[10px]" title="NIA Resmi Pimpinan Pusat (PP)">
+                                    Pusat (PP): {pusatVal}
                                   </span>
                                 </>
                               );
                             }
                             return (
-                              <span className="font-mono font-bold text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-md text-[11px]">
-                                {pusatVal && !cabangVal ? `Pusat: ${pusatVal}` : (cabangVal || m.nomorIndukAnggota || '-')}
+                              <span
+                                className="font-mono font-bold text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-md text-[11px]"
+                                title={pusatVal && !cabangVal ? 'NIA Resmi Pimpinan Pusat (PP)' : 'NIA Kab. Cirebon (Caruban Core)'}
+                              >
+                                {pusatVal && !cabangVal ? `Pusat (PP): ${pusatVal}` : (cabangVal || primaryNia || '-')}
                               </span>
                             );
                           })()}
@@ -1063,19 +1087,20 @@ export const DataAnggota: React.FC = () => {
                         <div className="space-y-1 text-xs">
                           <h3 className="font-black text-sm text-white">{selectedMember.namaLengkap}</h3>
                           {(() => {
-                            const cabangVal = selectedMember.niaCabang || (selectedMember.nomorIndukAnggota !== selectedMember.niaPusat ? selectedMember.nomorIndukAnggota : '');
-                            const pusatVal = selectedMember.niaPusat || '';
+                            const { niaCabang: cabangVal, niaPusat: pusatVal, primaryNia } = resolveMemberDualNia(selectedMember);
                             if (cabangVal && pusatVal && cabangVal !== pusatVal) {
                               return (
                                 <div className="space-y-0.5">
-                                  <p className="font-mono text-emerald-300 font-bold text-[11px]">NIA Cabang: {cabangVal}</p>
-                                  <p className="font-mono text-sky-300 font-bold text-[11px]">NIA Pusat: {pusatVal}</p>
+                                  <p className="font-mono text-emerald-300 font-bold text-[11px]">NIA Kab. Cirebon (Caruban Core): {cabangVal}</p>
+                                  <p className="font-mono text-sky-300 font-bold text-[11px]">NIA Pusat (PP): {pusatVal}</p>
                                 </div>
                               );
                             }
                             return (
                               <p className="font-mono text-emerald-300 font-bold text-[11px]">
-                                {pusatVal && !cabangVal ? `NIA Pusat: ${pusatVal}` : (cabangVal || selectedMember.nomorIndukAnggota)}
+                                {pusatVal && !cabangVal
+                                  ? `NIA Pusat (PP): ${pusatVal}`
+                                  : `NIA Kab. Cirebon: ${cabangVal || primaryNia}`}
                               </p>
                             );
                           })()}
@@ -1118,6 +1143,39 @@ export const DataAnggota: React.FC = () => {
                         </div>
                       </div>
                     </div>
+
+                    {selectedMember.riwayatKaderisasi &&
+                      Object.entries(selectedMember.riwayatKaderisasi).some(
+                        ([_, v]: any) => v?.sertifikatUrl
+                      ) && (
+                        <div className="px-3.5 py-2.5 rounded-xl border border-amber-500/25 bg-amber-500/10 space-y-1.5">
+                          <p className="text-[10px] font-black uppercase tracking-wider text-amber-400">
+                            Bukti Sertifikat Pengkaderan
+                          </p>
+                          <div className="flex flex-wrap gap-1.5">
+                            {Object.entries(selectedMember.riwayatKaderisasi)
+                              .filter(([_, v]: any) => Boolean(v?.sertifikatUrl))
+                              .map(([key, v]: any) => (
+                                <button
+                                  key={key}
+                                  type="button"
+                                  onClick={() =>
+                                    setPreviewCert({
+                                      url: v.sertifikatUrl,
+                                      name: v.sertifikatName || `Sertifikat_${key.toUpperCase()}`,
+                                      type: v.sertifikatType,
+                                      title: `Sertifikat ${key.toUpperCase()} — ${selectedMember.namaLengkap}`,
+                                    })
+                                  }
+                                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/30 text-[10px] font-bold text-amber-300"
+                                >
+                                  <Eye size={11} />
+                                  <span>Sertifikat {key.toUpperCase()}</span>
+                                </button>
+                              ))}
+                          </div>
+                        </div>
+                      )}
 
                     <div className={cn(
                       "px-3.5 py-2.5 rounded-xl border text-xs flex items-center justify-between gap-2",
@@ -1229,6 +1287,15 @@ export const DataAnggota: React.FC = () => {
         isOpen={isQRModalOpen}
         onClose={() => setIsQRModalOpen(false)}
         member={selectedMember}
+      />
+
+      <FilePreviewModal
+        isOpen={Boolean(previewCert)}
+        onClose={() => setPreviewCert(null)}
+        fileUrl={previewCert?.url || ''}
+        fileName={previewCert?.name}
+        fileType={previewCert?.type}
+        title={previewCert?.title || 'Pratinjau Sertifikat Pengkaderan'}
       />
     </div>
   );

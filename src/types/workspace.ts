@@ -59,6 +59,7 @@ export interface Workspace {
   sk_file_url?: string;
   sk_file_name?: string;
   sk_susunan_ringkas?: WorkspaceSkSummaryMember[];
+  master_pk_id?: string;
   approved_by?: string;
   approved_by_name?: string;
   approved_at?: string;
@@ -176,6 +177,39 @@ export interface WorkspaceProgram {
   tanggal_rencana?: string;
   tanggal_realisasi?: string;
   pic_name?: string;
+  created_by: string;
+  created_by_name: string;
+  created_at: string;
+  updated_at?: string;
+}
+
+export type WorkspaceNotulensiStatus = 'Draft' | 'Final';
+
+export interface WorkspaceNotulensiFollowUp {
+  tugas: string;
+  penanggung_jawab: string;
+  tenggat?: string;
+  status: 'Belum' | 'Proses' | 'Selesai';
+}
+
+export interface WorkspaceNotulensi {
+  id: string;
+  workspace_id: string;
+  judul_rapat: string;
+  jenis_rapat: string;
+  tanggal: string;
+  waktu_mulai?: string;
+  waktu_selesai?: string;
+  tempat?: string;
+  pimpinan_rapat: string;
+  notulis_nama: string;
+  linked_agenda_id?: string;
+  linked_agenda_title?: string;
+  peserta_hadir: string[];
+  pembahasan: string;
+  keputusan_rapat: string[];
+  tindak_lanjut: WorkspaceNotulensiFollowUp[];
+  status: WorkspaceNotulensiStatus;
   created_by: string;
   created_by_name: string;
   created_at: string;

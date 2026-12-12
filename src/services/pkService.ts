@@ -29,6 +29,13 @@ export interface MasterPK {
   lat?: number;
   lng?: number;
   logoUrl?: string;
+  workspace_id?: string;
+  nomor_sk?: string;
+  status_sk?: string;
+  tgl_mulai_sk?: string;
+  tgl_berakhir_sk?: string;
+  namaPembina?: string;
+  namaSekretaris?: string;
 }
 
 const COLLECTION_NAME = 'pks';

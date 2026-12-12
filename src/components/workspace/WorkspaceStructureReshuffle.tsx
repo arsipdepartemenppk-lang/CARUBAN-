@@ -36,11 +36,14 @@ import {
   type UserAccountCandidate,
 } from '../../services/workspaceService';
 import { safeRenderText, toReadableDateString } from '../../utils/timestampUtils';
+import { toISODateString } from '../../utils/dateUtils';
 import {
   computeDefaultSkEndDate,
   getMasaKhidmatYearsByTingkatan,
+  resolveEffectiveWorkspaceSkDates,
 } from '../../utils/pedomanIpnuIppnu';
 import { uploadDocumentFile } from '../../utils/uploadUtils';
+import { validateSkKepengurusanFile } from '../../utils/documentValidation';
 import { isNonCadrePatronPosition } from '../../utils/workspaceRosterUtils';
 import type {
   Workspace,
@@ -324,16 +327,19 @@ export const WorkspaceStructureReshuffle: React.FC<WorkspaceStructureReshufflePr
 
   const handlePdfUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
-    if (!file.name.toLowerCase().endsWith('.pdf')) {
-      showToast('Unggah file SK dalam format PDF teks.', 'error');
-      return;
-    }
 
-    setSelectedReshufflePdf(file);
     setParsingPdf(true);
     try {
-      const text = await extractPdfText(file);
+      const check = await validateSkKepengurusanFile(file);
+      if (!check.valid) {
+        setSelectedReshufflePdf(null);
+        showToast(check.error || 'File ditolak: bukan file PDF SK Kepengurusan yang sah.', 'error');
+        return;
+      }
+      setSelectedReshufflePdf(file);
+      const text = check.extractedText ?? (await extractPdfText(file));
       setRawSkText(text);
       const result = parseSkText(text, {
         banomHint: workspace.banom,
@@ -608,13 +614,17 @@ export const WorkspaceStructureReshuffle: React.FC<WorkspaceStructureReshufflePr
                 );
                 setNomorSkBaru('');
                 setCatatanReshuffle('');
-                setTglMulaiBaru(workspace.tgl_mulai_sk || new Date().toISOString().slice(0, 10));
+                const todayIso = toISODateString(new Date());
+                const resolvedDates = resolveEffectiveWorkspaceSkDates({
+                  tglMulaiSk: workspace.tgl_mulai_sk,
+                  tglBerakhirSk: workspace.tgl_berakhir_sk,
+                  tingkatan: workspace.tingkatan,
+                });
+                const startBase = resolvedDates.tglMulaiSk || todayIso;
+                setTglMulaiBaru(startBase);
                 setTglBerakhirBaru(
-                  workspace.tgl_berakhir_sk ||
-                    computeDefaultSkEndDate(
-                      workspace.tgl_mulai_sk || new Date().toISOString().slice(0, 10),
-                      workspace.tingkatan
-                    )
+                  resolvedDates.effectiveEndDate ||
+                    computeDefaultSkEndDate(startBase, workspace.tingkatan)
                 );
                 setIsReshuffleEndManual(false);
                 setParseWarnings([]);

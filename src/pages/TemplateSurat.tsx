@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { 
   FileText, Plus, Trash2, Edit3, Printer, Download, Copy, Check, Eye, 
   Shield, Search, Send, ChevronRight, ChevronLeft, ChevronDown, Star,
@@ -16,6 +17,15 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { LOGO_IPNU, LOGO_IPPNU } from '../utils/pdfUtils';
 import { downloadOfficialLetterPdf, resolveKopContactEntries, type KopContactKind } from '../utils/letterPdfExport';
 import { resolveOfficialPaperSpec } from '../utils/letterPaperRules';
+import { buildFavoriteRoute } from '../utils/favoriteNavigation';
+import {
+  ATTACHMENT_KIND_OPTIONS,
+  createDefaultAttachmentSheet,
+  inferAttachmentPresetForTemplate,
+  toRomanNumeral,
+  type AttachmentLayoutKind,
+  type LetterAttachmentSheet,
+} from '../types/letterAttachment';
 import {
   isTemplateAuthorizedForRole,
   isTemplateAllowedForTier,
@@ -58,6 +68,7 @@ import {
 import {
   computeDefaultMasaKhidmatPeriod,
   deriveMasaKhidmatFromDates,
+  resolveEffectiveWorkspaceSkDates,
 } from '../utils/pedomanIpnuIppnu';
 
 export interface LetterTemplate {
@@ -1716,6 +1727,7 @@ Semoga ilmu dan pengalaman berorganisasi yang diperoleh menjadi amal jariyah ser
 ];
 
 export const TemplateSurat: React.FC = () => {
+  const [searchParams, setSearchParams] = useSearchParams();
   const { user, role: userRole, userData } = useFirebase();
   const {
     activeWorkspace,
@@ -1728,6 +1740,7 @@ export const TemplateSurat: React.FC = () => {
   const [selectedTemplate, setSelectedTemplate] = useState<LetterTemplate | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
   const [copied, setCopied] = useState(false);
+  const handledOpenTemplateIdRef = useRef<string | null>(null);
 
   const templateFavoriteCount = React.useMemo(
     () => favorites.filter((f) => f.type === 'template_surat').length,
@@ -1859,8 +1872,10 @@ export const TemplateSurat: React.FC = () => {
   const [sigKetuaPanitia, setSigKetuaPanitia] = useState<string | null>(null);
   const [sigSekretarisPanitia, setSigSekretarisPanitia] = useState<string | null>(null);
 
-  // 3. Isi Surat
+  // 3. Isi Surat & Lampiran Multi-Halaman
   const [editableBodyText, setEditableBodyText] = useState('');
+  const [attachments, setAttachments] = useState<LetterAttachmentSheet[]>([]);
+  const [newAttachmentKind, setNewAttachmentKind] = useState<AttachmentLayoutKind>('dokumen_teks');
   const [stempelUrl, setStempelUrl] = useState<string | null>(null);
   const [perihal, setPerihal] = useState('UNDANGAN RAPAT KOORDINASI CABANG (RAKORCAB)');
   const [lampiran, setLampiran] = useState('-');
@@ -2000,10 +2015,15 @@ export const TemplateSurat: React.FC = () => {
   useEffect(() => {
     if (workspaceCapability.isWorkspaceMode && activeWorkspace && wsLockedTier) {
       applyLevelPreset(wsLockedTier);
+      const resolvedWsDates = resolveEffectiveWorkspaceSkDates({
+        tglMulaiSk: activeWorkspace.tgl_mulai_sk,
+        tglBerakhirSk: activeWorkspace.tgl_berakhir_sk,
+        tingkatan: activeWorkspace.tingkatan,
+      });
       setMasaKhidmat(
         deriveMasaKhidmatFromDates(
-          activeWorkspace.tgl_mulai_sk,
-          activeWorkspace.tgl_berakhir_sk,
+          resolvedWsDates.tglMulaiSk || activeWorkspace.tgl_mulai_sk,
+          resolvedWsDates.effectiveEndDate || activeWorkspace.tgl_berakhir_sk,
           wsLockedTier
         )
       );
@@ -2081,6 +2101,55 @@ export const TemplateSurat: React.FC = () => {
 
     return () => unsub();
   }, []);
+
+  // Keep recommended attachment layout aligned with the currently selected template
+  useEffect(() => {
+    setNewAttachmentKind(inferAttachmentPresetForTemplate(selectedTemplate));
+  }, [selectedTemplate?.id]);
+
+  // Sync Lampiran metadata field automatically when adding/removing attachment sheets
+  useEffect(() => {
+    setLampiran((prev) => {
+      const clean = String(prev || '').trim();
+      const isAutoCount = clean === '' || clean === '-' || /^\d+\s+Lembar$/i.test(clean);
+      if (!isAutoCount) return prev;
+      return attachments.length > 0 ? `${attachments.length} Lembar` : '-';
+    });
+  }, [attachments.length]);
+
+  // Auto-open starred or deep-linked template (?open=<templateId>)
+  useEffect(() => {
+    const openId = searchParams.get('open');
+    if (!openId) {
+      handledOpenTemplateIdRef.current = null;
+      return;
+    }
+    if (handledOpenTemplateIdRef.current === openId || templates.length === 0) return;
+    const found = templates.find((t) => t.id === openId);
+    if (!found) return;
+
+    handledOpenTemplateIdRef.current = openId;
+    if (isTemplateAuthorizedForRole(found, userLevel, allowedPresets)) {
+      if (
+        strictHierarchyMode &&
+        found.tingkatWewenang &&
+        !found.tingkatWewenang.includes(kodeTingkat)
+      ) {
+        const matchingTier = allowedPresets.find((t) => found.tingkatWewenang?.includes(t));
+        if (matchingTier) {
+          applyLevelPreset(matchingTier);
+        }
+      }
+      handleSelectTemplate(found);
+    } else {
+      setSelectedTemplate(found);
+      setEditableBodyText(found.body);
+      if (found.subject) setPerihal(found.subject);
+    }
+    const nextParams = new URLSearchParams(searchParams);
+    nextParams.delete('open');
+    setSearchParams(nextParams, { replace: true });
+  }, [searchParams, setSearchParams, templates, userLevel, allowedPresets, kodeTingkat, strictHierarchyMode]);
 
   const formatMasehiDate = (dateStr: string) => {
     try {
@@ -3017,6 +3086,7 @@ export const TemplateSurat: React.FC = () => {
         templateCategory: selectedTemplate?.category,
         templateIndeks: selectedTemplate?.indeks,
         kodeIndeksKhusus: selectedTemplate?.kodeIndeksKhusus || (kodeMode === 'KHUSUS' ? kodeKhusus : undefined),
+        attachments,
       });
 
       addLetterAuditLog({
@@ -3525,7 +3595,7 @@ export const TemplateSurat: React.FC = () => {
                               type: 'template_surat',
                               title: t.name,
                               subtitle: `${t.organisasi} · ${t.type} (Indeks ${t.indeks || '03'})`,
-                              route: '/templates',
+                              route: buildFavoriteRoute('/templates', t.id),
                             });
                             showToast(
                               added ? 'Template ditambahkan ke Favorit' : 'Template dihapus dari Favorit',
@@ -4247,6 +4317,310 @@ export const TemplateSurat: React.FC = () => {
                     Placeholder seperti <span className="font-mono">[NOMOR_LENGKAP]</span>, <span className="font-mono">[HARI_TANGGAL]</span>, <span className="font-mono">[TEMPAT]</span>, <span className="font-mono">[NIA]</span> otomatis terisi.
                   </p>
                 </div>
+
+                {/* Lampiran Tambahan & Surat Multi-Halaman */}
+                <div className="pt-3 border-t border-[var(--border-main)] space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-xs font-bold text-[var(--text-main)] flex items-center gap-1.5">
+                        <FileText size={13} className="text-emerald-400" />
+                        <span>Lampiran Tambahan &amp; Multi-Halaman ({attachments.length})</span>
+                      </h3>
+                      <p className="text-[10px] text-[var(--text-muted)]">
+                        Rekomendasi untuk surat ini:{' '}
+                        <strong className="text-emerald-400">
+                          {
+                            ATTACHMENT_KIND_OPTIONS.find(
+                              (opt) => opt.kind === inferAttachmentPresetForTemplate(selectedTemplate)
+                            )?.label
+                          }
+                        </strong>
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <select
+                      value={newAttachmentKind}
+                      onChange={(e) => setNewAttachmentKind(e.target.value as AttachmentLayoutKind)}
+                      className="flex-1 bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-xs text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                    >
+                      {ATTACHMENT_KIND_OPTIONS.map((opt) => (
+                        <option key={opt.kind} value={opt.kind}>
+                          {opt.label} — {opt.shortDesc}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const nextSheet = createDefaultAttachmentSheet(
+                          newAttachmentKind,
+                          attachments.length,
+                          agendaSurat || perihal || selectedTemplate?.name
+                        );
+                        setAttachments((prev) => [...prev, nextSheet]);
+                        showToast(`Lampiran ${toRomanNumeral(attachments.length + 1)} ditambahkan ke surat.`, 'success');
+                      }}
+                      className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shrink-0 cursor-pointer"
+                    >
+                      <Plus size={14} />
+                      <span>Tambah Lembar</span>
+                    </button>
+                  </div>
+
+                  {attachments.length > 0 && (
+                    <div className="space-y-3">
+                      {attachments.map((att, attIdx) => (
+                        <div
+                          key={att.id}
+                          className="rounded-2xl border border-[var(--border-main)] bg-[var(--bg-app)] p-3 space-y-2.5"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-main)] pb-2">
+                            <div className="flex items-center gap-2">
+                              <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 text-[10px] font-black uppercase">
+                                Lampiran {toRomanNumeral(attIdx + 1)}
+                              </span>
+                              <span className="text-[11px] font-semibold text-[var(--text-muted)]">
+                                {ATTACHMENT_KIND_OPTIONS.find((o) => o.kind === att.kind)?.label}
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setAttachments((prev) => prev.filter((item) => item.id !== att.id))
+                              }
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 text-[10px] font-bold cursor-pointer"
+                            >
+                              <Trash2 size={11} />
+                              <span>Hapus</span>
+                            </button>
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            <div>
+                              <label className="text-[10px] font-semibold text-[var(--text-muted)] block mb-1">
+                                Judul Halaman Lampiran
+                              </label>
+                              <input
+                                type="text"
+                                value={att.title}
+                                onChange={(e) =>
+                                  setAttachments((prev) =>
+                                    prev.map((item) =>
+                                      item.id === att.id ? { ...item, title: e.target.value } : item
+                                    )
+                                  )
+                                }
+                                className="w-full bg-[var(--bg-card)] border border-[var(--border-main)] rounded-lg px-2.5 py-1.5 text-xs text-[var(--text-main)]"
+                              />
+                            </div>
+                            <div>
+                              <label className="text-[10px] font-semibold text-[var(--text-muted)] block mb-1">
+                                Keterangan / Tentang (Header)
+                              </label>
+                              <input
+                                type="text"
+                                value={att.subtitle || ''}
+                                onChange={(e) =>
+                                  setAttachments((prev) =>
+                                    prev.map((item) =>
+                                      item.id === att.id ? { ...item, subtitle: e.target.value } : item
+                                    )
+                                  )
+                                }
+                                placeholder="Misal: Susunan Pengurus Masa Khidmat ..."
+                                className="w-full bg-[var(--bg-card)] border border-[var(--border-main)] rounded-lg px-2.5 py-1.5 text-xs text-[var(--text-main)]"
+                              />
+                            </div>
+                          </div>
+
+                          {att.kind !== 'dokumen_teks' && att.columns.length > 0 && (
+                            <div className="space-y-2">
+                              <div>
+                                <label className="text-[10px] font-semibold text-[var(--text-muted)] block mb-1">
+                                  Kalimat Pengantar Lampiran
+                                </label>
+                                <input
+                                  type="text"
+                                  value={att.introText || ''}
+                                  onChange={(e) =>
+                                    setAttachments((prev) =>
+                                      prev.map((item) =>
+                                        item.id === att.id ? { ...item, introText: e.target.value } : item
+                                      )
+                                    )
+                                  }
+                                  className="w-full bg-[var(--bg-card)] border border-[var(--border-main)] rounded-lg px-2.5 py-1.5 text-xs text-[var(--text-main)]"
+                                />
+                              </div>
+
+                              <div className="space-y-1.5">
+                                <div className="flex items-center justify-between">
+                                  <span className="text-[10px] font-semibold text-[var(--text-muted)]">
+                                    Tabel Data ({att.rows.length} baris)
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setAttachments((prev) =>
+                                        prev.map((item) =>
+                                          item.id === att.id
+                                            ? {
+                                                ...item,
+                                                rows: [
+                                                  ...item.rows,
+                                                  item.columns.map((col, ci) =>
+                                                    ci === 0 && col.toLowerCase() === 'no'
+                                                      ? String(item.rows.length + 1)
+                                                      : ''
+                                                  ),
+                                                ],
+                                              }
+                                            : item
+                                        )
+                                      )
+                                    }
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 text-[10px] font-bold cursor-pointer"
+                                  >
+                                    <Plus size={11} />
+                                    <span>Tambah Baris</span>
+                                  </button>
+                                </div>
+
+                                <div className="overflow-x-auto rounded-xl border border-[var(--border-main)]">
+                                  <table className="w-full text-[11px]">
+                                    <thead className="bg-[var(--bg-card)] border-b border-[var(--border-main)]">
+                                      <tr>
+                                        {att.columns.map((col, colIdx) => (
+                                          <th key={colIdx} className="p-1.5 text-left font-bold text-[var(--text-muted)]">
+                                            <input
+                                              type="text"
+                                              value={col}
+                                              onChange={(e) =>
+                                                setAttachments((prev) =>
+                                                  prev.map((item) =>
+                                                    item.id === att.id
+                                                      ? {
+                                                          ...item,
+                                                          columns: item.columns.map((c, idx) =>
+                                                            idx === colIdx ? e.target.value : c
+                                                          ),
+                                                        }
+                                                      : item
+                                                  )
+                                                )
+                                              }
+                                              className="w-full bg-transparent font-bold text-[10px] text-[var(--text-main)] focus:outline-none"
+                                            />
+                                          </th>
+                                        ))}
+                                        <th className="w-7" />
+                                      </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-[var(--border-main)]">
+                                      {att.rows.map((row, rIdx) => (
+                                        <tr key={rIdx}>
+                                          {att.columns.map((_, cIdx) => (
+                                            <td key={cIdx} className="p-1">
+                                              <input
+                                                type="text"
+                                                value={row[cIdx] ?? ''}
+                                                onChange={(e) =>
+                                                  setAttachments((prev) =>
+                                                    prev.map((item) =>
+                                                      item.id === att.id
+                                                        ? {
+                                                            ...item,
+                                                            rows: item.rows.map((r, ri) =>
+                                                              ri === rIdx
+                                                                ? item.columns.map((__, ci) =>
+                                                                    ci === cIdx ? e.target.value : r[ci] ?? ''
+                                                                  )
+                                                                : r
+                                                            ),
+                                                          }
+                                                        : item
+                                                    )
+                                                  )
+                                                }
+                                                className="w-full bg-[var(--bg-card)] border border-[var(--border-main)] rounded-md px-1.5 py-1 text-[11px] text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                                              />
+                                            </td>
+                                          ))}
+                                          <td className="p-1 text-center">
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                setAttachments((prev) =>
+                                                  prev.map((item) =>
+                                                    item.id === att.id
+                                                      ? {
+                                                          ...item,
+                                                          rows: item.rows.filter((_, ri) => ri !== rIdx),
+                                                        }
+                                                      : item
+                                                  )
+                                                )
+                                              }
+                                              className="p-1 text-rose-400 hover:bg-rose-500/10 rounded cursor-pointer"
+                                              title="Hapus baris"
+                                            >
+                                              <X size={12} />
+                                            </button>
+                                          </td>
+                                        </tr>
+                                      ))}
+                                    </tbody>
+                                  </table>
+                                </div>
+                              </div>
+                            </div>
+                          )}
+
+                          {(att.kind === 'dokumen_teks' || Boolean(att.bodyText)) && (
+                            <div>
+                              <label className="text-[10px] font-semibold text-[var(--text-muted)] block mb-1">
+                                Isi Teks / Lanjutan Naskah Halaman {toRomanNumeral(attIdx + 1)}
+                              </label>
+                              <textarea
+                                rows={4}
+                                value={att.bodyText || ''}
+                                onChange={(e) =>
+                                  setAttachments((prev) =>
+                                    prev.map((item) =>
+                                      item.id === att.id ? { ...item, bodyText: e.target.value } : item
+                                    )
+                                  )
+                                }
+                                placeholder="Tulis naskah lanjutan atau keterangan tambahan pada lembar lampiran ini..."
+                                className="w-full bg-[var(--bg-card)] border border-[var(--border-main)] rounded-lg p-2.5 text-xs font-mono text-[var(--text-main)]"
+                              />
+                            </div>
+                          )}
+
+                          <label className="flex items-center justify-between pt-1 text-[11px] text-[var(--text-main)] cursor-pointer">
+                            <span>Tampilkan blok TTD &amp; Stempel di akhir lampiran ini</span>
+                            <input
+                              type="checkbox"
+                              checked={Boolean(att.includeSignatory)}
+                              onChange={(e) =>
+                                setAttachments((prev) =>
+                                  prev.map((item) =>
+                                    item.id === att.id
+                                      ? { ...item, includeSignatory: e.target.checked }
+                                      : item
+                                  )
+                                )
+                              }
+                              className="rounded accent-emerald-500 w-4 h-4"
+                            />
+                          </label>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
               </div>
             )}
 
@@ -4745,12 +5119,21 @@ export const TemplateSurat: React.FC = () => {
                   left: 0 !important;
                   top: 0 !important;
                   width: ${activePaperSpec.widthMm}mm !important;
+                  height: auto !important;
                   min-height: ${activePaperSpec.heightMm}mm !important;
                   padding: 14mm 20mm 18mm 20mm !important;
                   margin: 0 !important;
                   transform: none !important;
                   box-shadow: none !important;
                   border: none !important;
+                  overflow: visible !important;
+                }
+                .letter-attachment-page {
+                  break-before: page !important;
+                  page-break-before: always !important;
+                  border-top: none !important;
+                  margin-top: 0 !important;
+                  padding-top: 4mm !important;
                 }
               }
             `}</style>
@@ -5302,6 +5685,150 @@ export const TemplateSurat: React.FC = () => {
                     </p>
                   </div>
                 )}
+
+                {/* 6. LEMBAR LAMPIRAN MULTI-HALAMAN */}
+                {attachments.map((att, attIdx) => {
+                  const roman = toRomanNumeral(attIdx + 1);
+                  const orgLabel = selectedOrgChoice === 'BERSAMA' ? 'IPNU–IPPNU' : selectedOrgChoice;
+                  return (
+                    <div
+                      key={att.id}
+                      className={cn(
+                        'letter-attachment-page mt-10 pt-8 border-t-4 border-dashed border-gray-300 text-gray-900 space-y-4',
+                        sheetFontClass
+                      )}
+                    >
+                      <div className="flex justify-end">
+                        <div className="w-full max-w-[330px] text-[11px] leading-snug space-y-0.5 border-b border-gray-400 pb-2">
+                          <p className="font-bold uppercase tracking-wide">LAMPIRAN {roman}</p>
+                          <p>
+                            Surat {tingkatPimpinan} {orgLabel} {namaWilayah}
+                          </p>
+                          <p>
+                            Nomor : <span className="font-semibold">{currentLetterNumber}</span>
+                          </p>
+                          {att.subtitle && (
+                            <p>
+                              Tentang : <span className="font-semibold">{att.subtitle}</span>
+                            </p>
+                          )}
+                        </div>
+                      </div>
+
+                      {att.title?.trim() && (
+                        <h3 className="text-center font-bold uppercase text-[13px] tracking-wide pt-1">
+                          {att.title}
+                        </h3>
+                      )}
+
+                      {att.introText?.trim() && (
+                        <p className="text-[12px] text-justify leading-relaxed">{att.introText}</p>
+                      )}
+
+                      {att.kind !== 'dokumen_teks' && att.columns.length > 0 && (
+                        <table className="w-full border-collapse border border-gray-800 text-[11.5px]">
+                          <thead>
+                            <tr className="bg-gray-100">
+                              {att.columns.map((col, colIdx) => (
+                                <th
+                                  key={colIdx}
+                                  className={cn(
+                                    'border border-gray-800 px-2.5 py-1.5 font-bold text-gray-900',
+                                    colIdx === 0 && col.toLowerCase() === 'no' ? 'w-10 text-center' : 'text-left'
+                                  )}
+                                >
+                                  {col}
+                                </th>
+                              ))}
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {att.rows.map((row, rIdx) => (
+                              <tr key={rIdx}>
+                                {att.columns.map((col, cIdx) => (
+                                  <td
+                                    key={cIdx}
+                                    className={cn(
+                                      'border border-gray-800 px-2.5 py-1.5 text-gray-900 align-top',
+                                      cIdx === 0 && col.toLowerCase() === 'no' ? 'text-center' : 'text-left'
+                                    )}
+                                  >
+                                    {row[cIdx] || ''}
+                                  </td>
+                                ))}
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      )}
+
+                      {att.bodyText?.trim() && (
+                        <div className="space-y-2 text-[12px] leading-relaxed text-justify whitespace-pre-line">
+                          {att.bodyText}
+                        </div>
+                      )}
+
+                      {att.includeSignatory && !isDokumenTemplate && (
+                        <div className="pt-4 space-y-3 text-xs">
+                          <div className="text-right text-[11.5px]">
+                            <span>{kotaPenerbitan}, </span>
+                            <span className="inline-flex flex-col text-left">
+                              <span>{tanggalHijriyah}</span>
+                              <span className="h-[1px] bg-black w-full my-0.5" />
+                              <span>{formatMasehiDate(tanggalPenerbitan)} M</span>
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-2 text-center relative pt-2">
+                            {stempelUrl && (
+                              <img
+                                src={stempelUrl}
+                                alt="Stempel Resmi"
+                                className="absolute left-1/2 -translate-x-1/2 top-1 w-20 h-20 object-contain opacity-80 pointer-events-none mix-blend-multiply"
+                              />
+                            )}
+                            <div>
+                              <div className="h-12 flex items-center justify-center">
+                                {sigKetua && (
+                                  <img
+                                    src={sigKetua}
+                                    alt="TTD Ketua"
+                                    className="max-h-12 object-contain mix-blend-multiply"
+                                  />
+                                )}
+                              </div>
+                              <p className="font-bold uppercase">
+                                {(namaKetua || (selectedOrgChoice === 'BERSAMA' ? '[NAMA KETUA IPNU]' : '[NAMA KETUA]')).toUpperCase()}
+                              </p>
+                              <p className="italic text-[11px] text-gray-700">
+                                {selectedOrgChoice === 'BERSAMA' ? 'Ketua IPNU' : 'Ketua'}
+                              </p>
+                            </div>
+                            <div>
+                              <div className="h-12 flex items-center justify-center">
+                                {(selectedOrgChoice === 'BERSAMA' ? sigKetuaIppnu : sigSekretaris) && (
+                                  <img
+                                    src={(selectedOrgChoice === 'BERSAMA' ? sigKetuaIppnu : sigSekretaris) || ''}
+                                    alt="TTD Pihak Kedua"
+                                    className="max-h-12 object-contain mix-blend-multiply"
+                                  />
+                                )}
+                              </div>
+                              <p className="font-bold uppercase">
+                                {(selectedOrgChoice === 'BERSAMA'
+                                  ? namaKetuaIppnu || '[NAMA KETUA IPPNU]'
+                                  : namaSekretaris || '[NAMA SEKRETARIS]'
+                                ).toUpperCase()}
+                              </p>
+                              <p className="italic text-[11px] text-gray-700">
+                                {selectedOrgChoice === 'BERSAMA' ? 'Ketua IPPNU' : 'Sekretaris'}
+                              </p>
+                            </div>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
                   </div>
                 </div>
               </div>

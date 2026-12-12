@@ -216,6 +216,9 @@ export interface KaderisasiHistoryBadge {
   jenjang: string;
   waktu?: string;
   tempat?: string;
+  sertifikatUrl?: string;
+  sertifikatName?: string;
+  sertifikatType?: string;
 }
 
 export function extractKaderisasiBadges(member: Member | null): KaderisasiHistoryBadge[] {
@@ -226,11 +229,14 @@ export function extractKaderisasiBadges(member: Member | null): KaderisasiHistor
     const order = ['makesta', 'lakmud', 'lakut', 'laknas', 'latin'];
     order.forEach((key) => {
       const entry = member.riwayatKaderisasi?.[key];
-      if (entry?.diikuti) {
+      if (entry?.diikuti || entry?.sertifikatUrl) {
         badges.push({
           jenjang: key.toUpperCase(),
           waktu: entry.waktu || undefined,
           tempat: entry.tempat || undefined,
+          sertifikatUrl: entry.sertifikatUrl || undefined,
+          sertifikatName: entry.sertifikatName || undefined,
+          sertifikatType: entry.sertifikatType || undefined,
         });
       }
     });

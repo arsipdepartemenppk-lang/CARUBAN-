@@ -534,25 +534,31 @@ export default function Login() {
 
         if (requiresNiaVerification) {
           try {
-            const memberQuery = query(
-              collection(db, 'members'),
-              where('nomorIndukAnggota', '==', cleanNia),
-              limit(1)
-            );
-            const memberSnap = await getDocs(memberQuery);
+            let matchedDoc: any = null;
+            for (const niaField of ['nomorIndukAnggota', 'niaCabang', 'niaPusat'] as const) {
+              const memberQuery = query(
+                collection(db, 'members'),
+                where(niaField, '==', cleanNia),
+                limit(1)
+              );
+              const memberSnap = await getDocs(memberQuery);
+              if (!memberSnap.empty) {
+                matchedDoc = memberSnap.docs[0];
+                break;
+              }
+            }
 
-            if (memberSnap.empty) {
+            if (!matchedDoc) {
               await user.delete().catch(async () => {
                 await signOut(auth).catch(() => {});
               });
               suppressAutoRedirectRef.current = false;
               setError(
-                'NIA tidak ditemukan di database anggota. Periksa kembali NIA Anda, atau hapus centang jika Anda belum mengisi database.'
+                'NIA tidak ditemukan di database anggota. Periksa kembali NIA Kab. Cirebon (Caruban Core) atau NIA Pusat Anda, atau hapus centang jika Anda belum mengisi database.'
               );
               return;
             }
 
-            const matchedDoc = memberSnap.docs[0];
             const rawMember = matchedDoc.data();
             if (rawMember.userId && rawMember.userId !== user.uid) {
               await user.delete().catch(async () => {
@@ -571,7 +577,9 @@ export default function Login() {
 
             memberMatch = {
               memberId: matchedDoc.id,
-              nomorIndukAnggota: cleanNia,
+              nomorIndukAnggota: String(
+                rawMember.nomorIndukAnggota || rawMember.niaCabang || rawMember.niaPusat || cleanNia
+              ).trim(),
               namaSekolah: rawMember.namaSekolah ? String(rawMember.namaSekolah) : undefined,
               statusPimpinan: rawMember.statusPimpinan
                 ? String(rawMember.statusPimpinan)
@@ -1047,7 +1055,7 @@ export default function Login() {
                               type="text"
                               value={nia}
                               onChange={(e) => setNia(e.target.value)}
-                              placeholder="Nomor Induk Anggota (NIA)"
+                              placeholder="NIA Kab. Cirebon (Caruban Core) / NIA Pusat"
                               inputMode="decimal"
                               className="w-full border rounded-xl py-3 pl-10 pr-4 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-emerald-600/25 focus:border-emerald-600 dark:focus:border-[var(--accent-primary)] transition-all bg-white/85 dark:bg-zinc-950/60 border-white/70 dark:border-zinc-700/80 text-slate-900 dark:text-zinc-50 placeholder:text-slate-600 dark:placeholder:text-zinc-400 shadow-sm shadow-slate-900/5"
                             />

@@ -1,10 +1,16 @@
-import { collection, getDocs, doc, updateDoc, addDoc, deleteDoc } from 'firebase/firestore';
+import { collection, getDocs, doc, updateDoc, addDoc, deleteDoc, query, where } from 'firebase/firestore';
 import { db, auth } from '../firebase';
 import { MasterPK } from './pkService';
 import { decryptData, encryptData } from '../utils/securityEncryption';
 import { logActivity } from '../utils/activityLogger';
 import { isDefaultCirebonPlaceholder, resolveEntityCoordinates } from '../utils/coordinateSync';
 import { computeDefaultMasaKhidmatPeriod } from '../utils/pedomanIpnuIppnu';
+import {
+  buildMasterPkPatchFromWorkspace,
+  buildWorkspacePatchFromMasterPk,
+  matchPkToWorkspace,
+} from '../utils/pkWorkspaceSync';
+import type { Workspace, WorkspaceMember } from '../types/workspace';
 
 export interface SyncReport {
   success: boolean;
@@ -12,6 +18,7 @@ export interface SyncReport {
   pksToPimpinanCount: number;
   pimpinanToPksCount: number;
   memberCountsUpdated: number;
+  pkWorkspaceLinksUpdated: number;
   totalMembers: number;
   totalPKs: number;
   totalPimpinan: number;
@@ -79,20 +86,25 @@ export const syncAllData = async (user?: { uid?: string; email?: string }): Prom
   let pksToPimpinanCount = 0;
   let pimpinanToPksCount = 0;
   let memberCountsUpdated = 0;
+  let pkWorkspaceLinksUpdated = 0;
 
   try {
     // 1. Fetch current collections
-    const [pksSnap, pimpinanSnap, membersSnap] = await Promise.all([
+    const [pksSnap, pimpinanSnap, membersSnap, pkWsSnap, wsMembersSnap] = await Promise.all([
       getDocs(collection(db, 'pks')),
       getDocs(collection(db, 'pimpinan')),
-      getDocs(collection(db, 'members'))
+      getDocs(collection(db, 'members')),
+      getDocs(query(collection(db, 'workspaces'), where('tingkatan', '==', 'PK'))),
+      getDocs(collection(db, 'workspace_members')),
     ]);
 
     const pks = pksSnap.docs.map(d => ({ id: d.id, ...d.data() } as MasterPK));
     const pimpinans = pimpinanSnap.docs.map(d => ({ id: d.id, ...decryptPimpinan(d.data()) } as any));
     const members = membersSnap.docs.map(d => ({ id: d.id, ...decryptMember(d.data()) } as any));
+    const pkWorkspaces = pkWsSnap.docs.map(d => ({ id: d.id, ...d.data() } as Workspace));
+    const allWsMembers = wsMembersSnap.docs.map(d => ({ id: d.id, ...d.data() } as WorkspaceMember));
 
-    details.push(`Membaca ${pks.length} Master PK, ${pimpinans.length} Pimpinan, dan ${members.length} Anggota.`);
+    details.push(`Membaca ${pks.length} Master PK, ${pkWorkspaces.length} Ruang Kerja PK, ${pimpinans.length} Pimpinan, dan ${members.length} Anggota.`);
 
     // 2. Synchronize Master PK -> Database Pimpinan
     for (const pk of pks) {
@@ -322,12 +334,51 @@ export const syncAllData = async (user?: { uid?: string; email?: string }): Prom
       }
     }
 
+    // 4. Bidirectional Sync: Master PK (pks) <-> Ruang Kerja PK (workspaces tingkatan=PK)
+    for (const pk of pks) {
+      const matchedWs = matchPkToWorkspace(pk, pkWorkspaces);
+      if (!matchedWs) continue;
+
+      const scopedWsMembers = allWsMembers.filter((m) => m.workspace_id === matchedWs.id);
+      const pkPatch = buildMasterPkPatchFromWorkspace(pk, matchedWs, scopedWsMembers);
+      const wsPatch = buildWorkspacePatchFromMasterPk(matchedWs, pk);
+
+      let touched = false;
+      if (Object.keys(pkPatch).length > 0) {
+        try {
+          await updateDoc(doc(db, 'pks', pk.id), {
+            ...pkPatch,
+            lastSyncedAt: new Date().toISOString(),
+          });
+          touched = true;
+        } catch (err) {
+          console.warn(`Sync Master PK ${pk.namaPK} <- Workspace warning:`, err);
+        }
+      }
+      if (Object.keys(wsPatch).length > 0) {
+        try {
+          await updateDoc(doc(db, 'workspaces', matchedWs.id), {
+            ...wsPatch,
+            updated_at: new Date().toISOString(),
+          });
+          touched = true;
+        } catch (err) {
+          console.warn(`Sync Workspace ${matchedWs.nama_lembaga} <- Master PK warning:`, err);
+        }
+      }
+      if (touched) {
+        pkWorkspaceLinksUpdated++;
+        details.push(`Master PK "${pk.namaPK}" tersinkron dengan Ruang Kerja "${matchedWs.nama_lembaga}".`);
+      }
+    }
+
     // Log the synchronization action
     if (user?.uid) {
       await logActivity(user.uid, user.email, 'SYNC_DATA', 'Database', 'all', {
         pksToPimpinanCount,
         pimpinanToPksCount,
-        memberCountsUpdated
+        memberCountsUpdated,
+        pkWorkspaceLinksUpdated,
       });
     }
 
@@ -337,6 +388,7 @@ export const syncAllData = async (user?: { uid?: string; email?: string }): Prom
       pksToPimpinanCount,
       pimpinanToPksCount,
       memberCountsUpdated,
+      pkWorkspaceLinksUpdated,
       totalMembers: members.length,
       totalPKs: pks.length + pimpinanToPksCount,
       totalPimpinan: pimpinans.length + pksToPimpinanCount,

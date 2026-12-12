@@ -38,7 +38,11 @@ import {
   toReadableDateTimeString,
 } from '../../utils/timestampUtils';
 import { normalizeNameLookupKey } from '../../utils/skParser';
-import { computeDefaultSkEndDate } from '../../utils/pedomanIpnuIppnu';
+import { toJSDate } from '../../utils/dateUtils';
+import {
+  computeDefaultSkEndDate,
+  resolveEffectiveWorkspaceSkDates,
+} from '../../utils/pedomanIpnuIppnu';
 import { SkPublisherPanel } from './SkPublisherPanel';
 import type {
   PendingUpdate,
@@ -144,8 +148,8 @@ export const AdminModerationPanel: React.FC<AdminModerationPanelProps> = ({ user
     const batch = writeBatch(db);
     let migrated = 0;
 
-    const fromDate = new Date(fromStr || ws.tgl_mulai_sk || Date.now());
-    const untilDate = new Date(untilStr || ws.tgl_berakhir_sk || Date.now());
+    const fromDate = toJSDate(fromStr || ws.tgl_mulai_sk || Date.now());
+    const untilDate = toJSDate(untilStr || ws.tgl_berakhir_sk || Date.now());
     untilDate.setHours(23, 59, 59, 999);
 
     members
@@ -188,10 +192,15 @@ export const AdminModerationPanel: React.FC<AdminModerationPanelProps> = ({ user
   const handleApproveWorkspace = async (ws: Workspace) => {
     const wsMembers = allMembers.filter((m) => m.workspace_id === ws.id && m.is_active !== false);
     const todayIso = new Date().toISOString().slice(0, 10);
-    const startDefault = ws.tgl_mulai_sk || todayIso;
+    const resolvedDates = resolveEffectiveWorkspaceSkDates({
+      tglMulaiSk: ws.tgl_mulai_sk,
+      tglBerakhirSk: ws.tgl_berakhir_sk,
+      tingkatan: ws.tingkatan,
+    });
+    const startDefault = resolvedDates.tglMulaiSk || todayIso;
     const draft = windowDrafts[ws.id] || {
       from: startDefault,
-      until: ws.tgl_berakhir_sk || computeDefaultSkEndDate(startDefault, ws.tingkatan),
+      until: resolvedDates.effectiveEndDate || computeDefaultSkEndDate(startDefault, ws.tingkatan),
     };
 
     setBusyId(ws.id);
@@ -262,8 +271,8 @@ export const AdminModerationPanel: React.FC<AdminModerationPanelProps> = ({ user
     try {
       const batch = writeBatch(db);
       const newDocId = `${ws.id}_${targetUser.id}`;
-      const fromDate = new Date(member.access_valid_from || ws.tgl_mulai_sk || Date.now());
-      const untilDate = new Date(member.access_valid_until || ws.tgl_berakhir_sk || Date.now());
+      const fromDate = toJSDate(member.access_valid_from || ws.tgl_mulai_sk || Date.now());
+      const untilDate = toJSDate(member.access_valid_until || ws.tgl_berakhir_sk || Date.now());
       untilDate.setHours(23, 59, 59, 999);
 
       batch.set(doc(db, 'workspace_members', newDocId), {
@@ -423,10 +432,18 @@ export const AdminModerationPanel: React.FC<AdminModerationPanelProps> = ({ user
                 (m) => m.workspace_id === ws.id && m.is_active !== false
               );
               const todayIso = new Date().toISOString().slice(0, 10);
-              const startDefault = ws.tgl_mulai_sk || todayIso;
+              const resolvedDates = resolveEffectiveWorkspaceSkDates({
+                tglMulaiSk: ws.tgl_mulai_sk,
+                tglBerakhirSk: ws.tgl_berakhir_sk,
+                tingkatan: ws.tingkatan,
+              });
+              const startDefault = resolvedDates.tglMulaiSk || todayIso;
+              const effectiveEndDefault =
+                resolvedDates.effectiveEndDate ||
+                computeDefaultSkEndDate(startDefault, ws.tingkatan);
               const draft = windowDrafts[ws.id] || {
                 from: startDefault,
-                until: ws.tgl_berakhir_sk || computeDefaultSkEndDate(startDefault, ws.tingkatan),
+                until: effectiveEndDefault,
               };
               const wakilAdmins = members.filter((m) => m.role_workspace === 'WAKIL_ADMIN');
 
@@ -459,8 +476,8 @@ export const AdminModerationPanel: React.FC<AdminModerationPanelProps> = ({ user
                       </h4>
                       <p className="text-xs text-[var(--text-muted)]">
                         Nomor SK: <strong>{safeRenderText(ws.nomor_sk)}</strong> · Berlaku{' '}
-                        {toReadableDateString(ws.tgl_mulai_sk)} s.d.{' '}
-                        {toReadableDateString(ws.tgl_berakhir_sk)} · {members.length} Pengurus
+                        {toReadableDateString(startDefault)} s.d.{' '}
+                        {toReadableDateString(effectiveEndDefault)} · {members.length} Pengurus
                       </p>
                     </div>
 

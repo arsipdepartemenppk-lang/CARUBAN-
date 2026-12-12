@@ -52,6 +52,7 @@ export interface ParsedSkMetadata {
   nomor_sk?: string;
   tgl_mulai_sk?: string;
   tgl_berakhir_sk?: string;
+  hasExplicitEndDate?: boolean;
 }
 
 export interface ParsedSkResult {
@@ -437,10 +438,23 @@ export function extractSkMetadata(rawText: string): ParsedSkMetadata {
   if (dateMatches.length >= 1) {
     meta.tgl_mulai_sk = parseIndonesianDateToIso(dateMatches[0][1], dateMatches[0][2], dateMatches[0][3]);
   }
-  if (dateMatches.length >= 2) {
-    meta.tgl_berakhir_sk = parseIndonesianDateToIso(dateMatches[1][1], dateMatches[1][2], dateMatches[1][3]);
+  if (dateMatches.length >= 2 && meta.tgl_mulai_sk) {
+    const candidateEnd = parseIndonesianDateToIso(dateMatches[1][1], dateMatches[1][2], dateMatches[1][3]);
+    if (candidateEnd) {
+      const startMs = new Date(`${meta.tgl_mulai_sk}T00:00:00Z`).getTime();
+      const endMs = new Date(`${candidateEnd}T00:00:00Z`).getTime();
+      const diffDays = (endMs - startMs) / (1000 * 60 * 60 * 24);
+      if (diffDays >= 60) {
+        meta.tgl_berakhir_sk = candidateEnd;
+        meta.hasExplicitEndDate = true;
+      } else if (meta.tingkatan) {
+        meta.tgl_berakhir_sk = computeDefaultSkEndDate(meta.tgl_mulai_sk, meta.tingkatan);
+        meta.hasExplicitEndDate = false;
+      }
+    }
   } else if (dateMatches.length === 1 && meta.tgl_mulai_sk && meta.tingkatan) {
     meta.tgl_berakhir_sk = computeDefaultSkEndDate(meta.tgl_mulai_sk, meta.tingkatan);
+    meta.hasExplicitEndDate = false;
   }
 
   return meta;

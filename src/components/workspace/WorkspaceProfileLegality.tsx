@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import QRCode from 'react-qr-code';
 import {
@@ -20,6 +20,8 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import { collection, getDocs, limit, query } from 'firebase/firestore';
+import { db } from '../../firebase';
 import { cn } from '../../lib/utils';
 import { useFirebase } from '../FirebaseProvider';
 import { useToast } from '../Toast';
@@ -28,6 +30,7 @@ import {
   attachWorkspaceSkDocument,
   deleteWorkspaceWithMembers,
   proposePendingUpdate,
+  syncSinglePkAndWorkspace,
   syncWorkspaceStatutoryEndDate,
   updateWorkspaceDirect,
 } from '../../services/workspaceService';
@@ -43,7 +46,14 @@ import {
   resolveEffectiveWorkspaceSkDates,
 } from '../../utils/pedomanIpnuIppnu';
 import { uploadDocumentFile } from '../../utils/uploadUtils';
+import { validateSkKepengurusanFile } from '../../utils/documentValidation';
 import { buildWorkspaceVerifyUrl } from '../../utils/skVerifyUtils';
+import { isAdminOrDeveloper } from '../../utils/rbac';
+import {
+  evaluatePkCompleteness,
+  matchWorkspaceToPk,
+} from '../../utils/pkWorkspaceSync';
+import type { MasterPK } from '../../services/pkService';
 import type {
   Workspace,
   WorkspaceBanom,
@@ -63,7 +73,7 @@ export const WorkspaceProfileLegality: React.FC<WorkspaceProfileLegalityProps> =
   capability,
   activeMemberCount,
 }) => {
-  const { user, userData } = useFirebase();
+  const { user, userData, role } = useFirebase();
   const { showToast } = useToast();
   const { switchWorkspace, canPublishSk } = useWorkspace();
 
@@ -75,6 +85,10 @@ export const WorkspaceProfileLegality: React.FC<WorkspaceProfileLegalityProps> =
   const [syncingStatutory, setSyncingStatutory] = useState(false);
   const [uploadingSkFile, setUploadingSkFile] = useState(false);
   const [copiedQr, setCopiedQr] = useState(false);
+  const [matchedMasterPk, setMatchedMasterPk] = useState<MasterPK | null>(null);
+  const [loadingMasterPk, setLoadingMasterPk] = useState(false);
+  const [syncingMasterPk, setSyncingMasterPk] = useState(false);
+  const [pkReloadNonce, setPkReloadNonce] = useState(0);
   const qrWrapperRef = useRef<HTMLDivElement>(null);
 
   const [formState, setFormState] = useState({
@@ -106,6 +120,7 @@ export const WorkspaceProfileLegality: React.FC<WorkspaceProfileLegalityProps> =
     tglBerakhirSk: workspace.tgl_berakhir_sk,
     tingkatan: workspace.tingkatan,
   });
+  const effectiveStartDate = resolvedDates.tglMulaiSk || workspace.tgl_mulai_sk;
   const effectiveEndDate = resolvedDates.effectiveEndDate || workspace.tgl_berakhir_sk;
   const countdown = getSkCountdownInfo(effectiveEndDate);
   const durationEval = resolvedDates.durationEval;
@@ -121,6 +136,63 @@ export const WorkspaceProfileLegality: React.FC<WorkspaceProfileLegalityProps> =
   const latNum = Number(workspace.koordinat_gps?.lat ?? -6.7076);
   const lngNum = Number(workspace.koordinat_gps?.lng ?? 108.5048);
   const mapsUrl = `https://www.google.com/maps?q=${latNum},${lngNum}`;
+  const isGlobalAdmin = isAdminOrDeveloper(role);
+
+  useEffect(() => {
+    if (workspace.tingkatan !== 'PK' || !user?.uid) {
+      setMatchedMasterPk(null);
+      return;
+    }
+    let cancelled = false;
+    setLoadingMasterPk(true);
+    getDocs(query(collection(db, 'pks'), limit(400)))
+      .then((snap) => {
+        if (cancelled) return;
+        const list = snap.docs.map((d) => ({ id: d.id, ...d.data() } as MasterPK));
+        setMatchedMasterPk(matchWorkspaceToPk(workspace, list));
+      })
+      .catch((err) => {
+        console.warn('Load Master PK for workspace notice:', err?.message || err);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingMasterPk(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [workspace, user?.uid, pkReloadNonce]);
+
+  const pkCompleteness = useMemo(
+    () => (matchedMasterPk ? evaluatePkCompleteness(matchedMasterPk, workspace) : null),
+    [matchedMasterPk, workspace]
+  );
+
+  const handleSyncMasterPkPair = async () => {
+    if (!matchedMasterPk || !user?.uid) return;
+    setSyncingMasterPk(true);
+    try {
+      const res = await syncSinglePkAndWorkspace({
+        pk: matchedMasterPk,
+        workspace,
+        actor: {
+          uid: user.uid,
+          actorName: userData?.displayName || user.displayName || user.email || 'Pengurus',
+          actorEmail: user.email,
+        },
+        roleWorkspace: capability.roleWorkspace || 'ADMIN_UTAMA',
+      });
+      setPkReloadNonce((n) => n + 1);
+      if (res.updatedPk || res.updatedWorkspace) {
+        showToast('Master PK dan Ruang Kerja PK berhasil disinkronkan.', 'success');
+      } else {
+        showToast('Data Master PK dan Ruang Kerja PK sudah selaras.', 'info');
+      }
+    } catch (err: any) {
+      showToast(err?.message || 'Gagal menyinkronkan Master PK dengan Ruang Kerja.', 'error');
+    } finally {
+      setSyncingMasterPk(false);
+    }
+  };
 
   const handleCopyVerify = async () => {
     try {
@@ -185,7 +257,7 @@ export const WorkspaceProfileLegality: React.FC<WorkspaceProfileLegalityProps> =
         ctx.fillStyle = '#52525b';
         ctx.font = '16px sans-serif';
         ctx.fillText(
-          `Masa Khidmat: ${toReadableDateString(workspace.tgl_mulai_sk)} – ${toReadableDateString(effectiveEndDate)}`,
+          `Masa Khidmat: ${toReadableDateString(effectiveStartDate)} – ${toReadableDateString(effectiveEndDate)}`,
           width / 2,
           664
         );
@@ -379,12 +451,16 @@ export const WorkspaceProfileLegality: React.FC<WorkspaceProfileLegalityProps> =
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file || !user?.uid) return;
-    if (!file.name.toLowerCase().endsWith('.pdf')) {
-      showToast('Unggah berkas scan/salinan SK resmi dalam format PDF.', 'error');
-      return;
-    }
     setUploadingSkFile(true);
     try {
+      const check = await validateSkKepengurusanFile(file);
+      if (!check.valid) {
+        showToast(
+          check.error || 'Berkas ditolak: hanya file PDF SK Kepengurusan resmi yang diperbolehkan.',
+          'error'
+        );
+        return;
+      }
       const uploaded = await uploadDocumentFile(file, 'sk-kepengurusan', user.uid);
       await attachWorkspaceSkDocument({
         workspace,
@@ -485,8 +561,8 @@ export const WorkspaceProfileLegality: React.FC<WorkspaceProfileLegalityProps> =
                         nama_lembaga: workspace.nama_lembaga || '',
                         zona_koorzon: workspace.zona_koorzon || '',
                         nomor_sk: workspace.nomor_sk || '',
-                        tgl_mulai_sk: workspace.tgl_mulai_sk || '',
-                        tgl_berakhir_sk: workspace.tgl_berakhir_sk || '',
+                        tgl_mulai_sk: effectiveStartDate || '',
+                        tgl_berakhir_sk: effectiveEndDate || '',
                         status_sk: workspace.status_sk,
                         alamat: workspace.koordinat_gps?.alamat || '',
                         lat: String(workspace.koordinat_gps?.lat ?? -6.7076),
@@ -563,7 +639,7 @@ export const WorkspaceProfileLegality: React.FC<WorkspaceProfileLegalityProps> =
                 <span>Masa Berlaku SK</span>
               </div>
               <p className="text-xs font-bold text-[var(--text-main)]">
-                {toReadableDateString(workspace.tgl_mulai_sk)} –{' '}
+                {toReadableDateString(effectiveStartDate)} –{' '}
                 {toReadableDateString(effectiveEndDate)}
               </p>
               <p className="text-[10px] text-[var(--text-muted)]">
@@ -626,6 +702,12 @@ export const WorkspaceProfileLegality: React.FC<WorkspaceProfileLegalityProps> =
               >
                 {countdown.label}
               </p>
+              {countdown.status === 'active' && countdown.daysRemaining !== null && (
+                <p className="text-[10px] text-[var(--text-muted)] leading-snug">
+                  Sisa {countdown.daysRemaining} hari dari masa khidmat {pedoman.masaKhidmatLabel} (s.d.{' '}
+                  {toReadableDateString(effectiveEndDate)}).
+                </p>
+              )}
               {countdown.status === 'expired' && (
                 <p className="text-[10px] text-[var(--text-muted)] leading-snug">
                   Tanggal berakhir SK ({toReadableDateString(effectiveEndDate)}) sudah terlewati. Perbarui SK atau lakukan Reshuffle agar jendela edit Wakil Admin kembali aktif.
@@ -633,7 +715,7 @@ export const WorkspaceProfileLegality: React.FC<WorkspaceProfileLegalityProps> =
               )}
               {countdown.status === 'expiring_soon' && (
                 <p className="text-[10px] text-amber-500/90 leading-snug">
-                  Mendekati akhir masa khidmat SK. Segera siapkan permusyawaratan &amp; SK baru.
+                  Mendekati akhir masa khidmat SK ({toReadableDateString(effectiveEndDate)}). Segera siapkan permusyawaratan &amp; SK baru.
                 </p>
               )}
             </div>
@@ -695,6 +777,88 @@ export const WorkspaceProfileLegality: React.FC<WorkspaceProfileLegalityProps> =
               </div>
             </div>
           </div>
+
+          {/* Sinkronisasi Master PK & Kelengkapan Data (khusus Ruang Kerja PK) */}
+          {workspace.tingkatan === 'PK' && (
+            <div className="rounded-xl border border-teal-500/30 bg-teal-500/5 p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="text-xs font-black text-[var(--text-main)] flex items-center gap-1.5">
+                    <Building2 size={14} className="text-teal-500" />
+                    <span>Koneksi Database Master PK &amp; Kelengkapan Data</span>
+                  </p>
+                  <p className="text-[11px] text-[var(--text-muted)]">
+                    {loadingMasterPk
+                      ? 'Memeriksa keterhubungan dengan Master PK...'
+                      : matchedMasterPk
+                        ? `Terhubung ke Master PK: ${matchedMasterPk.namaPK} (${matchedMasterPk.pkId || matchedMasterPk.id})`
+                        : 'Belum ditemukan entri Master PK yang terhubung ke komisariat ini.'}
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {matchedMasterPk && (isGlobalAdmin || canPublishSk) && (
+                    <button
+                      type="button"
+                      disabled={syncingMasterPk}
+                      onClick={handleSyncMasterPkPair}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                    >
+                      <RefreshCw size={12} className={syncingMasterPk ? 'animate-spin' : ''} />
+                      <span>{syncingMasterPk ? 'Menyinkronkan...' : 'Sinkronkan Master PK ↔ Workspace'}</span>
+                    </button>
+                  )}
+                  <Link
+                    to={
+                      matchedMasterPk
+                        ? `/master-pk?search=${encodeURIComponent(matchedMasterPk.namaPK)}`
+                        : `/master-pk?search=${encodeURIComponent(workspace.nama_lembaga)}`
+                    }
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-[var(--border-main)] bg-[var(--bg-card)] hover:border-teal-500/40 text-[11px] font-bold text-[var(--text-main)]"
+                  >
+                    <span>Buka Master PK</span>
+                    <ExternalLink size={12} />
+                  </Link>
+                </div>
+              </div>
+
+              {matchedMasterPk && pkCompleteness && (
+                <div className="space-y-2 pt-1 border-t border-teal-500/20">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-semibold text-[var(--text-muted)]">
+                      Kelengkapan Gabungan Master PK &amp; Ruang Kerja
+                    </span>
+                    <span className="font-black text-teal-600 dark:text-teal-400 tabular-nums">
+                      {pkCompleteness.score}% ({pkCompleteness.completedCount}/{pkCompleteness.totalCount}) · {pkCompleteness.statusLabel}
+                    </span>
+                  </div>
+                  <div className="w-full h-2 rounded-full bg-[var(--bg-card)] overflow-hidden border border-[var(--border-main)]">
+                    <div
+                      className={cn(
+                        'h-full transition-all duration-500',
+                        pkCompleteness.statusLabel === 'Lengkap'
+                          ? 'bg-emerald-500'
+                          : pkCompleteness.statusLabel === 'Perlu Dilengkapi'
+                            ? 'bg-amber-500'
+                            : 'bg-rose-500'
+                      )}
+                      style={{ width: `${pkCompleteness.score}%` }}
+                    />
+                  </div>
+                  {(pkCompleteness.missingMasterFields.length > 0 ||
+                    pkCompleteness.missingWorkspaceFields.length > 0) && (
+                    <p className="text-[11px] text-[var(--text-muted)]">
+                      <strong className="text-[var(--text-main)]">Perlu dilengkapi: </strong>
+                      {[
+                        ...pkCompleteness.missingMasterFields,
+                        ...pkCompleteness.missingWorkspaceFields,
+                      ].join(' · ')}
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         {/* QR Verification Card */}
