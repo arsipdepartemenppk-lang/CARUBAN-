@@ -353,10 +353,69 @@ service cloud.firestore {
       );
     }
 
-    // Master PK: Read for signed-in users, ONLY Admin/Developer can write/edit/delete
+    function isValidMasterPkData(data) {
+      return data.keys().hasAll(['namaPK', 'organisasi', 'status', 'zona']) &&
+             data.namaPK is string && data.namaPK.size() > 0 && data.namaPK.size() <= 200 &&
+             data.organisasi in ['IPNU', 'IPPNU'] &&
+             data.status in ['Aktif', 'Non Aktif', 'Vakum'] &&
+             data.zona is string && data.zona.size() <= 80 &&
+             (!('pkId' in data) || (data.pkId is string && data.pkId.size() <= 160)) &&
+             (!('kecamatan' in data) || (data.kecamatan is string && data.kecamatan.size() <= 120)) &&
+             (!('koorzon' in data) || (data.koorzon is string && data.koorzon.size() <= 120)) &&
+             (!('alamat' in data) || (data.alamat is string && data.alamat.size() <= 500)) &&
+             (!('namaKetua' in data) || (data.namaKetua is string && data.namaKetua.size() <= 200)) &&
+             (!('namaSekretaris' in data) || (data.namaSekretaris is string && data.namaSekretaris.size() <= 200)) &&
+             (!('namaPembina' in data) || (data.namaPembina is string && data.namaPembina.size() <= 200)) &&
+             (!('noHp' in data) || (data.noHp is string && data.noHp.size() <= 60)) &&
+             (!('emailKomisariat' in data) || (data.emailKomisariat is string && data.emailKomisariat.size() <= 200)) &&
+             (!('workspace_id' in data) || data.workspace_id == null || (data.workspace_id is string && data.workspace_id.size() <= 160)) &&
+             (!('nomor_sk' in data) || (data.nomor_sk is string && data.nomor_sk.size() <= 160)) &&
+             (!('status_sk' in data) || (data.status_sk is string && data.status_sk.size() <= 40)) &&
+             (!('tgl_mulai_sk' in data) || (data.tgl_mulai_sk is string && data.tgl_mulai_sk.size() <= 40)) &&
+             (!('tgl_berakhir_sk' in data) || (data.tgl_berakhir_sk is string && data.tgl_berakhir_sk.size() <= 40)) &&
+             (!('jumlahAnggota' in data) || data.jumlahAnggota is number);
+    }
+
+    function isValidPkWorkspaceLinkWrite(data) {
+      return 'workspace_id' in data &&
+             data.workspace_id is string &&
+             isWorkspaceExists(data.workspace_id) &&
+             getWorkspaceData(data.workspace_id).tingkatan == 'PK';
+    }
+
+    // Master PK: Read for signed-in users; Admin/Developer full write; Sekretaris PC may create/update PK linked to a valid PK workspace
     match /pks/{pkId} {
       allow read: if isSignedIn();
-      allow write: if isAdmin();
+      allow create: if isAdmin() || (
+        isValidId(pkId) &&
+        isSekretarisPC() &&
+        isValidMasterPkData(request.resource.data) &&
+        isValidPkWorkspaceLinkWrite(request.resource.data) &&
+        request.resource.data.keys().hasOnly([
+          'pkId', 'namaPK', 'organisasi', 'kecamatan', 'zona', 'koorzon',
+          'status', 'alamat', 'lat', 'lng', 'namaKetua', 'namaSekretaris',
+          'namaPembina', 'noHp', 'emailKomisariat', 'tanggalBerdiri',
+          'jumlahAnggota', 'statusVisitasi', 'priority', 'taskType',
+          'workspace_id', 'nomor_sk', 'status_sk', 'tgl_mulai_sk', 'tgl_berakhir_sk',
+          'createdAt', 'createdBy', 'updatedAt', 'updatedBy', 'lastSyncedAt'
+        ]) &&
+        request.resource.data.createdBy == request.auth.uid &&
+        request.resource.data.updatedBy == request.auth.uid
+      );
+      allow update: if isAdmin() || (
+        isValidId(pkId) &&
+        isSekretarisPC() &&
+        isValidMasterPkData(request.resource.data) &&
+        isValidPkWorkspaceLinkWrite(request.resource.data) &&
+        (!('updatedBy' in request.resource.data) || request.resource.data.updatedBy == request.auth.uid) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'workspace_id', 'nomor_sk', 'status_sk', 'tgl_mulai_sk', 'tgl_berakhir_sk',
+          'status', 'kecamatan', 'zona', 'koorzon', 'alamat', 'lat', 'lng',
+          'namaKetua', 'namaSekretaris', 'namaPembina',
+          'lastSyncedAt', 'updatedAt', 'updatedBy'
+        ])
+      );
+      allow delete: if isAdmin();
     }
 
     // Database Pimpinan: Read for signed-in users (PII encrypted AES-256), ONLY Admin/Developer can write/edit/delete

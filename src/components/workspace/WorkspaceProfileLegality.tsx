@@ -168,7 +168,7 @@ export const WorkspaceProfileLegality: React.FC<WorkspaceProfileLegalityProps> =
   );
 
   const handleSyncMasterPkPair = async () => {
-    if (!matchedMasterPk || !user?.uid) return;
+    if (!user?.uid) return;
     setSyncingMasterPk(true);
     try {
       const res = await syncSinglePkAndWorkspace({
@@ -182,7 +182,9 @@ export const WorkspaceProfileLegality: React.FC<WorkspaceProfileLegalityProps> =
         roleWorkspace: capability.roleWorkspace || 'ADMIN_UTAMA',
       });
       setPkReloadNonce((n) => n + 1);
-      if (res.updatedPk || res.updatedWorkspace) {
+      if (res.createdPkId) {
+        showToast('Komisariat berhasil didaftarkan & disinkronkan ke Master PK.', 'success');
+      } else if (res.updatedPk || res.updatedWorkspace) {
         showToast('Master PK dan Ruang Kerja PK berhasil disinkronkan.', 'success');
       } else {
         showToast('Data Master PK dan Ruang Kerja PK sudah selaras.', 'info');
@@ -797,7 +799,7 @@ export const WorkspaceProfileLegality: React.FC<WorkspaceProfileLegalityProps> =
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
-                  {matchedMasterPk && (isGlobalAdmin || canPublishSk) && (
+                  {(isGlobalAdmin || canPublishSk) && (
                     <button
                       type="button"
                       disabled={syncingMasterPk}
@@ -805,7 +807,13 @@ export const WorkspaceProfileLegality: React.FC<WorkspaceProfileLegalityProps> =
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-[11px] font-bold cursor-pointer disabled:opacity-50"
                     >
                       <RefreshCw size={12} className={syncingMasterPk ? 'animate-spin' : ''} />
-                      <span>{syncingMasterPk ? 'Menyinkronkan...' : 'Sinkronkan Master PK ↔ Workspace'}</span>
+                      <span>
+                        {syncingMasterPk
+                          ? 'Menyinkronkan...'
+                          : matchedMasterPk
+                            ? 'Sinkronkan Master PK ↔ Workspace'
+                            : 'Daftarkan & Sinkronkan ke Master PK'}
+                      </span>
                     </button>
                   )}
                   <Link

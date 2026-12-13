@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Building2,
   CheckCircle2,
   FileText,
   Link2,
@@ -38,6 +39,10 @@ import { toISODateString } from '../../utils/dateUtils';
 import { uploadDocumentFile } from '../../utils/uploadUtils';
 import { validateSkKepengurusanFile } from '../../utils/documentValidation';
 import { isNonCadrePatronPosition } from '../../utils/workspaceRosterUtils';
+import {
+  inferKecamatanAndKoorzonFromWorkspace,
+  normalizePkEntityName,
+} from '../../utils/pkWorkspaceSync';
 import type {
   WorkspaceBanom,
   WorkspaceRole,
@@ -78,8 +83,21 @@ export const SkPublisherPanel: React.FC<SkPublisherPanelProps> = ({
   const [fetchedUsers, setFetchedUsers] = useState<UserAccountCandidate[]>([]);
   const [fetchedMembers, setFetchedMembers] = useState<LookupMemberCandidate[]>([]);
   const [orgSuggestions, setOrgSuggestions] = useState<
-    Array<{ nama: string; banom?: string; tingkatan?: string; zona?: string; alamat?: string; lat?: number; lng?: number }>
+    Array<{
+      master_pk_id?: string;
+      nama: string;
+      banom?: string;
+      tingkatan?: string;
+      zona?: string;
+      kecamatan?: string;
+      alamat?: string;
+      lat?: number;
+      lng?: number;
+    }>
   >([]);
+  const [matchedMasterPkId, setMatchedMasterPkId] = useState<string | undefined>(
+    initialPreset?.master_pk_id
+  );
 
   const todayIso = toISODateString(new Date());
   const [wsForm, setWsForm] = useState({
@@ -87,6 +105,7 @@ export const SkPublisherPanel: React.FC<SkPublisherPanelProps> = ({
     tingkatan: 'PAC' as WorkspaceTingkatan,
     nama_lembaga: '',
     zona_koorzon: 'Zona 1',
+    kecamatan: '',
     nomor_sk: '',
     tgl_mulai_sk: todayIso,
     tgl_berakhir_sk: computeDefaultSkEndDate(todayIso, 'PAC'),
@@ -110,6 +129,7 @@ export const SkPublisherPanel: React.FC<SkPublisherPanelProps> = ({
   useEffect(() => {
     if (!initialPreset) return;
     setIsEndDateManual(false);
+    setMatchedMasterPkId(initialPreset.master_pk_id);
     setWsForm((prev) => {
       const nextTingkatan = initialPreset.tingkatan || prev.tingkatan;
       return {
@@ -203,10 +223,12 @@ export const SkPublisherPanel: React.FC<SkPublisherPanelProps> = ({
           const data = d.data() || {};
           if (!data.namaPK) return;
           pkItems.push({
+            master_pk_id: d.id,
             nama: String(data.namaPK),
             banom: data.organisasi,
             tingkatan: 'PK',
             zona: data.zona,
+            kecamatan: data.kecamatan,
             alamat: data.alamat,
             lat: typeof data.lat === 'number' ? data.lat : undefined,
             lng: typeof data.lng === 'number' ? data.lng : undefined,
@@ -254,6 +276,35 @@ export const SkPublisherPanel: React.FC<SkPublisherPanelProps> = ({
     });
   }, [orgSuggestions, wsForm.banom, wsForm.tingkatan]);
 
+  const detectedMasterPk = useMemo(() => {
+    if (wsForm.tingkatan !== 'PK') return null;
+    const pkPool = orgSuggestions.filter(
+      (s) => s.tingkatan === 'PK' && (!s.banom || s.banom === wsForm.banom)
+    );
+    if (matchedMasterPkId) {
+      const byId = pkPool.find((s) => s.master_pk_id === matchedMasterPkId);
+      if (byId) return byId;
+    }
+    const targetNorm = normalizePkEntityName(wsForm.nama_lembaga);
+    if (!targetNorm) return null;
+    return (
+      pkPool.find((s) => {
+        const sNorm = normalizePkEntityName(s.nama);
+        if (!sNorm) return false;
+        if (sNorm === targetNorm) return true;
+        if (targetNorm.length >= 6 && sNorm.length >= 6) {
+          return sNorm.includes(targetNorm) || targetNorm.includes(sNorm);
+        }
+        return false;
+      }) || null
+    );
+  }, [orgSuggestions, wsForm.tingkatan, wsForm.banom, wsForm.nama_lembaga, matchedMasterPkId]);
+
+  const allKecamatanOptions = useMemo(() => {
+    const zones = wsForm.banom === 'IPPNU' ? IPPNU_ZONES : IPNU_ZONES;
+    return Array.from(new Set(zones.flatMap((z) => z.kecamatan))).sort();
+  }, [wsForm.banom]);
+
   const matchedUserStats = useMemo(() => {
     const cadreEntries = matchedEntries.filter(
       (e) => !isNonCadrePatronPosition(e.jabatan, e.unit_bidang)
@@ -275,19 +326,32 @@ export const SkPublisherPanel: React.FC<SkPublisherPanelProps> = ({
     setMatchedEntries(resolved.entries);
     setParseWarnings(parsed.warnings);
     setWsForm((prev) => {
+      const nextBanom = parsed.metadata.banom || prev.banom;
       const nextTingkatan = parsed.metadata.tingkatan || prev.tingkatan;
+      const nextNama = parsed.metadata.nama_lembaga || prev.nama_lembaga;
       const nextStart = parsed.metadata.tgl_mulai_sk || prev.tgl_mulai_sk;
       const nextEnd =
         parsed.metadata.tgl_berakhir_sk ||
         computeDefaultSkEndDate(nextStart, nextTingkatan);
+      const inferredGeo =
+        nextTingkatan === 'PK' && !prev.kecamatan
+          ? inferKecamatanAndKoorzonFromWorkspace({
+              banom: nextBanom,
+              nama_lembaga: nextNama,
+              alamat: prev.alamat,
+              zona_koorzon: prev.zona_koorzon,
+            })
+          : null;
       return {
         ...prev,
-        banom: parsed.metadata.banom || prev.banom,
+        banom: nextBanom,
         tingkatan: nextTingkatan,
-        nama_lembaga: parsed.metadata.nama_lembaga || prev.nama_lembaga,
+        nama_lembaga: nextNama,
         nomor_sk: parsed.metadata.nomor_sk || prev.nomor_sk,
         tgl_mulai_sk: nextStart,
         tgl_berakhir_sk: nextEnd,
+        kecamatan: prev.kecamatan || inferredGeo?.kecamatan || '',
+        zona_koorzon: inferredGeo?.zona || prev.zona_koorzon,
       };
     });
     setIsEndDateManual(Boolean(parsed.metadata.hasExplicitEndDate));
@@ -397,15 +461,30 @@ export const SkPublisherPanel: React.FC<SkPublisherPanelProps> = ({
   };
 
   const handleApplySuggestion = (name: string) => {
-    const found = orgSuggestions.find((s) => s.nama.toLowerCase() === name.toLowerCase());
-    setWsForm((prev) => ({
-      ...prev,
-      nama_lembaga: name,
-      zona_koorzon: found?.zona || prev.zona_koorzon,
-      alamat: found?.alamat || prev.alamat,
-      lat: found?.lat !== undefined ? String(found.lat) : prev.lat,
-      lng: found?.lng !== undefined ? String(found.lng) : prev.lng,
-    }));
+    const found = filteredSuggestions.find(
+      (s) => s.nama.toLowerCase() === name.toLowerCase()
+    );
+    setMatchedMasterPkId(found?.master_pk_id);
+    setWsForm((prev) => {
+      const inferred =
+        prev.tingkatan === 'PK' && !found?.kecamatan
+          ? inferKecamatanAndKoorzonFromWorkspace({
+              banom: prev.banom,
+              nama_lembaga: name,
+              alamat: found?.alamat || prev.alamat,
+              zona_koorzon: found?.zona || prev.zona_koorzon,
+            })
+          : null;
+      return {
+        ...prev,
+        nama_lembaga: name,
+        zona_koorzon: found?.zona || inferred?.zona || prev.zona_koorzon,
+        kecamatan: found?.kecamatan || inferred?.kecamatan || '',
+        alamat: found?.alamat || prev.alamat,
+        lat: found?.lat !== undefined ? String(found.lat) : prev.lat,
+        lng: found?.lng !== undefined ? String(found.lng) : prev.lng,
+      };
+    });
   };
 
   const handlePublishSK = async (e: React.FormEvent) => {
@@ -454,6 +533,7 @@ export const SkPublisherPanel: React.FC<SkPublisherPanelProps> = ({
         tingkatan: wsForm.tingkatan,
         nama_lembaga: wsForm.nama_lembaga.trim(),
         zona_koorzon: wsForm.zona_koorzon,
+        kecamatan: wsForm.tingkatan === 'PK' ? wsForm.kecamatan.trim() : undefined,
         covered_kecamatan: matchedZone ? matchedZone.kecamatan : [],
         nomor_sk: wsForm.nomor_sk.trim(),
         tgl_mulai_sk: wsForm.tgl_mulai_sk,
@@ -465,7 +545,10 @@ export const SkPublisherPanel: React.FC<SkPublisherPanelProps> = ({
         },
         sk_file_url: skFileUrl,
         sk_file_name: skFileName,
-        master_pk_id: initialPreset?.master_pk_id,
+        master_pk_id:
+          wsForm.tingkatan === 'PK'
+            ? detectedMasterPk?.master_pk_id || matchedMasterPkId || initialPreset?.master_pk_id
+            : undefined,
         autoActivate: true,
         syncPcSekretarisFlag: isGlobalAdmin,
         actor: {
@@ -491,8 +574,12 @@ export const SkPublisherPanel: React.FC<SkPublisherPanelProps> = ({
         })),
       });
 
+      const pkSyncNote =
+        wsForm.tingkatan === 'PK'
+          ? ' Data Komisariat juga otomatis tersinkron ke Master PK.'
+          : '';
       showToast(
-        `SK ${wsForm.nama_lembaga} disahkan & aktif! ${finalResolved.matchedUsersCount} dari ${finalResolved.entries.length} pengurus langsung mendapat menu Ruang Kerja Kepengurusan.`,
+        `SK ${wsForm.nama_lembaga} disahkan & aktif! ${finalResolved.matchedUsersCount} dari ${finalResolved.entries.length} pengurus langsung mendapat menu Ruang Kerja Kepengurusan.${pkSyncNote}`,
         'success'
       );
 
@@ -501,9 +588,11 @@ export const SkPublisherPanel: React.FC<SkPublisherPanelProps> = ({
       setMatchedEntries([]);
       setParseWarnings([]);
       setIsEndDateManual(false);
+      setMatchedMasterPkId(undefined);
       setWsForm((prev) => ({
         ...prev,
         nama_lembaga: '',
+        kecamatan: '',
         nomor_sk: '',
         alamat: '',
         tgl_berakhir_sk: computeDefaultSkEndDate(prev.tgl_mulai_sk, prev.tingkatan),
@@ -641,6 +730,52 @@ export const SkPublisherPanel: React.FC<SkPublisherPanelProps> = ({
           />
         </div>
       </div>
+
+      {wsForm.tingkatan === 'PK' && (
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-start rounded-xl border border-teal-500/30 bg-teal-500/5 p-3">
+          <div>
+            <label className="text-[11px] font-semibold text-[var(--text-muted)] block mb-1">
+              Kecamatan Komisariat (Master PK)
+            </label>
+            <select
+              value={wsForm.kecamatan}
+              onChange={(e) => {
+                const nextKec = e.target.value;
+                const zones = wsForm.banom === 'IPPNU' ? IPPNU_ZONES : IPNU_ZONES;
+                const matchedZ = zones.find((z) => z.kecamatan.includes(nextKec));
+                setWsForm((p) => ({
+                  ...p,
+                  kecamatan: nextKec,
+                  zona_koorzon: matchedZ ? matchedZ.zona : p.zona_koorzon,
+                }));
+              }}
+              className="w-full rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] px-3 py-2 text-xs font-semibold"
+            >
+              <option value="">-- Deteksi Otomatis / Pilih Kecamatan --</option>
+              {allKecamatanOptions.map((kec) => (
+                <option key={kec} value={kec}>
+                  {kec}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="sm:col-span-2 flex items-start gap-2.5 pt-0.5 text-[11px] text-[var(--text-muted)]">
+            <Building2 size={15} className="text-teal-500 shrink-0 mt-0.5" />
+            <div className="space-y-0.5">
+              <p className="font-bold text-[var(--text-main)]">
+                {detectedMasterPk
+                  ? `Terhubung Otomatis ke Master PK: ${detectedMasterPk.nama}`
+                  : 'Terintegrasi Otomatis dengan Database Master PK'}
+              </p>
+              <p className="leading-snug">
+                {detectedMasterPk
+                  ? 'Saat SK Komisariat ini disahkan, Nomor SK, Masa Khidmat, Status Aktif, dan nama Ketua/Sekretaris/Pembina otomatis diperbarui di Master PK.'
+                  : 'Saat SK Komisariat ini disahkan, data PK baru (nama lembaga, banom, zona/kecamatan, nomor SK, dan KSB) akan langsung tercatat otomatis ke Master PK.'}
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
 
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
         <div>

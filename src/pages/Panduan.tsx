@@ -196,6 +196,11 @@ export default function Panduan() {
           m.steps.some((s) => s.toLowerCase().includes(q)) ||
           m.features.some(
             (f) => f.name.toLowerCase().includes(q) || f.detail.toLowerCase().includes(q)
+          ) ||
+          (m.sections || []).some(
+            (sec) =>
+              sec.heading.toLowerCase().includes(q) ||
+              sec.points.some((pt) => pt.toLowerCase().includes(q))
           )
         );
       }),
@@ -346,6 +351,12 @@ export default function Panduan() {
           writeWrapped('Fungsi Tiap Fitur:', 18, 9, true);
           m.features.forEach((feat) => writeWrapped(`- ${feat.name}: ${feat.detail}`, 20, 8.6, false));
         }
+        if (m.sections && m.sections.length > 0) {
+          m.sections.forEach((sec) => {
+            writeWrapped(`${sec.heading}:`, 18, 9, true);
+            sec.points.forEach((pt) => writeWrapped(`- ${pt}`, 20, 8.6, false));
+          });
+        }
         if (m.tips) {
           writeWrapped(`Catatan: ${m.tips}`, 18, 8.5, false);
         }
@@ -358,9 +369,30 @@ export default function Panduan() {
         y += 3;
       });
 
+      y += 4;
+      writeWrapped(`IV. Panduan Pengisian Formulir Utama (${FORM_GUIDES.length} Formulir)`, 14, 12, true);
+      y += 2;
+      FORM_GUIDES.forEach((fg, fIdx) => {
+        writeWrapped(`${fIdx + 1}. ${fg.title} (${fg.route})`, 14, 10, true);
+        writeWrapped(fg.description, 18, 8.8, false);
+        fg.fields.forEach((field) =>
+          writeWrapped(`- ${field.name}: ${field.instruction}`, 20, 8.6, false)
+        );
+        y += 2;
+      });
+
+      y += 4;
+      writeWrapped(`V. Bantuan & Pertanyaan Umum (FAQ)`, 14, 12, true);
+      y += 2;
+      FAQ_ITEMS.forEach((item, qIdx) => {
+        writeWrapped(`${qIdx + 1}. ${item.q}`, 14, 9.5, true);
+        writeWrapped(item.a, 18, 8.8, false);
+        y += 2;
+      });
+
       if (liveUpdates.length > 0) {
         y += 4;
-        writeWrapped('IV. Ringkasan Pemberitahuan Sistem Terbaru', 14, 12, true);
+        writeWrapped('VI. Ringkasan Pemberitahuan Sistem Terbaru', 14, 12, true);
         y += 2;
         liveUpdates.slice(0, 10).forEach((u) => {
           writeWrapped(`- ${u.title}: ${u.message}`, 16, 8.8, false);
@@ -375,13 +407,23 @@ export default function Panduan() {
     }
   };
 
+  const scrollToMenuGuide = (menuId: string) => {
+    setIsCompactMenuView(false);
+    window.requestAnimationFrame(() => {
+      const el = document.getElementById(`guide-${menuId}`);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    });
+  };
+
   const tabs: { id: PanduanTab; label: string; icon: React.ElementType; count?: number }[] = [
     { id: 'login', label: 'Login & Daftar', icon: LogIn },
     { id: 'roles', label: 'Role & Hak Akses', icon: UserCheck, count: ROLE_GUIDES.length },
     { id: 'menu', label: 'Semua Menu', icon: LayoutDashboard, count: MENU_GUIDES.length },
-    { id: 'forms', label: 'Panduan Form', icon: Edit3 },
+    { id: 'forms', label: 'Panduan Form', icon: Edit3, count: FORM_GUIDES.length },
     { id: 'updates', label: 'Pembaruan Otomatis', icon: Bell, count: liveUpdates.length },
-    { id: 'faq', label: 'Bantuan (FAQ)', icon: AlertTriangle },
+    { id: 'faq', label: 'Bantuan (FAQ)', icon: AlertTriangle, count: FAQ_ITEMS.length },
   ];
 
   const myEffectiveRole = role && role !== 'developer' ? role : role === 'developer' ? 'admin' : null;
@@ -645,6 +687,31 @@ export default function Panduan() {
               })}
             </div>
 
+            {/* Quick-Jump Directory for Filtered Menus */}
+            {filteredMenus.length > 3 && (
+              <div className="p-4 rounded-2xl bg-[var(--bg-app)] border border-[var(--border-main)] space-y-2.5">
+                <div className="flex items-center justify-between gap-2 text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+                  <span>Daftar Isi Cepat Menu ({filteredMenus.length})</span>
+                  <span className="font-normal normal-case">Klik nama menu untuk langsung melompat ke panduannya</span>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {filteredMenus.map((m, idx) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => scrollToMenuGuide(m.id)}
+                      className="px-2.5 py-1.5 rounded-lg bg-[var(--bg-card)] border border-[var(--border-main)] hover:border-emerald-500/60 hover:text-emerald-600 dark:hover:text-emerald-400 text-[11px] font-semibold text-[var(--text-main)] transition-colors cursor-pointer text-left"
+                    >
+                      <span className="font-mono text-[10px] text-[var(--text-muted)] mr-1 tabular-nums">
+                        {String(idx + 1).padStart(2, '0')}.
+                      </span>
+                      {m.title}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
             {filteredMenus.length === 0 ? (
               <div className="p-8 rounded-2xl bg-[var(--bg-app)] border border-[var(--border-main)] text-center space-y-2">
                 <Info size={24} className="mx-auto text-[var(--text-muted)]" />
@@ -664,7 +731,7 @@ export default function Panduan() {
                       <div className="flex items-start justify-between gap-3">
                         <div>
                           <div className="flex items-center gap-2 text-[11px] text-[var(--text-muted)] flex-wrap">
-                            <span className="font-mono font-semibold">{String(index + 1).padStart(2, '0')}</span>
+                            <span className="font-mono font-semibold tabular-nums">{String(index + 1).padStart(2, '0')}</span>
                             <span aria-hidden="true">·</span>
                             <span className="font-mono">{guide.route}</span>
                             <span aria-hidden="true">·</span>
@@ -684,10 +751,13 @@ export default function Panduan() {
                       <p className="text-xs text-[var(--text-muted)] leading-relaxed">{guide.summary}</p>
                     </div>
                     <div className="pt-2.5 border-t border-[var(--border-main)] text-[11px] text-[var(--text-muted)] flex items-center justify-between gap-2">
-                      <span>{guide.steps.length} langkah alur · {guide.features.length} fungsi fitur</span>
+                      <span className="tabular-nums">
+                        {guide.steps.length} langkah · {guide.features.length} fitur
+                        {guide.sections?.length ? ` · ${guide.sections.length} rincian teknis` : ''}
+                      </span>
                       <button
                         type="button"
-                        onClick={() => setIsCompactMenuView(false)}
+                        onClick={() => scrollToMenuGuide(guide.id)}
                         className="font-bold text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer"
                       >
                         Lihat Detail
@@ -708,7 +778,8 @@ export default function Panduan() {
                   return (
                     <article
                       key={guide.id}
-                      className="p-5 sm:p-6 rounded-2xl bg-[var(--bg-app)] border border-[var(--border-main)] space-y-5"
+                      id={`guide-${guide.id}`}
+                      className="scroll-mt-20 p-5 sm:p-6 rounded-2xl bg-[var(--bg-app)] border border-[var(--border-main)] space-y-5"
                     >
                       {/* Module Header & Overview */}
                       <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
@@ -784,6 +855,30 @@ export default function Panduan() {
                           </div>
                         </div>
                       </div>
+
+                      {/* Detailed Technical Rules & Inter-Module Sections */}
+                      {guide.sections && guide.sections.length > 0 && (
+                        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 pt-4 border-t border-[var(--border-main)]">
+                          {guide.sections.map((sec, sIdx) => (
+                            <div key={sIdx} className="space-y-2">
+                              <div className="text-[11px] font-black uppercase tracking-wider text-[var(--text-main)]">
+                                {sec.heading}
+                              </div>
+                              <ul className="space-y-1.5">
+                                {sec.points.map((pt, pIdx) => (
+                                  <li
+                                    key={pIdx}
+                                    className="text-xs text-[var(--text-muted)] flex items-start gap-2 leading-relaxed"
+                                  >
+                                    <span className="text-emerald-500 font-bold shrink-0">·</span>
+                                    <span>{pt}</span>
+                                  </li>
+                                ))}
+                              </ul>
+                            </div>
+                          ))}
+                        </div>
+                      )}
 
                       {/* Practical Tips & Auto-Sync Latest Notice */}
                       {(guide.tips || relatedUpdate) && (
@@ -904,12 +999,15 @@ export default function Panduan() {
                   >
                     <option value="/panduan">Menu: Panduan Penggunaan</option>
                     <option value="/ruang-kerja">Menu: Ruang Kerja Kepengurusan</option>
+                    <option value="/master-pk">Menu: Master PK</option>
+                    <option value="/anggota">Menu: Data Anggota</option>
                     <option value="/agenda">Menu: Agenda & Presensi</option>
                     <option value="/templates">Menu: Template Surat</option>
                     <option value="/surat-masuk">Menu: Surat Masuk</option>
+                    <option value="/surat-keluar">Menu: Surat Keluar</option>
+                    <option value="/perpustakaan">Menu: Perpustakaan Digital & AI</option>
                     <option value="/maps">Menu: Peta Zona</option>
                     <option value="/profile">Menu: Profil Pengguna</option>
-                    <option value="/anggota">Menu: Data Anggota</option>
                     <option value="/core">Menu: Modul CORE</option>
                   </select>
                 </div>

@@ -7,8 +7,10 @@ import { isDefaultCirebonPlaceholder, resolveEntityCoordinates } from '../utils/
 import { computeDefaultMasaKhidmatPeriod } from '../utils/pedomanIpnuIppnu';
 import {
   buildMasterPkPatchFromWorkspace,
+  buildNewMasterPkPayloadFromWorkspace,
   buildWorkspacePatchFromMasterPk,
   matchPkToWorkspace,
+  matchWorkspaceToPk,
 } from '../utils/pkWorkspaceSync';
 import type { Workspace, WorkspaceMember } from '../types/workspace';
 
@@ -335,6 +337,9 @@ export const syncAllData = async (user?: { uid?: string; email?: string }): Prom
     }
 
     // 4. Bidirectional Sync: Master PK (pks) <-> Ruang Kerja PK (workspaces tingkatan=PK)
+    const workingPks: MasterPK[] = [...pks];
+    let pksCreatedFromWorkspaces = 0;
+
     for (const pk of pks) {
       const matchedWs = matchPkToWorkspace(pk, pkWorkspaces);
       if (!matchedWs) continue;
@@ -372,11 +377,55 @@ export const syncAllData = async (user?: { uid?: string; email?: string }): Prom
       }
     }
 
+    // 4b. Auto-register PK Workspaces that don't yet exist in Master PK (pks)
+    for (const ws of pkWorkspaces) {
+      const alreadyMatched = matchWorkspaceToPk(ws, workingPks);
+      if (alreadyMatched) continue;
+
+      const scopedWsMembers = allWsMembers.filter((m) => m.workspace_id === ws.id);
+      const newPkPayload = buildNewMasterPkPayloadFromWorkspace(ws, scopedWsMembers, workingPks);
+      const normWsName = normalizeOrgName(newPkPayload.namaPK);
+      const matchingMembers = members.filter((m) => {
+        const normSchool = normalizeOrgName(m.namaSekolah || m.namaPK || '');
+        return (
+          normSchool &&
+          normWsName &&
+          (normSchool === normWsName ||
+            normSchool.includes(normWsName) ||
+            normWsName.includes(normSchool))
+        );
+      });
+      newPkPayload.jumlahAnggota = matchingMembers.length;
+
+      try {
+        const nowIso = new Date().toISOString();
+        const createdRef = await addDoc(collection(db, 'pks'), {
+          ...newPkPayload,
+          createdAt: nowIso,
+          createdBy: user?.uid || 'system_sync',
+          updatedAt: nowIso,
+          updatedBy: user?.uid || 'system_sync',
+          lastSyncedAt: nowIso,
+        });
+        workingPks.push({ id: createdRef.id, ...newPkPayload });
+        await updateDoc(doc(db, 'workspaces', ws.id), {
+          master_pk_id: createdRef.id,
+          updated_at: nowIso,
+        });
+        pksCreatedFromWorkspaces++;
+        pkWorkspaceLinksUpdated++;
+        details.push(`Ruang Kerja PK "${ws.nama_lembaga}" otomatis didaftarkan ke Master PK.`);
+      } catch (err) {
+        console.warn(`Auto-create Master PK from Workspace ${ws.nama_lembaga} warning:`, err);
+      }
+    }
+
     // Log the synchronization action
     if (user?.uid) {
       await logActivity(user.uid, user.email, 'SYNC_DATA', 'Database', 'all', {
         pksToPimpinanCount,
         pimpinanToPksCount,
+        pksCreatedFromWorkspaces,
         memberCountsUpdated,
         pkWorkspaceLinksUpdated,
       });
@@ -390,7 +439,7 @@ export const syncAllData = async (user?: { uid?: string; email?: string }): Prom
       memberCountsUpdated,
       pkWorkspaceLinksUpdated,
       totalMembers: members.length,
-      totalPKs: pks.length + pimpinanToPksCount,
+      totalPKs: workingPks.length + pimpinanToPksCount,
       totalPimpinan: pimpinans.length + pksToPimpinanCount,
       details
     };

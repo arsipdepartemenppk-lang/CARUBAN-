@@ -6,6 +6,7 @@ import {
   doc,
   getDoc,
   getDocs,
+  limit,
   query,
   setDoc,
   updateDoc,
@@ -42,7 +43,9 @@ import type {
 import { computeDefaultSkEndDate } from '../utils/pedomanIpnuIppnu';
 import {
   buildMasterPkPatchFromWorkspace,
+  buildNewMasterPkPayloadFromWorkspace,
   buildWorkspacePatchFromMasterPk,
+  matchWorkspaceToPk,
 } from '../utils/pkWorkspaceSync';
 import type { MasterPK } from './pkService';
 
@@ -509,6 +512,7 @@ export interface CreateWorkspaceInput {
   tingkatan: WorkspaceTingkatan;
   nama_lembaga: string;
   zona_koorzon: string;
+  kecamatan?: string;
   covered_kecamatan?: string[];
   nomor_sk: string;
   tgl_mulai_sk: string;
@@ -651,19 +655,39 @@ export async function createWorkspaceWithMembers(
       }
     }
 
-    // If created from Master PK, backfill workspace reference & SK metadata on pks/{master_pk_id} when permitted
-    if (input.master_pk_id && input.tingkatan === 'PK') {
+    // Otomatis catat/sinkronkan SK Komisariat (PK) ke Database Master PK (pks)
+    if (input.tingkatan === 'PK') {
+      const createdWorkspace: Workspace = {
+        id: workspaceId,
+        ...workspaceDoc,
+      };
+      const createdMembers: WorkspaceMember[] = input.members.map((m, idx) => ({
+        id: `${workspaceId}_m_${idx}`,
+        workspace_id: workspaceId,
+        nia: (m.nia || m.nia_cabang || m.nia_pusat || '').trim(),
+        nama: m.nama.trim(),
+        unit_bidang: m.unit_bidang.trim() || 'Pengurus Harian',
+        jabatan: m.jabatan.trim(),
+        role_workspace: m.role_workspace,
+        tupoksi: m.tupoksi || '',
+        is_koorzon: Boolean(m.is_koorzon),
+        assigned_zona: m.assigned_zona || '',
+        covered_kecamatan: Array.isArray(m.covered_kecamatan) ? m.covered_kecamatan : [],
+        access_valid_from: input.tgl_mulai_sk || now.slice(0, 10),
+        access_valid_until: input.tgl_berakhir_sk || now.slice(0, 10),
+        is_active: true,
+      }));
       try {
-        await updateDoc(doc(db, 'pks', input.master_pk_id.trim()), {
-          workspace_id: workspaceId,
-          nomor_sk: input.nomor_sk.trim(),
-          status_sk,
-          tgl_mulai_sk: input.tgl_mulai_sk,
-          tgl_berakhir_sk: input.tgl_berakhir_sk,
-          lastSyncedAt: now,
+        await ensureMasterPkSyncedForWorkspace({
+          workspace: createdWorkspace,
+          members: createdMembers,
+          actor: input.actor,
+          roleWorkspace: input.autoActivate ? 'PUBLISHER_SK' : 'PROPOSER',
+          overwriteLeadership: true,
+          kecamatanOverride: input.kecamatan,
         });
-      } catch {
-        // Non-fatal if publisher is Sekretaris PC without direct pks write role; syncAllData will reconcile
+      } catch (syncErr) {
+        console.warn('Auto-sync SK PK ke Master PK notice:', syncErr);
       }
     }
 
@@ -803,6 +827,47 @@ export async function reshuffleWorkspaceMembers(params: {
 
     await batch.commit();
 
+    if (params.workspace.tingkatan === 'PK') {
+      const updatedWs: Workspace = {
+        ...params.workspace,
+        nomor_sk: params.nomor_sk_baru.trim(),
+        tgl_mulai_sk: params.tgl_mulai_baru,
+        tgl_berakhir_sk: params.tgl_berakhir_baru,
+        sk_version: nextVersion,
+        sk_history: nextHistory,
+        sk_susunan_ringkas: buildSkSusunanRingkas(params.nextMembers),
+        ...(params.sk_file_url ? { sk_file_url: params.sk_file_url } : {}),
+        ...(params.sk_file_name ? { sk_file_name: params.sk_file_name } : {}),
+      };
+      const activeNextMembers: WorkspaceMember[] = params.nextMembers.map((m, idx) => ({
+        id: `${params.workspace.id}_v${nextVersion}_${idx}`,
+        workspace_id: params.workspace.id,
+        nia: (m.nia || m.nia_cabang || m.nia_pusat || '').trim(),
+        nama: m.nama.trim(),
+        unit_bidang: m.unit_bidang.trim() || 'Pengurus Harian',
+        jabatan: m.jabatan.trim(),
+        role_workspace: m.role_workspace,
+        tupoksi: m.tupoksi || '',
+        is_koorzon: Boolean(m.is_koorzon),
+        assigned_zona: m.assigned_zona || '',
+        covered_kecamatan: Array.isArray(m.covered_kecamatan) ? m.covered_kecamatan : [],
+        access_valid_from: defaultFrom,
+        access_valid_until: defaultUntil,
+        is_active: true,
+      }));
+      try {
+        await ensureMasterPkSyncedForWorkspace({
+          workspace: updatedWs,
+          members: activeNextMembers,
+          actor: params.actor,
+          roleWorkspace: params.roleWorkspace,
+          overwriteLeadership: true,
+        });
+      } catch (syncErr) {
+        console.warn('Auto-sync reshuffle PK ke Master PK notice:', syncErr);
+      }
+    }
+
     await logWorkspaceAudit({
       workspaceId: params.workspace.id,
       workspaceName: params.workspace.nama_lembaga,
@@ -855,6 +920,20 @@ export async function approveWorkspaceAndSetWindow(params: {
       });
 
     await batch.commit();
+
+    if (params.workspace.tingkatan === 'PK') {
+      try {
+        await ensureMasterPkSyncedForWorkspace({
+          workspace: { ...params.workspace, status_sk: 'active' },
+          members: params.members,
+          actor: params.actor,
+          roleWorkspace: 'ADMIN_UTAMA',
+          overwriteLeadership: true,
+        });
+      } catch (syncErr) {
+        console.warn('Auto-sync approve PK ke Master PK notice:', syncErr);
+      }
+    }
 
     await logWorkspaceAudit({
       workspaceId: params.workspace.id,
@@ -921,6 +1000,18 @@ export async function rejectWorkspaceSK(params: {
       rejection_reason: params.reason,
       updated_at: now,
     });
+    if (params.workspace.tingkatan === 'PK') {
+      try {
+        await ensureMasterPkSyncedForWorkspace({
+          workspace: { ...params.workspace, status_sk: 'rejected' },
+          actor: params.actor,
+          roleWorkspace: 'ADMIN_UTAMA',
+          overwriteStatus: true,
+        });
+      } catch (syncErr) {
+        console.warn('Auto-sync reject PK ke Master PK notice:', syncErr);
+      }
+    }
     await logWorkspaceAudit({
       workspaceId: params.workspace.id,
       workspaceName: params.workspace.nama_lembaga,
@@ -1278,6 +1369,24 @@ export async function updateWorkspaceDirect(params: {
       }
     }
 
+    const mergedWorkspace: Workspace = {
+      ...params.workspace,
+      ...params.updates,
+    };
+    if (mergedWorkspace.tingkatan === 'PK') {
+      try {
+        await ensureMasterPkSyncedForWorkspace({
+          workspace: mergedWorkspace,
+          actor: params.actor,
+          roleWorkspace: params.roleWorkspace || 'DEVELOPER',
+          overwriteLeadership: true,
+          overwriteStatus: true,
+        });
+      } catch (syncErr) {
+        console.warn('Auto-sync direct update PK ke Master PK notice:', syncErr);
+      }
+    }
+
     await logWorkspaceAudit({
       workspaceId: params.workspace.id,
       workspaceName: params.updates.nama_lembaga || params.workspace.nama_lembaga,
@@ -1337,6 +1446,24 @@ export async function syncWorkspaceStatutoryEndDate(params: {
 
     await batch.commit();
 
+    if (params.workspace.tingkatan === 'PK') {
+      try {
+        await ensureMasterPkSyncedForWorkspace({
+          workspace: {
+            ...params.workspace,
+            tgl_mulai_sk: startBase,
+            tgl_berakhir_sk: nextEndDate,
+            sk_susunan_ringkas: buildSkSusunanRingkas(activeMembers),
+          },
+          members: activeMembers,
+          actor: params.actor,
+          roleWorkspace: params.roleWorkspace || 'SEKRETARIS_PC',
+        });
+      } catch (syncErr) {
+        console.warn('Auto-sync statutory end date PK ke Master PK notice:', syncErr);
+      }
+    }
+
     await logWorkspaceAudit({
       workspaceId: params.workspace.id,
       workspaceName: params.workspace.nama_lembaga,
@@ -1368,15 +1495,36 @@ export async function attachWorkspaceSkDocument(params: {
     if (params.sk_file_url) payload.sk_file_url = params.sk_file_url;
     if (params.sk_file_name) payload.sk_file_name = params.sk_file_name;
 
+    let fetchedMembers: WorkspaceMember[] | undefined;
     if (params.syncLampiran) {
       const memSnap = await getDocs(
         query(collection(db, 'workspace_members'), where('workspace_id', '==', params.workspace.id))
       );
-      const list = memSnap.docs.map((d) => d.data() as WorkspaceMember);
-      payload.sk_susunan_ringkas = buildSkSusunanRingkas(list);
+      fetchedMembers = memSnap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as WorkspaceMember));
+      payload.sk_susunan_ringkas = buildSkSusunanRingkas(fetchedMembers);
     }
 
     await updateDoc(doc(db, 'workspaces', params.workspace.id), payload);
+
+    if (params.workspace.tingkatan === 'PK') {
+      try {
+        await ensureMasterPkSyncedForWorkspace({
+          workspace: {
+            ...params.workspace,
+            ...(params.sk_file_url ? { sk_file_url: params.sk_file_url } : {}),
+            ...(params.sk_file_name ? { sk_file_name: params.sk_file_name } : {}),
+            ...(payload.sk_susunan_ringkas ? { sk_susunan_ringkas: payload.sk_susunan_ringkas } : {}),
+          },
+          members: fetchedMembers,
+          actor: params.actor,
+          roleWorkspace: params.roleWorkspace || 'SEKRETARIS_PC',
+          overwriteLeadership: Boolean(params.syncLampiran),
+        });
+      } catch (syncErr) {
+        console.warn('Auto-sync SK document PK ke Master PK notice:', syncErr);
+      }
+    }
+
     await logWorkspaceAudit({
       workspaceId: params.workspace.id,
       workspaceName: params.workspace.nama_lembaga,
@@ -1418,6 +1566,29 @@ export async function deleteWorkspaceWithMembers(params: {
     memSnap.docs.forEach((d) => batch.delete(doc(db, 'workspace_members', d.id)));
     batch.delete(doc(db, 'workspaces', params.workspace.id));
     await batch.commit();
+
+    if (params.workspace.tingkatan === 'PK') {
+      try {
+        const linkedSnap = await getDocs(
+          query(collection(db, 'pks'), where('workspace_id', '==', params.workspace.id))
+        );
+        const now = new Date().toISOString();
+        for (const pkDoc of linkedSnap.docs) {
+          await updateDoc(doc(db, 'pks', pkDoc.id), {
+            workspace_id: '',
+            nomor_sk: '',
+            status_sk: '',
+            tgl_mulai_sk: '',
+            tgl_berakhir_sk: '',
+            lastSyncedAt: now,
+            updatedAt: now,
+            updatedBy: params.actor.uid,
+          });
+        }
+      } catch (unlinkErr) {
+        console.warn('Unlink deleted workspace from Master PK notice:', unlinkErr);
+      }
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `workspaces/${params.workspace.id}`);
   }
@@ -1509,6 +1680,19 @@ export async function saveWorkspaceMemberDirect(params: {
 
     await refreshWorkspaceSkSusunanRingkas(params.workspace.id);
 
+    if (params.workspace.tingkatan === 'PK') {
+      try {
+        await ensureMasterPkSyncedForWorkspace({
+          workspace: params.workspace,
+          actor: params.actor,
+          roleWorkspace: params.roleWorkspace || 'DEVELOPER',
+          overwriteLeadership: true,
+        });
+      } catch (syncErr) {
+        console.warn('Auto-sync member save PK ke Master PK notice:', syncErr);
+      }
+    }
+
     return targetId;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `workspace_members/${targetId}`);
@@ -1534,6 +1718,19 @@ export async function deleteWorkspaceMemberDirect(params: {
       summary: `Menghapus kursi pengurus ${params.member.nama} (${params.member.jabatan}).`,
     });
     await refreshWorkspaceSkSusunanRingkas(params.workspace.id);
+
+    if (params.workspace.tingkatan === 'PK') {
+      try {
+        await ensureMasterPkSyncedForWorkspace({
+          workspace: params.workspace,
+          actor: params.actor,
+          roleWorkspace: params.roleWorkspace || 'DEVELOPER',
+          overwriteLeadership: true,
+        });
+      } catch (syncErr) {
+        console.warn('Auto-sync member delete PK ke Master PK notice:', syncErr);
+      }
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `workspace_members/${params.member.id}`);
   }
@@ -1749,12 +1946,142 @@ export async function deleteWorkspaceNotulensi(params: {
   }
 }
 
+export async function ensureMasterPkSyncedForWorkspace(params: {
+  workspace: Workspace;
+  members?: WorkspaceMember[];
+  actor: WorkspaceActorInfo;
+  roleWorkspace?: string;
+  overwriteLeadership?: boolean;
+  overwriteStatus?: boolean;
+  kecamatanOverride?: string;
+}): Promise<{ masterPkId: string | null; action: 'created' | 'updated' | 'unchanged' | 'skipped' }> {
+  if (params.workspace.tingkatan !== 'PK') {
+    return { masterPkId: null, action: 'skipped' };
+  }
+
+  const now = new Date().toISOString();
+  const [pksSnap, wsMembers] = await Promise.all([
+    getDocs(query(collection(db, 'pks'), limit(500))),
+    params.members
+      ? Promise.resolve(params.members)
+      : getDocs(
+          query(collection(db, 'workspace_members'), where('workspace_id', '==', params.workspace.id))
+        ).then((snap) =>
+          snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as WorkspaceMember))
+        ),
+  ]);
+
+  const allPks = pksSnap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as MasterPK));
+  const matchedPk = matchWorkspaceToPk(params.workspace, allPks);
+
+  if (matchedPk) {
+    const pkPatch = buildMasterPkPatchFromWorkspace(matchedPk, params.workspace, wsMembers, {
+      overwriteLeadership: params.overwriteLeadership,
+      overwriteStatus: params.overwriteStatus,
+      kecamatanOverride: params.kecamatanOverride,
+    });
+    let updatedPk = false;
+    if (Object.keys(pkPatch).length > 0) {
+      await updateDoc(doc(db, 'pks', matchedPk.id), {
+        ...pkPatch,
+        lastSyncedAt: now,
+        updatedAt: now,
+        updatedBy: params.actor.uid,
+      });
+      updatedPk = true;
+    }
+
+    const effectivePk: MasterPK = { ...matchedPk, ...pkPatch };
+    const wsPatch = buildWorkspacePatchFromMasterPk(params.workspace, effectivePk);
+    if (Object.keys(wsPatch).length > 0) {
+      try {
+        await updateDoc(doc(db, 'workspaces', params.workspace.id), {
+          ...wsPatch,
+          updated_at: now,
+        });
+      } catch (err) {
+        console.warn('Backfill workspace master_pk_id notice:', err);
+      }
+    }
+
+    if (updatedPk) {
+      await logWorkspaceAudit({
+        workspaceId: params.workspace.id,
+        workspaceName: params.workspace.nama_lembaga,
+        actor: params.actor,
+        roleWorkspace: params.roleWorkspace || 'PUBLISHER_SK',
+        action: 'MASTER_PK_AUTO_UPDATED',
+        targetCollection: 'pks',
+        targetId: matchedPk.id,
+        summary: `Memperbarui otomatis Master PK "${effectivePk.namaPK}" dari SK Ruang Kerja "${params.workspace.nama_lembaga}" (${params.workspace.nomor_sk}).`,
+      });
+    }
+
+    return { masterPkId: matchedPk.id, action: updatedPk ? 'updated' : 'unchanged' };
+  }
+
+  const newPkPayload = buildNewMasterPkPayloadFromWorkspace(
+    params.workspace,
+    wsMembers,
+    allPks,
+    { kecamatan: params.kecamatanOverride }
+  );
+
+  const createdRef = await addDoc(collection(db, 'pks'), {
+    ...newPkPayload,
+    createdAt: now,
+    createdBy: params.actor.uid,
+    updatedAt: now,
+    updatedBy: params.actor.uid,
+    lastSyncedAt: now,
+  });
+
+  try {
+    await updateDoc(doc(db, 'workspaces', params.workspace.id), {
+      master_pk_id: createdRef.id,
+      ...(newPkPayload.zona && !String(params.workspace.zona_koorzon || '').trim()
+        ? { zona_koorzon: newPkPayload.zona }
+        : {}),
+      updated_at: now,
+    });
+  } catch (err) {
+    console.warn('Backfill workspace master_pk_id after PK creation notice:', err);
+  }
+
+  await logWorkspaceAudit({
+    workspaceId: params.workspace.id,
+    workspaceName: params.workspace.nama_lembaga,
+    actor: params.actor,
+    roleWorkspace: params.roleWorkspace || 'PUBLISHER_SK',
+    action: 'MASTER_PK_AUTO_CREATED',
+    targetCollection: 'pks',
+    targetId: createdRef.id,
+    summary: `Mendaftarkan otomatis Komisariat "${newPkPayload.namaPK}" (${newPkPayload.pkId}) ke Database Master PK dari SK ${params.workspace.nomor_sk}.`,
+  });
+
+  return { masterPkId: createdRef.id, action: 'created' };
+}
+
 export async function syncSinglePkAndWorkspace(params: {
-  pk: MasterPK;
+  pk: MasterPK | null;
   workspace: Workspace;
   actor: WorkspaceActorInfo;
   roleWorkspace?: string;
-}): Promise<{ updatedPk: boolean; updatedWorkspace: boolean }> {
+}): Promise<{ updatedPk: boolean; updatedWorkspace: boolean; createdPkId?: string | null }> {
+  if (!params.pk) {
+    const res = await ensureMasterPkSyncedForWorkspace({
+      workspace: params.workspace,
+      actor: params.actor,
+      roleWorkspace: params.roleWorkspace || 'ADMIN_UTAMA',
+      overwriteLeadership: true,
+    });
+    return {
+      updatedPk: res.action === 'created' || res.action === 'updated',
+      updatedWorkspace: res.action === 'created',
+      createdPkId: res.masterPkId,
+    };
+  }
+
   const now = new Date().toISOString();
   let updatedPk = false;
   let updatedWorkspace = false;
@@ -1770,11 +2097,12 @@ export async function syncSinglePkAndWorkspace(params: {
       await updateDoc(doc(db, 'pks', params.pk.id), {
         ...pkPatch,
         lastSyncedAt: now,
+        updatedAt: now,
         updatedBy: params.actor.uid,
       });
       updatedPk = true;
     } catch (err) {
-      console.warn('Direct Master PK sync skipped (requires admin permission):', err);
+      console.warn('Direct Master PK sync skipped (requires admin/sekretaris permission):', err);
     }
   }
 

@@ -1,12 +1,18 @@
 import {
   isDefaultCirebonPlaceholder,
   isValidLatLng,
+  resolveEntityCoordinates,
 } from './coordinateSync';
+import { IPNU_ZONES, IPPNU_ZONES } from '../constants/zones';
 import { resolveEffectiveWorkspaceSkDates } from './pedomanIpnuIppnu';
 import { getSkCountdownInfo } from './timestampUtils';
 import { isNonCadrePatronPosition } from './workspaceRosterUtils';
 import type { MasterPK } from '../services/pkService';
-import type { Workspace, WorkspaceMember } from '../types/workspace';
+import type {
+  Workspace,
+  WorkspaceMember,
+  WorkspaceSkSummaryMember,
+} from '../types/workspace';
 
 export interface PkCompletenessReport {
   score: number;
@@ -26,6 +32,114 @@ export function normalizePkEntityName(name?: string | null): string {
     .replace(/[^a-z0-9\s]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+export function inferKecamatanAndKoorzonFromWorkspace(params: {
+  banom?: 'IPNU' | 'IPPNU' | string;
+  nama_lembaga?: string;
+  alamat?: string;
+  zona_koorzon?: string;
+  covered_kecamatan?: string[];
+  explicitKecamatan?: string;
+}): { kecamatan: string; zona: string; koorzon: string } {
+  const org = String(params.banom || '').toUpperCase() === 'IPPNU' ? 'IPPNU' : 'IPNU';
+  const zones = org === 'IPPNU' ? IPPNU_ZONES : IPNU_ZONES;
+
+  const findZoneByKecamatan = (rawKec: string) => {
+    const clean = rawKec.trim().toLowerCase();
+    if (!clean) return null;
+    for (const z of zones) {
+      const exact = z.kecamatan.find((k) => k.toLowerCase() === clean);
+      if (exact) return { kecamatan: exact, zona: z.zona, koorzon: z.koorzon };
+    }
+    return null;
+  };
+
+  if (params.explicitKecamatan) {
+    const matched = findZoneByKecamatan(params.explicitKecamatan);
+    if (matched) return matched;
+    const zoneMatch = zones.find(
+      (z) => z.zona.toLowerCase() === String(params.zona_koorzon || '').trim().toLowerCase()
+    );
+    return {
+      kecamatan: params.explicitKecamatan.trim(),
+      zona: zoneMatch?.zona || params.zona_koorzon || 'Zona 1',
+      koorzon: zoneMatch?.koorzon || zones[0]?.koorzon || 'Koorzon 1',
+    };
+  }
+
+  // Prefer scanning the declared zone first, then fallback to all zones (longest kecamatan names first)
+  const preferredZone = zones.find(
+    (z) => z.zona.toLowerCase() === String(params.zona_koorzon || '').trim().toLowerCase()
+  );
+  const orderedZones = preferredZone
+    ? [preferredZone, ...zones.filter((z) => z.zona !== preferredZone.zona)]
+    : zones;
+
+  const searchable = `${params.alamat || ''} ${params.nama_lembaga || ''}`.toLowerCase();
+  if (searchable.trim()) {
+    for (const z of orderedZones) {
+      const sortedKec = [...z.kecamatan].sort((a, b) => b.length - a.length);
+      for (const kec of sortedKec) {
+        const regex = new RegExp(`\\b${escapeRegExp(kec.toLowerCase())}\\b`, 'i');
+        if (regex.test(searchable)) {
+          return {
+            kecamatan: kec,
+            zona: preferredZone?.zona || z.zona,
+            koorzon: preferredZone?.koorzon || z.koorzon,
+          };
+        }
+      }
+    }
+  }
+
+  if (Array.isArray(params.covered_kecamatan) && params.covered_kecamatan.length === 1) {
+    const singleMatched = findZoneByKecamatan(params.covered_kecamatan[0]);
+    if (singleMatched) return singleMatched;
+  }
+
+  if (preferredZone) {
+    return {
+      kecamatan: '',
+      zona: preferredZone.zona,
+      koorzon: preferredZone.koorzon,
+    };
+  }
+
+  return {
+    kecamatan: '',
+    zona: String(params.zona_koorzon || '').trim() || 'Zona 1',
+    koorzon: zones[0]?.koorzon || 'Koorzon 1',
+  };
+}
+
+export function generateFormattedPkId(
+  namaPK: string,
+  zona: string,
+  existingPks: Array<Pick<MasterPK, 'zona' | 'pkId'>> = []
+): string {
+  const targetZona = (zona || 'Zona 1').trim();
+  const inZone = existingPks.filter(
+    (p) => String(p.zona || '').trim().toLowerCase() === targetZona.toLowerCase()
+  );
+  const existingIds = new Set(inZone.map((p) => String(p.pkId || '').toUpperCase()));
+  const cleanNama =
+    (namaPK || 'KOMISARIAT').replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 48) ||
+    'KOMISARIAT';
+  const cleanZona =
+    targetZona.replace(/[^a-zA-Z0-9]/g, '').toUpperCase() || 'ZONA1';
+
+  let counter = inZone.length + 1;
+  let candidate = `${cleanNama}_${cleanZona}_${String(counter).padStart(3, '0')}`;
+  while (existingIds.has(candidate.toUpperCase())) {
+    counter += 1;
+    candidate = `${cleanNama}_${cleanZona}_${String(counter).padStart(3, '0')}`;
+  }
+  return candidate;
 }
 
 export function matchPkToWorkspace(
@@ -187,24 +301,36 @@ export function evaluatePkCompleteness(
 }
 
 export function extractPkLeadershipFromWorkspaceMembers(
-  members: WorkspaceMember[]
+  members: Array<
+    Pick<WorkspaceMember, 'nama' | 'jabatan' | 'unit_bidang'> & {
+      role_workspace?: WorkspaceMember['role_workspace'];
+      is_active?: boolean;
+    }
+  >,
+  fallbackSummary?: WorkspaceSkSummaryMember[]
 ): {
   namaKetua?: string;
   namaSekretaris?: string;
   namaPembina?: string;
 } {
-  const active = (members || []).filter((m) => m && m.is_active !== false);
-  const ketua = active.find(
+  const sourceList =
+    Array.isArray(members) && members.length > 0
+      ? members.filter((m) => m && m.is_active !== false)
+      : Array.isArray(fallbackSummary)
+        ? fallbackSummary
+        : [];
+
+  const ketua = sourceList.find(
     (m) =>
-      m.role_workspace === 'VALIDATOR_KETUA' ||
-      /^\s*ketua\s*$/i.test(m.jabatan || '')
+      ('role_workspace' in m && m.role_workspace === 'VALIDATOR_KETUA') ||
+      (/^\s*ketua\b/i.test(m.jabatan || '') && !/wakil\s+ketua/i.test(m.jabatan || ''))
   );
-  const sekretaris = active.find(
+  const sekretaris = sourceList.find(
     (m) =>
-      m.role_workspace === 'WAKIL_ADMIN' ||
-      /\bsekretaris\b/i.test(m.jabatan || '') && !/wakil\s+sekretaris/i.test(m.jabatan || '')
+      ('role_workspace' in m && m.role_workspace === 'WAKIL_ADMIN') ||
+      (/\bsekretaris\b/i.test(m.jabatan || '') && !/wakil\s+sekretaris/i.test(m.jabatan || ''))
   );
-  const pembina = active.find((m) =>
+  const pembina = sourceList.find((m) =>
     isNonCadrePatronPosition(m.jabatan, m.unit_bidang)
   );
 
@@ -215,10 +341,87 @@ export function extractPkLeadershipFromWorkspaceMembers(
   };
 }
 
+export function buildNewMasterPkPayloadFromWorkspace(
+  workspace: Workspace,
+  workspaceMembers: WorkspaceMember[],
+  existingPks: Array<Pick<MasterPK, 'zona' | 'pkId'>> = [],
+  overrides?: { kecamatan?: string }
+): Omit<MasterPK, 'id'> {
+  const resolvedDates = resolveEffectiveWorkspaceSkDates({
+    tglMulaiSk: workspace.tgl_mulai_sk,
+    tglBerakhirSk: workspace.tgl_berakhir_sk,
+    tingkatan: workspace.tingkatan,
+  });
+
+  const organisasi: 'IPNU' | 'IPPNU' =
+    workspace.banom === 'IPPNU' ? 'IPPNU' : 'IPNU';
+
+  const geoInfo = inferKecamatanAndKoorzonFromWorkspace({
+    banom: organisasi,
+    nama_lembaga: workspace.nama_lembaga,
+    alamat: workspace.koordinat_gps?.alamat,
+    zona_koorzon: workspace.zona_koorzon,
+    covered_kecamatan: workspace.covered_kecamatan,
+    explicitKecamatan: overrides?.kecamatan,
+  });
+
+  const resolvedCoords = resolveEntityCoordinates({
+    primaryLat: workspace.koordinat_gps?.lat,
+    primaryLng: workspace.koordinat_gps?.lng,
+    kecamatan: geoInfo.kecamatan,
+    alamat: workspace.koordinat_gps?.alamat || '',
+    organisasi,
+  });
+
+  const roles = extractPkLeadershipFromWorkspaceMembers(
+    workspaceMembers,
+    workspace.sk_susunan_ringkas
+  );
+
+  const namaPK = (workspace.nama_lembaga || 'Pimpinan Komisariat').trim().slice(0, 200);
+  const pkId = generateFormattedPkId(namaPK, geoInfo.zona, existingPks);
+
+  return {
+    pkId,
+    namaPK,
+    organisasi,
+    kecamatan: geoInfo.kecamatan,
+    zona: geoInfo.zona,
+    koorzon: geoInfo.koorzon,
+    status: workspace.status_sk === 'active' ? 'Aktif' : 'Non Aktif',
+    alamat: String(workspace.koordinat_gps?.alamat || '').trim(),
+    lat: resolvedCoords.lat,
+    lng: resolvedCoords.lng,
+    namaKetua: roles.namaKetua || '',
+    namaSekretaris: roles.namaSekretaris || '',
+    namaPembina: roles.namaPembina || '',
+    noHp: '',
+    emailKomisariat: '',
+    tanggalBerdiri:
+      resolvedDates.tglMulaiSk ||
+      workspace.tgl_mulai_sk ||
+      new Date().toISOString().slice(0, 10),
+    jumlahAnggota: 0,
+    statusVisitasi: 'Unvisited',
+    priority: 'Medium',
+    taskType: 'Regular Visit',
+    workspace_id: workspace.id,
+    nomor_sk: String(workspace.nomor_sk || '').trim(),
+    status_sk: workspace.status_sk,
+    tgl_mulai_sk: resolvedDates.tglMulaiSk || workspace.tgl_mulai_sk || '',
+    tgl_berakhir_sk: resolvedDates.effectiveEndDate || workspace.tgl_berakhir_sk || '',
+  };
+}
+
 export function buildMasterPkPatchFromWorkspace(
   pk: Partial<MasterPK>,
   workspace: Workspace,
-  workspaceMembers?: WorkspaceMember[]
+  workspaceMembers?: WorkspaceMember[],
+  options?: {
+    overwriteLeadership?: boolean;
+    overwriteStatus?: boolean;
+    kecamatanOverride?: string;
+  }
 ): Partial<MasterPK> {
   const resolved = resolveEffectiveWorkspaceSkDates({
     tglMulaiSk: workspace.tgl_mulai_sk,
@@ -242,7 +445,31 @@ export function buildMasterPkPatchFromWorkspace(
     patch.tgl_berakhir_sk = resolved.effectiveEndDate;
   }
 
-  if (!String(pk.zona || '').trim() && workspace.zona_koorzon) {
+  if (workspace.status_sk === 'active' && pk.status !== 'Aktif') {
+    patch.status = 'Aktif';
+  } else if (
+    options?.overwriteStatus &&
+    (workspace.status_sk === 'expired' || workspace.status_sk === 'rejected') &&
+    pk.status !== 'Non Aktif'
+  ) {
+    patch.status = 'Non Aktif';
+  }
+
+  if (!String(pk.kecamatan || '').trim()) {
+    const geo = inferKecamatanAndKoorzonFromWorkspace({
+      banom: workspace.banom,
+      nama_lembaga: workspace.nama_lembaga,
+      alamat: workspace.koordinat_gps?.alamat || pk.alamat,
+      zona_koorzon: workspace.zona_koorzon || pk.zona,
+      covered_kecamatan: workspace.covered_kecamatan,
+      explicitKecamatan: options?.kecamatanOverride,
+    });
+    if (geo.kecamatan) patch.kecamatan = geo.kecamatan;
+    if (!String(pk.zona || '').trim() && geo.zona) patch.zona = geo.zona;
+    if (!String(pk.koorzon || '').trim() && geo.koorzon) patch.koorzon = geo.koorzon;
+  }
+
+  if (!String(pk.zona || '').trim() && !patch.zona && workspace.zona_koorzon) {
     patch.zona = workspace.zona_koorzon;
   }
   if (!String(pk.alamat || '').trim() && workspace.koordinat_gps?.alamat) {
@@ -257,15 +484,30 @@ export function buildMasterPkPatchFromWorkspace(
     patch.lng = workspace.koordinat_gps.lng;
   }
 
-  if (workspaceMembers && workspaceMembers.length > 0) {
-    const roles = extractPkLeadershipFromWorkspaceMembers(workspaceMembers);
-    if (!String(pk.namaKetua || '').trim() && roles.namaKetua) {
+  const hasMembersOrSummary =
+    (workspaceMembers && workspaceMembers.length > 0) ||
+    (workspace.sk_susunan_ringkas && workspace.sk_susunan_ringkas.length > 0);
+  if (hasMembersOrSummary) {
+    const roles = extractPkLeadershipFromWorkspaceMembers(
+      workspaceMembers || [],
+      workspace.sk_susunan_ringkas
+    );
+    const force = Boolean(options?.overwriteLeadership);
+    if (roles.namaKetua && (force || !String(pk.namaKetua || '').trim()) && pk.namaKetua !== roles.namaKetua) {
       patch.namaKetua = roles.namaKetua;
     }
-    if (!String(pk.namaSekretaris || '').trim() && roles.namaSekretaris) {
+    if (
+      roles.namaSekretaris &&
+      (force || !String(pk.namaSekretaris || '').trim()) &&
+      pk.namaSekretaris !== roles.namaSekretaris
+    ) {
       patch.namaSekretaris = roles.namaSekretaris;
     }
-    if (!String(pk.namaPembina || '').trim() && roles.namaPembina) {
+    if (
+      roles.namaPembina &&
+      (force || !String(pk.namaPembina || '').trim()) &&
+      pk.namaPembina !== roles.namaPembina
+    ) {
       patch.namaPembina = roles.namaPembina;
     }
   }

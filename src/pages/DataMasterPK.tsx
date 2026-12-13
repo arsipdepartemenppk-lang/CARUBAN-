@@ -34,8 +34,15 @@ import {
   resolveEntityCoordinates,
 } from '../utils/coordinateSync';
 import { useWorkspace } from '../components/workspace/WorkspaceProvider';
-import { proposePendingUpdate } from '../services/workspaceService';
-import { evaluatePkCompleteness, matchPkToWorkspace } from '../utils/pkWorkspaceSync';
+import {
+  ensureMasterPkSyncedForWorkspace,
+  proposePendingUpdate,
+} from '../services/workspaceService';
+import {
+  evaluatePkCompleteness,
+  matchPkToWorkspace,
+  matchWorkspaceToPk,
+} from '../utils/pkWorkspaceSync';
 import type { Workspace } from '../types/workspace';
 
 const INITIAL_PK_DATA = {
@@ -105,8 +112,47 @@ export const DataMasterPK: React.FC = () => {
 
   const [members, setMembers] = useState<any[]>([]);
   const [pkWorkspaces, setPkWorkspaces] = useState<Workspace[]>([]);
+  const [isReconcilingWorkspaces, setIsReconcilingWorkspaces] = useState(false);
   const [chartView, setChartView] = useState<'bar' | 'pie' | 'zona'>('bar');
   const [selectedTingkatHover, setSelectedTingkatHover] = useState<string | null>(null);
+
+  const unlinkedPkWorkspaces = useMemo(() => {
+    if (loading || pkWorkspaces.length === 0) return [];
+    return pkWorkspaces.filter((ws) => !matchWorkspaceToPk(ws, pks));
+  }, [loading, pkWorkspaces, pks]);
+
+  const handleSyncUnlinkedPkWorkspaces = async () => {
+    if (!(canEditDatabase || canPublishSk) || !user?.uid || unlinkedPkWorkspaces.length === 0) {
+      return;
+    }
+    setIsReconcilingWorkspaces(true);
+    try {
+      let created = 0;
+      let updated = 0;
+      for (const ws of unlinkedPkWorkspaces) {
+        const res = await ensureMasterPkSyncedForWorkspace({
+          workspace: ws,
+          actor: {
+            uid: user.uid,
+            actorName: userData?.displayName || user.displayName || user.email || 'Admin',
+            actorEmail: user.email,
+          },
+          roleWorkspace: canEditDatabase ? 'ADMIN_UTAMA' : 'SEKRETARIS_PC',
+          overwriteLeadership: true,
+        });
+        if (res.action === 'created') created++;
+        else if (res.action === 'updated') updated++;
+      }
+      showToast(
+        `${created + updated} SK Komisariat dari Ruang Kerja berhasil didata & disinkronkan ke Master PK.`,
+        'success'
+      );
+    } catch (err: any) {
+      showToast('Gagal menyinkronkan SK Ruang Kerja ke Master PK: ' + (err?.message || 'error'), 'error');
+    } finally {
+      setIsReconcilingWorkspaces(false);
+    }
+  };
 
   const handleSyncData = async () => {
     if (!canEditDatabase) {
@@ -864,6 +910,44 @@ export const DataMasterPK: React.FC = () => {
         </div>
       </div>
 
+      {/* Unlinked PK Workspaces Integration Notice */}
+      {unlinkedPkWorkspaces.length > 0 && (
+        <div className="rounded-2xl border border-teal-500/35 bg-teal-500/5 px-5 py-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div className="space-y-1">
+            <p className="text-xs font-black text-[var(--text-main)] flex items-center gap-2">
+              <FolderKanban size={15} className="text-teal-500 shrink-0" />
+              <span>
+                Terdapat {unlinkedPkWorkspaces.length} SK Komisariat dari Ruang Kerja yang belum masuk ke Master PK
+              </span>
+            </p>
+            <p className="text-[11px] text-[var(--text-muted)]">
+              {unlinkedPkWorkspaces
+                .slice(0, 4)
+                .map((ws) => `${ws.nama_lembaga} (${ws.nomor_sk})`)
+                .join(' · ')}
+              {unlinkedPkWorkspaces.length > 4
+                ? ` · +${unlinkedPkWorkspaces.length - 4} komisariat lainnya`
+                : ''}
+            </p>
+          </div>
+          {(canEditDatabase || canPublishSk) && (
+            <button
+              type="button"
+              disabled={isReconcilingWorkspaces}
+              onClick={handleSyncUnlinkedPkWorkspaces}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw size={14} className={isReconcilingWorkspaces ? 'animate-spin' : ''} />
+              <span>
+                {isReconcilingWorkspaces
+                  ? 'Mendaftarkan...'
+                  : 'Daftarkan Semua ke Master PK'}
+              </span>
+            </button>
+          )}
+        </div>
+      )}
+
       {/* PK Table */}
       <div className="bg-[var(--bg-card)] rounded-3xl border border-[var(--border-main)] shadow-lg overflow-hidden">
         <div className="overflow-x-auto">
@@ -971,6 +1055,11 @@ export const DataMasterPK: React.FC = () => {
                             {completeness.score}% Lengkap
                           </span>
                         </div>
+                        {(p.nomor_sk || linkedWs?.nomor_sk) && (
+                          <p className="text-[10px] font-mono text-[var(--text-muted)] truncate">
+                            SK: {p.nomor_sk || linkedWs?.nomor_sk}
+                          </p>
+                        )}
                         {allGaps.length > 0 && (
                           <p className="text-[10px] text-[var(--text-muted)] line-clamp-1">
                             Kurang: {allGaps.slice(0, 2).join(', ')}

@@ -5,6 +5,7 @@
       "description": "Data Master PK",
       "type": "object",
       "properties": {
+        "pkId": { "type": "string" },
         "idPK": { "type": "string" },
         "namaPK": { "type": "string" },
         "alamat": { "type": "string" },
@@ -15,6 +16,12 @@
         "noHp": { "type": "string" },
         "status": { "type": "string", "enum": ["Aktif", "Non Aktif", "Vakum"] },
         "organisasi": { "type": "string", "enum": ["IPNU", "IPPNU"] },
+        "tanggalBerdiri": { "type": "string" },
+        "jumlahAnggota": { "type": "number" },
+        "jumlahKunjungan": { "type": "number" },
+        "statusVisitasi": { "type": "string", "enum": ["Visitasi", "Unvisited"] },
+        "priority": { "type": "string", "enum": ["High", "Medium", "Low"] },
+        "taskType": { "type": "string", "enum": ["Regular Visit", "Special Task"] },
         "logoUrl": { "type": "string", "format": "uri" },
         "excellentRating": { "type": "number", "description": "Rata-rata skor visitasi" },
         "lat": { "type": "number" },
@@ -26,9 +33,14 @@
         "tgl_berakhir_sk": { "type": "string" },
         "namaPembina": { "type": "string" },
         "namaSekretaris": { "type": "string" },
-        "emailKomisariat": { "type": "string" }
+        "emailKomisariat": { "type": "string" },
+        "lastSyncedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedBy": { "type": "string" }
       },
-      "required": ["idPK", "namaPK", "kecamatan", "zona", "status", "organisasi"]
+      "required": ["namaPK", "zona", "status", "organisasi"]
     },
     "Member": {
       "title": "Member",
