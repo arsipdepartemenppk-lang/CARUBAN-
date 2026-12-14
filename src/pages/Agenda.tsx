@@ -4,10 +4,10 @@ import {
   Trash2, Edit2, Users, CheckCircle, X, Share2, QrCode, 
   Bell, BellOff, ExternalLink, CalendarPlus, ClipboardList, Download, RefreshCw, Check,
   ArrowUp, ArrowDown, Copy, AlertTriangle, Navigation, Loader2,
-  ShieldCheck, MessageCircle, Link2, Lock
+  ShieldCheck, MessageCircle, Link2, Lock, FileSpreadsheet
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
-import { collection, limit, onSnapshot, query, orderBy, addDoc, updateDoc, deleteDoc, doc, where, getDocs } from 'firebase/firestore';
+import { collection, limit, onSnapshot, query, orderBy, addDoc, updateDoc, deleteDoc, deleteField, doc, where, getDocs } from 'firebase/firestore';
 import { db, auth } from '../firebase';
 import { useFirebase } from '../components/FirebaseProvider';
 import { safeLocalStorage } from '../utils/safeStorage';
@@ -36,6 +36,10 @@ import { buildAgendaShareData } from '../utils/agendaShareUtils';
 import { getAgendaScheduleStatus, isAgendaExpired } from '../utils/agendaScheduleUtils';
 import { hasDetailedAddressTokens } from '../utils/geocodeHelpers';
 import { useWorkspace } from '../components/workspace/WorkspaceProvider';
+import { TorBuilderSection, type ImportableProgramTorOption } from '../components/TorBuilderSection';
+import { TorPreviewModal, type TorPreviewTarget } from '../components/TorPreviewModal';
+import { createEmptyTor, hasTorContent, sanitizeTorPayload } from '../utils/torTemplates';
+import type { ActivityTor } from '../types/workspace';
 
 export interface AgendaItem {
   id: string;
@@ -56,6 +60,7 @@ export interface AgendaItem {
   organizer: string;
   targetParticipants?: string;
   status: 'Akan Datang' | 'Berlangsung' | 'Selesai';
+  tor?: ActivityTor;
   workspace_id?: string;
   unit_bidang?: string;
   createdAt?: string;
@@ -156,6 +161,8 @@ export const Agenda: React.FC = () => {
   const [linkedNotulensiByAgenda, setLinkedNotulensiByAgenda] = useState<
     Record<string, { id: string; attendeeCount: number; status: string }>
   >({});
+  const [importablePrograms, setImportablePrograms] = useState<ImportableProgramTorOption[]>([]);
+  const [previewTorTarget, setPreviewTorTarget] = useState<TorPreviewTarget | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => {
@@ -305,6 +312,7 @@ export const Agenda: React.FC = () => {
     organizer: string;
     targetParticipants: string;
     status: AgendaItem['status'];
+    tor: ActivityTor;
   }>({
     title: '',
     category: 'Rapat',
@@ -321,7 +329,8 @@ export const Agenda: React.FC = () => {
     description: '',
     organizer: `${defaultTier} IPNU Kab. Cirebon`,
     targetParticipants: 'Pengurus Harian & Lembaga',
-    status: 'Akan Datang'
+    status: 'Akan Datang',
+    tor: createEmptyTor(),
   });
 
   useEffect(() => {
@@ -399,6 +408,41 @@ export const Agenda: React.FC = () => {
     return () => unsub();
   }, [user?.uid, activeWorkspace?.id]);
 
+  useEffect(() => {
+    if (!user?.uid || !activeWorkspace?.id) {
+      setImportablePrograms([]);
+      return;
+    }
+    const q = query(
+      collection(db, 'workspace_programs'),
+      where('workspace_id', '==', activeWorkspace.id),
+      limit(150)
+    );
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        const list: ImportableProgramTorOption[] = [];
+        snap.docs.forEach((d) => {
+          const data = d.data() as any;
+          if (!hasTorContent(data.tor)) return;
+          list.push({
+            id: d.id,
+            nama_program: data.nama_program || 'Program Kerja',
+            unit_bidang: data.unit_bidang,
+            target_output: data.target_output,
+            estimasi_biaya: typeof data.estimasi_biaya === 'number' ? data.estimasi_biaya : undefined,
+            tor: data.tor as ActivityTor,
+          });
+        });
+        setImportablePrograms(list);
+      },
+      (err) => {
+        console.warn('Workspace program TOR listener notice:', err?.message || err);
+      }
+    );
+    return () => unsub();
+  }, [user?.uid, activeWorkspace?.id]);
+
   const extractFriendlyFirestoreMessage = (err: unknown, op: OperationType, path: string): string => {
     try {
       handleFirestoreError(err, op, path, auth);
@@ -447,8 +491,10 @@ export const Agenda: React.FC = () => {
     try {
       const hasValidCoords = isValidLatLng(formData.latitude, formData.longitude);
       const safeRadius = clampRadiusMeters(formData.radiusMeters, 100);
+      const { tor: rawTor, ...restFormData } = formData;
+      const sanitizedTor = sanitizeTorPayload(rawTor);
       const submissionData: Record<string, any> = {
-        ...formData,
+        ...restFormData,
         radiusMeters: safeRadius,
         enforceLocation: Boolean(formData.enforceLocation),
         enforceTime: Boolean(formData.enforceTime),
@@ -461,6 +507,11 @@ export const Agenda: React.FC = () => {
         time: `${formData.startTime} - ${formData.endTime}`,
         updatedAt: new Date().toISOString()
       };
+      if (sanitizedTor) {
+        submissionData.tor = sanitizedTor;
+      } else if (editingId && editingAgendaItem?.tor) {
+        submissionData.tor = deleteField();
+      }
       if (!hasValidCoords) {
         delete submissionData.latitude;
         delete submissionData.longitude;
@@ -1104,7 +1155,8 @@ export const Agenda: React.FC = () => {
                   description: '',
                   organizer: `${defaultTier} IPNU Kab. Cirebon`,
                   targetParticipants: 'Pengurus Harian & Lembaga',
-                  status: 'Akan Datang'
+                  status: 'Akan Datang',
+                  tor: createEmptyTor(),
                 });
                 setIsModalOpen(true);
               }}
@@ -1246,6 +1298,11 @@ export const Agenda: React.FC = () => {
                       Titik Peta Belum Diset
                     </span>
                   )}
+                  {hasTorContent(item.tor) && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/25 text-[10px] font-bold tabular-nums">
+                      <FileSpreadsheet size={10} /> TOR ({item.tor?.susunan_acara?.length || 0} sesi)
+                    </span>
+                  )}
                 </div>
                 {item.description && (
                   <p className="text-[11px] bg-zinc-950/50 p-2.5 rounded-xl border border-zinc-800/50 mt-2 italic line-clamp-3">
@@ -1342,6 +1399,29 @@ export const Agenda: React.FC = () => {
                     </Link>
                   )}
 
+                  {hasTorContent(item.tor) && item.tor && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPreviewTorTarget({
+                          title: item.title,
+                          categoryLabel: item.category,
+                          organizer: item.organizer,
+                          unitBidang: item.unit_bidang,
+                          tanggalLabel: formatDisplayDate(item.date),
+                          waktuLabel: `${item.startTime || item.time?.split(' - ')[0] || ''} - ${item.endTime || item.time?.split(' - ')[1] || ''} WIB`,
+                          tempat: item.location,
+                          tor: item.tor!,
+                        })
+                      }
+                      className="p-2 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 border border-emerald-500/25 transition-all flex items-center gap-1 text-[10px] font-bold cursor-pointer"
+                      title="Lihat Kerangka Kegiatan (TOR) & Unduh PDF"
+                    >
+                      <FileSpreadsheet size={14} />
+                      <span className="hidden sm:inline">TOR</span>
+                    </button>
+                  )}
+
                   <button
                     onClick={() => handleShare(item)}
                     className="p-2 rounded-xl bg-[var(--bg-app)] hover:text-emerald-400 text-[var(--text-muted)] transition-colors"
@@ -1388,7 +1468,19 @@ export const Agenda: React.FC = () => {
                           description: item.description || '',
                           organizer: item.organizer || `${defaultTier} IPNU`,
                           targetParticipants: item.targetParticipants || '',
-                          status: item.status
+                          status: item.status,
+                          tor: item.tor
+                            ? {
+                                ...createEmptyTor(),
+                                ...item.tor,
+                                susunan_acara: Array.isArray(item.tor.susunan_acara)
+                                  ? item.tor.susunan_acara.map((r) => ({ ...r }))
+                                  : [],
+                                rincian_anggaran: Array.isArray(item.tor.rincian_anggaran)
+                                  ? item.tor.rincian_anggaran.map((r) => ({ ...r }))
+                                  : [],
+                              }
+                            : createEmptyTor(),
                         });
                         setIsModalOpen(true);
                       }}
@@ -1766,6 +1858,34 @@ export const Agenda: React.FC = () => {
                   />
                 </div>
 
+                <TorBuilderSection
+                  accent="orange"
+                  value={formData.tor}
+                  onChange={(nextTor) => setFormData((prev) => ({ ...prev, tor: nextTor }))}
+                  importablePrograms={activeWorkspace?.id ? importablePrograms : []}
+                  onImportProgramTor={(prog) => {
+                    setFormData((prev) => ({
+                      ...prev,
+                      title: prev.title.trim() ? prev.title : prog.nama_program,
+                      targetParticipants:
+                        prog.tor.sasaran_peserta || prev.targetParticipants,
+                    }));
+                    showToast(`Kerangka TOR dari "${prog.nama_program}" diterapkan.`, 'success');
+                  }}
+                  onPreviewDraft={() =>
+                    setPreviewTorTarget({
+                      title: formData.title || 'Draf Kegiatan / Agenda',
+                      categoryLabel: formData.category,
+                      organizer: formData.organizer,
+                      unitBidang: capability.unitBidang || undefined,
+                      tanggalLabel: formatDisplayDate(formData.date),
+                      waktuLabel: `${formData.startTime} - ${formData.endTime} WIB`,
+                      tempat: formData.location,
+                      tor: formData.tor,
+                    })
+                  }
+                />
+
                 <div className="flex justify-end gap-2.5 pt-2.5 border-t border-[var(--border-main)]">
                   <button
                     type="button"
@@ -1786,6 +1906,11 @@ export const Agenda: React.FC = () => {
           </div>
         )}
       </AnimatePresence>
+
+      <TorPreviewModal
+        target={previewTorTarget}
+        onClose={() => setPreviewTorTarget(null)}
+      />
 
       <ConfirmDialog
         isOpen={!!deleteConfirmId}

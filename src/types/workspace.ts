@@ -153,6 +153,30 @@ export interface WorkspacePolicy {
   updated_at?: string;
 }
 
+export interface TorRundownItem {
+  waktu: string;
+  agenda: string;
+  pengisi?: string;
+}
+
+export interface TorRabItem {
+  uraian: string;
+  volume?: string;
+  nominal: number;
+}
+
+export interface ActivityTor {
+  latar_belakang: string;
+  tema?: string;
+  tujuan: string;
+  sasaran_peserta: string;
+  metode_pelaksanaan?: string;
+  indikator_keberhasilan?: string;
+  panitia_pelaksana?: string;
+  susunan_acara: TorRundownItem[];
+  rincian_anggaran?: TorRabItem[];
+}
+
 export type ProgramRealizationStatus =
   | 'Direncanakan'
   | 'Terlaksana'
@@ -177,6 +201,7 @@ export interface WorkspaceProgram {
   tanggal_rencana?: string;
   tanggal_realisasi?: string;
   pic_name?: string;
+  tor?: ActivityTor;
   created_by: string;
   created_by_name: string;
   created_at: string;

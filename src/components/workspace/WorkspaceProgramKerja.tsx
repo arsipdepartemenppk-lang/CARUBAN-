@@ -7,6 +7,7 @@ import {
   Edit3,
   ExternalLink,
   FileText,
+  FileSpreadsheet,
   Image as ImageIcon,
   Plus,
   QrCode,
@@ -22,7 +23,11 @@ import {
 } from '../../services/workspaceService';
 import { safeRenderText, toReadableDateString } from '../../utils/timestampUtils';
 import { getPedomanBanomProfile } from '../../utils/pedomanIpnuIppnu';
+import { TorBuilderSection } from '../TorBuilderSection';
+import { TorPreviewModal, type TorPreviewTarget } from '../TorPreviewModal';
+import { createEmptyTor, hasTorContent, sanitizeTorPayload } from '../../utils/torTemplates';
 import type {
+  ActivityTor,
   ProgramRealizationStatus,
   Workspace,
   WorkspaceCapability,
@@ -101,6 +106,7 @@ export const WorkspaceProgramKerja: React.FC<WorkspaceProgramKerjaProps> = ({
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [previewTorTarget, setPreviewTorTarget] = useState<TorPreviewTarget | null>(null);
 
   const pedoman = useMemo(
     () => getPedomanBanomProfile(workspace.banom, workspace.tingkatan),
@@ -142,6 +148,7 @@ export const WorkspaceProgramKerja: React.FC<WorkspaceProgramKerjaProps> = ({
     tanggal_rencana: new Date().toISOString().slice(0, 10),
     tanggal_realisasi: '',
     pic_name: userData?.displayName || user?.displayName || '',
+    tor: createEmptyTor() as ActivityTor,
   });
 
   const filteredPrograms = useMemo(() => {
@@ -190,6 +197,7 @@ export const WorkspaceProgramKerja: React.FC<WorkspaceProgramKerjaProps> = ({
       tanggal_rencana: new Date().toISOString().slice(0, 10),
       tanggal_realisasi: '',
       pic_name: userData?.displayName || user?.displayName || '',
+      tor: createEmptyTor(),
     });
     setIsModalOpen(true);
   };
@@ -212,6 +220,22 @@ export const WorkspaceProgramKerja: React.FC<WorkspaceProgramKerjaProps> = ({
       tanggal_rencana: p.tanggal_rencana || '',
       tanggal_realisasi: p.tanggal_realisasi || '',
       pic_name: p.pic_name || '',
+      tor: p.tor
+        ? {
+            ...createEmptyTor(),
+            ...p.tor,
+            tujuan: p.tor.tujuan || p.tujuan || '',
+            susunan_acara: Array.isArray(p.tor.susunan_acara)
+              ? p.tor.susunan_acara.map((r) => ({ ...r }))
+              : [],
+            rincian_anggaran: Array.isArray(p.tor.rincian_anggaran)
+              ? p.tor.rincian_anggaran.map((r) => ({ ...r }))
+              : [],
+          }
+        : {
+            ...createEmptyTor(),
+            tujuan: p.tujuan || '',
+          },
     });
     setIsModalOpen(true);
   };
@@ -260,7 +284,7 @@ export const WorkspaceProgramKerja: React.FC<WorkspaceProgramKerjaProps> = ({
         data: {
           unit_bidang: effectiveBidang,
           nama_program: formState.nama_program.trim(),
-          tujuan: formState.tujuan.trim(),
+          tujuan: (formState.tor.tujuan || formState.tujuan).trim(),
           target_output: formState.target_output.trim(),
           estimasi_biaya: Number(formState.estimasi_biaya) || 0,
           realisasi_biaya: Number(formState.realisasi_biaya) || 0,
@@ -273,6 +297,7 @@ export const WorkspaceProgramKerja: React.FC<WorkspaceProgramKerjaProps> = ({
           tanggal_rencana: formState.tanggal_rencana,
           tanggal_realisasi: formState.tanggal_realisasi,
           pic_name: formState.pic_name.trim(),
+          tor: sanitizeTorPayload(formState.tor),
         },
       });
       showToast(
@@ -469,6 +494,12 @@ export const WorkspaceProgramKerja: React.FC<WorkspaceProgramKerjaProps> = ({
                         {p.dokumentasi_urls.length} Dokumentasi
                       </span>
                     )}
+                    {hasTorContent(p.tor) && (
+                      <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/25 font-semibold">
+                        <FileSpreadsheet size={12} />
+                        TOR ({p.tor?.susunan_acara?.length || 0} sesi)
+                      </span>
+                    )}
                   </div>
 
                   {(p.alasan_perubahan || p.kendala_teknis) && (
@@ -507,6 +538,26 @@ export const WorkspaceProgramKerja: React.FC<WorkspaceProgramKerjaProps> = ({
                 <div className="pt-2 border-t border-[var(--border-main)] flex items-center justify-between text-[11px] text-[var(--text-muted)]">
                   <span>PJ: {safeRenderText(p.pic_name || p.created_by_name)}</span>
                   <div className="flex items-center gap-2">
+                    {hasTorContent(p.tor) && p.tor && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPreviewTorTarget({
+                            title: p.nama_program,
+                            categoryLabel: 'Program Kerja',
+                            organizer: workspace.nama_lembaga,
+                            unitBidang: p.unit_bidang,
+                            tanggalLabel: toReadableDateString(p.tanggal_rencana),
+                            pjName: p.pic_name || p.created_by_name,
+                            estimasiBiaya: p.estimasi_biaya,
+                            tor: p.tor!,
+                          })
+                        }
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-semibold hover:bg-emerald-500/20 cursor-pointer"
+                      >
+                        <FileSpreadsheet size={12} /> TOR / PDF
+                      </button>
+                    )}
                     {canEditThisProgram && (
                       <button
                         type="button"
@@ -680,6 +731,29 @@ export const WorkspaceProgramKerja: React.FC<WorkspaceProgramKerjaProps> = ({
               </div>
             </div>
 
+            {/* TOR & Kerangka Kegiatan */}
+            <TorBuilderSection
+              value={formState.tor}
+              onChange={(nextTor) => setFormState((p) => ({ ...p, tor: nextTor }))}
+              onTujuanMirrorChange={(tujuan) => setFormState((p) => ({ ...p, tujuan }))}
+              onApplyRabTotal={(total) => {
+                setFormState((p) => ({ ...p, estimasi_biaya: String(total) }));
+                showToast('Total RAB diterapkan sebagai Estimasi Biaya program.', 'success');
+              }}
+              onPreviewDraft={() =>
+                setPreviewTorTarget({
+                  title: formState.nama_program || 'Draf Program Kerja',
+                  categoryLabel: 'Program Kerja',
+                  organizer: workspace.nama_lembaga,
+                  unitBidang: formState.unit_bidang,
+                  tanggalLabel: toReadableDateString(formState.tanggal_rencana),
+                  pjName: formState.pic_name,
+                  estimasiBiaya: Number(formState.estimasi_biaya) || 0,
+                  tor: formState.tor,
+                })
+              }
+            />
+
             {/* Linked Agenda & Surat */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] p-3 space-y-1.5">
@@ -804,6 +878,11 @@ export const WorkspaceProgramKerja: React.FC<WorkspaceProgramKerjaProps> = ({
           </form>
         </div>
       )}
+
+      <TorPreviewModal
+        target={previewTorTarget}
+        onClose={() => setPreviewTorTarget(null)}
+      />
     </div>
   );
 };

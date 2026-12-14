@@ -5,7 +5,13 @@ import { triggerBlobDownload } from './safeDownload';
 import { resolveOfficialPaperSpec } from './letterPaperRules';
 import { parseAttendeeLabel } from './notulensiAttendance';
 import { toRomanNumeral, type LetterAttachmentSheet } from '../types/letterAttachment';
-import type { Workspace, WorkspaceNotulensi } from '../types/workspace';
+import type { ActivityTor, Workspace, WorkspaceNotulensi } from '../types/workspace';
+import {
+  computeTorRabTotal,
+  formatRupiahTor,
+  normalizeRabItems,
+  normalizeRundownItems,
+} from './torTemplates';
 
 export interface OfficialLetterPdfOptions {
   organisasi: 'IPNU' | 'IPPNU' | 'BERSAMA';
@@ -1317,6 +1323,270 @@ export function downloadNotulensiPdf(params: {
     .slice(0, 48);
   const safeDate = (notulensi.tanggal || 'Rapat').replace(/[^0-9-]+/g, '');
   const filename = `Notulensi_${safeTitle || 'Rapat'}_${safeDate || 'Doc'}.pdf`;
+
+  const blob = doc.output('blob');
+  triggerBlobDownload(blob, filename, 'application/pdf');
+  return filename;
+}
+
+export interface ActivityTorPdfOptions {
+  title: string;
+  categoryLabel?: string;
+  organizer?: string;
+  unitBidang?: string;
+  tanggalLabel?: string;
+  waktuLabel?: string;
+  tempat?: string;
+  pjName?: string;
+  estimasiBiaya?: number;
+  tor: ActivityTor;
+}
+
+export async function downloadActivityTorPdf(
+  options: ActivityTorPdfOptions
+): Promise<string> {
+  const {
+    title,
+    categoryLabel,
+    organizer,
+    unitBidang,
+    tanggalLabel,
+    waktuLabel,
+    tempat,
+    pjName,
+    estimasiBiaya,
+    tor,
+  } = options;
+
+  const doc = new jsPDF({
+    orientation: 'portrait',
+    unit: 'mm',
+    format: 'a4',
+  });
+
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+  let y = 16;
+
+  const ensurePage = (needed = 14) => {
+    if (y + needed > pageHeight - 16) {
+      doc.addPage();
+      y = 16;
+    }
+  };
+
+  // Document Header
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(13);
+  doc.setTextColor(6, 78, 59);
+  doc.text('KERANGKA ACUAN KERJA (TERM OF REFERENCE)', pageWidth / 2, y, { align: 'center' });
+  y += 6;
+
+  doc.setFontSize(11.5);
+  doc.setTextColor(15, 23, 42);
+  const titleLines = doc.splitTextToSize(
+    sanitizePdfText((title || 'KEGIATAN ORGANISASI').toUpperCase()),
+    176
+  ) as string[];
+  titleLines.forEach((line) => {
+    doc.text(line, pageWidth / 2, y, { align: 'center' });
+    y += 5;
+  });
+
+  if (tor.tema) {
+    doc.setFont('helvetica', 'italic');
+    doc.setFontSize(9.5);
+    doc.setTextColor(71, 85, 105);
+    const temaLines = doc.splitTextToSize(
+      `"${sanitizePdfText(tor.tema)}"`,
+      174
+    ) as string[];
+    temaLines.forEach((line) => {
+      doc.text(line, pageWidth / 2, y, { align: 'center' });
+      y += 4.3;
+    });
+  }
+
+  y += 1.5;
+  doc.setDrawColor(5, 150, 105);
+  doc.setLineWidth(0.6);
+  doc.line(14, y, pageWidth - 14, y);
+  y += 6;
+
+  // Metadata summary table
+  const rabList = normalizeRabItems(tor.rincian_anggaran);
+  const rabTotal = computeTorRabTotal(tor);
+  const effectiveBudget = rabTotal > 0 ? rabTotal : Number(estimasiBiaya || 0);
+
+  const metaRows: string[][] = [];
+  if (organizer) metaRows.push(['Penyelenggara', sanitizePdfText(organizer)]);
+  if (unitBidang) metaRows.push(['Unit / Bidang Pengampu', sanitizePdfText(unitBidang)]);
+  if (categoryLabel) metaRows.push(['Jenis Kegiatan', sanitizePdfText(categoryLabel)]);
+  if (tanggalLabel) metaRows.push(['Hari / Tanggal', sanitizePdfText(tanggalLabel)]);
+  if (waktuLabel) metaRows.push(['Waktu Pelaksanaan', sanitizePdfText(waktuLabel)]);
+  if (tempat) metaRows.push(['Tempat / Venue', sanitizePdfText(tempat)]);
+  if (pjName) metaRows.push(['Penanggung Jawab', sanitizePdfText(pjName)]);
+  if (effectiveBudget > 0) metaRows.push(['Estimasi Anggaran', sanitizePdfText(formatRupiahTor(effectiveBudget))]);
+
+  if (metaRows.length > 0) {
+    autoTable(doc, {
+      startY: y,
+      margin: { left: 14, right: 14 },
+      body: metaRows,
+      theme: 'grid',
+      styles: { fontSize: 9, cellPadding: 2.2, textColor: [15, 23, 42] },
+      columnStyles: {
+        0: { cellWidth: 48, fontStyle: 'bold', fillColor: [241, 245, 249] },
+        1: { cellWidth: 'auto' },
+      },
+    });
+    y = ((doc as any).lastAutoTable?.finalY || y + 18) + 6;
+  }
+
+  let sectionIdx = 0;
+  const sectionLetter = () => String.fromCharCode(65 + sectionIdx++);
+
+  const writeTextSection = (heading: string, content?: string) => {
+    const clean = sanitizePdfText(content || '').trim();
+    if (!clean) return;
+    ensurePage(16);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(10.5);
+    doc.setTextColor(15, 23, 42);
+    doc.text(`${sectionLetter()}. ${heading}`, 14, y);
+    y += 5;
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(9.5);
+    doc.setTextColor(30, 41, 59);
+    const wrapped = doc.splitTextToSize(clean, 182) as string[];
+    wrapped.forEach((line) => {
+      ensurePage(5.5);
+      doc.text(line, 14, y);
+      y += 4.5;
+    });
+    y += 3.5;
+  };
+
+  writeTextSection('Latar Belakang / Dasar Pemikiran', tor.latar_belakang);
+  writeTextSection('Tujuan Kegiatan', tor.tujuan);
+  writeTextSection('Sasaran Peserta', tor.sasaran_peserta);
+  writeTextSection('Metode Pelaksanaan', tor.metode_pelaksanaan);
+  writeTextSection('Indikator Keberhasilan', tor.indikator_keberhasilan);
+  writeTextSection('Kepanitiaan / Pelaksana Kegiatan', tor.panitia_pelaksana);
+
+  const rundown = normalizeRundownItems(tor.susunan_acara);
+  if (rundown.length > 0) {
+    ensurePage(24);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(10.5);
+    doc.setTextColor(15, 23, 42);
+    doc.text(`${sectionLetter()}. Susunan Acara (Rundown)`, 14, y);
+    y += 4;
+
+    autoTable(doc, {
+      startY: y,
+      margin: { left: 14, right: 14 },
+      head: [['No', 'Waktu', 'Agenda / Sesi Kegiatan', 'Pengisi / PIC']],
+      body: rundown.map((item, idx) => [
+        String(idx + 1),
+        sanitizePdfText(item.waktu || '-'),
+        sanitizePdfText(item.agenda || '-'),
+        sanitizePdfText(item.pengisi || '-'),
+      ]),
+      theme: 'grid',
+      headStyles: { fillColor: [5, 150, 105], textColor: [255, 255, 255] },
+      columnStyles: {
+        0: { cellWidth: 10, halign: 'center' },
+        1: { cellWidth: 32 },
+        2: { cellWidth: 'auto', fontStyle: 'bold' },
+        3: { cellWidth: 44 },
+      },
+      styles: { fontSize: 9, cellPadding: 2.3 },
+    });
+    y = ((doc as any).lastAutoTable?.finalY || y + 20) + 6;
+  }
+
+  if (rabList.length > 0) {
+    ensurePage(24);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(10.5);
+    doc.setTextColor(15, 23, 42);
+    doc.text(`${sectionLetter()}. Rencana Anggaran Biaya (RAB)`, 14, y);
+    y += 4;
+
+    const rabBody = rabList.map((item, idx) => [
+      String(idx + 1),
+      sanitizePdfText(item.uraian),
+      sanitizePdfText(item.volume || '-'),
+      sanitizePdfText(formatRupiahTor(item.nominal)),
+    ]);
+    rabBody.push(['', 'Total Estimasi Anggaran', '', sanitizePdfText(formatRupiahTor(rabTotal))]);
+
+    autoTable(doc, {
+      startY: y,
+      margin: { left: 14, right: 14 },
+      head: [['No', 'Uraian Kebutuhan', 'Volume', 'Nominal']],
+      body: rabBody,
+      theme: 'grid',
+      headStyles: { fillColor: [15, 23, 42], textColor: [255, 255, 255] },
+      columnStyles: {
+        0: { cellWidth: 10, halign: 'center' },
+        1: { cellWidth: 'auto' },
+        2: { cellWidth: 36 },
+        3: { cellWidth: 36, halign: 'right' },
+      },
+      styles: { fontSize: 9, cellPadding: 2.3 },
+      didParseCell: (hookData) => {
+        if (hookData.row.index === rabBody.length - 1) {
+          hookData.cell.styles.fontStyle = 'bold';
+          hookData.cell.styles.fillColor = [241, 245, 249];
+        }
+      },
+    });
+    y = ((doc as any).lastAutoTable?.finalY || y + 20) + 8;
+  }
+
+  // Closing & Signature
+  ensurePage(32);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10.5);
+  doc.setTextColor(15, 23, 42);
+  doc.text(`${sectionLetter()}. Penutup`, 14, y);
+  y += 5;
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9.5);
+  doc.setTextColor(30, 41, 59);
+  const closingLines = doc.splitTextToSize(
+    sanitizePdfText(
+      `Demikian Kerangka Acuan Kerja (TOR) ini disusun sebagai pedoman pelaksanaan "${title}". Atas perhatian, dukungan, dan kerja sama seluruh pihak kami ucapkan terima kasih.`
+    ),
+    182
+  ) as string[];
+  closingLines.forEach((line) => {
+    ensurePage(5);
+    doc.text(line, 14, y);
+    y += 4.5;
+  });
+
+  y += 8;
+  ensurePage(24);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9.5);
+  doc.text('Mengetahui,', 46, y, { align: 'center' });
+  doc.text('Penyusun / Penanggung Jawab,', 158, y, { align: 'center' });
+  y += 16;
+  doc.setFont('helvetica', 'bold');
+  doc.text(sanitizePdfText(organizer || 'Pimpinan Organisasi'), 46, y, { align: 'center' });
+  doc.text(sanitizePdfText(pjName || 'Ketua Pelaksana'), 158, y, { align: 'center' });
+
+  const safeTitle = (title || 'Kegiatan')
+    .replace(/[^a-zA-Z0-9_-]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 46);
+  const safeDate = (tanggalLabel || '').replace(/[^0-9A-Za-z_-]+/g, '').slice(0, 16);
+  const filename = `TOR_${safeTitle || 'Kegiatan'}${safeDate ? `_${safeDate}` : ''}.pdf`;
 
   const blob = doc.output('blob');
   triggerBlobDownload(blob, filename, 'application/pdf');

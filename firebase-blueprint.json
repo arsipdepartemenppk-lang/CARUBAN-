@@ -125,6 +125,7 @@
         "organizer": { "type": "string" },
         "targetParticipants": { "type": "string" },
         "status": { "type": "string", "enum": ["Akan Datang", "Berlangsung", "Selesai"] },
+        "tor": { "type": "object" },
         "createdAt": { "type": "string", "format": "date-time" },
         "createdBy": { "type": "string" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -548,6 +549,7 @@
         "tanggal_rencana": { "type": "string", "maxLength": 40 },
         "tanggal_realisasi": { "type": "string", "maxLength": 40 },
         "pic_name": { "type": "string", "maxLength": 160 },
+        "tor": { "type": "object" },
         "created_by": { "type": "string" },
         "created_by_name": { "type": "string" },
         "created_at": { "type": "string", "format": "date-time" },

@@ -2,8 +2,8 @@ import React, { useEffect, useState } from 'react';
 import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
 import { cn } from '../lib/utils';
 
-import founderIpnuImg from '../assets/images/founder_ipnu_tolchah_1795519031582.jpg';
-import founderIppnuImg from '../assets/images/founder_ippnu_umroh_1795519034304.jpg';
+const founderIpnuImg = '/assets/aistudio/download_dc59a8ab.jpg';
+const founderIppnuImg = '/assets/aistudio/download__1__83928daa.jpg';
 import foundingHallImg from '../assets/images/founding_heritage_hall_1795519033939.jpg';
 
 interface FounderSlide {

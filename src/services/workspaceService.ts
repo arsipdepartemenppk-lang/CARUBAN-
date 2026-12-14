@@ -3,6 +3,7 @@ import {
   addDoc,
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   getDocs,
@@ -28,6 +29,7 @@ import {
   type ParsedSkEntry,
 } from '../utils/skParser';
 import { isNonCadrePatronPosition } from '../utils/workspaceRosterUtils';
+import { sanitizeTorPayload } from '../utils/torTemplates';
 import type {
   PendingUpdate,
   PendingUpdateTargetCollection,
@@ -1251,17 +1253,28 @@ export async function saveWorkspaceProgram(params: {
 }): Promise<string> {
   const now = new Date().toISOString();
   const id = params.programId || makeDocId('prog');
+  const sanitizedTor = sanitizeTorPayload(params.data.tor);
+  const cleanData: Record<string, any> = {};
+  Object.entries(params.data).forEach(([k, v]) => {
+    if (k === 'tor') return;
+    if (v !== undefined) cleanData[k] = v;
+  });
+  if (sanitizedTor) {
+    cleanData.tor = sanitizedTor;
+  } else if (params.programId) {
+    cleanData.tor = deleteField();
+  }
 
   try {
     if (params.programId) {
       await updateDoc(doc(db, 'workspace_programs', id), {
-        ...params.data,
+        ...cleanData,
         workspace_id: params.workspace.id,
         updated_at: now,
       });
     } else {
       await setDoc(doc(db, 'workspace_programs', id), {
-        ...params.data,
+        ...cleanData,
         workspace_id: params.workspace.id,
         created_by: params.actor.uid,
         created_by_name: params.actor.actorName,

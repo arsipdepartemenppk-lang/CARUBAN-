@@ -7,11 +7,13 @@ vi.mock('../safeDownload', () => ({
 }));
 
 import {
+  downloadActivityTorPdf,
   downloadNotulensiPdf,
   downloadOfficialLetterPdf,
   downloadSuratSummaryPdf,
   resolveKopContactEntries,
 } from '../letterPdfExport';
+import { TOR_TEMPLATES } from '../torTemplates';
 
 describe('letterPdfExport', () => {
   beforeEach(() => {
@@ -181,6 +183,27 @@ describe('letterPdfExport', () => {
     });
 
     expect(filename).toContain('Notulensi_');
+    expect(filename).toMatch(/\.pdf$/);
+    expect(triggerBlobDownloadMock).toHaveBeenCalledTimes(1);
+    const [blob, , mimeType] = triggerBlobDownloadMock.mock.calls[0];
+    expect(mimeType).toBe('application/pdf');
+    expect((blob as Blob).size).toBeGreaterThan(1000);
+  });
+
+  it('generates and downloads Activity TOR PDF with rundown and RAB tables', async () => {
+    const filename = await downloadActivityTorPdf({
+      title: 'MAKESTA Raya Zona 1',
+      categoryLabel: 'Kaderisasi',
+      organizer: 'PC IPNU Kabupaten Cirebon',
+      unitBidang: 'Departemen Kaderisasi',
+      tanggalLabel: '12 Juli 2026',
+      waktuLabel: '08:00 - 23:30 WIB',
+      tempat: 'Gedung PCNU',
+      pjName: 'Ahmad Fauzi',
+      tor: TOR_TEMPLATES[0].tor,
+    });
+
+    expect(filename).toContain('TOR_MAKESTA_Raya_Zona_1');
     expect(filename).toMatch(/\.pdf$/);
     expect(triggerBlobDownloadMock).toHaveBeenCalledTimes(1);
     const [blob, , mimeType] = triggerBlobDownloadMock.mock.calls[0];

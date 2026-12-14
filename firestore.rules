@@ -555,6 +555,32 @@ service cloud.firestore {
              (!('facePhotoUrl' in request.resource.data) || (request.resource.data.facePhotoUrl is string && request.resource.data.facePhotoUrl.size() <= 200000));
     }
 
+    function isValidActivityTor(tor) {
+      return tor is map &&
+             tor.keys().hasOnly([
+               'latar_belakang', 'tema', 'tujuan', 'sasaran_peserta',
+               'metode_pelaksanaan', 'indikator_keberhasilan', 'panitia_pelaksana',
+               'susunan_acara', 'rincian_anggaran'
+             ]) &&
+             (!('latar_belakang' in tor) || (tor.latar_belakang is string && tor.latar_belakang.size() <= 2000)) &&
+             (!('tema' in tor) || (tor.tema is string && tor.tema.size() <= 240)) &&
+             (!('tujuan' in tor) || (tor.tujuan is string && tor.tujuan.size() <= 1500)) &&
+             (!('sasaran_peserta' in tor) || (tor.sasaran_peserta is string && tor.sasaran_peserta.size() <= 400)) &&
+             (!('metode_pelaksanaan' in tor) || (tor.metode_pelaksanaan is string && tor.metode_pelaksanaan.size() <= 1000)) &&
+             (!('indikator_keberhasilan' in tor) || (tor.indikator_keberhasilan is string && tor.indikator_keberhasilan.size() <= 1000)) &&
+             (!('panitia_pelaksana' in tor) || (tor.panitia_pelaksana is string && tor.panitia_pelaksana.size() <= 600)) &&
+             (!('susunan_acara' in tor) || (
+               tor.susunan_acara is list &&
+               tor.susunan_acara.size() <= 50 &&
+               (tor.susunan_acara.size() == 0 || tor.susunan_acara[0] is map)
+             )) &&
+             (!('rincian_anggaran' in tor) || (
+               tor.rincian_anggaran is list &&
+               tor.rincian_anggaran.size() <= 40 &&
+               (tor.rincian_anggaran.size() == 0 || tor.rincian_anggaran[0] is map)
+             ));
+    }
+
     function isValidAgendaUpdate() {
       let changed = request.resource.data.diff(resource.data).affectedKeys();
       return request.resource.data.createdBy == resource.data.createdBy &&
@@ -562,7 +588,7 @@ service cloud.firestore {
              changed.hasOnly([
                'title', 'category', 'tingkat', 'date', 'startTime', 'endTime', 'time',
                'location', 'latitude', 'longitude', 'radiusMeters', 'enforceLocation', 'enforceTime',
-               'description', 'organizer', 'targetParticipants', 'status', 'updatedAt'
+               'description', 'organizer', 'targetParticipants', 'status', 'tor', 'updatedAt'
              ]) &&
              request.resource.data.title is string &&
              request.resource.data.title.size() > 0 &&
@@ -586,6 +612,7 @@ service cloud.firestore {
              (!('organizer' in request.resource.data) || (request.resource.data.organizer is string && request.resource.data.organizer.size() <= 240)) &&
              (!('targetParticipants' in request.resource.data) || (request.resource.data.targetParticipants is string && request.resource.data.targetParticipants.size() <= 300)) &&
              (!('status' in request.resource.data) || request.resource.data.status in ['Akan Datang', 'Berlangsung', 'Selesai']) &&
+             (!('tor' in request.resource.data) || isValidActivityTor(request.resource.data.tor)) &&
              (!('updatedAt' in request.resource.data) || (request.resource.data.updatedAt is string && request.resource.data.updatedAt.size() <= 64));
     }
 
@@ -610,7 +637,8 @@ service cloud.firestore {
         (!('longitude' in request.resource.data) || (request.resource.data.longitude is number && request.resource.data.longitude >= -180 && request.resource.data.longitude <= 180)) &&
         (!('radiusMeters' in request.resource.data) || (request.resource.data.radiusMeters is number && request.resource.data.radiusMeters >= 10 && request.resource.data.radiusMeters <= 50000)) &&
         (!('enforceLocation' in request.resource.data) || request.resource.data.enforceLocation is bool) &&
-        (!('enforceTime' in request.resource.data) || request.resource.data.enforceTime is bool)
+        (!('enforceTime' in request.resource.data) || request.resource.data.enforceTime is bool) &&
+        (!('tor' in request.resource.data) || isValidActivityTor(request.resource.data.tor))
       );
       allow update: if isAdmin() || (
         (isPR() || ('workspace_id' in resource.data && isWorkspaceActiveMember(resource.data.workspace_id))) &&
@@ -1143,7 +1171,9 @@ service cloud.firestore {
              (!('linked_agenda_ids' in data) || (data.linked_agenda_ids is list && data.linked_agenda_ids.size() <= 50)) &&
              (!('dokumentasi_urls' in data) || (data.dokumentasi_urls is list && data.dokumentasi_urls.size() <= 30)) &&
              (!('alasan_perubahan' in data) || (data.alasan_perubahan is string && data.alasan_perubahan.size() <= 1500)) &&
-             (!('kendala_teknis' in data) || (data.kendala_teknis is string && data.kendala_teknis.size() <= 1500));
+             (!('kendala_teknis' in data) || (data.kendala_teknis is string && data.kendala_teknis.size() <= 1500)) &&
+             (!('tujuan' in data) || (data.tujuan is string && data.tujuan.size() <= 1500)) &&
+             (!('tor' in data) || isValidActivityTor(data.tor));
     }
 
     match /workspace_programs/{programId} {
