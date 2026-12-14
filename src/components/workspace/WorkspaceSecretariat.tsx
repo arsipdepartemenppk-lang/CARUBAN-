@@ -1,5 +1,16 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import {
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  onSnapshot,
+  query,
+  where,
+} from 'firebase/firestore';
+import { db } from '../../firebase';
 import {
   BookOpen,
   Calendar,
@@ -13,9 +24,12 @@ import {
   Inbox,
   Lock,
   Plus,
+  RefreshCw,
   Search,
   Send,
   Trash2,
+  UserCheck,
+  UserPlus,
   Users,
   X,
 } from 'lucide-react';
@@ -27,6 +41,22 @@ import { OFFICIAL_LETTER_CLASSIFICATIONS } from '../../utils/letterNumbering';
 import { safeRenderText, toReadableDateString } from '../../utils/timestampUtils';
 import { copyToClipboard } from '../../utils/clipboardUtils';
 import { downloadNotulensiPdf } from '../../utils/letterPdfExport';
+import { isValidSkStructureEntry } from '../../utils/skParser';
+import {
+  type AgendaAttendanceLike,
+  buildAgendaAttendanceMatchMap,
+  diffUnsyncedAgendaAttendees,
+  extractAttendeesFromAgendaRecords,
+  formatAttendeeLabel,
+  isAttendeePresentInList,
+  isPengurusHarianMember,
+  MAX_NOTULENSI_ATTENDEES,
+  mergeUniqueAttendees,
+  normalizeAttendeeNameKey,
+  parseAgendaTimeRange,
+  parseAttendeeLabel,
+  toggleAttendeeInList,
+} from '../../utils/notulensiAttendance';
 import {
   createWorkspaceNotulensi,
   deleteWorkspaceNotulensi,
@@ -56,6 +86,11 @@ interface SimpleAgenda {
   title: string;
   date: string;
   unit_bidang?: string;
+  location?: string;
+  time?: string;
+  startTime?: string;
+  endTime?: string;
+  category?: string;
 }
 
 interface WorkspaceSecretariatProps {
@@ -64,9 +99,13 @@ interface WorkspaceSecretariatProps {
   lettersOut: SimpleLetter[];
   lettersInCount: number;
   agendas: SimpleAgenda[];
+  attendances?: AgendaAttendanceLike[];
   policies: WorkspacePolicy[];
   notulensiList: WorkspaceNotulensi[];
   wsMembers: WorkspaceMember[];
+  initialSubTab?: 'persuratan' | 'notulensi';
+  initialAgendaId?: string;
+  onConsumeAgendaDeepLink?: () => void;
 }
 
 const JENIS_RAPAT_OPTIONS = [
@@ -90,7 +129,7 @@ interface NotulensiFormState {
   notulis_nama: string;
   linked_agenda_id: string;
   linked_agenda_title: string;
-  pesertaText: string;
+  pesertaList: string[];
   pembahasan: string;
   keputusanText: string;
   tindak_lanjut: WorkspaceNotulensiFollowUp[];
@@ -112,7 +151,7 @@ function buildInitialNotulensiForm(
     notulis_nama: defaultNotulis || '',
     linked_agenda_id: '',
     linked_agenda_title: '',
-    pesertaText: '',
+    pesertaList: [],
     pembahasan: '',
     keputusanText: '',
     tindak_lanjut: [],
@@ -126,15 +165,19 @@ export const WorkspaceSecretariat: React.FC<WorkspaceSecretariatProps> = ({
   lettersOut,
   lettersInCount,
   agendas,
+  attendances = [],
   policies,
   notulensiList,
   wsMembers,
+  initialSubTab,
+  initialAgendaId,
+  onConsumeAgendaDeepLink,
 }) => {
   const navigate = useNavigate();
   const { user, userData } = useFirebase();
   const { showToast } = useToast();
 
-  const [subTab, setSubTab] = useState<'persuratan' | 'notulensi'>('persuratan');
+  const [subTab, setSubTab] = useState<'persuratan' | 'notulensi'>(initialSubTab || 'persuratan');
   const [searchLetter, setSearchLetter] = useState('');
 
   // Notulensi state
@@ -144,10 +187,81 @@ export const WorkspaceSecretariat: React.FC<WorkspaceSecretariatProps> = ({
   const [editingNotulensi, setEditingNotulensi] = useState<WorkspaceNotulensi | null>(null);
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+  const [syncingNotulensiId, setSyncingNotulensiId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [formState, setFormState] = useState<NotulensiFormState>(() =>
     buildInitialNotulensiForm(userData?.displayName || '')
   );
+  const [rosterSearch, setRosterSearch] = useState('');
+  const [rosterUnitFilter, setRosterUnitFilter] = useState('Semua');
+  const [externalName, setExternalName] = useState('');
+  const [externalRole, setExternalRole] = useState('');
+  const [showBulkPaste, setShowBulkPaste] = useState(false);
+  const [bulkPasteText, setBulkPasteText] = useState('');
+  const [autoSyncAgenda, setAutoSyncAgenda] = useState(true);
+  const [targetedAgendaAttendances, setTargetedAgendaAttendances] = useState<
+    Record<string, AgendaAttendanceLike[]>
+  >({});
+  const [extraAgendas, setExtraAgendas] = useState<SimpleAgenda[]>([]);
+  const dismissedAgendaKeysRef = useRef<Set<string>>(new Set());
+
+  const allAvailableAgendas = useMemo(() => {
+    const map = new Map<string, SimpleAgenda>();
+    agendas.forEach((ag) => map.set(ag.id, ag));
+    extraAgendas.forEach((ag) => {
+      if (!map.has(ag.id)) map.set(ag.id, ag);
+    });
+    return Array.from(map.values()).sort((a, b) =>
+      String(b.date || '').localeCompare(String(a.date || ''))
+    );
+  }, [agendas, extraAgendas]);
+
+  const activeLinkedAgendaId = isFormOpen
+    ? formState.linked_agenda_id
+    : viewingNotulensi?.linked_agenda_id || '';
+
+  // Targeted real-time subscription to attendances for the active linked agenda
+  useEffect(() => {
+    if (!activeLinkedAgendaId || !user?.uid) return;
+    const q = query(
+      collection(db, 'attendances'),
+      where('meetingId', '==', activeLinkedAgendaId),
+      limit(300)
+    );
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        const list = snap.docs.map(
+          (d) => ({ id: d.id, ...d.data() } as AgendaAttendanceLike)
+        );
+        setTargetedAgendaAttendances((prev) => ({
+          ...prev,
+          [activeLinkedAgendaId]: list,
+        }));
+      },
+      (err) => {
+        console.warn('Agenda attendance live sync notice:', err?.message || err);
+      }
+    );
+    return () => unsub();
+  }, [activeLinkedAgendaId, user?.uid]);
+
+  const getCombinedAgendaAttendances = (agendaId?: string): AgendaAttendanceLike[] => {
+    if (!agendaId) return [];
+    const byKey = new Map<string, AgendaAttendanceLike>();
+    const pushAll = (items: AgendaAttendanceLike[]) => {
+      items.forEach((rec) => {
+        if (rec.meetingId !== agendaId) return;
+        const dedupKey =
+          rec.id ||
+          `${rec.memberName || rec.name || ''}_${rec.memberNia || ''}_${rec.scannedAt || ''}`;
+        if (!byKey.has(dedupKey)) byKey.set(dedupKey, rec);
+      });
+    };
+    pushAll(targetedAgendaAttendances[agendaId] || []);
+    pushAll(attendances);
+    return Array.from(byKey.values());
+  };
 
   const pedoman = useMemo(
     () => getPedomanBanomProfile(workspace.banom, workspace.tingkatan),
@@ -161,17 +275,119 @@ export const WorkspaceSecretariat: React.FC<WorkspaceSecretariatProps> = ({
     return ketua?.nama || '';
   }, [wsMembers]);
 
-  const activeRosterNames = useMemo(
+  const activeRosterMembers = useMemo(
     () =>
-      wsMembers
-        .filter((m) => m.is_active !== false && String(m.nama || '').trim())
-        .map((m) => ({
-          id: m.id,
-          label: m.jabatan ? `${m.nama} (${m.jabatan})` : m.nama,
-          nama: m.nama,
-        })),
+      wsMembers.filter(
+        (m) =>
+          m.is_active !== false &&
+          String(m.nama || '').trim() &&
+          isValidSkStructureEntry(m.jabatan, m.nama, m.unit_bidang)
+      ),
     [wsMembers]
   );
+
+  const activeRosterNameKeys = useMemo(
+    () => new Set(activeRosterMembers.map((m) => normalizeAttendeeNameKey(m.nama))),
+    [activeRosterMembers]
+  );
+
+  const rosterUnitOptions = useMemo(() => {
+    const seen = new Set<string>();
+    const units: string[] = [];
+    activeRosterMembers.forEach((m) => {
+      const u = String(m.unit_bidang || 'Pengurus').trim();
+      if (u && !seen.has(u)) {
+        seen.add(u);
+        units.push(u);
+      }
+    });
+    return ['Semua', ...units];
+  }, [activeRosterMembers]);
+
+  const filteredRosterMembers = useMemo(() => {
+    const q = rosterSearch.trim().toLowerCase();
+    return activeRosterMembers.filter((m) => {
+      const unit = String(m.unit_bidang || 'Pengurus').trim();
+      if (rosterUnitFilter !== 'Semua' && unit !== rosterUnitFilter) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        String(m.nama || '').toLowerCase().includes(q) ||
+        String(m.jabatan || '').toLowerCase().includes(q) ||
+        unit.toLowerCase().includes(q)
+      );
+    });
+  }, [activeRosterMembers, rosterSearch, rosterUnitFilter]);
+
+  const checkedSkCount = useMemo(
+    () =>
+      activeRosterMembers.filter((m) =>
+        isAttendeePresentInList(formState.pesertaList, m.nama)
+      ).length,
+    [activeRosterMembers, formState.pesertaList]
+  );
+
+  const liveFormAgendaRecords = useMemo(() => {
+    if (!formState.linked_agenda_id) return [];
+    return getCombinedAgendaAttendances(formState.linked_agenda_id);
+  }, [formState.linked_agenda_id, targetedAgendaAttendances, attendances]);
+
+  const linkedAgendaAttendanceLabels = useMemo(() => {
+    if (!formState.linked_agenda_id) return [];
+    return extractAttendeesFromAgendaRecords(liveFormAgendaRecords, activeRosterMembers);
+  }, [formState.linked_agenda_id, liveFormAgendaRecords, activeRosterMembers]);
+
+  const formAgendaMatchMap = useMemo(
+    () => buildAgendaAttendanceMatchMap(liveFormAgendaRecords, activeRosterMembers),
+    [liveFormAgendaRecords, activeRosterMembers]
+  );
+
+  const detailAgendaRecords = useMemo(() => {
+    if (!viewingNotulensi?.linked_agenda_id) return [];
+    return getCombinedAgendaAttendances(viewingNotulensi.linked_agenda_id);
+  }, [viewingNotulensi?.linked_agenda_id, targetedAgendaAttendances, attendances]);
+
+  const detailAgendaMatchMap = useMemo(
+    () => buildAgendaAttendanceMatchMap(detailAgendaRecords, activeRosterMembers),
+    [detailAgendaRecords, activeRosterMembers]
+  );
+
+  const detailUnsyncedAttendees = useMemo(() => {
+    if (!viewingNotulensi?.linked_agenda_id) return [];
+    return diffUnsyncedAgendaAttendees(
+      viewingNotulensi.peserta_hadir || [],
+      detailAgendaRecords,
+      activeRosterMembers
+    );
+  }, [viewingNotulensi, detailAgendaRecords, activeRosterMembers]);
+
+  // Live auto-sync new check-ins when Notulensi form is linked to an Agenda
+  useEffect(() => {
+    if (!isFormOpen || !formState.linked_agenda_id || !autoSyncAgenda) return;
+    if (liveFormAgendaRecords.length === 0) return;
+
+    setFormState((prev) => {
+      if (!prev.linked_agenda_id) return prev;
+      const additions = diffUnsyncedAgendaAttendees(
+        prev.pesertaList,
+        liveFormAgendaRecords,
+        activeRosterMembers,
+        dismissedAgendaKeysRef.current
+      );
+      if (additions.length === 0) return prev;
+      return {
+        ...prev,
+        pesertaList: mergeUniqueAttendees(prev.pesertaList, additions),
+      };
+    });
+  }, [
+    isFormOpen,
+    formState.linked_agenda_id,
+    autoSyncAgenda,
+    liveFormAgendaRecords,
+    activeRosterMembers,
+  ]);
 
   const filteredLettersOut = useMemo(() => {
     const q = searchLetter.trim().toLowerCase();
@@ -226,9 +442,165 @@ export const WorkspaceSecretariat: React.FC<WorkspaceSecretariatProps> = ({
     );
   };
 
+  const resetAttendanceControls = () => {
+    setRosterSearch('');
+    setRosterUnitFilter('Semua');
+    setExternalName('');
+    setExternalRole('');
+    setShowBulkPaste(false);
+    setBulkPasteText('');
+    setAutoSyncAgenda(true);
+    dismissedAgendaKeysRef.current = new Set();
+  };
+
+  const applyAgendaSelection = (agendaId: string, overrideAgenda?: SimpleAgenda) => {
+    if (!agendaId) {
+      dismissedAgendaKeysRef.current = new Set();
+      setFormState((prev) => ({
+        ...prev,
+        linked_agenda_id: '',
+        linked_agenda_title: '',
+      }));
+      return;
+    }
+
+    const found = overrideAgenda || allAvailableAgendas.find((a) => a.id === agendaId);
+    dismissedAgendaKeysRef.current = new Set();
+    setAutoSyncAgenda(true);
+
+    const parsedTime = found ? parseAgendaTimeRange(found) : { start: '', end: '' };
+    const agendaRecords = getCombinedAgendaAttendances(agendaId);
+    const agendaLabels = extractAttendeesFromAgendaRecords(agendaRecords, activeRosterMembers);
+
+    setFormState((prev) => {
+      const shouldReplaceTitle =
+        !prev.judul_rapat.trim() ||
+        (prev.linked_agenda_title && prev.judul_rapat.trim() === prev.linked_agenda_title.trim());
+      const shouldReplacePlace =
+        !prev.tempat.trim() || prev.tempat.trim().toLowerCase() === 'sekretariat';
+      const mergedPeserta = mergeUniqueAttendees(prev.pesertaList, agendaLabels);
+
+      return {
+        ...prev,
+        linked_agenda_id: agendaId,
+        linked_agenda_title: found?.title || '',
+        judul_rapat: shouldReplaceTitle ? found?.title || prev.judul_rapat : prev.judul_rapat,
+        tanggal: found?.date ? found.date.slice(0, 10) : prev.tanggal,
+        waktu_mulai: parsedTime.start || prev.waktu_mulai,
+        waktu_selesai: parsedTime.end || prev.waktu_selesai,
+        tempat: shouldReplacePlace && found?.location ? found.location : prev.tempat,
+        pesertaList: mergedPeserta,
+      };
+    });
+
+    if (agendaLabels.length > 0) {
+      showToast(
+        `Terhubung ke Agenda "${found?.title || 'Rapat'}" · ${agendaLabels.length} peserta presensi otomatis disinkronkan.`,
+        'success'
+      );
+    }
+  };
+
+  // Handle deep-link from Agenda page (?subtab=notulensi&agendaId=...)
+  useEffect(() => {
+    if (initialSubTab === 'notulensi') {
+      setSubTab('notulensi');
+    }
+    if (!initialAgendaId) return;
+
+    let cancelled = false;
+    setSubTab('notulensi');
+
+    const resolveDeepLink = async () => {
+      const existingLocal = notulensiList.find(
+        (n) => n.linked_agenda_id === initialAgendaId
+      );
+      if (existingLocal) {
+        if (!cancelled) {
+          setViewingNotulensi(existingLocal);
+          onConsumeAgendaDeepLink?.();
+        }
+        return;
+      }
+
+      try {
+        const existingSnap = await getDocs(
+          query(
+            collection(db, 'workspace_notulensi'),
+            where('workspace_id', '==', workspace.id),
+            where('linked_agenda_id', '==', initialAgendaId),
+            limit(1)
+          )
+        );
+        if (cancelled) return;
+        if (!existingSnap.empty) {
+          const docSnap = existingSnap.docs[0];
+          setViewingNotulensi({
+            id: docSnap.id,
+            ...docSnap.data(),
+          } as WorkspaceNotulensi);
+          onConsumeAgendaDeepLink?.();
+          return;
+        }
+      } catch {
+        // Fallback to creating if query unavailable
+      }
+
+      if (cancelled) return;
+      const localAgenda = allAvailableAgendas.find((a) => a.id === initialAgendaId);
+      const openForAgenda = (ag?: SimpleAgenda) => {
+        if (cancelled) return;
+        if (ag) {
+          setExtraAgendas((prev) => (prev.some((x) => x.id === ag.id) ? prev : [...prev, ag]));
+        }
+        setEditingNotulensi(null);
+        setFormState(buildInitialNotulensiForm(userData?.displayName || '', defaultKetuaName));
+        resetAttendanceControls();
+        setIsFormOpen(true);
+        applyAgendaSelection(initialAgendaId, ag);
+        onConsumeAgendaDeepLink?.();
+      };
+
+      if (localAgenda) {
+        openForAgenda(localAgenda);
+      } else {
+        try {
+          const snap = await getDoc(doc(db, 'agendas', initialAgendaId));
+          if (cancelled) return;
+          if (snap.exists()) {
+            const data = snap.data() as any;
+            openForAgenda({
+              id: snap.id,
+              title: data.title || 'Agenda Rapat',
+              date: data.date || '',
+              unit_bidang: data.unit_bidang,
+              location: data.location,
+              time: data.time,
+              startTime: data.startTime,
+              endTime: data.endTime,
+              category: data.category,
+            });
+          } else {
+            openForAgenda(undefined);
+          }
+        } catch {
+          openForAgenda(undefined);
+        }
+      }
+    };
+
+    void resolveDeepLink();
+
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialSubTab, initialAgendaId, workspace.id]);
+
   const openCreateModal = () => {
     setEditingNotulensi(null);
     setFormState(buildInitialNotulensiForm(userData?.displayName || '', defaultKetuaName));
+    resetAttendanceControls();
     setIsFormOpen(true);
   };
 
@@ -245,48 +617,196 @@ export const WorkspaceSecretariat: React.FC<WorkspaceSecretariatProps> = ({
       notulis_nama: item.notulis_nama || userData?.displayName || '',
       linked_agenda_id: item.linked_agenda_id || '',
       linked_agenda_title: item.linked_agenda_title || '',
-      pesertaText: (item.peserta_hadir || []).join('\n'),
+      pesertaList: Array.isArray(item.peserta_hadir)
+        ? mergeUniqueAttendees([], item.peserta_hadir)
+        : [],
       pembahasan: item.pembahasan || '',
       keputusanText: (item.keputusan_rapat || []).join('\n'),
       tindak_lanjut: Array.isArray(item.tindak_lanjut) ? item.tindak_lanjut : [],
       status: item.status || 'Draft',
     });
+    resetAttendanceControls();
     setIsFormOpen(true);
   };
 
   const handleAgendaSelect = (agendaId: string) => {
-    if (!agendaId) {
-      setFormState((prev) => ({
-        ...prev,
-        linked_agenda_id: '',
-        linked_agenda_title: '',
-      }));
-      return;
+    applyAgendaSelection(agendaId);
+  };
+
+  const handleToggleRosterMember = (member: WorkspaceMember) => {
+    const currentlyChecked = isAttendeePresentInList(formState.pesertaList, member.nama);
+    const key = normalizeAttendeeNameKey(member.nama);
+    if (currentlyChecked) {
+      if (key) dismissedAgendaKeysRef.current.add(key);
+    } else if (key) {
+      dismissedAgendaKeysRef.current.delete(key);
     }
-    const found = agendas.find((a) => a.id === agendaId);
     setFormState((prev) => ({
       ...prev,
-      linked_agenda_id: agendaId,
-      linked_agenda_title: found?.title || '',
-      judul_rapat: prev.judul_rapat.trim() ? prev.judul_rapat : found?.title || '',
-      tanggal: prev.tanggal || found?.date?.slice(0, 10) || new Date().toISOString().slice(0, 10),
+      pesertaList: toggleAttendeeInList(prev.pesertaList, member.nama, member.jabatan),
     }));
   };
 
-  const handleAppendRosterParticipant = (label: string) => {
+  const handleMarkPengurusHarian = () => {
+    const harianLabels = activeRosterMembers
+      .filter((m) => isPengurusHarianMember(m))
+      .map((m) => formatAttendeeLabel(m.nama, m.jabatan))
+      .filter(Boolean);
+    if (harianLabels.length === 0) {
+      showToast('Data Pengurus Harian belum ditemukan pada struktur SK.', 'info');
+      return;
+    }
+    harianLabels.forEach((lbl) => {
+      const k = normalizeAttendeeNameKey(lbl);
+      if (k) dismissedAgendaKeysRef.current.delete(k);
+    });
+    setFormState((prev) => ({
+      ...prev,
+      pesertaList: mergeUniqueAttendees(prev.pesertaList, harianLabels),
+    }));
+  };
+
+  const handleMarkAllSkMembers = () => {
+    const allLabels = activeRosterMembers
+      .map((m) => formatAttendeeLabel(m.nama, m.jabatan))
+      .filter(Boolean);
+    if (allLabels.length === 0) return;
+    allLabels.forEach((lbl) => {
+      const k = normalizeAttendeeNameKey(lbl);
+      if (k) dismissedAgendaKeysRef.current.delete(k);
+    });
+    setFormState((prev) => ({
+      ...prev,
+      pesertaList: mergeUniqueAttendees(prev.pesertaList, allLabels),
+    }));
+  };
+
+  const handleImportFromAgendaAttendance = () => {
+    dismissedAgendaKeysRef.current = new Set();
+    if (linkedAgendaAttendanceLabels.length === 0) {
+      showToast('Belum ada data presensi tercatat pada agenda ini.', 'info');
+      return;
+    }
+    const beforeCount = formState.pesertaList.length;
+    const merged = mergeUniqueAttendees(formState.pesertaList, linkedAgendaAttendanceLabels);
+    const addedCount = merged.length - beforeCount;
+    setFormState((prev) => ({
+      ...prev,
+      pesertaList: merged,
+    }));
+    showToast(
+      addedCount > 0
+        ? `${addedCount} peserta dari presensi agenda disinkronkan ke daftar hadir.`
+        : 'Seluruh peserta dari presensi agenda sudah tercatat dalam daftar hadir.',
+      addedCount > 0 ? 'success' : 'info'
+    );
+  };
+
+  const handleAddExternalAttendee = () => {
+    const cleanName = externalName.trim();
+    if (!cleanName) {
+      showToast('Masukkan nama tamu atau peserta terlebih dahulu.', 'error');
+      return;
+    }
+    if (formState.pesertaList.length >= MAX_NOTULENSI_ATTENDEES) {
+      showToast(`Maksimal ${MAX_NOTULENSI_ATTENDEES} peserta hadir per notulensi.`, 'error');
+      return;
+    }
+    const formatted = formatAttendeeLabel(cleanName, externalRole);
+    if (isAttendeePresentInList(formState.pesertaList, formatted)) {
+      showToast(`${cleanName} sudah tercantum dalam daftar hadir.`, 'info');
+      return;
+    }
+    const key = normalizeAttendeeNameKey(formatted);
+    if (key) dismissedAgendaKeysRef.current.delete(key);
+    setFormState((prev) => ({
+      ...prev,
+      pesertaList: mergeUniqueAttendees(prev.pesertaList, [formatted]),
+    }));
+    setExternalName('');
+    setExternalRole('');
+  };
+
+  const handleApplyBulkPaste = () => {
+    const lines = bulkPasteText
+      .split(/[\n,]/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (lines.length === 0) {
+      setShowBulkPaste(false);
+      return;
+    }
+    lines.forEach((l) => {
+      const k = normalizeAttendeeNameKey(l);
+      if (k) dismissedAgendaKeysRef.current.delete(k);
+    });
+    const beforeCount = formState.pesertaList.length;
+    const merged = mergeUniqueAttendees(formState.pesertaList, lines);
+    const added = merged.length - beforeCount;
+    setFormState((prev) => ({
+      ...prev,
+      pesertaList: merged,
+    }));
+    setBulkPasteText('');
+    setShowBulkPaste(false);
+    showToast(`${added} nama peserta ditambahkan ke daftar hadir.`, 'success');
+  };
+
+  const handleRemoveAttendee = (idx: number) => {
     setFormState((prev) => {
-      const existingLines = prev.pesertaText
-        .split(/[\n,]/)
-        .map((s) => s.trim())
-        .filter(Boolean);
-      if (existingLines.some((line) => line.toLowerCase() === label.toLowerCase())) {
-        return prev;
+      const target = prev.pesertaList[idx];
+      if (target) {
+        const key = normalizeAttendeeNameKey(target);
+        if (key) dismissedAgendaKeysRef.current.add(key);
       }
       return {
         ...prev,
-        pesertaText: [...existingLines, label].join('\n'),
+        pesertaList: prev.pesertaList.filter((_, i) => i !== idx),
       };
     });
+  };
+
+  const handleSyncSavedNotulensiAttendance = async (item: WorkspaceNotulensi) => {
+    if (!user?.uid || !item.linked_agenda_id) return;
+    const records = getCombinedAgendaAttendances(item.linked_agenda_id);
+    const unsynced = diffUnsyncedAgendaAttendees(
+      item.peserta_hadir || [],
+      records,
+      activeRosterMembers
+    );
+    if (unsynced.length === 0) {
+      showToast('Daftar hadir notulensi sudah sinkron dengan presensi agenda.', 'info');
+      return;
+    }
+    const merged = mergeUniqueAttendees(item.peserta_hadir || [], unsynced);
+    setSyncingNotulensiId(item.id);
+    try {
+      await updateWorkspaceNotulensi({
+        workspace,
+        roleWorkspace: capability.roleWorkspace || 'WAKIL_ADMIN',
+        actor: {
+          uid: user.uid,
+          actorName: userData?.displayName || user.email || 'Pengurus',
+          actorEmail: user.email,
+        },
+        notulensiId: item.id,
+        data: {
+          ...item,
+          peserta_hadir: merged,
+        },
+      });
+      if (viewingNotulensi?.id === item.id) {
+        setViewingNotulensi({ ...viewingNotulensi, peserta_hadir: merged });
+      }
+      showToast(
+        `${unsynced.length} peserta baru dari presensi agenda disinkronkan ke notulensi.`,
+        'success'
+      );
+    } catch (err: any) {
+      showToast(err?.message || 'Gagal menyinkronkan presensi agenda.', 'error');
+    } finally {
+      setSyncingNotulensiId(null);
+    }
   };
 
   const handleAddRtlRow = () => {
@@ -337,10 +857,7 @@ export const WorkspaceSecretariat: React.FC<WorkspaceSecretariatProps> = ({
       return;
     }
 
-    const peserta_hadir = formState.pesertaText
-      .split(/[\n,]/)
-      .map((s) => s.trim())
-      .filter(Boolean);
+    const peserta_hadir = mergeUniqueAttendees([], formState.pesertaList);
     const keputusan_rapat = formState.keputusanText
       .split('\n')
       .map((s) => s.trim())
@@ -417,6 +934,11 @@ export const WorkspaceSecretariat: React.FC<WorkspaceSecretariatProps> = ({
             .join('\n')
         : '-';
 
+    const attendeeLines =
+      item.peserta_hadir && item.peserta_hadir.length > 0
+        ? item.peserta_hadir.map((p, idx) => `${idx + 1}. ${p}`).join('\n')
+        : '-';
+
     const text = [
       `*NOTULENSI ${item.jenis_rapat.toUpperCase()}*`,
       `*${workspace.tingkatan} ${workspace.banom} ${workspace.nama_lembaga}*`,
@@ -428,7 +950,10 @@ export const WorkspaceSecretariat: React.FC<WorkspaceSecretariatProps> = ({
       `Tempat: ${item.tempat || '-'}`,
       `Pimpinan Rapat: ${item.pimpinan_rapat}`,
       `Notulis: ${item.notulis_nama}`,
-      `Hadir: ${item.peserta_hadir?.length || 0} orang`,
+      `Total Hadir: ${item.peserta_hadir?.length || 0} orang`,
+      ``,
+      `*Daftar Hadir:*`,
+      attendeeLines,
       ``,
       `*Pokok Pembahasan:*`,
       item.pembahasan,
@@ -852,6 +1377,16 @@ export const WorkspaceSecretariat: React.FC<WorkspaceSecretariatProps> = ({
                 const rtlDone =
                   item.tindak_lanjut?.filter((r) => r.status === 'Selesai').length || 0;
                 const isConfirming = confirmDeleteId === item.id;
+                const cardAgendaRecords = item.linked_agenda_id
+                  ? getCombinedAgendaAttendances(item.linked_agenda_id)
+                  : [];
+                const cardUnsynced = item.linked_agenda_id
+                  ? diffUnsyncedAgendaAttendees(
+                      item.peserta_hadir || [],
+                      cardAgendaRecords,
+                      activeRosterMembers
+                    )
+                  : [];
 
                 return (
                   <div
@@ -892,6 +1427,9 @@ export const WorkspaceSecretariat: React.FC<WorkspaceSecretariatProps> = ({
                         {item.linked_agenda_title && (
                           <p className="text-[11px] text-emerald-600 dark:text-emerald-400 font-semibold">
                             Agenda Tertaut: {item.linked_agenda_title}
+                            {cardAgendaRecords.length > 0
+                              ? ` · ${cardAgendaRecords.length} presensi agenda`
+                              : ''}
                           </p>
                         )}
                       </div>
@@ -927,6 +1465,22 @@ export const WorkspaceSecretariat: React.FC<WorkspaceSecretariatProps> = ({
                           <Eye size={13} />
                           <span>Detail</span>
                         </button>
+                        {cardUnsynced.length > 0 && canModifyNotulensi(item) && (
+                          <button
+                            type="button"
+                            disabled={syncingNotulensiId === item.id}
+                            onClick={() => handleSyncSavedNotulensiAttendance(item)}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 text-xs font-bold text-emerald-700 dark:text-emerald-300 cursor-pointer disabled:opacity-60"
+                          >
+                            <RefreshCw
+                              size={12}
+                              className={syncingNotulensiId === item.id ? 'animate-spin' : ''}
+                            />
+                            <span className="tabular-nums">
+                              Sinkron Presensi (+{cardUnsynced.length})
+                            </span>
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => handleExportPdf(item)}
@@ -1063,23 +1617,86 @@ export const WorkspaceSecretariat: React.FC<WorkspaceSecretariatProps> = ({
               )}
             </div>
 
-            <div className="space-y-1.5">
-              <h5 className="text-xs font-black uppercase tracking-wider text-[var(--text-muted)]">
-                Daftar Peserta Hadir ({viewingNotulensi.peserta_hadir?.length || 0})
-              </h5>
-              {viewingNotulensi.peserta_hadir && viewingNotulensi.peserta_hadir.length > 0 ? (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-xs">
-                  {viewingNotulensi.peserta_hadir.map((p, i) => (
-                    <div
-                      key={`${p}-${i}`}
-                      className="px-3 py-1.5 rounded-lg border border-[var(--border-main)] bg-[var(--bg-app)]"
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <h5 className="text-xs font-black uppercase tracking-wider text-[var(--text-muted)]">
+                  Daftar Hadir Peserta Rapat
+                </h5>
+                <span className="text-xs font-bold tabular-nums text-emerald-600 dark:text-emerald-400">
+                  {viewingNotulensi.peserta_hadir?.length || 0} orang hadir
+                </span>
+              </div>
+
+              {viewingNotulensi.linked_agenda_id && (
+                <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/8 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="space-y-0.5">
+                    <p className="font-bold text-[var(--text-main)] flex items-center gap-1.5">
+                      <UserCheck size={14} className="text-emerald-600 dark:text-emerald-400" />
+                      <span>Integrasi Presensi Agenda</span>
+                    </p>
+                    <p className="text-[11px] text-[var(--text-muted)] tabular-nums">
+                      {detailAgendaMatchMap.size} peserta tercatat di presensi Agenda
+                      {detailUnsyncedAttendees.length > 0
+                        ? ` · ${detailUnsyncedAttendees.length} peserta baru belum masuk notulensi`
+                        : ' · Sudah sinkron dengan daftar hadir notulensi'}
+                    </p>
+                  </div>
+                  {detailUnsyncedAttendees.length > 0 && canModifyNotulensi(viewingNotulensi) && (
+                    <button
+                      type="button"
+                      disabled={syncingNotulensiId === viewingNotulensi.id}
+                      onClick={() => handleSyncSavedNotulensiAttendance(viewingNotulensi)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold cursor-pointer disabled:opacity-60"
                     >
-                      {i + 1}. {p}
-                    </div>
-                  ))}
+                      <RefreshCw
+                        size={12}
+                        className={syncingNotulensiId === viewingNotulensi.id ? 'animate-spin' : ''}
+                      />
+                      <span>Sinkronkan +{detailUnsyncedAttendees.length} Presensi</span>
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {viewingNotulensi.peserta_hadir && viewingNotulensi.peserta_hadir.length > 0 ? (
+                <div className="overflow-x-auto rounded-xl border border-[var(--border-main)]">
+                  <table className="w-full text-left text-xs border-collapse">
+                    <thead className="bg-[var(--bg-app)] text-[10px] uppercase text-[var(--text-muted)]">
+                      <tr>
+                        <th className="py-2 px-3 w-12">No</th>
+                        <th className="py-2 px-3">Nama Peserta</th>
+                        <th className="py-2 px-3">Jabatan / Unsur</th>
+                        <th className="py-2 px-3">Keterangan</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[var(--border-main)]">
+                      {viewingNotulensi.peserta_hadir.map((p, i) => {
+                        const parsed = parseAttendeeLabel(p);
+                        const agendaMeta = detailAgendaMatchMap.get(
+                          normalizeAttendeeNameKey(p)
+                        );
+                        return (
+                          <tr key={`${p}-${i}`}>
+                            <td className="py-2 px-3 tabular-nums text-[var(--text-muted)]">
+                              {i + 1}
+                            </td>
+                            <td className="py-2 px-3 font-semibold text-[var(--text-main)]">
+                              {parsed.nama}
+                            </td>
+                            <td className="py-2 px-3 text-[var(--text-muted)]">
+                              {parsed.unsur || '-'}
+                            </td>
+                            <td className="py-2 px-3 font-semibold text-emerald-600 dark:text-emerald-400">
+                              {agendaMeta ? `Hadir · ${agendaMeta.methodLabel}` : 'Hadir'}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
                 </div>
               ) : (
-                <p className="text-xs text-[var(--text-muted)]">Tidak ada daftar peserta tercatat.</p>
+                <p className="text-xs text-[var(--text-muted)]">Tidak ada daftar hadir tercatat.</p>
               )}
             </div>
 
@@ -1190,7 +1807,7 @@ export const WorkspaceSecretariat: React.FC<WorkspaceSecretariatProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
               <div className="sm:col-span-2 space-y-1">
                 <label className="font-bold text-[var(--text-main)]">
-                  Tautkan Agenda Rapat (Opsional)
+                  Tautkan Agenda Rapat (Opsional · Otomatis Sinkron Presensi)
                 </label>
                 <select
                   value={formState.linked_agenda_id}
@@ -1198,7 +1815,7 @@ export const WorkspaceSecretariat: React.FC<WorkspaceSecretariatProps> = ({
                   className="w-full px-3 py-2 rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] text-[var(--text-main)]"
                 >
                   <option value="">-- Tidak tertaut ke agenda tertentu --</option>
-                  {agendas.map((ag) => (
+                  {allAvailableAgendas.map((ag) => (
                     <option key={ag.id} value={ag.id}>
                       {ag.date ? `${toReadableDateString(ag.date)} · ` : ''}
                       {ag.title}
@@ -1276,6 +1893,14 @@ export const WorkspaceSecretariat: React.FC<WorkspaceSecretariatProps> = ({
                 />
               </div>
 
+              <datalist id="notulensi-roster-names">
+                {activeRosterMembers.map((m) => (
+                  <option key={m.id} value={m.nama}>
+                    {m.jabatan ? `${m.nama} — ${m.jabatan}` : m.nama}
+                  </option>
+                ))}
+              </datalist>
+
               <div className="space-y-1">
                 <label className="font-bold text-[var(--text-main)]">
                   Pimpinan Rapat <span className="text-rose-500">*</span>
@@ -1283,6 +1908,7 @@ export const WorkspaceSecretariat: React.FC<WorkspaceSecretariatProps> = ({
                 <input
                   type="text"
                   required
+                  list="notulensi-roster-names"
                   value={formState.pimpinan_rapat}
                   onChange={(e) => setFormState({ ...formState, pimpinan_rapat: e.target.value })}
                   placeholder="Nama pemimpin rapat"
@@ -1297,6 +1923,7 @@ export const WorkspaceSecretariat: React.FC<WorkspaceSecretariatProps> = ({
                 <input
                   type="text"
                   required
+                  list="notulensi-roster-names"
                   value={formState.notulis_nama}
                   onChange={(e) => setFormState({ ...formState, notulis_nama: e.target.value })}
                   placeholder="Nama pencatat notulensi"
@@ -1304,38 +1931,336 @@ export const WorkspaceSecretariat: React.FC<WorkspaceSecretariatProps> = ({
                 />
               </div>
 
-              <div className="sm:col-span-2 space-y-1.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <label className="font-bold text-[var(--text-main)]">
-                    Daftar Peserta Hadir (1 baris per nama atau pisahkan koma)
-                  </label>
-                  {activeRosterNames.length > 0 && (
-                    <select
-                      defaultValue=""
-                      onChange={(e) => {
-                        if (e.target.value) {
-                          handleAppendRosterParticipant(e.target.value);
-                          e.target.value = '';
-                        }
-                      }}
-                      className="px-2.5 py-1 rounded-lg border border-[var(--border-main)] bg-[var(--bg-app)] text-[11px] font-semibold"
-                    >
-                      <option value="">+ Tambah dari Pengurus SK...</option>
-                      {activeRosterNames.map((m) => (
-                        <option key={m.id} value={m.label}>
-                          {m.label}
-                        </option>
-                      ))}
-                    </select>
+              {/* Daftar Hadir Rapat Terstruktur */}
+              <div className="sm:col-span-2 rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] divide-y divide-[var(--border-main)] overflow-hidden">
+                {/* Header & Batch Actions */}
+                <div className="p-3.5 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className="font-black text-[var(--text-main)]">
+                          Daftar Hadir Rapat
+                        </span>
+                        <span className="text-[11px] font-bold tabular-nums text-emerald-600 dark:text-emerald-400">
+                          {formState.pesertaList.length} hadir
+                        </span>
+                        {activeRosterMembers.length > 0 && (
+                          <span className="text-[11px] text-[var(--text-muted)] tabular-nums">
+                            ({checkedSkCount}/{activeRosterMembers.length} pengurus SK)
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-[var(--text-muted)]">
+                        Centang pengurus SK yang hadir, impor presensi QR agenda, atau tambahkan peserta eksternal.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {activeRosterMembers.length > 0 && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={handleMarkPengurusHarian}
+                          className="px-2.5 py-1.5 rounded-lg border border-[var(--border-main)] bg-[var(--bg-card)] hover:border-emerald-500/40 text-[11px] font-semibold text-[var(--text-main)] cursor-pointer"
+                        >
+                          Tandai Pengurus Harian
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleMarkAllSkMembers}
+                          className="px-2.5 py-1.5 rounded-lg border border-[var(--border-main)] bg-[var(--bg-card)] hover:border-emerald-500/40 text-[11px] font-semibold text-[var(--text-main)] cursor-pointer"
+                        >
+                          Tandai Semua SK
+                        </button>
+                      </>
+                    )}
+                    {formState.pesertaList.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          formState.pesertaList.forEach((p) => {
+                            const k = normalizeAttendeeNameKey(p);
+                            if (k) dismissedAgendaKeysRef.current.add(k);
+                          });
+                          setFormState((prev) => ({ ...prev, pesertaList: [] }));
+                        }}
+                        className="px-2.5 py-1.5 rounded-lg border border-rose-500/30 text-[11px] font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 cursor-pointer ml-auto"
+                      >
+                        Kosongkan
+                      </button>
+                    )}
+                  </div>
+
+                  {formState.linked_agenda_id && (
+                    <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/8 px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+                      <div className="space-y-0.5">
+                        <div className="flex items-center gap-1.5 text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
+                          <UserCheck size={13} />
+                          <span>
+                            Terhubung ke Presensi Agenda · {linkedAgendaAttendanceLabels.length} presensi tercatat
+                          </span>
+                        </div>
+                        <label className="inline-flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] cursor-pointer select-none">
+                          <input
+                            type="checkbox"
+                            checked={autoSyncAgenda}
+                            onChange={(e) => setAutoSyncAgenda(e.target.checked)}
+                            className="h-3.5 w-3.5 rounded accent-emerald-600"
+                          />
+                          <span>Sinkron otomatis peserta yang baru presensi di Agenda</span>
+                        </label>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleImportFromAgendaAttendance}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold cursor-pointer"
+                      >
+                        <RefreshCw size={12} />
+                        <span>Sinkronkan Sekarang</span>
+                      </button>
+                    </div>
                   )}
                 </div>
-                <textarea
-                  rows={3}
-                  value={formState.pesertaText}
-                  onChange={(e) => setFormState({ ...formState, pesertaText: e.target.value })}
-                  placeholder="Ahmad (Ketua)&#10;Siti (Sekretaris)"
-                  className="w-full px-3 py-2 rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] text-[var(--text-main)]"
-                />
+
+                {/* Checklist Pengurus SK */}
+                {activeRosterMembers.length > 0 && (
+                  <div className="divide-y divide-[var(--border-main)]">
+                    <div className="p-2.5 grid grid-cols-1 sm:grid-cols-[1fr_190px] gap-2 bg-[var(--bg-card)]/40">
+                      <div className="relative">
+                        <Search
+                          size={13}
+                          className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)]"
+                        />
+                        <input
+                          type="text"
+                          value={rosterSearch}
+                          onChange={(e) => setRosterSearch(e.target.value)}
+                          placeholder="Cari nama atau jabatan pengurus SK..."
+                          className="w-full pl-8 pr-3 py-1.5 rounded-lg border border-[var(--border-main)] bg-[var(--bg-app)] text-xs text-[var(--text-main)]"
+                        />
+                      </div>
+                      <select
+                        value={rosterUnitFilter}
+                        onChange={(e) => setRosterUnitFilter(e.target.value)}
+                        aria-label="Filter unit bidang pengurus SK"
+                        className="px-2.5 py-1.5 rounded-lg border border-[var(--border-main)] bg-[var(--bg-app)] text-xs font-semibold text-[var(--text-main)]"
+                      >
+                        {rosterUnitOptions.map((unit) => (
+                          <option key={unit} value={unit}>
+                            {unit === 'Semua' ? 'Semua Unit / Bidang' : unit}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="max-h-52 overflow-y-auto divide-y divide-[var(--border-main)]">
+                      {filteredRosterMembers.length === 0 ? (
+                        <p className="px-3.5 py-4 text-center text-[11px] text-[var(--text-muted)]">
+                          Tidak ada pengurus SK yang cocok dengan pencarian atau filter bidang.
+                        </p>
+                      ) : (
+                        filteredRosterMembers.map((member) => {
+                          const isChecked = isAttendeePresentInList(
+                            formState.pesertaList,
+                            member.nama
+                          );
+                          return (
+                            <label
+                              key={member.id}
+                              className={cn(
+                                'flex items-center gap-3 px-3.5 py-2 cursor-pointer transition-colors hover:bg-[var(--bg-card)]/60',
+                                isChecked && 'bg-emerald-500/8'
+                              )}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={isChecked}
+                                onChange={() => handleToggleRosterMember(member)}
+                                className="h-4 w-4 rounded accent-emerald-600 shrink-0 cursor-pointer"
+                              />
+                              <div className="min-w-0 flex-1">
+                                <span className="font-bold text-[var(--text-main)]">
+                                  {member.nama}
+                                </span>
+                                {member.jabatan && (
+                                  <span className="text-[var(--text-muted)]">
+                                    {' '}
+                                    · {member.jabatan}
+                                  </span>
+                                )}
+                              </div>
+                              <span className="hidden sm:inline text-[11px] text-[var(--text-muted)] shrink-0 max-w-[170px] truncate">
+                                {member.unit_bidang || 'Pengurus'}
+                              </span>
+                              <span
+                                className={cn(
+                                  'text-[11px] font-bold w-10 text-right shrink-0',
+                                  isChecked
+                                    ? 'text-emerald-600 dark:text-emerald-400'
+                                    : 'text-[var(--text-muted)] opacity-50'
+                                )}
+                              >
+                                {isChecked ? 'Hadir' : '—'}
+                              </span>
+                            </label>
+                          );
+                        })
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {/* Tambah Tamu / Peserta Non-SK */}
+                <div className="p-3 space-y-2 bg-[var(--bg-card)]/40">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold text-[var(--text-main)]">
+                      Tambah Peserta Eksternal / Tamu Undangan
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowBulkPaste((v) => !v)}
+                      className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer"
+                    >
+                      {showBulkPaste ? 'Tutup input massal' : 'Tempel banyak nama'}
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-[1fr_1fr_auto] gap-2">
+                    <input
+                      type="text"
+                      value={externalName}
+                      onChange={(e) => setExternalName(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          handleAddExternalAttendee();
+                        }
+                      }}
+                      placeholder="Nama tamu / peserta non-SK..."
+                      className="px-3 py-1.5 rounded-lg border border-[var(--border-main)] bg-[var(--bg-app)] text-xs text-[var(--text-main)]"
+                    />
+                    <input
+                      type="text"
+                      value={externalRole}
+                      onChange={(e) => setExternalRole(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          handleAddExternalAttendee();
+                        }
+                      }}
+                      placeholder="Jabatan / Unsur (mis. Pembina, PAC, Tamu)"
+                      className="px-3 py-1.5 rounded-lg border border-[var(--border-main)] bg-[var(--bg-app)] text-xs text-[var(--text-main)]"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleAddExternalAttendee}
+                      className="inline-flex items-center justify-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer whitespace-nowrap"
+                    >
+                      <UserPlus size={13} />
+                      <span>Tambah</span>
+                    </button>
+                  </div>
+
+                  {showBulkPaste && (
+                    <div className="pt-1 space-y-1.5">
+                      <textarea
+                        rows={3}
+                        value={bulkPasteText}
+                        onChange={(e) => setBulkPasteText(e.target.value)}
+                        placeholder="Tempel daftar nama (1 baris per peserta, mis. Ahmad Fauzi (Ketua PAC))"
+                        className="w-full px-3 py-2 rounded-lg border border-[var(--border-main)] bg-[var(--bg-app)] text-xs text-[var(--text-main)]"
+                      />
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          onClick={handleApplyBulkPaste}
+                          className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold cursor-pointer"
+                        >
+                          Tambahkan ke Daftar Hadir
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Lembar Daftar Hadir Tercatat */}
+                <div>
+                  <div className="px-3.5 py-2 flex items-center justify-between bg-[var(--bg-card)]/60 border-b border-[var(--border-main)]">
+                    <span className="text-[11px] font-black uppercase tracking-wider text-[var(--text-muted)]">
+                      Lembar Daftar Hadir Tercatat
+                    </span>
+                    <span className="text-[11px] font-bold tabular-nums text-[var(--text-main)]">
+                      {formState.pesertaList.length} Orang
+                    </span>
+                  </div>
+                  {formState.pesertaList.length === 0 ? (
+                    <p className="px-3.5 py-4 text-center text-[11px] text-[var(--text-muted)]">
+                      Belum ada peserta ditandai hadir. Centang pengurus SK di atas atau tambahkan tamu secara manual.
+                    </p>
+                  ) : (
+                    <div className="max-h-44 overflow-y-auto">
+                      <table className="w-full text-left text-xs border-collapse">
+                        <thead className="sticky top-0 bg-[var(--bg-card)] text-[10px] uppercase text-[var(--text-muted)] border-b border-[var(--border-main)]">
+                          <tr>
+                            <th className="py-1.5 px-3 w-10">No</th>
+                            <th className="py-1.5 px-3">Nama Peserta</th>
+                            <th className="py-1.5 px-3">Jabatan / Unsur</th>
+                            <th className="py-1.5 px-3">Sumber</th>
+                            <th className="py-1.5 px-3 w-12 text-right">Hapus</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[var(--border-main)]">
+                          {formState.pesertaList.map((entry, idx) => {
+                            const parsed = parseAttendeeLabel(entry);
+                            const nameKey = normalizeAttendeeNameKey(entry);
+                            const agendaMeta = formAgendaMatchMap.get(nameKey);
+                            const isSkMember = activeRosterNameKeys.has(nameKey);
+                            const sourceLabel = agendaMeta
+                              ? agendaMeta.methodLabel
+                              : isSkMember
+                                ? 'Pengurus SK'
+                                : 'Manual / Tamu';
+                            return (
+                              <tr key={`${entry}-${idx}`}>
+                                <td className="py-1.5 px-3 tabular-nums text-[var(--text-muted)]">
+                                  {idx + 1}
+                                </td>
+                                <td className="py-1.5 px-3 font-semibold text-[var(--text-main)]">
+                                  {parsed.nama}
+                                </td>
+                                <td className="py-1.5 px-3 text-[var(--text-muted)]">
+                                  {parsed.unsur || '-'}
+                                </td>
+                                <td
+                                  className={cn(
+                                    'py-1.5 px-3 text-[11px] font-semibold',
+                                    agendaMeta
+                                      ? 'text-emerald-600 dark:text-emerald-400'
+                                      : 'text-[var(--text-muted)]'
+                                  )}
+                                >
+                                  {sourceLabel}
+                                </td>
+                                <td className="py-1.5 px-3 text-right">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleRemoveAttendee(idx)}
+                                    aria-label={`Hapus ${parsed.nama} dari daftar hadir`}
+                                    className="p-1 rounded hover:bg-rose-500/15 text-rose-600 dark:text-rose-400 cursor-pointer"
+                                  >
+                                    <X size={13} />
+                                  </button>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
               </div>
 
               <div className="sm:col-span-2 space-y-1">

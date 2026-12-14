@@ -56,6 +56,8 @@ export interface AgendaItem {
   organizer: string;
   targetParticipants?: string;
   status: 'Akan Datang' | 'Berlangsung' | 'Selesai';
+  workspace_id?: string;
+  unit_bidang?: string;
   createdAt?: string;
   createdBy?: string;
 }
@@ -151,6 +153,9 @@ export const Agenda: React.FC = () => {
     }
   });
   const [selectedQRItem, setSelectedQRItem] = useState<AgendaItem | null>(null);
+  const [linkedNotulensiByAgenda, setLinkedNotulensiByAgenda] = useState<
+    Record<string, { id: string; attendeeCount: number; status: string }>
+  >({});
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => {
@@ -361,6 +366,38 @@ export const Agenda: React.FC = () => {
     });
     return () => unsub();
   }, [user]);
+
+  useEffect(() => {
+    if (!user?.uid || !activeWorkspace?.id) {
+      setLinkedNotulensiByAgenda({});
+      return;
+    }
+    const q = query(
+      collection(db, 'workspace_notulensi'),
+      where('workspace_id', '==', activeWorkspace.id),
+      limit(200)
+    );
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        const map: Record<string, { id: string; attendeeCount: number; status: string }> = {};
+        snap.docs.forEach((d) => {
+          const data = d.data() as any;
+          if (!data.linked_agenda_id) return;
+          map[data.linked_agenda_id] = {
+            id: d.id,
+            attendeeCount: Array.isArray(data.peserta_hadir) ? data.peserta_hadir.length : 0,
+            status: data.status || 'Draft',
+          };
+        });
+        setLinkedNotulensiByAgenda(map);
+      },
+      (err) => {
+        console.warn('Agenda notulensi link notice:', err?.message || err);
+      }
+    );
+    return () => unsub();
+  }, [user?.uid, activeWorkspace?.id]);
 
   const extractFriendlyFirestoreMessage = (err: unknown, op: OperationType, path: string): string => {
     try {
@@ -1280,6 +1317,30 @@ export const Agenda: React.FC = () => {
                       {isExpired ? 'Ditutup' : 'QR Dinamis'}
                     </span>
                   </button>
+
+                  {activeWorkspace?.id && (!item.workspace_id || item.workspace_id === activeWorkspace.id) && (
+                    <Link
+                      to={`/ruang-kerja?workspaceId=${encodeURIComponent(activeWorkspace.id)}&tab=kesekretariatan&subtab=notulensi&agendaId=${encodeURIComponent(item.id)}`}
+                      className={cn(
+                        'p-2 rounded-xl border transition-all flex items-center gap-1 text-[10px] font-bold',
+                        linkedNotulensiByAgenda[item.id]
+                          ? 'bg-sky-500/10 hover:bg-sky-500/20 text-sky-600 dark:text-sky-400 border-sky-500/25'
+                          : 'bg-[var(--bg-app)] hover:text-emerald-500 text-[var(--text-muted)] border-[var(--border-main)]'
+                      )}
+                      title={
+                        linkedNotulensiByAgenda[item.id]
+                          ? `Buka Notulensi (${linkedNotulensiByAgenda[item.id].attendeeCount} hadir)`
+                          : 'Catat Notulensi & Sinkronkan Daftar Hadir Agenda Ini'
+                      }
+                    >
+                      <ClipboardList size={14} />
+                      <span className="hidden sm:inline tabular-nums">
+                        {linkedNotulensiByAgenda[item.id]
+                          ? `Notulensi (${linkedNotulensiByAgenda[item.id].attendeeCount})`
+                          : 'Notulensi'}
+                      </span>
+                    </Link>
+                  )}
 
                   <button
                     onClick={() => handleShare(item)}

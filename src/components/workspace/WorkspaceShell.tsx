@@ -139,6 +139,9 @@ export const WorkspaceShell: React.FC = () => {
 
   const [searchParams, setSearchParams] = useSearchParams();
   const requestedTab = searchParams.get('tab') as WorkspaceMenuKey | null;
+  const requestedSubTab =
+    searchParams.get('subtab') === 'notulensi' ? 'notulensi' : undefined;
+  const requestedAgendaId = searchParams.get('agendaId') || undefined;
   const initialTab: WorkspaceMenuKey = WORKSPACE_TABS.some((t) => t.key === requestedTab)
     ? (requestedTab as WorkspaceMenuKey)
     : 'profil';
@@ -927,9 +930,18 @@ export const WorkspaceShell: React.FC = () => {
                 lettersOut={lettersOut}
                 lettersInCount={lettersInCount}
                 agendas={agendas}
+                attendances={attendances}
                 policies={policies}
                 notulensiList={notulensiList}
                 wsMembers={wsMembers}
+                initialSubTab={requestedSubTab}
+                initialAgendaId={requestedAgendaId}
+                onConsumeAgendaDeepLink={() => {
+                  const nextParams = new URLSearchParams(searchParams);
+                  nextParams.delete('subtab');
+                  nextParams.delete('agendaId');
+                  setSearchParams(nextParams, { replace: true });
+                }}
               />
             )}
             {activeTab === 'keuangan' && (

@@ -7,6 +7,7 @@ vi.mock('../safeDownload', () => ({
 }));
 
 import {
+  downloadNotulensiPdf,
   downloadOfficialLetterPdf,
   downloadSuratSummaryPdf,
   resolveKopContactEntries,
@@ -130,5 +131,60 @@ describe('letterPdfExport', () => {
       { kind: 'website', text: 'Website: ipnucirebon.or.id' },
       { kind: 'phone', text: 'No. HP: 0812-3456-7890' },
     ]);
+  });
+
+  it('generates notulensi PDF with structured attendance table and RTL', () => {
+    const filename = downloadNotulensiPdf({
+      workspace: {
+        id: 'ws1',
+        banom: 'IPNU',
+        tingkatan: 'PC',
+        nama_lembaga: 'Kabupaten Cirebon',
+        zona_koorzon: 'Cabang',
+        nomor_sk: '001/PC/SK/2024',
+        tgl_mulai_sk: '2024-01-01',
+        tgl_berakhir_sk: '2026-01-01',
+        koordinat_gps: { lat: -6.7, lng: 108.5 },
+        status_sk: 'active',
+      },
+      notulensi: {
+        id: 'not1',
+        workspace_id: 'ws1',
+        judul_rapat: 'Rapat BPH Evaluasi Program',
+        jenis_rapat: 'Rapat BPH',
+        tanggal: '2026-05-12',
+        waktu_mulai: '13:00',
+        waktu_selesai: '15:00',
+        tempat: 'Sekretariat PC',
+        pimpinan_rapat: 'Ahmad Fauzi',
+        notulis_nama: 'Budi Santoso',
+        peserta_hadir: [
+          'Ahmad Fauzi (Ketua)',
+          'Budi Santoso (Sekretaris)',
+          'H. Ridwan (Pembina)',
+        ],
+        pembahasan: 'Evaluasi capaian kaderisasi semester 1.',
+        keputusan_rapat: ['Menjadwalkan Makesta Raya bulan depan.'],
+        tindak_lanjut: [
+          {
+            tugas: 'Menyiapkan surat undangan PAC',
+            penanggung_jawab: 'Budi Santoso',
+            tenggat: '2026-05-20',
+            status: 'Proses',
+          },
+        ],
+        status: 'Final',
+        created_by: 'u1',
+        created_by_name: 'Budi Santoso',
+        created_at: '2026-05-12T08:00:00.000Z',
+      },
+    });
+
+    expect(filename).toContain('Notulensi_');
+    expect(filename).toMatch(/\.pdf$/);
+    expect(triggerBlobDownloadMock).toHaveBeenCalledTimes(1);
+    const [blob, , mimeType] = triggerBlobDownloadMock.mock.calls[0];
+    expect(mimeType).toBe('application/pdf');
+    expect((blob as Blob).size).toBeGreaterThan(1000);
   });
 });

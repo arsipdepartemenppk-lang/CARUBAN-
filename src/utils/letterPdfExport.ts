@@ -3,6 +3,7 @@ import autoTable from 'jspdf-autotable';
 import { LOGO_IPNU, LOGO_IPPNU, addBrandedHeader } from './pdfUtils';
 import { triggerBlobDownload } from './safeDownload';
 import { resolveOfficialPaperSpec } from './letterPaperRules';
+import { parseAttendeeLabel } from './notulensiAttendance';
 import { toRomanNumeral, type LetterAttachmentSheet } from '../types/letterAttachment';
 import type { Workspace, WorkspaceNotulensi } from '../types/workspace';
 
@@ -1185,25 +1186,45 @@ export function downloadNotulensiPdf(params: {
   };
 
   // Peserta Hadir
-  ensurePage(18);
+  ensurePage(24);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(10.5);
   doc.setTextColor(17, 24, 39);
   doc.text(`1. Daftar Peserta Hadir (${notulensi.peserta_hadir?.length || 0} Orang)`, 14, y);
-  y += 5;
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(9.5);
-  const pesertaText =
-    notulensi.peserta_hadir && notulensi.peserta_hadir.length > 0
-      ? notulensi.peserta_hadir.map((p, idx) => `${idx + 1}. ${sanitizePdfText(p)}`).join('   |   ')
-      : 'Belum ada daftar hadir tercatat.';
-  const pesertaWrapped = doc.splitTextToSize(pesertaText, 182) as string[];
-  pesertaWrapped.forEach((line) => {
-    ensurePage(5);
-    doc.text(line, 14, y);
-    y += 4.5;
-  });
   y += 4;
+  if (notulensi.peserta_hadir && notulensi.peserta_hadir.length > 0) {
+    const attendeeRows = notulensi.peserta_hadir.map((entry, idx) => {
+      const parsed = parseAttendeeLabel(entry);
+      return [
+        String(idx + 1),
+        sanitizePdfText(parsed.nama || entry),
+        sanitizePdfText(parsed.unsur || '-'),
+        'Hadir',
+      ];
+    });
+    autoTable(doc, {
+      startY: y,
+      margin: { left: 14, right: 14 },
+      head: [['No', 'Nama Peserta', 'Jabatan / Unsur', 'Keterangan']],
+      body: attendeeRows,
+      theme: 'grid',
+      headStyles: { fillColor: [5, 150, 105], textColor: [255, 255, 255] },
+      columnStyles: {
+        0: { cellWidth: 12, halign: 'center' },
+        1: { cellWidth: 'auto', fontStyle: 'bold' },
+        2: { cellWidth: 62 },
+        3: { cellWidth: 24, halign: 'center' },
+      },
+      styles: { fontSize: 9, cellPadding: 2.5 },
+    });
+    y = ((doc as any).lastAutoTable?.finalY || y + 18) + 6;
+  } else {
+    y += 1;
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(9.5);
+    doc.text('Belum ada daftar hadir tercatat.', 14, y);
+    y += 6;
+  }
 
   // Pembahasan
   ensurePage(18);
