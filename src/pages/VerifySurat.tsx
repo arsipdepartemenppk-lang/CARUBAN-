@@ -29,6 +29,7 @@ import {
   type VerifiedWorkspaceSkPayload,
 } from '../utils/skVerifyUtils';
 import { LOGO_IPNU, LOGO_IPPNU } from '../utils/pdfUtils';
+import { isValidSkStructureEntry } from '../utils/skParser';
 import type { WorkspaceSkSummaryMember } from '../types/workspace';
 
 interface VerifiedSuratData {
@@ -133,7 +134,12 @@ const VerifySurat: React.FC = () => {
             );
             const fallbackMembers: WorkspaceSkSummaryMember[] = memSnap.docs
               .map((d) => d.data() as any)
-              .filter((m) => m && m.is_active !== false && m.nama && m.jabatan)
+              .filter(
+                (m) =>
+                  m &&
+                  m.is_active !== false &&
+                  isValidSkStructureEntry(m.jabatan, m.nama, m.unit_bidang)
+              )
               .map((m) => ({
                 unit_bidang: String(m.unit_bidang || 'Pengurus Harian'),
                 jabatan: String(m.jabatan),

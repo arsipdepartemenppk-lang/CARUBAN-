@@ -311,12 +311,24 @@ describe('Statutory 1-year countdown & SK letter document payload', () => {
     expect(evalRes.skSusunanRingkas).toHaveLength(1);
   });
 
-  it('builds public SK lampiran summary with strictly non-PII fields', () => {
+  it('builds public SK lampiran summary with strictly non-PII fields and excludes empty/placeholder names', () => {
     const summary = buildSkSusunanRingkas([
       {
         unit_bidang: 'Pengurus Harian',
         jabatan: 'Ketua',
         nama: 'Ahmad Fauzi',
+        is_active: true,
+      },
+      {
+        unit_bidang: 'Pengurus Harian',
+        jabatan: 'Wakil Ketua',
+        nama: '-',
+        is_active: true,
+      },
+      {
+        unit_bidang: 'Pengurus Harian',
+        jabatan: 'Sekretaris',
+        nama: '(kosong)',
         is_active: true,
       },
       {

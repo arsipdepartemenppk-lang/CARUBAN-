@@ -20,6 +20,9 @@ import { toJSDate } from '../utils/dateUtils';
 import { isWithinAccessWindow } from '../utils/timestampUtils';
 import { isPcSekretarisJabatan } from '../utils/rbac';
 import {
+  getDefaultTupoksiForRole,
+  inferSectionTypeFromUnit,
+  isValidSkStructureEntry,
   normalizeNameLookupKey,
   type LookupMemberCandidate,
   type ParsedSkEntry,
@@ -58,7 +61,12 @@ export function buildSkSusunanRingkas(
   }>
 ): WorkspaceSkSummaryMember[] {
   return (members || [])
-    .filter((m) => m && m.is_active !== false && String(m.nama || '').trim() && String(m.jabatan || '').trim())
+    .filter(
+      (m) =>
+        m &&
+        m.is_active !== false &&
+        isValidSkStructureEntry(m.jabatan, m.nama, m.unit_bidang)
+    )
     .slice(0, 250)
     .map((m) => ({
       unit_bidang: String(m.unit_bidang || 'Pengurus Harian').trim(),
@@ -1619,7 +1627,11 @@ export async function saveWorkspaceMemberDirect(params: {
   roleWorkspace?: string;
 }): Promise<string> {
   const now = new Date().toISOString();
-  const uidClean = String(params.data.uid || '').trim();
+  const jabatanClean = params.data.jabatan.trim();
+  const unitBidangClean = params.data.unit_bidang.trim() || 'Pengurus Harian';
+  const isPatron = isNonCadrePatronPosition(jabatanClean, unitBidangClean);
+  const effectiveIsKoorzon = !isPatron && Boolean(params.data.is_koorzon);
+  const uidClean = isPatron ? '' : String(params.data.uid || '').trim();
   const fromStr = params.data.access_valid_from || params.workspace.tgl_mulai_sk || now.slice(0, 10);
   const untilStr = params.data.access_valid_until || params.workspace.tgl_berakhir_sk || now.slice(0, 10);
   const fromDate = toJSDate(fromStr) || new Date();
@@ -1630,24 +1642,40 @@ export async function saveWorkspaceMemberDirect(params: {
     params.memberId ||
     (uidClean ? `${params.workspace.id}_${uidClean}` : makeDocId(`${params.workspace.id}_m`));
 
+  const resolvedTupoksi =
+    (params.data.tupoksi || '').trim() ||
+    getDefaultTupoksiForRole(
+      jabatanClean,
+      unitBidangClean,
+      inferSectionTypeFromUnit(jabatanClean, unitBidangClean),
+      effectiveIsKoorzon
+    );
+
+  const niaPusatClean = isPatron ? '' : (params.data.nia_pusat || '').trim();
+  const niaCabangClean = isPatron ? '' : (params.data.nia_cabang || '').trim();
+  const niaClean = isPatron
+    ? ''
+    : (params.data.nia || niaCabangClean || niaPusatClean || '').trim();
+
   const payload: Record<string, any> = {
     workspace_id: params.workspace.id,
-    member_id: params.data.member_id || '',
+    member_id: isPatron ? '' : (params.data.member_id || ''),
     uid: uidClean || null,
-    nia: (params.data.nia || params.data.nia_cabang || params.data.nia_pusat || '').trim(),
-    ...(params.data.nia_pusat !== undefined ? { nia_pusat: (params.data.nia_pusat || '').trim() } : {}),
-    ...(params.data.nia_cabang !== undefined ? { nia_cabang: (params.data.nia_cabang || '').trim() } : {}),
+    nia: niaClean,
+    ...(isPatron || params.data.nia_pusat !== undefined ? { nia_pusat: niaPusatClean } : {}),
+    ...(isPatron || params.data.nia_cabang !== undefined ? { nia_cabang: niaCabangClean } : {}),
     nama: params.data.nama.trim(),
     email: (params.data.email || '').trim(),
-    unit_bidang: params.data.unit_bidang.trim() || 'Pengurus Harian',
-    jabatan: params.data.jabatan.trim(),
-    role_workspace: params.data.role_workspace,
-    tupoksi: (params.data.tupoksi || '').trim(),
-    is_koorzon: Boolean(params.data.is_koorzon),
-    assigned_zona: (params.data.assigned_zona || '').trim(),
-    covered_kecamatan: Array.isArray(params.data.covered_kecamatan)
-      ? params.data.covered_kecamatan
-      : [],
+    unit_bidang: unitBidangClean,
+    jabatan: jabatanClean,
+    role_workspace: isPatron ? 'BPH_BIDANG' : params.data.role_workspace,
+    tupoksi: resolvedTupoksi,
+    is_koorzon: effectiveIsKoorzon,
+    assigned_zona: effectiveIsKoorzon ? (params.data.assigned_zona || '').trim() : '',
+    covered_kecamatan:
+      effectiveIsKoorzon && Array.isArray(params.data.covered_kecamatan)
+        ? params.data.covered_kecamatan
+        : [],
     access_valid_from: fromStr,
     access_valid_until: untilStr,
     access_valid_from_ts: Timestamp.fromDate(fromDate),
@@ -1733,6 +1761,64 @@ export async function deleteWorkspaceMemberDirect(params: {
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `workspace_members/${params.member.id}`);
+  }
+}
+
+export async function syncWorkspaceMembersDefaultTupoksi(params: {
+  workspace: Workspace;
+  members: WorkspaceMember[];
+  actor: WorkspaceActorInfo;
+  roleWorkspace?: string;
+}): Promise<number> {
+  const activeMembers = params.members.filter(
+    (m) => m.is_active !== false && isValidSkStructureEntry(m.jabatan, m.nama, m.unit_bidang)
+  );
+  if (activeMembers.length === 0) return 0;
+
+  const now = new Date().toISOString();
+  const changed: Array<{ id: string; tupoksi: string }> = [];
+
+  activeMembers.forEach((m) => {
+    const nextTupoksi = getDefaultTupoksiForRole(
+      m.jabatan,
+      m.unit_bidang,
+      inferSectionTypeFromUnit(m.jabatan, m.unit_bidang),
+      Boolean(m.is_koorzon)
+    );
+    if (nextTupoksi && nextTupoksi !== (m.tupoksi || '').trim()) {
+      changed.push({ id: m.id, tupoksi: nextTupoksi });
+    }
+  });
+
+  if (changed.length === 0) return 0;
+
+  try {
+    const chunkSize = 400;
+    for (let i = 0; i < changed.length; i += chunkSize) {
+      const batch = writeBatch(db);
+      changed.slice(i, i + chunkSize).forEach((item) => {
+        batch.update(doc(db, 'workspace_members', item.id), {
+          tupoksi: item.tupoksi,
+          updated_at: now,
+        });
+      });
+      await batch.commit();
+    }
+
+    await logWorkspaceAudit({
+      workspaceId: params.workspace.id,
+      workspaceName: params.workspace.nama_lembaga,
+      actor: params.actor,
+      roleWorkspace: params.roleWorkspace || 'ADMIN',
+      action: 'TUPOKSI_BATCH_ALIGNED',
+      targetCollection: 'workspace_members',
+      targetId: params.workspace.id,
+      summary: `Menyelaraskan uraian Tupoksi standar untuk ${changed.length} pengurus aktif sesuai jabatan SK.`,
+    });
+
+    return changed.length;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `workspace_members/${params.workspace.id}`);
   }
 }
 

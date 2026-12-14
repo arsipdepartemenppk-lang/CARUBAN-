@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   classifyWorkspaceRole,
   detectKoorzonInfo,
+  hasValidSkPersonName,
+  isValidSkStructureEntry,
   normalizeMemberName,
   parseSkText,
 } from '../skParser';
@@ -127,6 +129,117 @@ Sekretaris : Rekan Naufal Aziz
     expect(info.is_koorzon).toBe(true);
     expect(info.assigned_zona).toBe('Zona 4');
     expect(info.covered_kecamatan).toContain('Sumber');
+  });
+
+  it('ignores positions without valid names in uploaded SK and keeps only named structure', () => {
+    expect(hasValidSkPersonName('Ahmad Fauzi')).toBe(true);
+    expect(hasValidSkPersonName('-')).toBe(false);
+    expect(hasValidSkPersonName('.......')).toBe(false);
+    expect(hasValidSkPersonName('____')).toBe(false);
+    expect(hasValidSkPersonName('(kosong)')).toBe(false);
+    expect(hasValidSkPersonName('Tidak ada')).toBe(false);
+    expect(hasValidSkPersonName('Belum diisi')).toBe(false);
+
+    const skWithEmptyPositions = `
+PENGURUS HARIAN
+Ketua : Rekan Ahmad Fauzi
+Wakil Ketua I : -
+Wakil Ketua II : ............
+Sekretaris : Rekanita Siti Aminah
+Wakil Sekretaris : (kosong)
+Bendahara : Belum ada
+
+DEPARTEMEN DAKWAH
+Koordinator : Tidak ada
+Anggota :
+1. ____
+2. Rekan Budi Santoso
+    `.trim();
+
+    const parsed = parseSkText(skWithEmptyPositions, { banomHint: 'IPNU' });
+    expect(parsed.entries.map((e) => `${e.jabatan}:${e.nama}`)).toEqual([
+      'Ketua:Ahmad Fauzi',
+      'Sekretaris:Siti Aminah',
+      'Anggota:Budi Santoso',
+    ]);
+  });
+
+  it('excludes non-structural SK diktum lines (Menimbang, Mengingat, Menetapkan, Ditetapkan, Tembusan) from parsed structure and roster checks', () => {
+    expect(isValidSkStructureEntry('Menimbang', 'Bahwa demi kelancaran organisasi')).toBe(false);
+    expect(isValidSkStructureEntry('Menetapkan', 'Surat Keputusan PC IPNU')).toBe(false);
+    expect(isValidSkStructureEntry('Di tembuskan kepada', 'Ketua PCNU')).toBe(false);
+    expect(isValidSkStructureEntry('Tembusan', 'Arsip')).toBe(false);
+    expect(isValidSkStructureEntry('Ditetapkan di', 'Cirebon')).toBe(false);
+    expect(isValidSkStructureEntry('Ketua', 'Ahmad Fauzi')).toBe(true);
+
+    const fullTwoPageSk = `
+SURAT KEPUTUSAN
+PIMPINAN CABANG IPNU KABUPATEN CIREBON
+Nomor : 055/PC/SK/7354/XXII/III/2026
+Tentang : Pengesahan Susunan Pengurus PK IPNU MA Al-Azhar
+
+Menimbang : Bahwa demi kelancaran dan ketertiban roda organisasi dipandang perlu mengesahkan kepengurusan.
+Mengingat : 1. Peraturan Dasar dan Peraturan Rumah Tangga IPNU
+Memperhatikan : Hasil Rapat Anggota Komisariat Tahun 2026
+MEMUTUSKAN
+Menetapkan : Keputusan PC IPNU tentang Susunan Pengurus Komisariat
+Pertama : Mengesahkan susunan pengurus sebagaimana terlampir
+Kedua : Keputusan ini berlaku sejak tanggal 15 Maret 2026 sampai 15 Maret 2027
+Ditetapkan di : Cirebon
+Pada tanggal : 15 Maret 2026
+Ketua : Ketua PC Cirebon
+Sekretaris : Sekretaris PC Cirebon
+Tembusan :
+1. Kepala MA Al-Azhar
+Di tembuskan kepada : Arsip PC IPNU
+
+LAMPIRAN SURAT KEPUTUSAN
+SUSUNAN PENGURUS PK IPNU MA AL-AZHAR
+PENGURUS HARIAN
+Ketua : Rekan Fajar Ramadhan
+Sekretaris : Rekan Bagus Pratama
+Bendahara : Rekan Ilham Akbar
+
+Ditetapkan di : Cirebon
+Tembusan : Arsip
+    `.trim();
+
+    const result = parseSkText(fullTwoPageSk, { banomHint: 'IPNU' });
+    expect(result.entries.map((e) => `${e.jabatan}:${e.nama}`)).toEqual([
+      'Ketua:Fajar Ramadhan',
+      'Sekretaris:Bagus Pratama',
+      'Bendahara:Ilham Akbar',
+    ]);
+  });
+
+  it('generates tailored Tupoksi per IPNU/IPPNU position and unit section', async () => {
+    const { getDefaultTupoksiForRole, inferSectionTypeFromUnit } = await import('../skParser');
+
+    expect(inferSectionTypeFromUnit('Komandan', 'Badan CBP')).toBe('BADAN');
+    expect(inferSectionTypeFromUnit('Direktur', 'Lembaga Pers dan Penerbitan')).toBe('LEMBAGA');
+    expect(inferSectionTypeFromUnit('Koordinator', 'Departemen Dakwah')).toBe('DEPARTEMEN');
+    expect(inferSectionTypeFromUnit('Kepala Sekolah', 'Pelindung')).toBe('PELINDUNG_PEMBINA');
+
+    const pelindungTupoksi = getDefaultTupoksiForRole('Kepala Madrasah', 'Pelindung');
+    expect(pelindungTupoksi).toContain('perlindungan kelembagaan');
+    expect(pelindungTupoksi).toContain('non-NIA');
+
+    const wakilBendaharaTupoksi = getDefaultTupoksiForRole(
+      'Wakil Bendahara',
+      'Pengurus Harian',
+      'PENGURUS_HARIAN'
+    );
+    expect(wakilBendaharaTupoksi).toContain('Membantu Bendahara');
+
+    const cbpTupoksi = getDefaultTupoksiForRole('Komandan', 'Badan CBP', 'BADAN');
+    expect(cbpTupoksi).toContain('komando operasional');
+
+    const lembagaTupoksi = getDefaultTupoksiForRole(
+      'Direktur',
+      'Lembaga Pers dan Penerbitan (LPP)',
+      'LEMBAGA'
+    );
+    expect(lembagaTupoksi).toContain('keahlian');
   });
 });
 

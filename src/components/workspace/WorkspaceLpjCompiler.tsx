@@ -19,6 +19,7 @@ import {
 } from '../../utils/lpjExporter';
 import { safeRenderText, toReadableDateString } from '../../utils/timestampUtils';
 import { resolveWorkspaceKopSpec } from '../../utils/pedomanIpnuIppnu';
+import { isValidSkStructureEntry } from '../../utils/skParser';
 import type {
   Workspace,
   WorkspaceCapability,
@@ -92,8 +93,12 @@ export const WorkspaceLpjCompiler: React.FC<WorkspaceLpjCompilerProps> = ({
   const kop = useMemo(() => resolveWorkspaceKopSpec(workspace), [workspace]);
 
   const lpjPayload = useMemo<LpjCompilationPayload>(() => {
-    const activeMembers = members.filter((m) => m.is_active !== false);
-    const archivedMembers = members.filter((m) => m.is_active === false);
+    const activeMembers = members.filter(
+      (m) => m.is_active !== false && isValidSkStructureEntry(m.jabatan, m.nama, m.unit_bidang)
+    );
+    const archivedMembers = members.filter(
+      (m) => m.is_active === false && isValidSkStructureEntry(m.jabatan, m.nama, m.unit_bidang)
+    );
 
     const attendanceSummaries = agendas.map((agenda) => {
       const list = attendances.filter((a) => a.meetingId === agenda.id);

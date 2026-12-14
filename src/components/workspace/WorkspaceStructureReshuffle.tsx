@@ -22,10 +22,14 @@ import { useWorkspace } from './WorkspaceProvider';
 import { useToast } from '../Toast';
 import {
   extractPdfText,
+  getDefaultTupoksiForRole,
+  inferSectionTypeFromUnit,
+  isValidSkStructureEntry,
   parseSkText,
   type LookupMemberCandidate,
   type ParsedSkEntry,
 } from '../../utils/skParser';
+import { isAdminOrDeveloper } from '../../utils/rbac';
 import {
   deleteWorkspaceMemberDirect,
   getWorkspaceRoleLabel,
@@ -33,6 +37,7 @@ import {
   reshuffleWorkspaceMembers,
   resolveSkEntriesToAccounts,
   saveWorkspaceMemberDirect,
+  syncWorkspaceMembersDefaultTupoksi,
   type UserAccountCandidate,
 } from '../../services/workspaceService';
 import { safeRenderText, toReadableDateString } from '../../utils/timestampUtils';
@@ -65,9 +70,10 @@ export const WorkspaceStructureReshuffle: React.FC<WorkspaceStructureReshufflePr
   decryptedMembers,
   capability,
 }) => {
-  const { user, userData } = useFirebase();
+  const { user, userData, role } = useFirebase();
   const { canPublishSk } = useWorkspace();
   const { showToast } = useToast();
+  const canAdminEditMembers = isAdminOrDeveloper(role) || capability.isDeveloperFullControl;
 
   const [knownUsers, setKnownUsers] = useState<UserAccountCandidate[]>([]);
   const [searchTerm, setSearchTerm] = useState('');
@@ -75,6 +81,8 @@ export const WorkspaceStructureReshuffle: React.FC<WorkspaceStructureReshufflePr
   const [structureFilter, setStructureFilter] = useState<'ALL' | 'PH' | 'DEPT' | 'BADAN' | 'LEMBAGA' | 'PELINDUNG'>('ALL');
   const [editingTupoksiId, setEditingTupoksiId] = useState<string | null>(null);
   const [editingTupoksiText, setEditingTupoksiText] = useState('');
+  const [isConfirmSyncTupoksiOpen, setIsConfirmSyncTupoksiOpen] = useState(false);
+  const [syncingTupoksiBatch, setSyncingTupoksiBatch] = useState(false);
 
   // Reshuffle / PAW Parser modal state
   const [isReshuffleOpen, setIsReshuffleOpen] = useState(false);
@@ -90,7 +98,7 @@ export const WorkspaceStructureReshuffle: React.FC<WorkspaceStructureReshufflePr
   const [catatanReshuffle, setCatatanReshuffle] = useState('');
   const [savingReshuffle, setSavingReshuffle] = useState(false);
 
-  // Developer direct member CRUD state
+  // Admin & Developer direct member CRUD state
   const [isMemberModalOpen, setIsMemberModalOpen] = useState(false);
   const [editingMemberId, setEditingMemberId] = useState<string | null>(null);
   const [savingMember, setSavingMember] = useState(false);
@@ -99,6 +107,8 @@ export const WorkspaceStructureReshuffle: React.FC<WorkspaceStructureReshufflePr
   const [memberForm, setMemberForm] = useState({
     nama: '',
     nia: '',
+    nia_cabang: '',
+    nia_pusat: '',
     email: '',
     uid: '',
     member_id: '',
@@ -114,7 +124,7 @@ export const WorkspaceStructureReshuffle: React.FC<WorkspaceStructureReshufflePr
   });
 
   React.useEffect(() => {
-    if (!canPublishSk || !user?.uid) {
+    if ((!canPublishSk && !canAdminEditMembers) || !user?.uid) {
       setKnownUsers([]);
       return;
     }
@@ -140,14 +150,20 @@ export const WorkspaceStructureReshuffle: React.FC<WorkspaceStructureReshufflePr
       () => {}
     );
     return () => unsub();
-  }, [canPublishSk, user?.uid]);
+  }, [canPublishSk, canAdminEditMembers, user?.uid]);
 
   const activeMembers = useMemo(
-    () => members.filter((m) => m.is_active !== false),
+    () =>
+      members.filter(
+        (m) => m.is_active !== false && isValidSkStructureEntry(m.jabatan, m.nama, m.unit_bidang)
+      ),
     [members]
   );
   const archivedMembers = useMemo(
-    () => members.filter((m) => m.is_active === false),
+    () =>
+      members.filter(
+        (m) => m.is_active === false && isValidSkStructureEntry(m.jabatan, m.nama, m.unit_bidang)
+      ),
     [members]
   );
 
@@ -163,9 +179,30 @@ export const WorkspaceStructureReshuffle: React.FC<WorkspaceStructureReshufflePr
     return !unit.includes('departemen') && !/\b(badan|cbp|kpp|dkc|dkp|scc)\b/.test(unit) && !unit.includes('lembaga');
   };
 
+  const availableStructureGroups = useMemo(() => {
+    const modeMembers = viewMode === 'active' ? activeMembers : archivedMembers;
+    const allOptions = [
+      { key: 'ALL', label: 'Semua Unsur' },
+      { key: 'PH', label: 'Pengurus Harian' },
+      { key: 'DEPT', label: 'Departemen' },
+      { key: 'BADAN', label: workspace.banom === 'IPPNU' ? 'Badan / KPP' : 'Badan / CBP' },
+      { key: 'LEMBAGA', label: 'Lembaga' },
+      { key: 'PELINDUNG', label: 'Pelindung / Pembina' },
+    ] as const;
+    return allOptions.filter(
+      (grp) => grp.key === 'ALL' || modeMembers.some((m) => matchesStructureGroup(m, grp.key))
+    );
+  }, [activeMembers, archivedMembers, viewMode, workspace.banom]);
+
+  const effectiveStructureFilter = availableStructureGroups.some(
+    (grp) => grp.key === structureFilter
+  )
+    ? structureFilter
+    : 'ALL';
+
   const filteredList = useMemo(() => {
     const source = (viewMode === 'active' ? activeMembers : archivedMembers).filter((m) =>
-      matchesStructureGroup(m, structureFilter)
+      matchesStructureGroup(m, effectiveStructureFilter)
     );
     const q = searchTerm.trim().toLowerCase();
     if (!q) return source;
@@ -178,7 +215,7 @@ export const WorkspaceStructureReshuffle: React.FC<WorkspaceStructureReshufflePr
         (m.nia_cabang || '').toLowerCase().includes(q) ||
         (m.nia_pusat || '').toLowerCase().includes(q)
     );
-  }, [activeMembers, archivedMembers, searchTerm, viewMode, structureFilter]);
+  }, [activeMembers, archivedMembers, searchTerm, viewMode, effectiveStructureFilter]);
 
   const handleSaveTupoksi = async (member: WorkspaceMember) => {
     if (!user?.uid) return;
@@ -213,6 +250,8 @@ export const WorkspaceStructureReshuffle: React.FC<WorkspaceStructureReshufflePr
     setMemberForm({
       nama: '',
       nia: '',
+      nia_cabang: '',
+      nia_pusat: '',
       email: '',
       uid: '',
       member_id: '',
@@ -234,6 +273,8 @@ export const WorkspaceStructureReshuffle: React.FC<WorkspaceStructureReshufflePr
     setMemberForm({
       nama: m.nama || '',
       nia: m.nia || '',
+      nia_cabang: m.nia_cabang || m.nia || '',
+      nia_pusat: m.nia_pusat || '',
       email: m.email || '',
       uid: m.uid || '',
       member_id: m.member_id || '',
@@ -259,18 +300,26 @@ export const WorkspaceStructureReshuffle: React.FC<WorkspaceStructureReshufflePr
     }
     setSavingMember(true);
     try {
+      const actorRoleWs =
+        role === 'developer'
+          ? 'DEVELOPER'
+          : role === 'admin'
+            ? 'ADMIN'
+            : capability.roleWorkspace || 'WAKIL_ADMIN';
       await saveWorkspaceMemberDirect({
         workspace,
         memberId: editingMemberId || undefined,
-        roleWorkspace: capability.roleWorkspace || 'DEVELOPER',
+        roleWorkspace: actorRoleWs,
         actor: {
           uid: user.uid,
-          actorName: userData?.displayName || user.displayName || user.email || 'Developer',
+          actorName: userData?.displayName || user.displayName || user.email || 'Admin',
           actorEmail: user.email,
         },
         data: {
           nama: memberForm.nama.trim(),
-          nia: memberForm.nia.trim(),
+          nia: (memberForm.nia_cabang || memberForm.nia || memberForm.nia_pusat).trim(),
+          nia_cabang: memberForm.nia_cabang.trim(),
+          nia_pusat: memberForm.nia_pusat.trim(),
           email: memberForm.email.trim(),
           uid: memberForm.uid.trim(),
           member_id: memberForm.member_id.trim(),
@@ -302,6 +351,34 @@ export const WorkspaceStructureReshuffle: React.FC<WorkspaceStructureReshufflePr
     }
   };
 
+  const handleBatchAlignTupoksi = async () => {
+    if (!user?.uid) return;
+    setSyncingTupoksiBatch(true);
+    try {
+      const updatedCount = await syncWorkspaceMembersDefaultTupoksi({
+        workspace,
+        members,
+        roleWorkspace: role === 'developer' ? 'DEVELOPER' : role === 'admin' ? 'ADMIN' : (capability.roleWorkspace || 'WAKIL_ADMIN'),
+        actor: {
+          uid: user.uid,
+          actorName: userData?.displayName || user.displayName || user.email || 'Admin',
+          actorEmail: user.email,
+        },
+      });
+      setIsConfirmSyncTupoksiOpen(false);
+      showToast(
+        updatedCount > 0
+          ? `Tupoksi ${updatedCount} pengurus berhasil diselaraskan dengan standar jabatan.`
+          : 'Seluruh uraian Tupoksi pengurus sudah sesuai standar.',
+        'success'
+      );
+    } catch (err: any) {
+      showToast(err?.message || 'Gagal menyelaraskan Tupoksi pengurus.', 'error');
+    } finally {
+      setSyncingTupoksiBatch(false);
+    }
+  };
+
   const handleDeleteMemberDirect = async () => {
     if (!user?.uid || !confirmDeleteMember) return;
     setDeletingMember(true);
@@ -309,10 +386,10 @@ export const WorkspaceStructureReshuffle: React.FC<WorkspaceStructureReshufflePr
       await deleteWorkspaceMemberDirect({
         workspace,
         member: confirmDeleteMember,
-        roleWorkspace: capability.roleWorkspace || 'DEVELOPER',
+        roleWorkspace: role === 'developer' ? 'DEVELOPER' : role === 'admin' ? 'ADMIN' : (capability.roleWorkspace || 'WAKIL_ADMIN'),
         actor: {
           uid: user.uid,
-          actorName: userData?.displayName || user.displayName || user.email || 'Developer',
+          actorName: userData?.displayName || user.displayName || user.email || 'Admin',
           actorEmail: user.email,
         },
       });
@@ -432,7 +509,9 @@ export const WorkspaceStructureReshuffle: React.FC<WorkspaceStructureReshufflePr
       showToast('Nomor SK Perubahan / Reshuffle wajib diisi.', 'error');
       return;
     }
-    const validEntries = parsedEntries.filter((e) => e.nama.trim() && e.jabatan.trim());
+    const validEntries = parsedEntries.filter(
+      (e) => isValidSkStructureEntry(e.jabatan, e.nama, e.unit_bidang)
+    );
     if (validEntries.length === 0) {
       showToast('Minimal harus ada 1 pengurus dalam daftar Reshuffle/SK Perubahan.', 'error');
       return;
@@ -531,21 +610,14 @@ export const WorkspaceStructureReshuffle: React.FC<WorkspaceStructureReshufflePr
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          {([
-            { key: 'ALL', label: 'Semua Unsur' },
-            { key: 'PH', label: 'Pengurus Harian' },
-            { key: 'DEPT', label: 'Departemen' },
-            { key: 'BADAN', label: workspace.banom === 'IPPNU' ? 'Badan / KPP' : 'Badan / CBP' },
-            { key: 'LEMBAGA', label: 'Lembaga' },
-            { key: 'PELINDUNG', label: 'Pelindung / Pembina' },
-          ] as const).map((grp) => (
+          {availableStructureGroups.map((grp) => (
             <button
               key={grp.key}
               type="button"
               onClick={() => setStructureFilter(grp.key)}
               className={cn(
                 'px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition-colors cursor-pointer',
-                structureFilter === grp.key
+                effectiveStructureFilter === grp.key
                   ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/40'
                   : 'bg-[var(--bg-app)] text-[var(--text-muted)] border border-[var(--border-main)] hover:text-[var(--text-main)]'
               )}
@@ -567,15 +639,28 @@ export const WorkspaceStructureReshuffle: React.FC<WorkspaceStructureReshufflePr
             />
           </div>
 
-          {capability.isDeveloperFullControl && (
-            <button
-              type="button"
-              onClick={openCreateMemberModal}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold cursor-pointer"
-            >
-              <Plus size={14} />
-              <span>Tambah Pengurus (Developer)</span>
-            </button>
+          {canAdminEditMembers && (
+            <>
+              <button
+                type="button"
+                onClick={openCreateMemberModal}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold cursor-pointer"
+              >
+                <Plus size={14} />
+                <span>Tambah Pengurus</span>
+              </button>
+              {viewMode === 'active' && activeMembers.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setIsConfirmSyncTupoksiOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 text-xs font-bold cursor-pointer"
+                  title="Selaraskan uraian Tupoksi seluruh pengurus aktif sesuai jabatan standar IPNU/IPPNU"
+                >
+                  <Sparkles size={13} />
+                  <span>Selaraskan Tupoksi</span>
+                </button>
+              )}
+            </>
           )}
 
           {canPublishSk && (
@@ -649,8 +734,8 @@ export const WorkspaceStructureReshuffle: React.FC<WorkspaceStructureReshufflePr
                 <th className="py-3 px-4">Jabatan & Otorisasi</th>
                 <th className="py-3 px-4">Nama & NIA</th>
                 <th className="py-3 px-4 min-w-[260px]">Tupoksi Baku</th>
-                {capability.isDeveloperFullControl && (
-                  <th className="py-3 px-4 text-right">Kendali Dev</th>
+                {canAdminEditMembers && (
+                  <th className="py-3 px-4 text-right">Aksi Admin</th>
                 )}
               </tr>
             </thead>
@@ -658,7 +743,7 @@ export const WorkspaceStructureReshuffle: React.FC<WorkspaceStructureReshufflePr
               {filteredList.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={capability.isDeveloperFullControl ? 5 : 4}
+                    colSpan={canAdminEditMembers ? 5 : 4}
                     className="py-10 text-center text-[var(--text-muted)]"
                   >
                     {viewMode === 'active'
@@ -695,11 +780,11 @@ export const WorkspaceStructureReshuffle: React.FC<WorkspaceStructureReshufflePr
                         <p className="text-[11px] font-mono text-[var(--text-muted)]">
                           Cabang: {m.nia_cabang} · Pusat: {m.nia_pusat}
                         </p>
-                      ) : (
+                      ) : (m.nia_cabang || m.nia_pusat || m.nia || '').trim() ? (
                         <p className="text-[11px] font-mono text-[var(--text-muted)]">
-                          NIA: {safeRenderText(m.nia_cabang || m.nia_pusat || m.nia, 'Belum ditautkan')}
+                          NIA: {(m.nia_cabang || m.nia_pusat || m.nia || '').trim()}
                         </p>
-                      )}
+                      ) : null}
                       {m.is_active === false && m.reshuffle_note && (
                         <p className="text-[10px] text-amber-500 mt-1">
                           Arsip PAW ({toReadableDateString(m.ended_at)}): {safeRenderText(m.reshuffle_note)}
@@ -715,18 +800,34 @@ export const WorkspaceStructureReshuffle: React.FC<WorkspaceStructureReshufflePr
                             onChange={(e) => setEditingTupoksiText(e.target.value)}
                             className="w-full rounded-lg border border-[var(--border-main)] bg-[var(--bg-app)] p-2 text-xs text-[var(--text-main)]"
                           />
-                          <div className="flex gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
                             <button
                               type="button"
                               onClick={() => handleSaveTupoksi(m)}
-                              className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-bold"
+                              className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-bold cursor-pointer"
                             >
                               Simpan
                             </button>
                             <button
                               type="button"
+                              onClick={() =>
+                                setEditingTupoksiText(
+                                  getDefaultTupoksiForRole(
+                                    m.jabatan,
+                                    m.unit_bidang,
+                                    inferSectionTypeFromUnit(m.jabatan, m.unit_bidang),
+                                    Boolean(m.is_koorzon)
+                                  )
+                                )
+                              }
+                              className="px-2.5 py-1 rounded-lg border border-emerald-500/35 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-[11px] font-bold cursor-pointer"
+                            >
+                              Sesuaikan Otomatis
+                            </button>
+                            <button
+                              type="button"
                               onClick={() => setEditingTupoksiId(null)}
-                              className="px-2.5 py-1 rounded-lg border border-[var(--border-main)] text-[11px]"
+                              className="px-2.5 py-1 rounded-lg border border-[var(--border-main)] text-[11px] cursor-pointer"
                             >
                               Batal
                             </button>
@@ -734,8 +835,8 @@ export const WorkspaceStructureReshuffle: React.FC<WorkspaceStructureReshufflePr
                         </div>
                       ) : (
                         <div className="flex items-start justify-between gap-2">
-                          <span>{safeRenderText(m.tupoksi, 'Belum ada uraian tupoksi.')}</span>
-                          {viewMode === 'active' && capability.canManageStructure && (
+                          <span>{m.tupoksi?.trim() ? safeRenderText(m.tupoksi, '') : ''}</span>
+                          {viewMode === 'active' && (canAdminEditMembers || capability.canManageStructure) && (
                             <button
                               type="button"
                               onClick={() => {
@@ -750,7 +851,7 @@ export const WorkspaceStructureReshuffle: React.FC<WorkspaceStructureReshufflePr
                         </div>
                       )}
                     </td>
-                    {capability.isDeveloperFullControl && (
+                    {canAdminEditMembers && (
                       <td className="py-3 px-4 text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-1.5">
                           <button
@@ -1061,7 +1162,7 @@ export const WorkspaceStructureReshuffle: React.FC<WorkspaceStructureReshufflePr
         </div>
       )}
 
-      {/* Developer Add/Edit Member Modal */}
+      {/* Admin & Developer Add/Edit Member Modal */}
       {isMemberModalOpen && (
         <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
           <form
@@ -1070,12 +1171,12 @@ export const WorkspaceStructureReshuffle: React.FC<WorkspaceStructureReshufflePr
           >
             <div className="flex items-center justify-between border-b border-[var(--border-main)] pb-3">
               <h3 className="text-sm font-black text-[var(--text-main)]">
-                {editingMemberId ? 'Edit Pengurus Ruang Kerja (Developer)' : 'Tambah Pengurus Ruang Kerja (Developer)'}
+                {editingMemberId ? 'Edit Pengurus Ruang Kerja (Admin & Developer)' : 'Tambah Pengurus Ruang Kerja (Admin & Developer)'}
               </h3>
               <button
                 type="button"
                 onClick={() => setIsMemberModalOpen(false)}
-                className="p-1 text-[var(--text-muted)]"
+                className="p-1 text-[var(--text-muted)] cursor-pointer"
               >
                 <X size={18} />
               </button>
@@ -1100,6 +1201,8 @@ export const WorkspaceStructureReshuffle: React.FC<WorkspaceStructureReshufflePr
                       ...p,
                       nama: val,
                       nia: matched?.nomorIndukAnggota || p.nia,
+                      nia_cabang: matched?.niaCabang || matched?.nomorIndukAnggota || p.nia_cabang,
+                      nia_pusat: matched?.niaPusat || p.nia_pusat,
                       email: matched?.email || p.email,
                       uid: matched?.userId || p.uid,
                       member_id: matched?.id || p.member_id,
@@ -1115,12 +1218,31 @@ export const WorkspaceStructureReshuffle: React.FC<WorkspaceStructureReshufflePr
               </div>
               <div>
                 <label className="text-[11px] font-semibold text-[var(--text-muted)] block mb-1">
-                  NIA
+                  NIA Cabang (Caruban Core)
                 </label>
                 <input
                   type="text"
-                  value={memberForm.nia}
-                  onChange={(e) => setMemberForm((p) => ({ ...p, nia: e.target.value }))}
+                  value={memberForm.nia_cabang}
+                  onChange={(e) =>
+                    setMemberForm((p) => ({
+                      ...p,
+                      nia_cabang: e.target.value,
+                      nia: e.target.value || p.nia_pusat || p.nia,
+                    }))
+                  }
+                  placeholder="Contoh: 10.20.03.26.0001"
+                  className="w-full rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] px-3 py-2 text-xs font-mono"
+                />
+              </div>
+              <div>
+                <label className="text-[11px] font-semibold text-[var(--text-muted)] block mb-1">
+                  NIA Pusat (PP)
+                </label>
+                <input
+                  type="text"
+                  value={memberForm.nia_pusat}
+                  onChange={(e) => setMemberForm((p) => ({ ...p, nia_pusat: e.target.value }))}
+                  placeholder="Opsional"
                   className="w-full rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] px-3 py-2 text-xs font-mono"
                 />
               </div>
@@ -1162,7 +1284,7 @@ export const WorkspaceStructureReshuffle: React.FC<WorkspaceStructureReshufflePr
                   <option value="VALIDATOR_KETUA">VALIDATOR_KETUA (Ketua)</option>
                   <option value="WAKIL_ADMIN">WAKIL_ADMIN (Sekretaris Induk)</option>
                   <option value="BENDAHARA">BENDAHARA (Bendahara)</option>
-                  <option value="BPH_BIDANG">BPH_BIDANG (Waka/Badan/Lembaga)</option>
+                  <option value="BPH_BIDANG">BPH_BIDANG (Waka/Departemen/Badan/Lembaga)</option>
                 </select>
               </div>
               <div>
@@ -1187,7 +1309,7 @@ export const WorkspaceStructureReshuffle: React.FC<WorkspaceStructureReshufflePr
                   className="w-full rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] px-3 py-2 text-xs font-mono"
                 />
               </div>
-              <div className="grid grid-cols-2 gap-2">
+              <div className="sm:col-span-2 grid grid-cols-2 gap-2">
                 <div>
                   <label className="text-[11px] font-semibold text-[var(--text-muted)] block mb-1">
                     Akses Dari
@@ -1213,14 +1335,77 @@ export const WorkspaceStructureReshuffle: React.FC<WorkspaceStructureReshufflePr
               </div>
             </div>
 
+            {workspace.tingkatan === 'PC' && (
+              <div className="rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] p-3 space-y-2.5">
+                <label className="inline-flex items-center gap-2 text-xs font-bold text-[var(--text-main)] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={memberForm.is_koorzon}
+                    onChange={(e) => setMemberForm((p) => ({ ...p, is_koorzon: e.target.checked }))}
+                    className="rounded border-[var(--border-main)]"
+                  />
+                  <span>Tandai sebagai Koordinator Zona (Koorzon)</span>
+                </label>
+                {memberForm.is_koorzon && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="text-[11px] font-semibold text-[var(--text-muted)] block mb-1">
+                        Zona Binaan
+                      </label>
+                      <input
+                        type="text"
+                        value={memberForm.assigned_zona}
+                        onChange={(e) => setMemberForm((p) => ({ ...p, assigned_zona: e.target.value }))}
+                        placeholder="Contoh: Zona 1"
+                        className="w-full rounded-xl border border-[var(--border-main)] bg-[var(--bg-card)] px-3 py-2 text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[11px] font-semibold text-[var(--text-muted)] block mb-1">
+                        Kecamatan Binaan (pisahkan koma)
+                      </label>
+                      <input
+                        type="text"
+                        value={memberForm.covered_kecamatan_text}
+                        onChange={(e) =>
+                          setMemberForm((p) => ({ ...p, covered_kecamatan_text: e.target.value }))
+                        }
+                        placeholder="Weru, Sumber, Plered"
+                        className="w-full rounded-xl border border-[var(--border-main)] bg-[var(--bg-card)] px-3 py-2 text-xs"
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
             <div>
-              <label className="text-[11px] font-semibold text-[var(--text-muted)] block mb-1">
-                Uraian Tupoksi
-              </label>
+              <div className="flex items-center justify-between gap-2 mb-1">
+                <label className="text-[11px] font-semibold text-[var(--text-muted)]">
+                  Uraian Tupoksi
+                </label>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const suggested = getDefaultTupoksiForRole(
+                      memberForm.jabatan || 'Anggota',
+                      memberForm.unit_bidang || 'Pengurus Harian',
+                      inferSectionTypeFromUnit(memberForm.jabatan, memberForm.unit_bidang),
+                      memberForm.is_koorzon
+                    );
+                    setMemberForm((p) => ({ ...p, tupoksi: suggested }));
+                  }}
+                  className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer"
+                >
+                  <Sparkles size={12} />
+                  <span>Sesuaikan Tupoksi Otomatis</span>
+                </button>
+              </div>
               <textarea
                 rows={3}
                 value={memberForm.tupoksi}
                 onChange={(e) => setMemberForm((p) => ({ ...p, tupoksi: e.target.value }))}
+                placeholder="Kosongkan untuk otomatis diisi sesuai jabatan & bidang, atau tulis uraian khusus..."
                 className="w-full rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] p-3 text-xs"
               />
             </div>
@@ -1229,14 +1414,14 @@ export const WorkspaceStructureReshuffle: React.FC<WorkspaceStructureReshufflePr
               <button
                 type="button"
                 onClick={() => setIsMemberModalOpen(false)}
-                className="px-4 py-2 rounded-xl border border-[var(--border-main)] text-xs font-semibold text-[var(--text-muted)]"
+                className="px-4 py-2 rounded-xl border border-[var(--border-main)] text-xs font-semibold text-[var(--text-muted)] cursor-pointer"
               >
                 Batal
               </button>
               <button
                 type="submit"
                 disabled={savingMember}
-                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold disabled:opacity-50"
+                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold disabled:opacity-50 cursor-pointer"
               >
                 {savingMember ? 'Menyimpan...' : 'Simpan Pengurus'}
               </button>
@@ -1245,7 +1430,45 @@ export const WorkspaceStructureReshuffle: React.FC<WorkspaceStructureReshufflePr
         </div>
       )}
 
-      {/* Developer Delete Member Confirmation Modal */}
+      {/* Batch Align Tupoksi Confirmation Modal */}
+      {isConfirmSyncTupoksiOpen && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-md rounded-2xl border border-emerald-500/30 bg-[var(--bg-card)] p-5 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-[var(--border-main)] pb-3">
+              <h3 className="text-sm font-black text-[var(--text-main)]">Selaraskan Tupoksi Pengurus Aktif?</h3>
+              <button
+                type="button"
+                onClick={() => setIsConfirmSyncTupoksiOpen(false)}
+                className="p-1 text-[var(--text-muted)] cursor-pointer"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <p className="text-xs text-[var(--text-main)] leading-relaxed">
+              Uraian Tupoksi seluruh <span className="font-bold">{activeMembers.length} pengurus aktif</span> akan diperbarui mengikuti standar terbaru berdasarkan jabatan dan unit bidang masing-masing.
+            </p>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setIsConfirmSyncTupoksiOpen(false)}
+                className="px-4 py-2 rounded-xl border border-[var(--border-main)] text-xs font-semibold text-[var(--text-muted)] cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={syncingTupoksiBatch}
+                onClick={handleBatchAlignTupoksi}
+                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold disabled:opacity-50 cursor-pointer"
+              >
+                {syncingTupoksiBatch ? 'Menyelaraskan...' : 'Ya, Selaraskan Semua'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Admin & Developer Delete Member Confirmation Modal */}
       {confirmDeleteMember && (
         <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="w-full max-w-md rounded-2xl border border-rose-500/30 bg-[var(--bg-card)] p-5 space-y-4 shadow-2xl">
@@ -1254,7 +1477,7 @@ export const WorkspaceStructureReshuffle: React.FC<WorkspaceStructureReshufflePr
               <button
                 type="button"
                 onClick={() => setConfirmDeleteMember(null)}
-                className="p-1 text-[var(--text-muted)]"
+                className="p-1 text-[var(--text-muted)] cursor-pointer"
               >
                 <X size={18} />
               </button>
@@ -1266,7 +1489,7 @@ export const WorkspaceStructureReshuffle: React.FC<WorkspaceStructureReshufflePr
               <button
                 type="button"
                 onClick={() => setConfirmDeleteMember(null)}
-                className="px-4 py-2 rounded-xl border border-[var(--border-main)] text-xs font-semibold text-[var(--text-muted)]"
+                className="px-4 py-2 rounded-xl border border-[var(--border-main)] text-xs font-semibold text-[var(--text-muted)] cursor-pointer"
               >
                 Batal
               </button>
@@ -1274,7 +1497,7 @@ export const WorkspaceStructureReshuffle: React.FC<WorkspaceStructureReshufflePr
                 type="button"
                 disabled={deletingMember}
                 onClick={handleDeleteMemberDirect}
-                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold disabled:opacity-50"
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold disabled:opacity-50 cursor-pointer"
               >
                 {deletingMember ? 'Menghapus...' : 'Hapus Permanen'}
               </button>

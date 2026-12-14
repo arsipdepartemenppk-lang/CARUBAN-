@@ -30,7 +30,10 @@ import {
   getPedomanBanomProfile,
   resolveEffectiveWorkspaceSkDates,
 } from '../../utils/pedomanIpnuIppnu';
-import type { LookupMemberCandidate } from '../../utils/skParser';
+import {
+  isValidSkStructureEntry,
+  type LookupMemberCandidate,
+} from '../../utils/skParser';
 import {
   doesMemberMatchWorkspaceScope,
   matchWorkspaceMemberIdentity,
@@ -393,7 +396,10 @@ export const WorkspaceShell: React.FC = () => {
   }, [activeWorkspace?.id]);
 
   const activeMemberCount = useMemo(
-    () => wsMembers.filter((m) => m.is_active !== false).length,
+    () =>
+      wsMembers.filter(
+        (m) => m.is_active !== false && isValidSkStructureEntry(m.jabatan, m.nama, m.unit_bidang)
+      ).length,
     [wsMembers]
   );
 

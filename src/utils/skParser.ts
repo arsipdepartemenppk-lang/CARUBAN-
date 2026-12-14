@@ -99,6 +99,78 @@ export function normalizeNameLookupKey(name: string): string {
     .trim();
 }
 
+const PLACEHOLDER_SK_NAME_REGEX =
+  /^(?:nihil|kosong|\(kosong\)|tidak\s*ada|\(tidak\s*ada\)|belum\s*ada|\(belum\s*ada\)|belum\s*diisi|\(belum\s*diisi\)|belum\s*terisi|\(belum\s*terisi\)|vacant|none|n\/a|null|ttd|[-–—._*\/\s]+)$/i;
+
+export function isPlaceholderSkName(rawName?: string | null): boolean {
+  const trimmed = String(rawName || '').trim();
+  if (!trimmed) return true;
+  const cleaned = normalizeMemberName(trimmed);
+  if (cleaned.length < 2) return true;
+  if (PLACEHOLDER_SK_NAME_REGEX.test(trimmed) || PLACEHOLDER_SK_NAME_REGEX.test(cleaned)) {
+    return true;
+  }
+  // Reject strings made solely of punctuation/symbols/digits without letters
+  if (!/[a-zA-Z]/.test(cleaned)) return true;
+  return false;
+}
+
+export function hasValidSkPersonName(rawName?: string | null): boolean {
+  return !isPlaceholderSkName(rawName);
+}
+
+const NON_STRUCTURAL_SK_KEY_REGEX =
+  /^(?:menimbang|mengingat|memperhatikan|memutuskan|menetapkan|membaca|merujuk|berdasarkan|kesatu|pertama|kedua|ketiga|keempat|kelima|keenam|ketujuh|kedelapan|kesembilan|kesepuluh|diketahui|mengesahkan|tembusan(?:\s+(?:kepada(?:\s+yth\.?)?|yth\.?|disampaikan(?:\s+kepada)?))?|di\s*tembus(?:kan)?(?:\s+(?:kepada(?:\s+yth\.?)?|yth\.?))?|ditembuskan(?:\s+(?:kepada(?:\s+yth\.?)?|yth\.?))?|tembuskan|kepada(?:\s+yth\.?)?|yth\.?|ditetapkan(?:\s+di)?|pada\s+tanggal|tanggal|tgl\.?|berlaku(?:\s+(?:sampai|s\.?\s*d\.?|hingga))?|masa\s+(?:berlaku|khidmat)|periode|nomor(?:\s+sk)?|no\.?(?:\s+sk)?|lampiran|lamp\.?|perihal|hal|tentang|sifat|klasifikasi|surat\s+(?:keputusan|pengesahan|mandat|tugas)|keputusan|bismillah.*|assalamu.*|wallahul.*|sekretariat|alamat|e-?mail|telepon|telp\.?|no\.?\s*hp|whatsapp|wa|website|web|instagram|ig|facebook|fb|youtube|tiktok|catatan|keterangan|ket\.?|nb|nip|nik|nia|ttd)\b/i;
+
+const NON_STRUCTURAL_KEY_CONTAINS_REGEX =
+  /\b(?:menimbang|mengingat|memperhatikan|memutuskan|menetapkan|tembusan|ditembuskan|di\s*tembus|ditetapkan\s+di|pada\s+tanggal|surat\s+keputusan|masa\s+khidmat)\b/i;
+
+const LEGAL_CLAUSE_NAME_PREFIX_REGEX =
+  /^(?:bahwa|mengingat|memutuskan|menetapkan|mengesahkan|memberhentikan|mengangkat|keputusan|surat\s+keputusan|peraturan\s+(?:dasar|rumah\s+tangga|organisasi|pimpinan)|ketetapan|hasil\s+(?:rapat|konferensi|konferancab|makesta|kongres|musyawarah)|sebagaimana|diangkat|kepada\s+(?:yang|yth)|yth\.?|apabila|terhitung|demikian|untuk\s+(?:diketahui|dilaksanakan|kelancaran)|berdasarkan|dengan\s+ini|agar\s+(?:dapat|dilaksanakan)|arsip)\b/i;
+
+export function isNonStructuralSkKey(rawJabatan?: string | null): boolean {
+  const cleaned = String(rawJabatan || '')
+    .replace(/^[IVXLCDM]+\.\s*/i, '')
+    .replace(/^[0-9]+[.)]\s*/, '')
+    .replace(/^[\-–—•*]+\s*/, '')
+    .replace(/[:;.,]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (!cleaned) return true;
+  if (NON_STRUCTURAL_SK_KEY_REGEX.test(cleaned)) return true;
+  if (NON_STRUCTURAL_KEY_CONTAINS_REGEX.test(cleaned)) return true;
+  // Jabatan titles are concise (<= 8 words and <= 65 chars) and contain letters
+  if (!/[a-zA-Z]/.test(cleaned)) return true;
+  const wordCount = cleaned.split(/\s+/).filter(Boolean).length;
+  if (cleaned.length > 75 || wordCount > 9) return true;
+  return false;
+}
+
+export function isLegalClauseNotPersonName(rawName?: string | null): boolean {
+  const trimmed = String(rawName || '').trim();
+  if (!trimmed) return true;
+  const cleaned = normalizeMemberName(trimmed);
+  if (!cleaned) return true;
+  if (LEGAL_CLAUSE_NAME_PREFIX_REGEX.test(trimmed) || LEGAL_CLAUSE_NAME_PREFIX_REGEX.test(cleaned)) {
+    return true;
+  }
+  const wordCount = cleaned.split(/\s+/).filter(Boolean).length;
+  if (wordCount > 8 || cleaned.length > 85) return true;
+  return false;
+}
+
+export function isValidSkStructureEntry(
+  jabatan?: string | null,
+  nama?: string | null,
+  _unitBidang?: string | null
+): boolean {
+  if (isNonStructuralSkKey(jabatan)) return false;
+  if (isPlaceholderSkName(nama)) return false;
+  if (isLegalClauseNotPersonName(nama)) return false;
+  return true;
+}
+
 /**
  * Looks up decrypted member records for matching NIA, member_id, and linked UID.
  */
@@ -275,49 +347,114 @@ export function detectKoorzonInfo(
   };
 }
 
+export function inferSectionTypeFromUnit(
+  jabatan: string,
+  unitBidang: string
+): SkSectionType {
+  if (isNonCadrePatronPosition(jabatan, unitBidang)) {
+    return 'PELINDUNG_PEMBINA';
+  }
+  const unitLower = String(unitBidang || '').toLowerCase();
+  if (unitLower.includes('departemen')) return 'DEPARTEMEN';
+  if (/\b(badan|cbp|kpp|dkc|dkac|dkp|scc|koorzon|korwil)\b/i.test(unitLower)) return 'BADAN';
+  if (unitLower.includes('lembaga')) return 'LEMBAGA';
+  return 'PENGURUS_HARIAN';
+}
+
 export function getDefaultTupoksiForRole(
   jabatan: string,
   unitBidang: string,
-  sectionType: SkSectionType,
+  sectionType?: SkSectionType,
   isKoorzon = false
 ): string {
-  const jabLower = jabatan.toLowerCase();
+  const jabClean = String(jabatan || '').trim();
+  const jabLower = jabClean.toLowerCase();
+  const unitClean = String(unitBidang || 'Pengurus Harian').trim() || 'Pengurus Harian';
+  const unitLower = unitClean.toLowerCase();
+  const resolvedSection = sectionType || inferSectionTypeFromUnit(jabClean, unitClean);
 
-  if (sectionType === 'PELINDUNG_PEMBINA' || isNonCadrePatronPosition(jabatan, unitBidang)) {
-    return 'Unsur Pelindung/Pembina kelembagaan (pihak sekolah/madrasah, pesantren, atau NU) — non-kader IPNU/IPPNU dan tidak menggunakan NIA.';
+  if (resolvedSection === 'PELINDUNG_PEMBINA' || isNonCadrePatronPosition(jabClean, unitClean)) {
+    if (/\b(pelindung|kepala\s+(?:sekolah|madrasah)|pengasuh|kyai|kiai|roisy?|\bnu\b|mwc|pcnu)\b/i.test(`${jabLower} ${unitLower}`)) {
+      return 'Memberikan perlindungan kelembagaan, arahan kebijakan, serta dukungan fasilitasi kegiatan kepengurusan bersama pihak sekolah/madrasah, pesantren, atau NU (unsur eksternal non-NIA).';
+    }
+    return 'Memberikan bimbingan organisasi, pendampingan kaderisasi, serta pertimbangan dan nasihat strategis bagi pelaksanaan program kerja pimpinan (unsur non-NIA).';
   }
 
-  if (isKoorzon) {
-    return 'Mengkoordinasikan, membina, dan melakukan visitasi roadshow PAC serta Pimpinan Komisariat (PK) di wilayah zonanya; mengisi catatan bimbingan CORE dan mengajukan pembaruan data wilayah.';
+  if (isKoorzon || /\b(koorzon|koordinator\s*zona|korwil|koordinator\s*wilayah)\b/i.test(`${jabLower} ${unitLower}`)) {
+    return 'Mengoordinasikan, membina, dan melaksanakan visitasi roadshow PAC serta Pimpinan Komisariat (PK) pada wilayah zonanya; memantau konsolidasi kaderisasi, mengisi catatan bimbingan CORE, dan mengusulkan pembaruan data wilayah.';
   }
 
-  if (sectionType === 'PENGURUS_HARIAN') {
+  if (resolvedSection === 'PENGURUS_HARIAN') {
     if (/\bwakil\s+ketua\b|\bwaka\b/i.test(jabLower)) {
-      return `Membantu Ketua dalam merumuskan kebijakan, mengoordinasikan program kerja pada rumpun ${unitBidang}, serta menyelenggarakan agenda dan presensi kegiatan bidang.`;
+      return `Membantu Ketua dalam merumuskan kebijakan, mengoordinasikan perencanaan dan pelaksanaan program pada lingkup ${jabClean} (${unitClean}), serta mengawal agenda kegiatan bidang.`;
     }
     if (/\bketua\b/i.test(jabLower)) {
-      return 'Pemegang mandat pimpinan tertinggi pada tingkatannya; memimpin rapat pleno/harian, mengesahkan kebijakan organisasi, dan menandatangani/memvalidasi surat resmi.';
+      return 'Pemegang mandat pimpinan tertinggi pada tingkatannya; memimpin rapat harian dan pleno, mengarahkan kebijakan strategis organisasi, mengoordinasikan seluruh bidang, serta menandatangani dan memvalidasi surat resmi.';
     }
     if (/\bwakil\s+sekretaris\b/i.test(jabLower)) {
-      return 'Membantu Sekretaris Umum dalam pelaksanaan kesekretariatan, notulensi rapat, pendampingan departemen/lembaga, dan pengarsipan surat.';
+      return 'Membantu Sekretaris dalam pelaksanaan administrasi kesekretariatan, pencatatan notulensi rapat, pengarsipan surat masuk-keluar, serta pendampingan tertib administrasi departemen, badan, dan lembaga.';
     }
     if (/\bsekretaris\b/i.test(jabLower)) {
-      return 'Penanggung jawab administrasi & kesekretariatan induk (persuratan terkunci tingkatan, agenda, arsip) serta pengajuan pembaruan data anggota dan PK melalui moderasi.';
+      return 'Penanggung jawab utama tata kelola kesekretariatan dan administrasi induk; mengelola penomoran & persuratan resmi terkunci, buku agenda, notulensi rapat, pengajuan pembaruan data anggota/PK, serta penyusunan laporan organisasi.';
+    }
+    if (/\bwakil\s+bendahara\b/i.test(jabLower)) {
+      return 'Membantu Bendahara dalam pencatatan transaksi kas masuk-keluar, penghimpunan iuran/donasi kegiatan, verifikasi bukti pengeluaran bidang, serta penyusunan berkas laporan keuangan.';
     }
     if (/\bbendahara\b/i.test(jabLower)) {
-      return 'Mengelola administrasi keuangan, buku kas umum, iuran/donasi kegiatan, serta menyusun laporan pertanggungjawaban keuangan akhir masa khidmat.';
+      return 'Penanggung jawab pengelolaan keuangan organisasi; menyusun rancangan anggaran, mengelola buku kas umum, mengendalikan pencairan dana kegiatan atas persetujuan Ketua, serta menyusun laporan pertanggungjawaban keuangan.';
     }
   }
 
+  if (resolvedSection === 'BADAN') {
+    if (/\b(komandan|ketua|kepala|koordinator)\b/i.test(jabLower)) {
+      return `Memimpin komando operasional, latihan kepanduan, dan pembinaan kader pada ${unitClean}; menyelenggarakan agenda, presensi kegiatan, pengabdian sosial-kemanusiaan, serta pelaporan realisasi LPJ badan.`;
+    }
+    if (/\bwakil\s+sekretaris\b/i.test(jabLower)) {
+      return `Membantu Sekretaris dalam tata kelola administrasi, jadwal latihan, daftar hadir kegiatan, dan pengarsipan dokumen internal ${unitClean}.`;
+    }
+    if (/\bsekretaris\b/i.test(jabLower)) {
+      return `Mengelola administrasi kesekretariatan ${unitClean}, surat tugas kegiatan, pencatatan presensi QR, notulensi rapat internal, dan kompilasi laporan realisasi program kerja.`;
+    }
+    if (/\bbendahara\b/i.test(jabLower)) {
+      return `Mengelola anggaran dan pencatatan kas logistik operasional ${unitClean} serta menyampaikan laporan penggunaan dana kepada Bendahara induk.`;
+    }
+    return `Melaksanakan tugas kepanduan, aksi sosial-kemanusiaan, pelatihan taktis, dan program kerja operasional pada ${unitClean}.`;
+  }
+
+  if (resolvedSection === 'LEMBAGA') {
+    if (/\b(direktur|ketua|kepala|koordinator)\b/i.test(jabLower)) {
+      return `Memimpin pengelolaan program kerja keahlian, kajian, dan layanan strategis pada ${unitClean}; mengoordinasikan tim pelaksana serta melaporkan capaian output kepada Pengurus Harian.`;
+    }
+    if (/\bwakil\s+sekretaris\b/i.test(jabLower)) {
+      return `Membantu pengelolaan administrasi, jadwal produksi/kegiatan, notulensi rapat, dan dokumentasi program kerja ${unitClean}.`;
+    }
+    if (/\bsekretaris\b/i.test(jabLower)) {
+      return `Menyelenggarakan administrasi internal ${unitClean}, notulensi rapat, penjadwalan agenda, presensi kegiatan, serta kompilasi laporan capaian untuk lampiran LPJ.`;
+    }
+    if (/\bbendahara\b/i.test(jabLower)) {
+      return `Mengelola pencatatan kas operasional, pengelolaan pembiayaan atau usaha mandiri, dan pelaporan keuangan pada ${unitClean}.`;
+    }
+    return `Melaksanakan tugas teknis keahlian, kajian/penerbitan/kewirausahaan, serta program operasional pada ${unitClean}.`;
+  }
+
+  // DEPARTEMEN & Fallback Bidang Lainnya
+  if (/\bwakil\s+(ketua|koordinator)\b/i.test(jabLower)) {
+    return `Membantu Koordinator dalam merancang, melaksanakan, dan memantau program kerja operasional pada ${unitClean}.`;
+  }
+  if (/\b(ketua|koordinator|kepala)\b/i.test(jabLower)) {
+    return `Memimpin perencanaan, koordinasi, pelaksanaan, dan evaluasi program kerja ${unitClean}, termasuk penyelenggaraan agenda, presensi QR, dan pelaporan realisasi LPJ bidang.`;
+  }
+  if (/\bwakil\s+sekretaris\b/i.test(jabLower)) {
+    return `Membantu Sekretaris dalam administrasi, pendataan kegiatan, notulensi rapat, dan pengarsipan dokumen ${unitClean}.`;
+  }
   if (/\bsekretaris\b/i.test(jabLower)) {
-    return `Mengelola administrasi internal ${unitBidang}, menyiapkan notulensi/agenda rapat bidang, absensi QR kegiatan, dan kompilasi realisasi program kerja untuk lampiran LPJ.`;
+    return `Mengelola administrasi internal ${unitClean}, menyiapkan notulensi/agenda rapat bidang, absensi QR kegiatan, dan kompilasi realisasi program kerja untuk lampiran LPJ.`;
+  }
+  if (/\bbendahara\b/i.test(jabLower)) {
+    return `Membantu penyusunan rancangan anggaran kegiatan dan pencatatan penggunaan dana operasional pada ${unitClean}.`;
   }
 
-  if (/\b(ketua|koordinator|direktur|komandan|kepala)\b/i.test(jabLower)) {
-    return `Memimpin perencanaan, pelaksanaan, dan evaluasi program kerja ${unitBidang}, termasuk penyelenggaraan agenda, presensi QR, dan pelaporan realisasi LPJ bidang.`;
-  }
-
-  return `Melaksanakan program kerja operasional pada ${unitBidang}, mendukung pelaksanaan agenda kegiatan, dan melaporkan capaian output bidang.`;
+  return `Melaksanakan program kerja operasional pada ${unitClean}, mendukung pelaksanaan agenda kegiatan, dan melaporkan capaian output bidang.`;
 }
 
 function detectSectionHeader(line: string): {
@@ -481,7 +618,7 @@ function splitNamesList(rawRightHand: string): string[] {
   return rawChunks
     .map((chunk) => chunk.replace(/§DEG§/g, ', ').trim())
     .map((chunk) => normalizeMemberName(chunk))
-    .filter((name) => name.length >= 2 && !/^(?:nihil|kosong|-+)$/i.test(name));
+    .filter((name) => hasValidSkPersonName(name) && !isLegalClauseNotPersonName(name));
 }
 
 /**
@@ -504,6 +641,9 @@ export function parseSkText(rawText: string, options: ParseSkOptions = {}): Pars
   let currentUnitBidang = 'Pengurus Harian';
   let currentSectionType: SkSectionType = 'PENGURUS_HARIAN';
   let pendingJabatan: string | null = null;
+  let inDiktumPreamble = false;
+  let hasEnteredLampiran = false;
+  let inClosingFooter = false;
 
   const pushEntry = (jabatanRaw: string, namaRaw: string) => {
     const cleanJabatan = jabatanRaw
@@ -512,12 +652,16 @@ export function parseSkText(rawText: string, options: ParseSkOptions = {}): Pars
       .replace(/\s+/g, ' ')
       .trim();
 
+    if (isNonStructuralSkKey(cleanJabatan)) return;
+
     const isPatron =
       currentSectionType === 'PELINDUNG_PEMBINA' ||
       isNonCadrePatronPosition(cleanJabatan, currentUnitBidang);
 
     const names = splitNamesList(namaRaw);
     for (const nama of names) {
+      if (!isValidSkStructureEntry(cleanJabatan, nama, currentUnitBidang)) continue;
+
       const role_workspace = classifyWorkspaceRole(cleanJabatan, currentSectionType);
       const koorzonInfo = isPatron
         ? { is_koorzon: false, assigned_zona: '', covered_kecamatan: [] as string[] }
@@ -555,11 +699,56 @@ export function parseSkText(rawText: string, options: ParseSkOptions = {}): Pars
   };
 
   for (const line of lines) {
+    // 0a. Detect explicit Lampiran / Susunan Pengurus start (re-enters structure parsing after Page 1 SK diktum)
+    if (
+      /^(?:lampiran\b|susunan\s+pengurus\b)/i.test(line) &&
+      !line.toLowerCase().startsWith('lampiran :') &&
+      !line.toLowerCase().startsWith('lampiran:')
+    ) {
+      inDiktumPreamble = false;
+      inClosingFooter = false;
+      hasEnteredLampiran = true;
+      pendingJabatan = null;
+      continue;
+    }
+
+    // 0b. Detect SK Body / Diktum markers (Menimbang, Mengingat, Memutuskan, Menetapkan) before Lampiran
+    if (
+      !hasEnteredLampiran &&
+      /^(?:menimbang|mengingat|memperhatikan|memutuskan|menetapkan|bismillah|surat\s+keputusan)\b/i.test(
+        line
+      )
+    ) {
+      inDiktumPreamble = true;
+      pendingJabatan = null;
+      continue;
+    }
+
+    // 0c. Detect Closing / Signature / Tembusan block
+    if (
+      /^(?:ditetapkan\s+di\b|wallahul\s+muwaffiq|tembusan\b|di\s*tembus(?:kan)?\b|ditembuskan\b)/i.test(
+        line
+      )
+    ) {
+      inClosingFooter = true;
+      pendingJabatan = null;
+      continue;
+    }
+
     // 1. Check section headers (PENGURUS HARIAN, DEPARTEMEN ..., BADAN ..., LEMBAGA ...)
     const header = detectSectionHeader(line);
     if (header) {
       currentUnitBidang = header.unit_bidang;
       currentSectionType = header.section_type;
+      pendingJabatan = null;
+      inDiktumPreamble = false;
+      inClosingFooter = false;
+      hasEnteredLampiran = true;
+      continue;
+    }
+
+    // Skip lines belonging to SK diktum preamble or closing signature/tembusan block
+    if (inDiktumPreamble || inClosingFooter) {
       pendingJabatan = null;
       continue;
     }
@@ -581,16 +770,20 @@ export function parseSkText(rawText: string, options: ParseSkOptions = {}): Pars
       const left = line.slice(0, colonIdx).trim();
       const right = line.slice(colonIdx + 1).trim();
 
-      // Skip metadata lines like "Nomor : ..." or "Tanggal : ..."
-      if (/^(?:nomor|no\.?|tanggal|tgl\.?|masa\s+khidmat|periode)$/i.test(left)) {
+      // Skip all non-structural SK diktum / metadata / tembusan / footer keys
+      if (isNonStructuralSkKey(left)) {
         pendingJabatan = null;
         continue;
       }
 
       if (left.length <= 80) {
         if (right.length > 0) {
-          pushEntry(left, right);
-          pendingJabatan = left;
+          if (isPlaceholderSkName(right) || isLegalClauseNotPersonName(right)) {
+            pendingJabatan = null;
+          } else {
+            pushEntry(left, right);
+            pendingJabatan = left;
+          }
         } else {
           // e.g. "Anggota :" followed by bulleted/numbered names on subsequent lines
           pendingJabatan = left;
@@ -600,7 +793,11 @@ export function parseSkText(rawText: string, options: ParseSkOptions = {}): Pars
     }
 
     // 3. Handle multi-line list beneath pendingJabatan (e.g., "1. Rekan Ali" or "- Rekanita Siti")
-    if (pendingJabatan && /^(?:[0-9]+[.)]|[\-–—•*])\s+/.test(line)) {
+    if (
+      pendingJabatan &&
+      !isNonStructuralSkKey(pendingJabatan) &&
+      /^(?:[0-9]+[.)]|[\-–—•*])\s+/.test(line)
+    ) {
       pushEntry(pendingJabatan, line);
       continue;
     }

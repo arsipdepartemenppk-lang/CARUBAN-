@@ -3,6 +3,7 @@ import {
   resolveEffectiveWorkspaceSkDates,
 } from './pedomanIpnuIppnu';
 import { getSkCountdownInfo, toReadableDateString } from './timestampUtils';
+import { isValidSkStructureEntry } from './skParser';
 import type {
   Workspace,
   WorkspaceBanom,
@@ -201,7 +202,10 @@ export function evaluateWorkspaceSkVerification(
 
   const sanitizedRingkas: WorkspaceSkSummaryMember[] = Array.isArray(ws.sk_susunan_ringkas)
     ? ws.sk_susunan_ringkas
-        .filter((row) => row && row.nama && row.jabatan)
+        .filter(
+          (row) =>
+            row && isValidSkStructureEntry(row.jabatan, row.nama, row.unit_bidang)
+        )
         .map((row) => ({
           unit_bidang: String(row.unit_bidang || 'Pengurus Harian'),
           jabatan: String(row.jabatan),

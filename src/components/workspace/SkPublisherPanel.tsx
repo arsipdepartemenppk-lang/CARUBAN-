@@ -27,6 +27,7 @@ import {
 } from '../../services/workspaceService';
 import {
   extractPdfText,
+  isValidSkStructureEntry,
   parseSkText,
   type LookupMemberCandidate,
 } from '../../utils/skParser';
@@ -495,7 +496,9 @@ export const SkPublisherPanel: React.FC<SkPublisherPanelProps> = ({
       return;
     }
 
-    const validEntries = matchedEntries.filter((entry) => entry.nama.trim() && entry.jabatan.trim());
+    const validEntries = matchedEntries.filter((entry) =>
+      isValidSkStructureEntry(entry.jabatan, entry.nama, entry.unit_bidang)
+    );
     if (validEntries.length === 0) {
       showToast(
         'Daftar susunan pengurus SK masih kosong. Unggah PDF SK, parse teks SK, atau tambahkan baris pengurus.',

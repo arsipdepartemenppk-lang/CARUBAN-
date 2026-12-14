@@ -5,6 +5,7 @@ import {
   Award,
   Calendar,
   Download,
+  Edit3,
   ExternalLink,
   GraduationCap,
   IdCard,
@@ -12,17 +13,27 @@ import {
   Mail,
   MapPin,
   Phone,
+  Plus,
   Search,
   ShieldCheck,
+  Sparkles,
+  Trash2,
   UserCheck,
   Users,
   X,
   Eye,
 } from 'lucide-react';
 import { cn } from '../../lib/utils';
+import { useFirebase } from '../FirebaseProvider';
 import { useToast } from '../Toast';
 import { FilePreviewModal } from '../FilePreviewModal';
-import { getWorkspaceRoleLabel } from '../../services/workspaceService';
+import { isAdminOrDeveloper } from '../../utils/rbac';
+import {
+  deleteWorkspaceMemberDirect,
+  getWorkspaceRoleLabel,
+  saveWorkspaceMemberDirect,
+  syncWorkspaceMembersDefaultTupoksi,
+} from '../../services/workspaceService';
 import { safeRenderText, toReadableDateString } from '../../utils/timestampUtils';
 import {
   doesMemberMatchWorkspaceScope,
@@ -33,11 +44,17 @@ import {
   normalizeTextToken,
 } from '../../utils/workspaceRosterUtils';
 import { resolveMemberDualNia } from '../../utils/niaGenerator';
+import {
+  getDefaultTupoksiForRole,
+  inferSectionTypeFromUnit,
+  isValidSkStructureEntry,
+} from '../../utils/skParser';
 import type { Member } from '../../pages/DataAnggota';
 import type {
   Workspace,
   WorkspaceCapability,
   WorkspaceMember,
+  WorkspaceRole,
 } from '../../types/workspace';
 
 interface WorkspaceRosterAndMembersProps {
@@ -71,8 +88,11 @@ export const WorkspaceRosterAndMembers: React.FC<WorkspaceRosterAndMembersProps>
   workspace,
   wsMembers,
   allMembers,
+  capability,
 }) => {
+  const { user, userData, role } = useFirebase();
   const { showToast } = useToast();
+  const canEditPengurus = isAdminOrDeveloper(role) || capability.isDeveloperFullControl;
 
   const [subTab, setSubTab] = useState<RosterSubTab>('pengurus');
   const [searchTerm, setSearchTerm] = useState('');
@@ -95,22 +115,54 @@ export const WorkspaceRosterAndMembers: React.FC<WorkspaceRosterAndMembersProps>
     title: string;
   } | null>(null);
 
-  const activeWsMembers = useMemo(
-    () => wsMembers.filter((m) => m.is_active !== false),
+  // Admin & Developer Pengurus CRUD state
+  const [isPengurusModalOpen, setIsPengurusModalOpen] = useState(false);
+  const [editingPengurusId, setEditingPengurusId] = useState<string | null>(null);
+  const [savingPengurus, setSavingPengurus] = useState(false);
+  const [confirmDeletePengurus, setConfirmDeletePengurus] = useState<WorkspaceMember | null>(null);
+  const [deletingPengurus, setDeletingPengurus] = useState(false);
+  const [isConfirmSyncTupoksiOpen, setIsConfirmSyncTupoksiOpen] = useState(false);
+  const [syncingTupoksiBatch, setSyncingTupoksiBatch] = useState(false);
+  const [pengurusForm, setPengurusForm] = useState({
+    nama: '',
+    nia: '',
+    nia_cabang: '',
+    nia_pusat: '',
+    email: '',
+    uid: '',
+    member_id: '',
+    unit_bidang: 'Pengurus Harian',
+    jabatan: '',
+    role_workspace: 'BPH_BIDANG' as WorkspaceRole,
+    tupoksi: '',
+    is_koorzon: false,
+    assigned_zona: '',
+    covered_kecamatan_text: '',
+    access_valid_from: workspace.tgl_mulai_sk || '',
+    access_valid_until: workspace.tgl_berakhir_sk || '',
+  });
+
+  const validWsMembers = useMemo(
+    () => wsMembers.filter((m) => isValidSkStructureEntry(m.jabatan, m.nama, m.unit_bidang)),
     [wsMembers]
   );
+
+  const activeWsMembers = useMemo(
+    () => validWsMembers.filter((m) => m.is_active !== false),
+    [validWsMembers]
+  );
   const archivedWsMembers = useMemo(
-    () => wsMembers.filter((m) => m.is_active === false),
-    [wsMembers]
+    () => validWsMembers.filter((m) => m.is_active === false),
+    [validWsMembers]
   );
 
   // Match each WorkspaceMember with its full decrypted Member identity
   const enrichedPengurusAll = useMemo<EnrichedPengurusRow[]>(() => {
-    return wsMembers.map((wsMember) => ({
+    return validWsMembers.map((wsMember) => ({
       wsMember,
       matchedMember: matchWorkspaceMemberIdentity(wsMember, allMembers),
     }));
-  }, [wsMembers, allMembers]);
+  }, [validWsMembers, allMembers]);
 
   // Reverse index: member.id -> active WorkspaceMember roles in this workspace
   const positionsByMemberId = useMemo(() => {
@@ -179,6 +231,27 @@ export const WorkspaceRosterAndMembers: React.FC<WorkspaceRosterAndMembersProps>
     );
   };
 
+  const availableUnsurOptions = useMemo(() => {
+    const modeMembers = pengurusStatusMode === 'active' ? activeWsMembers : archivedWsMembers;
+    const allOpts: Array<{ value: PengurusUnsurFilter; label: string }> = [
+      { value: 'ALL', label: 'Semua Unsur Struktur' },
+      { value: 'PH', label: 'Pengurus Harian (BPH)' },
+      { value: 'DEPT', label: 'Departemen' },
+      { value: 'BADAN', label: workspace.banom === 'IPPNU' ? 'Badan / KPP' : 'Badan / CBP' },
+      { value: 'LEMBAGA', label: 'Lembaga' },
+      { value: 'PELINDUNG', label: 'Pelindung / Pembina (Pihak Sekolah/Pesantren)' },
+    ];
+    return allOpts.filter(
+      (opt) => opt.value === 'ALL' || modeMembers.some((m) => matchesUnsurGroup(m, opt.value))
+    );
+  }, [pengurusStatusMode, activeWsMembers, archivedWsMembers, workspace.banom]);
+
+  const effectiveUnsurFilter: PengurusUnsurFilter = availableUnsurOptions.some(
+    (opt) => opt.value === unsurFilter
+  )
+    ? unsurFilter
+    : 'ALL';
+
   const filteredPengurus = useMemo(() => {
     const q = normalizeTextToken(searchTerm);
     return enrichedPengurusAll
@@ -187,7 +260,7 @@ export const WorkspaceRosterAndMembers: React.FC<WorkspaceRosterAndMembersProps>
           ? wsMember.is_active !== false
           : wsMember.is_active === false
       )
-      .filter(({ wsMember }) => matchesUnsurGroup(wsMember, unsurFilter))
+      .filter(({ wsMember }) => matchesUnsurGroup(wsMember, effectiveUnsurFilter))
       .filter(({ wsMember, matchedMember }) => {
         if (!q) return true;
         const fields = [
@@ -212,7 +285,7 @@ export const WorkspaceRosterAndMembers: React.FC<WorkspaceRosterAndMembersProps>
           .join(' ');
         return normalizeTextToken(fields).includes(q);
       });
-  }, [enrichedPengurusAll, pengurusStatusMode, unsurFilter, searchTerm]);
+  }, [enrichedPengurusAll, pengurusStatusMode, effectiveUnsurFilter, searchTerm]);
 
   const filteredAnggota = useMemo<EnrichedAnggotaRow[]>(() => {
     const q = normalizeTextToken(searchTerm);
@@ -389,6 +462,181 @@ export const WorkspaceRosterAndMembers: React.FC<WorkspaceRosterAndMembersProps>
     });
   };
 
+  const openCreatePengurusModal = () => {
+    setEditingPengurusId(null);
+    setPengurusForm({
+      nama: '',
+      nia: '',
+      nia_cabang: '',
+      nia_pusat: '',
+      email: '',
+      uid: '',
+      member_id: '',
+      unit_bidang: 'Pengurus Harian',
+      jabatan: '',
+      role_workspace: 'BPH_BIDANG',
+      tupoksi: '',
+      is_koorzon: false,
+      assigned_zona: '',
+      covered_kecamatan_text: '',
+      access_valid_from: workspace.tgl_mulai_sk || new Date().toISOString().slice(0, 10),
+      access_valid_until: workspace.tgl_berakhir_sk || new Date().toISOString().slice(0, 10),
+    });
+    setIsPengurusModalOpen(true);
+  };
+
+  const openEditPengurusModal = (wsMember: WorkspaceMember) => {
+    setEditingPengurusId(wsMember.id);
+    setPengurusForm({
+      nama: wsMember.nama || '',
+      nia: wsMember.nia || '',
+      nia_cabang: wsMember.nia_cabang || wsMember.nia || '',
+      nia_pusat: wsMember.nia_pusat || '',
+      email: wsMember.email || '',
+      uid: wsMember.uid || '',
+      member_id: wsMember.member_id || '',
+      unit_bidang: wsMember.unit_bidang || 'Pengurus Harian',
+      jabatan: wsMember.jabatan || '',
+      role_workspace: wsMember.role_workspace || 'BPH_BIDANG',
+      tupoksi: wsMember.tupoksi || '',
+      is_koorzon: Boolean(wsMember.is_koorzon),
+      assigned_zona: wsMember.assigned_zona || '',
+      covered_kecamatan_text: Array.isArray(wsMember.covered_kecamatan)
+        ? wsMember.covered_kecamatan.join(', ')
+        : '',
+      access_valid_from: wsMember.access_valid_from || workspace.tgl_mulai_sk || '',
+      access_valid_until: wsMember.access_valid_until || workspace.tgl_berakhir_sk || '',
+    });
+    setIsPengurusModalOpen(true);
+  };
+
+  const handleSavePengurus = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user?.uid || !canEditPengurus) return;
+    if (!pengurusForm.nama.trim() || !pengurusForm.jabatan.trim()) {
+      showToast('Nama lengkap dan jabatan pengurus wajib diisi.', 'error');
+      return;
+    }
+    setSavingPengurus(true);
+    try {
+      const actorRoleWs =
+        role === 'developer'
+          ? 'DEVELOPER'
+          : role === 'admin'
+            ? 'ADMIN'
+            : capability.roleWorkspace || 'WAKIL_ADMIN';
+      await saveWorkspaceMemberDirect({
+        workspace,
+        memberId: editingPengurusId || undefined,
+        roleWorkspace: actorRoleWs,
+        actor: {
+          uid: user.uid,
+          actorName: userData?.displayName || user.displayName || user.email || 'Admin',
+          actorEmail: user.email,
+        },
+        data: {
+          nama: pengurusForm.nama.trim(),
+          nia: (pengurusForm.nia_cabang || pengurusForm.nia || pengurusForm.nia_pusat).trim(),
+          nia_cabang: pengurusForm.nia_cabang.trim(),
+          nia_pusat: pengurusForm.nia_pusat.trim(),
+          email: pengurusForm.email.trim(),
+          uid: pengurusForm.uid.trim(),
+          member_id: pengurusForm.member_id.trim(),
+          unit_bidang: pengurusForm.unit_bidang.trim() || 'Pengurus Harian',
+          jabatan: pengurusForm.jabatan.trim(),
+          role_workspace: pengurusForm.role_workspace,
+          tupoksi: pengurusForm.tupoksi.trim(),
+          is_koorzon: workspace.tingkatan === 'PC' ? pengurusForm.is_koorzon : false,
+          assigned_zona:
+            workspace.tingkatan === 'PC' && pengurusForm.is_koorzon
+              ? pengurusForm.assigned_zona.trim()
+              : '',
+          covered_kecamatan:
+            workspace.tingkatan === 'PC' && pengurusForm.is_koorzon
+              ? pengurusForm.covered_kecamatan_text
+                  .split(',')
+                  .map((s) => s.trim())
+                  .filter(Boolean)
+              : [],
+          access_valid_from: pengurusForm.access_valid_from,
+          access_valid_until: pengurusForm.access_valid_until,
+        },
+      });
+      showToast(
+        editingPengurusId
+          ? 'Data kepengurusan berhasil diperbarui.'
+          : 'Pengurus baru berhasil ditambahkan.',
+        'success'
+      );
+      setIsPengurusModalOpen(false);
+    } catch (err: any) {
+      showToast(err?.message || 'Gagal menyimpan data kepengurusan.', 'error');
+    } finally {
+      setSavingPengurus(false);
+    }
+  };
+
+  const handleDeletePengurus = async () => {
+    if (!user?.uid || !canEditPengurus || !confirmDeletePengurus) return;
+    setDeletingPengurus(true);
+    try {
+      await deleteWorkspaceMemberDirect({
+        workspace,
+        member: confirmDeletePengurus,
+        roleWorkspace:
+          role === 'developer'
+            ? 'DEVELOPER'
+            : role === 'admin'
+              ? 'ADMIN'
+              : capability.roleWorkspace || 'WAKIL_ADMIN',
+        actor: {
+          uid: user.uid,
+          actorName: userData?.displayName || user.displayName || user.email || 'Admin',
+          actorEmail: user.email,
+        },
+      });
+      showToast('Data pengurus dihapus dari ruang kerja.', 'success');
+      setConfirmDeletePengurus(null);
+    } catch (err: any) {
+      showToast(err?.message || 'Gagal menghapus data pengurus.', 'error');
+    } finally {
+      setDeletingPengurus(false);
+    }
+  };
+
+  const handleBatchAlignTupoksi = async () => {
+    if (!user?.uid || !canEditPengurus) return;
+    setSyncingTupoksiBatch(true);
+    try {
+      const updatedCount = await syncWorkspaceMembersDefaultTupoksi({
+        workspace,
+        members: wsMembers,
+        roleWorkspace:
+          role === 'developer'
+            ? 'DEVELOPER'
+            : role === 'admin'
+              ? 'ADMIN'
+              : capability.roleWorkspace || 'WAKIL_ADMIN',
+        actor: {
+          uid: user.uid,
+          actorName: userData?.displayName || user.displayName || user.email || 'Admin',
+          actorEmail: user.email,
+        },
+      });
+      setIsConfirmSyncTupoksiOpen(false);
+      showToast(
+        updatedCount > 0
+          ? `Tupoksi ${updatedCount} pengurus berhasil diselaraskan dengan standar jabatan.`
+          : 'Seluruh uraian Tupoksi pengurus sudah sesuai standar.',
+        'success'
+      );
+    } catch (err: any) {
+      showToast(err?.message || 'Gagal menyelaraskan Tupoksi.', 'error');
+    } finally {
+      setSyncingTupoksiBatch(false);
+    }
+  };
+
   const renderAvatar = (name: string, photo?: string) => {
     const initials = String(name || 'K')
       .split(' ')
@@ -424,7 +672,9 @@ export const WorkspaceRosterAndMembers: React.FC<WorkspaceRosterAndMembersProps>
             {activeCadreCount}
           </p>
           <p className="text-[11px] text-emerald-600 dark:text-emerald-400 font-semibold mt-0.5">
-            {linkedIdentityCount} tertaut NIA/Nama
+            {linkedIdentityCount > 0
+              ? `${linkedIdentityCount} tertaut Data Anggota`
+              : `${activeWsMembers.length} tercatat di SK`}
             {activePatronCount > 0 ? ` · +${activePatronCount} Pelindung/Pembina` : ''}
           </p>
         </div>
@@ -499,6 +749,29 @@ export const WorkspaceRosterAndMembers: React.FC<WorkspaceRosterAndMembersProps>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {subTab === 'pengurus' && canEditPengurus && (
+              <>
+                <button
+                  type="button"
+                  onClick={openCreatePengurusModal}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-xs font-bold text-white cursor-pointer"
+                >
+                  <Plus size={14} />
+                  <span>Tambah Pengurus</span>
+                </button>
+                {pengurusStatusMode === 'active' && activeWsMembers.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setIsConfirmSyncTupoksiOpen(true)}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-emerald-500/35 bg-emerald-500/10 hover:bg-emerald-500/20 text-xs font-bold text-emerald-600 dark:text-emerald-400 cursor-pointer"
+                    title="Selaraskan uraian Tupoksi seluruh pengurus aktif sesuai standar jabatan IPNU/IPPNU"
+                  >
+                    <Sparkles size={13} />
+                    <span>Selaraskan Tupoksi</span>
+                  </button>
+                )}
+              </>
+            )}
             <button
               type="button"
               onClick={
@@ -555,16 +828,15 @@ export const WorkspaceRosterAndMembers: React.FC<WorkspaceRosterAndMembersProps>
               </select>
 
               <select
-                value={unsurFilter}
+                value={effectiveUnsurFilter}
                 onChange={(e) => setUnsurFilter(e.target.value as PengurusUnsurFilter)}
                 className="rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] px-3 py-2 text-xs font-semibold text-[var(--text-main)]"
               >
-                <option value="ALL">Semua Unsur Struktur</option>
-                <option value="PH">Pengurus Harian (BPH)</option>
-                <option value="DEPT">Departemen</option>
-                <option value="BADAN">Badan / CBP / KPP</option>
-                <option value="LEMBAGA">Lembaga</option>
-                <option value="PELINDUNG">Pelindung / Pembina (Pihak Sekolah/Pesantren)</option>
+                {availableUnsurOptions.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
               </select>
             </div>
           ) : (
@@ -696,19 +968,46 @@ export const WorkspaceRosterAndMembers: React.FC<WorkspaceRosterAndMembersProps>
                             Tanpa NIA &amp; Kaderisasi IPNU/IPPNU
                           </span>
 
-                          <button
-                            type="button"
-                            onClick={() => openPengurusIdentity(row)}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold cursor-pointer transition-colors"
-                          >
-                            <IdCard size={13} />
-                            <span>Detail Unsur</span>
-                          </button>
+                          <div className="flex items-center gap-1.5">
+                            {canEditPengurus && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => openEditPengurusModal(wsMember)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-[var(--border-main)] bg-[var(--bg-card)] hover:bg-[var(--bg-app)] text-xs font-bold text-[var(--text-main)] cursor-pointer transition-colors"
+                                  title="Edit data pengurus"
+                                >
+                                  <Edit3 size={12} />
+                                  <span>Edit</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeletePengurus(wsMember)}
+                                  className="inline-flex items-center justify-center p-1.5 rounded-xl border border-rose-500/30 bg-rose-500/10 hover:bg-rose-500/20 text-rose-500 cursor-pointer transition-colors"
+                                  title="Hapus pengurus"
+                                >
+                                  <Trash2 size={13} />
+                                </button>
+                              </>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => openPengurusIdentity(row)}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold cursor-pointer transition-colors"
+                            >
+                              <IdCard size={13} />
+                              <span>Detail Unsur</span>
+                            </button>
+                          </div>
                         </div>
                       </div>
                     );
                   }
 
+                  const cleanField = (val?: string | null) => {
+                    const s = String(val || '').trim();
+                    return s && s !== '-' ? s : '';
+                  };
                   const displayName = matchedMember?.namaLengkap || wsMember.nama;
                   const memberDual = resolveMemberDualNia(matchedMember);
                   const wsDual = resolveMemberDualNia(wsMember);
@@ -719,12 +1018,15 @@ export const WorkspaceRosterAndMembers: React.FC<WorkspaceRosterAndMembersProps>
                     niaPusatDisplay ||
                     memberDual.primaryNia ||
                     wsDual.primaryNia ||
-                    'Belum ada NIA';
-                  const displayPhone = matchedMember?.noHp || '-';
-                  const displayEmail = matchedMember?.email || wsMember.email || '-';
-                  const displaySchool = matchedMember?.namaSekolah || '-';
-                  const displayAddress = matchedMember?.alamatLengkap || '-';
-                  const displayBirth = matchedMember?.tanggalLahir || '-';
+                    '';
+                  const displayPhone = cleanField(matchedMember?.noHp);
+                  const displayEmail = cleanField(matchedMember?.email || wsMember.email);
+                  const displaySchool = cleanField(matchedMember?.namaSekolah);
+                  const displayAddress = cleanField(matchedMember?.alamatLengkap);
+                  const displayBirth = cleanField(matchedMember?.tanggalLahir);
+                  const hasIdentityDetails = Boolean(
+                    displayPhone || displayEmail || displaySchool || displayAddress || displayBirth
+                  );
                   const kaderBadges = extractKaderisasiBadges(matchedMember);
 
                   return (
@@ -742,13 +1044,9 @@ export const WorkspaceRosterAndMembers: React.FC<WorkspaceRosterAndMembersProps>
                                 <h3 className="text-sm font-black text-[var(--text-main)] truncate">
                                   {safeRenderText(displayName)}
                                 </h3>
-                                {matchedMember ? (
+                                {matchedMember && (
                                   <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/25">
                                     <Link2 size={10} /> Identitas Tertaut
-                                  </span>
-                                ) : (
-                                  <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/25">
-                                    Data SK Saja
                                   </span>
                                 )}
                               </div>
@@ -765,81 +1063,119 @@ export const WorkspaceRosterAndMembers: React.FC<WorkspaceRosterAndMembersProps>
                             </div>
                           </div>
 
-                          <div className="flex flex-col items-end gap-1 shrink-0">
-                            {niaCabangDisplay && niaPusatDisplay && niaCabangDisplay !== niaPusatDisplay ? (
-                              <>
-                                <span className="text-[10px] font-mono font-bold text-emerald-500 bg-[var(--bg-card)] border border-emerald-500/30 px-2 py-0.5 rounded-md" title="NIA Kab. Cirebon (Caruban Core)">
-                                  Kab. Cirebon: {niaCabangDisplay}
+                          {(niaCabangDisplay || niaPusatDisplay || displayNia) && (
+                            <div className="flex flex-col items-end gap-1 shrink-0">
+                              {niaCabangDisplay && niaPusatDisplay && niaCabangDisplay !== niaPusatDisplay ? (
+                                <>
+                                  <span className="text-[10px] font-mono font-bold text-emerald-500 bg-[var(--bg-card)] border border-emerald-500/30 px-2 py-0.5 rounded-md" title="NIA Kab. Cirebon (Caruban Core)">
+                                    Kab. Cirebon: {niaCabangDisplay}
+                                  </span>
+                                  <span className="text-[10px] font-mono font-bold text-sky-400 bg-[var(--bg-card)] border border-sky-500/30 px-2 py-0.5 rounded-md" title="NIA Resmi Pimpinan Pusat (PP)">
+                                    Pusat (PP): {niaPusatDisplay}
+                                  </span>
+                                </>
+                              ) : (
+                                <span
+                                  className="text-[11px] font-mono font-bold text-[var(--text-main)] bg-[var(--bg-card)] border border-[var(--border-main)] px-2.5 py-1 rounded-lg"
+                                  title={niaPusatDisplay && !niaCabangDisplay ? 'NIA Resmi Pimpinan Pusat (PP)' : 'NIA Kab. Cirebon (Caruban Core)'}
+                                >
+                                  {niaPusatDisplay && !niaCabangDisplay
+                                    ? `Pusat (PP): ${niaPusatDisplay}`
+                                    : safeRenderText(displayNia)}
                                 </span>
-                                <span className="text-[10px] font-mono font-bold text-sky-400 bg-[var(--bg-card)] border border-sky-500/30 px-2 py-0.5 rounded-md" title="NIA Resmi Pimpinan Pusat (PP)">
-                                  Pusat (PP): {niaPusatDisplay}
-                                </span>
-                              </>
-                            ) : (
-                              <span
-                                className="text-[11px] font-mono font-bold text-[var(--text-main)] bg-[var(--bg-card)] border border-[var(--border-main)] px-2.5 py-1 rounded-lg"
-                                title={niaPusatDisplay && !niaCabangDisplay ? 'NIA Resmi Pimpinan Pusat (PP)' : 'NIA Kab. Cirebon (Caruban Core)'}
-                              >
-                                {niaPusatDisplay && !niaCabangDisplay
-                                  ? `Pusat (PP): ${niaPusatDisplay}`
-                                  : safeRenderText(displayNia)}
-                              </span>
-                            )}
-                          </div>
-                        </div>
-
-                        {/* Identity Grid */}
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] bg-[var(--bg-card)] rounded-xl p-3 border border-[var(--border-main)]">
-                          <div className="flex items-center gap-2 min-w-0 text-[var(--text-main)]">
-                            <Phone size={12} className="text-emerald-500 shrink-0" />
-                            <span className="truncate">{safeRenderText(displayPhone)}</span>
-                          </div>
-                          <div className="flex items-center gap-2 min-w-0 text-[var(--text-main)]">
-                            <Mail size={12} className="text-sky-500 shrink-0" />
-                            <span className="truncate">{safeRenderText(displayEmail)}</span>
-                          </div>
-                          <div className="flex items-center gap-2 min-w-0 text-[var(--text-main)]">
-                            <GraduationCap size={12} className="text-amber-500 shrink-0" />
-                            <span className="truncate">{safeRenderText(displaySchool)}</span>
-                          </div>
-                          <div className="flex items-center gap-2 min-w-0 text-[var(--text-main)]">
-                            <Calendar size={12} className="text-violet-500 shrink-0" />
-                            <span className="truncate">Lahir: {safeRenderText(displayBirth)}</span>
-                          </div>
-                          <div className="sm:col-span-2 flex items-start gap-2 min-w-0 text-[var(--text-muted)]">
-                            <MapPin size={12} className="text-rose-500 shrink-0 mt-0.5" />
-                            <span className="line-clamp-1">{safeRenderText(displayAddress)}</span>
-                          </div>
-                        </div>
-                      </div>
-
-                      {/* Bottom Footer: Kaderisasi Badges & Open Identity Button */}
-                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          {kaderBadges.length > 0 ? (
-                            kaderBadges.map((b) => (
-                              <span
-                                key={b.jenjang}
-                                className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/25"
-                              >
-                                {b.jenjang}
-                              </span>
-                            ))
-                          ) : (
-                            <span className="text-[10px] text-[var(--text-muted)]">
-                              Jenjang kaderisasi belum terisi
-                            </span>
+                              )}
+                            </div>
                           )}
                         </div>
 
-                        <button
-                          type="button"
-                          onClick={() => openPengurusIdentity(row)}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer transition-colors"
-                        >
-                          <IdCard size={13} />
-                          <span>Lihat Identitas</span>
-                        </button>
+                        {/* Identity Grid (only shown when fields exist) */}
+                        {hasIdentityDetails && (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] bg-[var(--bg-card)] rounded-xl p-3 border border-[var(--border-main)]">
+                            {displayPhone && (
+                              <div className="flex items-center gap-2 min-w-0 text-[var(--text-main)]">
+                                <Phone size={12} className="text-emerald-500 shrink-0" />
+                                <span className="truncate">{safeRenderText(displayPhone)}</span>
+                              </div>
+                            )}
+                            {displayEmail && (
+                              <div className="flex items-center gap-2 min-w-0 text-[var(--text-main)]">
+                                <Mail size={12} className="text-sky-500 shrink-0" />
+                                <span className="truncate">{safeRenderText(displayEmail)}</span>
+                              </div>
+                            )}
+                            {displaySchool && (
+                              <div className="flex items-center gap-2 min-w-0 text-[var(--text-main)]">
+                                <GraduationCap size={12} className="text-amber-500 shrink-0" />
+                                <span className="truncate">{safeRenderText(displaySchool)}</span>
+                              </div>
+                            )}
+                            {displayBirth && (
+                              <div className="flex items-center gap-2 min-w-0 text-[var(--text-main)]">
+                                <Calendar size={12} className="text-violet-500 shrink-0" />
+                                <span className="truncate">Lahir: {safeRenderText(displayBirth)}</span>
+                              </div>
+                            )}
+                            {displayAddress && (
+                              <div className="sm:col-span-2 flex items-start gap-2 min-w-0 text-[var(--text-muted)]">
+                                <MapPin size={12} className="text-rose-500 shrink-0 mt-0.5" />
+                                <span className="line-clamp-1">{safeRenderText(displayAddress)}</span>
+                              </div>
+                            )}
+                          </div>
+                        )}
+
+                        {wsMember.tupoksi?.trim() && (
+                          <p className="text-[11px] text-[var(--text-muted)] leading-relaxed line-clamp-2 bg-[var(--bg-card)] rounded-xl px-3 py-2 border border-[var(--border-main)]">
+                            <span className="font-bold text-[var(--text-main)]">Tupoksi: </span>
+                            {safeRenderText(wsMember.tupoksi)}
+                          </p>
+                        )}
+                      </div>
+
+                      {/* Bottom Footer: Kaderisasi Badges & Actions */}
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {kaderBadges.map((b) => (
+                            <span
+                              key={b.jenjang}
+                              className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/25"
+                            >
+                              {b.jenjang}
+                            </span>
+                          ))}
+                        </div>
+
+                        <div className="flex items-center gap-1.5">
+                          {canEditPengurus && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => openEditPengurusModal(wsMember)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-[var(--border-main)] bg-[var(--bg-card)] hover:bg-[var(--bg-app)] text-xs font-bold text-[var(--text-main)] cursor-pointer transition-colors"
+                                title="Edit data pengurus & tupoksi"
+                              >
+                                <Edit3 size={12} />
+                                <span>Edit</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeletePengurus(wsMember)}
+                                className="inline-flex items-center justify-center p-1.5 rounded-xl border border-rose-500/30 bg-rose-500/10 hover:bg-rose-500/20 text-rose-500 cursor-pointer transition-colors"
+                                title="Hapus pengurus"
+                              >
+                                <Trash2 size={13} />
+                              </button>
+                            </>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => openPengurusIdentity(row)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer transition-colors"
+                          >
+                            <IdCard size={13} />
+                            <span>Lihat Identitas</span>
+                          </button>
+                        </div>
                       </div>
                     </div>
                   );
@@ -891,7 +1227,7 @@ export const WorkspaceRosterAndMembers: React.FC<WorkspaceRosterAndMembersProps>
                                 <p className="font-black text-[var(--text-main)]">
                                   {safeRenderText(member.namaLengkap)}
                                 </p>
-                                {(() => {
+                                  {(() => {
                                   const { niaCabang: cabangVal, niaPusat: pusatVal, primaryNia } = resolveMemberDualNia(member);
                                   if (cabangVal && pusatVal && cabangVal !== pusatVal) {
                                     return (
@@ -905,20 +1241,21 @@ export const WorkspaceRosterAndMembers: React.FC<WorkspaceRosterAndMembersProps>
                                       </div>
                                     );
                                   }
+                                  if (!cabangVal && !primaryNia && !pusatVal) {
+                                    return null;
+                                  }
                                   return (
                                     <p className="font-mono text-[11px] font-bold text-emerald-600 dark:text-emerald-400">
                                       {pusatVal && !cabangVal
                                         ? `Pusat (PP): ${pusatVal}`
-                                        : safeRenderText(
-                                            cabangVal || primaryNia,
-                                            'Belum ada NIA'
-                                          )}
+                                        : safeRenderText(cabangVal || primaryNia, '')}
                                     </p>
                                   );
                                 })()}
                                 <div className="flex flex-wrap gap-1 pt-0.5">
                                   <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-[var(--bg-app)] border border-[var(--border-main)] text-[var(--text-muted)]">
-                                    {member.organisasi || workspace.banom} · {member.statusPimpinan || '-'}
+                                    {member.organisasi || workspace.banom}
+                                    {member.statusPimpinan ? ` · ${member.statusPimpinan}` : ''}
                                   </span>
                                   <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-sky-500/10 text-sky-600 dark:text-sky-400 border border-sky-500/20">
                                     {member.statusKeanggotaan || 'Aktif'}
@@ -956,22 +1293,18 @@ export const WorkspaceRosterAndMembers: React.FC<WorkspaceRosterAndMembersProps>
                           </td>
 
                           <td className="py-3.5 px-4 align-top space-y-1.5">
-                            <div className="flex flex-wrap gap-1">
-                              {kaderBadges.length > 0 ? (
-                                kaderBadges.map((b) => (
+                            {kaderBadges.length > 0 && (
+                              <div className="flex flex-wrap gap-1">
+                                {kaderBadges.map((b) => (
                                   <span
                                     key={b.jenjang}
                                     className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/25"
                                   >
                                     {b.jenjang}
                                   </span>
-                                ))
-                              ) : (
-                                <span className="text-[10px] text-[var(--text-muted)]">
-                                  Belum Kaderisasi
-                                </span>
-                              )}
-                            </div>
+                                ))}
+                              </div>
+                            )}
                             {activePengurusPositions.length > 0 && (
                               <div className="flex flex-wrap gap-1">
                                 {activePengurusPositions.map((pos) => (
@@ -1154,7 +1487,10 @@ export const WorkspaceRosterAndMembers: React.FC<WorkspaceRosterAndMembersProps>
                         NIA Pusat (PP): {modalNiaPusat}
                       </span>
                     </div>
-                  ) : (
+                  ) : (modalNiaPusat ||
+                      modalNiaCabang ||
+                      selectedIdentity.member?.nomorIndukAnggota ||
+                      selectedIdentity.wsMember?.nia) ? (
                     <p className="font-mono text-xs font-bold text-emerald-600 dark:text-emerald-400">
                       {modalNiaPusat && !modalNiaCabang
                         ? `NIA Pusat (PP): ${modalNiaPusat}`
@@ -1162,10 +1498,10 @@ export const WorkspaceRosterAndMembers: React.FC<WorkspaceRosterAndMembersProps>
                             modalNiaCabang ||
                               selectedIdentity.member?.nomorIndukAnggota ||
                               selectedIdentity.wsMember?.nia,
-                            'Belum memiliki NIA'
+                            ''
                           )}`}
                     </p>
-                  )}
+                  ) : null}
                   {selectedIdentity.allActivePositions.length > 0 && (
                     <div className="flex flex-wrap gap-1.5 pt-1">
                       {selectedIdentity.allActivePositions.map((pos) => (
@@ -1363,23 +1699,424 @@ export const WorkspaceRosterAndMembers: React.FC<WorkspaceRosterAndMembersProps>
                   <span>Buka &amp; Cetak KTA di Data Anggota</span>
                 </Link>
               ) : (
-                <span className="text-[11px] text-[var(--text-muted)]">
-                  Pengurus belum tertaut dengan database anggota.
-                </span>
+                <span />
               )}
 
-              <button
-                type="button"
-                onClick={() => setSelectedIdentity(null)}
-                className="px-4 py-2 rounded-xl border border-[var(--border-main)] text-xs font-bold text-[var(--text-main)] hover:bg-[var(--bg-app)] cursor-pointer"
-              >
-                Tutup
-              </button>
+              <div className="flex items-center gap-2">
+                {canEditPengurus && selectedIdentity.wsMember && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = selectedIdentity.wsMember!;
+                      setSelectedIdentity(null);
+                      openEditPengurusModal(target);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer"
+                  >
+                    <Edit3 size={13} />
+                    <span>Edit Data Pengurus</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setSelectedIdentity(null)}
+                  className="px-4 py-2 rounded-xl border border-[var(--border-main)] text-xs font-bold text-[var(--text-main)] hover:bg-[var(--bg-app)] cursor-pointer"
+                >
+                  Tutup
+                </button>
+              </div>
             </div>
           </div>
         </div>
         );
       })()}
+
+      {/* Admin & Developer Add / Edit Pengurus Modal */}
+      {isPengurusModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <form
+            onSubmit={handleSavePengurus}
+            className="w-full max-w-2xl rounded-2xl border border-[var(--border-main)] bg-[var(--bg-card)] p-5 space-y-4 max-h-[90dvh] overflow-y-auto shadow-2xl"
+          >
+            <div className="flex items-center justify-between border-b border-[var(--border-main)] pb-3">
+              <div>
+                <h3 className="text-sm font-black text-[var(--text-main)]">
+                  {editingPengurusId
+                    ? 'Edit Data Kepengurusan (Admin & Developer)'
+                    : 'Tambah Data Kepengurusan (Admin & Developer)'}
+                </h3>
+                <p className="text-[11px] text-[var(--text-muted)]">
+                  Perubahan otomatis tersinkron ke Struktur SK, Verifikasi QR, dan Master PK (untuk tingkat PK).
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsPengurusModalOpen(false)}
+                className="p-1 text-[var(--text-muted)] cursor-pointer"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="text-[11px] font-semibold text-[var(--text-muted)] block mb-1">
+                  Nama Lengkap *
+                </label>
+                <input
+                  type="text"
+                  required
+                  list="roster-all-members"
+                  value={pengurusForm.nama}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    const matched = allMembers.find(
+                      (dm) => (dm.namaLengkap || '').toLowerCase() === val.trim().toLowerCase()
+                    );
+                    setPengurusForm((p) => ({
+                      ...p,
+                      nama: val,
+                      nia: matched?.nomorIndukAnggota || p.nia,
+                      nia_cabang: matched?.niaCabang || matched?.nomorIndukAnggota || p.nia_cabang,
+                      nia_pusat: matched?.niaPusat || p.nia_pusat,
+                      email: matched?.email || p.email,
+                      uid: matched?.userId || p.uid,
+                      member_id: matched?.id || p.member_id,
+                    }));
+                  }}
+                  className="w-full rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] px-3 py-2 text-xs text-[var(--text-main)]"
+                />
+                <datalist id="roster-all-members">
+                  {allMembers.slice(0, 120).map((dm) => (
+                    <option key={dm.id} value={dm.namaLengkap || ''} />
+                  ))}
+                </datalist>
+              </div>
+
+              <div>
+                <label className="text-[11px] font-semibold text-[var(--text-muted)] block mb-1">
+                  NIA Cabang (Caruban Core)
+                </label>
+                <input
+                  type="text"
+                  value={pengurusForm.nia_cabang}
+                  onChange={(e) =>
+                    setPengurusForm((p) => ({
+                      ...p,
+                      nia_cabang: e.target.value,
+                      nia: e.target.value || p.nia_pusat || p.nia,
+                    }))
+                  }
+                  placeholder="Contoh: 10.20.03.26.0001"
+                  className="w-full rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] px-3 py-2 text-xs font-mono text-[var(--text-main)]"
+                />
+              </div>
+
+              <div>
+                <label className="text-[11px] font-semibold text-[var(--text-muted)] block mb-1">
+                  NIA Pusat (PP)
+                </label>
+                <input
+                  type="text"
+                  value={pengurusForm.nia_pusat}
+                  onChange={(e) => setPengurusForm((p) => ({ ...p, nia_pusat: e.target.value }))}
+                  placeholder="Opsional"
+                  className="w-full rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] px-3 py-2 text-xs font-mono text-[var(--text-main)]"
+                />
+              </div>
+
+              <div>
+                <label className="text-[11px] font-semibold text-[var(--text-muted)] block mb-1">
+                  Unit / Bidang *
+                </label>
+                <input
+                  type="text"
+                  required
+                  list="roster-unit-presets"
+                  value={pengurusForm.unit_bidang}
+                  onChange={(e) => setPengurusForm((p) => ({ ...p, unit_bidang: e.target.value }))}
+                  className="w-full rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] px-3 py-2 text-xs text-[var(--text-main)]"
+                />
+                <datalist id="roster-unit-presets">
+                  <option value="Pengurus Harian" />
+                  <option value="Departemen Organisasi" />
+                  <option value="Departemen Pendidikan, Pengkaderan & Pengembangan SDM" />
+                  <option value="Departemen Dakwah & Pengabdian Masyarakat" />
+                  <option value="Departemen Jaringan Sekolah & Pondok Pesantren" />
+                  <option value="Departemen Olahraga, Seni & Budaya" />
+                  <option value={workspace.banom === 'IPPNU' ? 'Badan Korps Pelajar Putri (KPP)' : 'Badan Corp Brigade Pembangunan (CBP)'} />
+                  <option value="Lembaga Pers dan Penerbitan (LPP)" />
+                  <option value="Pelindung / Pembina" />
+                </datalist>
+              </div>
+
+              <div>
+                <label className="text-[11px] font-semibold text-[var(--text-muted)] block mb-1">
+                  Jabatan *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={pengurusForm.jabatan}
+                  onChange={(e) => setPengurusForm((p) => ({ ...p, jabatan: e.target.value }))}
+                  placeholder="Contoh: Ketua, Sekretaris, Koordinator..."
+                  className="w-full rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] px-3 py-2 text-xs text-[var(--text-main)]"
+                />
+              </div>
+
+              <div>
+                <label className="text-[11px] font-semibold text-[var(--text-muted)] block mb-1">
+                  Otorisasi Ruang Kerja
+                </label>
+                <select
+                  value={pengurusForm.role_workspace}
+                  onChange={(e) =>
+                    setPengurusForm((p) => ({ ...p, role_workspace: e.target.value as WorkspaceRole }))
+                  }
+                  className="w-full rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] px-3 py-2 text-xs text-[var(--text-main)]"
+                >
+                  <option value="VALIDATOR_KETUA">VALIDATOR_KETUA (Ketua)</option>
+                  <option value="WAKIL_ADMIN">WAKIL_ADMIN (Sekretaris Induk)</option>
+                  <option value="BENDAHARA">BENDAHARA (Bendahara)</option>
+                  <option value="BPH_BIDANG">BPH_BIDANG (Waka/Departemen/Badan/Lembaga)</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="text-[11px] font-semibold text-[var(--text-muted)] block mb-1">
+                  Email Akun Personal (Opsional)
+                </label>
+                <input
+                  type="email"
+                  value={pengurusForm.email}
+                  onChange={(e) => setPengurusForm((p) => ({ ...p, email: e.target.value }))}
+                  className="w-full rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] px-3 py-2 text-xs text-[var(--text-main)]"
+                />
+              </div>
+
+              <div>
+                <label className="text-[11px] font-semibold text-[var(--text-muted)] block mb-1">
+                  UID Firebase (Opsional)
+                </label>
+                <input
+                  type="text"
+                  value={pengurusForm.uid}
+                  onChange={(e) => setPengurusForm((p) => ({ ...p, uid: e.target.value }))}
+                  className="w-full rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] px-3 py-2 text-xs font-mono text-[var(--text-main)]"
+                />
+              </div>
+
+              <div className="sm:col-span-2 grid grid-cols-2 gap-2">
+                <div>
+                  <label className="text-[11px] font-semibold text-[var(--text-muted)] block mb-1">
+                    Akses Dari
+                  </label>
+                  <input
+                    type="date"
+                    value={pengurusForm.access_valid_from}
+                    onChange={(e) =>
+                      setPengurusForm((p) => ({ ...p, access_valid_from: e.target.value }))
+                    }
+                    className="w-full rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] px-2.5 py-2 text-xs text-[var(--text-main)]"
+                  />
+                </div>
+                <div>
+                  <label className="text-[11px] font-semibold text-[var(--text-muted)] block mb-1">
+                    Akses Sampai
+                  </label>
+                  <input
+                    type="date"
+                    value={pengurusForm.access_valid_until}
+                    onChange={(e) =>
+                      setPengurusForm((p) => ({ ...p, access_valid_until: e.target.value }))
+                    }
+                    className="w-full rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] px-2.5 py-2 text-xs text-[var(--text-main)]"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {workspace.tingkatan === 'PC' && (
+              <div className="rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] p-3 space-y-2.5">
+                <label className="inline-flex items-center gap-2 text-xs font-bold text-[var(--text-main)] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={pengurusForm.is_koorzon}
+                    onChange={(e) =>
+                      setPengurusForm((p) => ({ ...p, is_koorzon: e.target.checked }))
+                    }
+                    className="rounded border-[var(--border-main)]"
+                  />
+                  <span>Tandai sebagai Koordinator Zona (Koorzon)</span>
+                </label>
+                {pengurusForm.is_koorzon && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="text-[11px] font-semibold text-[var(--text-muted)] block mb-1">
+                        Zona Binaan
+                      </label>
+                      <input
+                        type="text"
+                        value={pengurusForm.assigned_zona}
+                        onChange={(e) =>
+                          setPengurusForm((p) => ({ ...p, assigned_zona: e.target.value }))
+                        }
+                        placeholder="Contoh: Zona 1"
+                        className="w-full rounded-xl border border-[var(--border-main)] bg-[var(--bg-card)] px-3 py-2 text-xs text-[var(--text-main)]"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[11px] font-semibold text-[var(--text-muted)] block mb-1">
+                        Kecamatan Binaan (pisahkan koma)
+                      </label>
+                      <input
+                        type="text"
+                        value={pengurusForm.covered_kecamatan_text}
+                        onChange={(e) =>
+                          setPengurusForm((p) => ({
+                            ...p,
+                            covered_kecamatan_text: e.target.value,
+                          }))
+                        }
+                        placeholder="Weru, Sumber, Plered"
+                        className="w-full rounded-xl border border-[var(--border-main)] bg-[var(--bg-card)] px-3 py-2 text-xs text-[var(--text-main)]"
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div>
+              <div className="flex items-center justify-between gap-2 mb-1">
+                <label className="text-[11px] font-semibold text-[var(--text-muted)]">
+                  Uraian Tupoksi
+                </label>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const suggested = getDefaultTupoksiForRole(
+                      pengurusForm.jabatan || 'Anggota',
+                      pengurusForm.unit_bidang || 'Pengurus Harian',
+                      inferSectionTypeFromUnit(pengurusForm.jabatan, pengurusForm.unit_bidang),
+                      pengurusForm.is_koorzon
+                    );
+                    setPengurusForm((p) => ({ ...p, tupoksi: suggested }));
+                  }}
+                  className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer"
+                >
+                  <Sparkles size={12} />
+                  <span>Sesuaikan Tupoksi Otomatis</span>
+                </button>
+              </div>
+              <textarea
+                rows={3}
+                value={pengurusForm.tupoksi}
+                onChange={(e) => setPengurusForm((p) => ({ ...p, tupoksi: e.target.value }))}
+                placeholder="Kosongkan untuk otomatis diisi sesuai jabatan & bidang, atau tulis uraian khusus..."
+                className="w-full rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] p-3 text-xs text-[var(--text-main)]"
+              />
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-[var(--border-main)]">
+              <button
+                type="button"
+                onClick={() => setIsPengurusModalOpen(false)}
+                className="px-4 py-2 rounded-xl border border-[var(--border-main)] text-xs font-semibold text-[var(--text-muted)] cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                disabled={savingPengurus}
+                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold disabled:opacity-50 cursor-pointer"
+              >
+                {savingPengurus ? 'Menyimpan...' : 'Simpan Perubahan'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Batch Align Tupoksi Confirmation Modal */}
+      {isConfirmSyncTupoksiOpen && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-md rounded-2xl border border-emerald-500/30 bg-[var(--bg-card)] p-5 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-[var(--border-main)] pb-3">
+              <h3 className="text-sm font-black text-[var(--text-main)]">
+                Selaraskan Tupoksi Pengurus Aktif?
+              </h3>
+              <button
+                type="button"
+                onClick={() => setIsConfirmSyncTupoksiOpen(false)}
+                className="p-1 text-[var(--text-muted)] cursor-pointer"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <p className="text-xs text-[var(--text-main)] leading-relaxed">
+              Uraian Tupoksi seluruh <span className="font-bold">{activeWsMembers.length} pengurus aktif</span> akan diperbarui mengikuti standar terbaru berdasarkan jabatan dan unit bidang masing-masing.
+            </p>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setIsConfirmSyncTupoksiOpen(false)}
+                className="px-4 py-2 rounded-xl border border-[var(--border-main)] text-xs font-semibold text-[var(--text-muted)] cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={syncingTupoksiBatch}
+                onClick={handleBatchAlignTupoksi}
+                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold disabled:opacity-50 cursor-pointer"
+              >
+                {syncingTupoksiBatch ? 'Menyelaraskan...' : 'Ya, Selaraskan Semua'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Pengurus Confirmation Modal */}
+      {confirmDeletePengurus && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-md rounded-2xl border border-rose-500/30 bg-[var(--bg-card)] p-5 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-[var(--border-main)] pb-3">
+              <h3 className="text-sm font-black text-rose-500">Hapus Pengurus Ruang Kerja?</h3>
+              <button
+                type="button"
+                onClick={() => setConfirmDeletePengurus(null)}
+                className="p-1 text-[var(--text-muted)] cursor-pointer"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <p className="text-xs text-[var(--text-main)] leading-relaxed">
+              Kursi pengurus{' '}
+              <span className="font-bold">{safeRenderText(confirmDeletePengurus.nama)}</span> (
+              {safeRenderText(confirmDeletePengurus.jabatan)}) akan dihapus permanen dari ruang kerja ini.
+            </p>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setConfirmDeletePengurus(null)}
+                className="px-4 py-2 rounded-xl border border-[var(--border-main)] text-xs font-semibold text-[var(--text-muted)] cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={deletingPengurus}
+                onClick={handleDeletePengurus}
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold disabled:opacity-50 cursor-pointer"
+              >
+                {deletingPengurus ? 'Menghapus...' : 'Hapus Permanen'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <FilePreviewModal
         isOpen={Boolean(previewCert)}
