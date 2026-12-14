@@ -22,6 +22,7 @@ import {
   isValidTopicIdentifier,
   verifyWebhookSecretHeader,
 } from './src/utils/webhookSecurity';
+import { isFirebaseIamPermissionError } from './src/utils/firebaseServerErrors';
 import {
   buildGeocodeCandidates,
   classifyNominatimResultPrecision,
@@ -589,10 +590,23 @@ async function startServer() {
         message.topic = cleanTopic;
       } else if (uids && Array.isArray(uids)) {
         const tokens: string[] = [];
-        for (const uid of uids.slice(0, 100)) {
-          const userDoc = await dbInstance.collection('users').doc(String(uid)).get();
-          const token = userDoc.data()?.fcmToken;
-          if (token) tokens.push(token);
+        try {
+          for (const uid of uids.slice(0, 100)) {
+            const userDoc = await dbInstance.collection('users').doc(String(uid)).get();
+            const token = userDoc.data()?.fcmToken;
+            if (token) tokens.push(token);
+          }
+        } catch (lookupErr) {
+          if (isFirebaseIamPermissionError(lookupErr)) {
+            console.warn('Firestore Admin lookup unavailable on current IAM tier; using in-app Firestore notification fallback.');
+            return res.status(200).json({
+              success: true,
+              sent: 0,
+              mode: 'in_app_firestore',
+              message: 'Notifikasi in-app aktif via Firestore; push FCM server memerlukan izin IAM Cloud Messaging.',
+            });
+          }
+          throw lookupErr;
         }
 
         if (tokens.length === 0) return res.json({ success: true, sent: 0 });
@@ -610,6 +624,15 @@ async function startServer() {
       await messaging.send(message);
       res.json({ success: true });
     } catch (error) {
+      if (isFirebaseIamPermissionError(error)) {
+        console.warn('FCM push unavailable on current IAM tier; using in-app Firestore notification fallback.');
+        return res.status(200).json({
+          success: true,
+          sent: 0,
+          mode: 'in_app_firestore',
+          message: 'Notifikasi in-app aktif via Firestore; push FCM server memerlukan izin IAM Cloud Messaging.',
+        });
+      }
       console.error('Error sending notification:', error);
       res.status(500).json({ error: 'Failed to send notification' });
     }
@@ -633,6 +656,14 @@ async function startServer() {
       await messaging.subscribeToTopic(cleanToken, cleanTopic);
       res.json({ success: true });
     } catch (error) {
+      if (isFirebaseIamPermissionError(error)) {
+        console.warn('FCM topic subscription unavailable on current IAM tier; using in-app Firestore notification fallback.');
+        return res.status(200).json({
+          success: true,
+          subscribed: false,
+          mode: 'in_app_firestore',
+        });
+      }
       console.error('Subscription error:', error);
       res.status(500).json({ error: 'Failed to subscribe to topic' });
     }
@@ -671,8 +702,7 @@ async function startServer() {
 
       res.json({ success: true, remindersSent: sentCount });
     } catch (error: any) {
-      const msg = String(error?.message || '');
-      if (msg.includes('PERMISSION_DENIED') || error?.code === 7) {
+      if (isFirebaseIamPermissionError(error)) {
         return res.status(200).json({
           success: true,
           remindersSent: 0,
