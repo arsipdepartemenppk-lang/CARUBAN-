@@ -28,6 +28,10 @@ service cloud.firestore {
         ];
     }
 
+    function hasUserDoc() {
+      return isSignedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
     function getUserRole() {
       return get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role;
     }
@@ -35,8 +39,7 @@ service cloud.firestore {
     // Tier 1: System Admin & Developer (ONLY roles allowed to edit/delete/write organizational database)
     function isAdmin() {
       return isSystemAdmin() || (
-        isSignedIn() &&
-        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        hasUserDoc() &&
         (getUserRole() == 'admin' || getUserRole() == 'developer')
       );
     }
@@ -208,13 +211,13 @@ service cloud.firestore {
              ];
     }
 
-    // User Profiles: Strict Anti-Privilege Escalation; origin & membership fields lock after initial setup (Admin-only changes afterwards)
+    // User Profiles: Strict Anti-Privilege Escalation; users only read & update their own profile (Admin/Sekretaris PC for RBAC management)
     match /users/{userId} {
-      allow get: if isSignedIn() && (request.auth.uid == userId || isSekretarisPC());
-      allow list: if isSekretarisPC();
+      allow get: if isSignedIn() && (request.auth.uid == userId || isAdmin() || isSekretarisPC());
+      allow list: if isAdmin() || isSekretarisPC();
 
       // Prevent Self-Assigned Role: Users cannot assign themselves admin/developer/PC on creation
-      allow create: if isSignedIn() && request.auth.uid == userId &&
+      allow create: if isSignedIn() && isValidId(userId) && request.auth.uid == userId &&
         isValidUserOrgProfile(request.resource.data) && (
         isSystemAdmin() ||
         (!('role' in request.resource.data) || request.resource.data.role == 'user' || request.resource.data.role == 'Anggota')
@@ -293,18 +296,19 @@ service cloud.firestore {
       }
     }
 
-    // Status & Presence (User's own session status)
+    // Status & Presence (Users only read/write their own session status; Admins can inspect)
     match /user_status/{userId} {
-      allow read: if isSignedIn();
-      allow write: if isSignedIn() && request.auth.uid == userId;
+      allow read: if isSignedIn() && (request.auth.uid == userId || isAdmin());
+      allow write: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
     }
     match /presence/{userId} {
-      allow read: if isSignedIn();
-      allow write: if isSignedIn() && request.auth.uid == userId;
+      allow read: if isSignedIn() && (request.auth.uid == userId || isAdmin());
+      allow write: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
     }
     match /typing/{id} {
-      allow read: if isSignedIn();
-      allow write: if isSignedIn() && request.resource.data.uid == request.auth.uid;
+      allow read: if isSignedIn() && (isAdmin() || resource.data.uid == request.auth.uid);
+      allow create: if isSignedIn() && isValidId(id) && request.resource.data.uid == request.auth.uid;
+      allow update, delete: if isSignedIn() && resource.data.uid == request.auth.uid;
     }
 
     function isValidMemberSelfClaim(memberId) {
@@ -342,9 +346,21 @@ service cloud.firestore {
              (!('updatedBy' in request.resource.data) || request.resource.data.updatedBy == request.auth.uid);
     }
 
-    // Data Anggota & Kader: Read for signed-in users; Admin/Developer full write; linked user may claim once or sync personal contact/photo
+    // Data Anggota & Kader: PK+ organizational officers & Admins read directory; regular users ONLY read/claim/sync their own linked record
     match /members/{memberId} {
-      allow read: if isSignedIn();
+      allow get: if isPK() || (
+        isSignedIn() && (
+          ('userId' in resource.data && resource.data.userId == request.auth.uid) ||
+          (hasUserDoc() &&
+           'memberId' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data &&
+           get(/databases/$(database)/documents/users/$(request.auth.uid)).data.memberId == memberId)
+        )
+      );
+      allow list: if isPK() || (
+        isSignedIn() &&
+        'userId' in resource.data &&
+        resource.data.userId == request.auth.uid
+      );
       allow create, delete: if isAdmin();
       allow update: if isSignedIn() && (
         isAdmin() ||
@@ -426,9 +442,9 @@ service cloud.firestore {
       allow delete: if isAdmin();
     }
 
-    // Database Pimpinan: Read for signed-in users (PII encrypted AES-256), ONLY Admin/Developer can write/edit/delete
+    // Database Pimpinan: Restricted to PK+ organizational officers (PII encrypted AES-256), ONLY Admin/Developer can write
     match /pimpinan/{pimpinanId} {
-      allow read: if isSignedIn();
+      allow read: if isPK();
       allow write: if isAdmin();
     }
 
@@ -489,7 +505,7 @@ service cloud.firestore {
       allow delete: if isAdmin();
     }
     match /templates/{id} {
-      allow read: if isPR() || isSignedIn();
+      allow read: if isSignedIn();
       allow create: if isAdmin() || isValidTemplateCreate() || (
         isSignedIn() &&
         'workspace_id' in request.resource.data &&
@@ -499,7 +515,7 @@ service cloud.firestore {
       allow update, delete: if isAdmin();
     }
     match /letterTemplates/{id} {
-      allow read: if isPR() || isSignedIn();
+      allow read: if isSignedIn();
       allow create: if isAdmin() || isValidTemplateCreate() || (
         isSignedIn() &&
         'workspace_id' in request.resource.data &&
@@ -658,20 +674,26 @@ service cloud.firestore {
     }
     match /attendances/{id} {
       allow get: if isValidId(id); // Public single-doc lookup for EventSummary verification
-      allow list: if isSignedIn();
+      allow list: if isPR() || (
+        isSignedIn() && (
+          ('userId' in resource.data && resource.data.userId == request.auth.uid) ||
+          ('memberId' in resource.data && resource.data.memberId == request.auth.uid) ||
+          ('scannedBy' in resource.data && resource.data.scannedBy == request.auth.uid)
+        )
+      );
       allow create: if isValidId(id) && isValidAttendanceCreate();
       allow update, delete: if isAdmin();
     }
 
-    // Audit & Activity Logs (Append-only or Admin-only cleanup)
+    // Audit & Activity Logs (Users can only read/write their own logs; PC/Admin for system monitoring)
     match /letter_audit_logs/{id} {
-      allow read: if isPR() || isSignedIn();
-      allow create: if isPR() || isSignedIn();
+      allow read: if isPR() || (isSignedIn() && 'userId' in resource.data && resource.data.userId == request.auth.uid);
+      allow create: if isPR() && (!('userId' in request.resource.data) || request.resource.data.userId == request.auth.uid);
       allow update, delete: if isAdmin();
     }
     match /activity_logs/{id} {
-      allow read: if isSignedIn();
-      allow create: if isSignedIn();
+      allow read: if isPC() || (isSignedIn() && 'userId' in resource.data && resource.data.userId == request.auth.uid);
+      allow create: if isSignedIn() && request.resource.data.userId == request.auth.uid;
       allow update, delete: if isAdmin();
     }
     // High-Security Encrypted Audit Trail (AES-256 + HMAC-SHA256)
@@ -686,7 +708,7 @@ service cloud.firestore {
       allow update, delete: if false; // strictly immutable audit trail
     }
     match /activities/{id} {
-      allow read: if isSignedIn();
+      allow read: if isAdmin() || (isSignedIn() && 'userId' in resource.data && resource.data.userId == request.auth.uid);
       allow write: if isAdmin();
     }
     function isValidCoreEvaluation(data) {
@@ -757,7 +779,7 @@ service cloud.firestore {
       allow write: if isAdmin();
     }
     match /kaderisasi/{id} {
-      allow read: if isSignedIn();
+      allow read: if isPK() || (isSignedIn() && 'userId' in resource.data && resource.data.userId == request.auth.uid);
       allow write: if isAdmin();
     }
     match /kader_logs/{id} {
@@ -807,19 +829,34 @@ service cloud.firestore {
 
     // Social, Community, & Communication
     match /internal_posts/{id} {
-      allow read: if isSignedIn();
-      allow create: if isSignedIn() && request.resource.data.authorUid == request.auth.uid;
+      allow read: if isAdmin() || (
+        isSignedIn() && (
+          resource.data.authorUid == request.auth.uid ||
+          !('status' in resource.data) ||
+          resource.data.status == 'published'
+        )
+      );
+      allow create: if isSignedIn() && isValidId(id) && request.resource.data.authorUid == request.auth.uid;
       allow update: if isSignedIn() && (
         isAdmin() ||
         (resource.data.authorUid == request.auth.uid && request.resource.data.authorUid == resource.data.authorUid) ||
-        (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['likes', 'comments', 'favorites', 'upvotes', 'downvotes']))
+        (
+          (!('status' in resource.data) || resource.data.status == 'published') &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['likes', 'comments', 'favorites', 'upvotes', 'downvotes']) &&
+          (!('likes' in request.resource.data) || (request.resource.data.likes is list && request.resource.data.likes.size() <= 2000)) &&
+          (!('comments' in request.resource.data) || (request.resource.data.comments is list && request.resource.data.comments.size() <= 2000)) &&
+          (!('favorites' in request.resource.data) || (request.resource.data.favorites is list && request.resource.data.favorites.size() <= 2000))
+        )
       );
       allow delete: if isAdmin() || (isSignedIn() && resource.data.authorUid == request.auth.uid);
     }
     match /stories/{id} {
       allow read: if isSignedIn();
-      allow create: if isSignedIn() && request.resource.data.authorUid == request.auth.uid;
-      allow update: if isSignedIn() && (resource.data.authorUid == request.auth.uid || isAdmin());
+      allow create: if isSignedIn() && isValidId(id) && request.resource.data.authorUid == request.auth.uid;
+      allow update: if isSignedIn() && isValidId(id) && (
+        isAdmin() ||
+        (resource.data.authorUid == request.auth.uid && request.resource.data.authorUid == resource.data.authorUid)
+      );
       allow delete: if isAdmin() || (isSignedIn() && resource.data.authorUid == request.auth.uid);
     }
     match /chat_rooms/{id} {
@@ -859,13 +896,26 @@ service cloud.firestore {
       }
     }
     match /chats/{id} {
-      allow read: if isSignedIn();
-      allow create: if isSignedIn() && request.resource.data.senderId == request.auth.uid;
+      allow read: if isAdmin() || (
+        isSignedIn() && (
+          resource.data.senderId == request.auth.uid ||
+          ('receiverId' in resource.data && resource.data.receiverId == request.auth.uid) ||
+          ('participants' in resource.data && resource.data.participants is list && request.auth.uid in resource.data.participants)
+        )
+      );
+      allow create: if isSignedIn() && isValidId(id) && request.resource.data.senderId == request.auth.uid;
+      allow update: if false;
       allow delete: if isAdmin() || (isSignedIn() && resource.data.senderId == request.auth.uid);
     }
     match /followers/{id} {
-      allow read: if isSignedIn();
-      allow create: if isSignedIn() && request.resource.data.followerId == request.auth.uid;
+      allow read: if isAdmin() || (
+        isSignedIn() && (
+          resource.data.followerId == request.auth.uid ||
+          ('followingId' in resource.data && resource.data.followingId == request.auth.uid)
+        )
+      );
+      allow create: if isSignedIn() && isValidId(id) && request.resource.data.followerId == request.auth.uid;
+      allow update: if false;
       allow delete: if isSignedIn() && resource.data.followerId == request.auth.uid;
     }
 
@@ -886,9 +936,25 @@ service cloud.firestore {
              (!('dismissedBy' in data) || (data.dismissedBy is list && data.dismissedBy.size() <= 500));
     }
 
-    // Notifications: Signed-in users can read & mark read/dismissed; PR+ can broadcast valid categories; new signups can emit KEANGGOTAAN notices
+    function canAccessNotificationDoc() {
+      return isAdmin() || (
+        isSignedIn() && (
+          ('createdBy' in resource.data && resource.data.createdBy == request.auth.uid) ||
+          ('targetUserId' in resource.data && resource.data.targetUserId == request.auth.uid) ||
+          ('userId' in resource.data && (resource.data.userId == request.auth.uid || resource.data.userId == 'all')) ||
+          ('targetRole' in resource.data && (
+            resource.data.targetRole == 'all' ||
+            (hasUserDoc() && resource.data.targetRole == getUserRole())
+          )) ||
+          ('targetRoles' in resource.data && resource.data.targetRoles is list &&
+           hasUserDoc() && getUserRole() in resource.data.targetRoles)
+        )
+      );
+    }
+
+    // Notifications: Users can only read & mark read/dismissed notifications addressed to them or broadcast to their role/all
     match /notifications/{id} {
-      allow read: if isSignedIn();
+      allow read: if canAccessNotificationDoc();
       allow create: if isAdmin() || (
         isValidNotificationCreate() && (
           isPR() ||
@@ -899,7 +965,7 @@ service cloud.firestore {
           )
         )
       );
-      allow update: if isSignedIn() &&
+      allow update: if canAccessNotificationDoc() &&
                        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read', 'readBy', 'dismissedBy']) &&
                        (!('read' in request.resource.data.diff(resource.data).affectedKeys()) || request.resource.data.read is bool) &&
                        (!('readBy' in request.resource.data.diff(resource.data).affectedKeys()) || (request.resource.data.readBy is list && request.resource.data.readBy.size() <= 500)) &&

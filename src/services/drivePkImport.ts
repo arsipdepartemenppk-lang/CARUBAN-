@@ -1,6 +1,10 @@
-import { collection, getDocs, query } from 'firebase/firestore';
+import { collection, doc, getDocs, limit, query, where } from 'firebase/firestore';
 import { db } from '../firebase';
-import { pkService, MasterPK, PkStrukturItem } from './pkService';
+import { MasterPK, PkStrukturItem } from './pkService';
+import { resolveEntityCoordinates } from '../utils/coordinateSync';
+import { decryptData, encryptData } from '../utils/securityEncryption';
+import { computeDefaultMasaKhidmatPeriod } from '../utils/pedomanIpnuIppnu';
+import { BatchedWriteOp, commitBatchedWrites, makeDocRef } from '../utils/firestoreBatch';
 
 export const TARGET_DRIVE_FOLDER_ID = '1z2m705-gE8pzaXhWwV2VU_y4n-YoWLFx';
 export const TARGET_DRIVE_FOLDER_URL = `https://drive.google.com/drive/folders/${TARGET_DRIVE_FOLDER_ID}?usp=drive_link`;
@@ -79,6 +83,7 @@ export async function scanKomisariatFromDriveFolder(
   folderId: string;
   folderName: string;
   totalFilesScanned: number;
+  skippedWithoutStrukturCount: number;
   records: ParsedDrivePkRecord[];
 }> {
   const folderId = extractDriveFolderId(folderUrlOrId);
@@ -90,20 +95,26 @@ export async function scanKomisariatFromDriveFolder(
     throw new Error(payload?.error || 'Gagal membaca folder SK Google Drive');
   }
   const records: ParsedDrivePkRecord[] = Array.isArray(payload.records)
-    ? payload.records.map((rec: ParsedDrivePkRecord) => {
-        const status = evaluateSkActiveStatus(rec.tgl_mulai_sk, rec.tgl_berakhir_sk, rec.masaKhidmat);
-        return {
-          ...rec,
-          status,
-          status_sk: status === 'Aktif' ? 'active' : 'expired',
-        };
-      })
+    ? payload.records
+        .filter(
+          (rec: ParsedDrivePkRecord) =>
+            Array.isArray(rec.strukturKepengurusan) && rec.strukturKepengurusan.length > 0
+        )
+        .map((rec: ParsedDrivePkRecord) => {
+          const status = evaluateSkActiveStatus(rec.tgl_mulai_sk, rec.tgl_berakhir_sk, rec.masaKhidmat);
+          return {
+            ...rec,
+            status,
+            status_sk: status === 'Aktif' ? 'active' : 'expired',
+          };
+        })
     : [];
 
   return {
     folderId: payload.folderId || folderId,
     folderName: payload.folderName || 'Folder SK Komisariat',
     totalFilesScanned: Number(payload.totalFilesScanned || records.length),
+    skippedWithoutStrukturCount: Number(payload.skippedWithoutStrukturCount || 0),
     records,
   };
 }
@@ -120,6 +131,11 @@ export async function parseUploadedSkFile(file: File): Promise<ParsedDrivePkReco
     throw new Error(payload?.error || 'Gagal membaca dokumen SK');
   }
   const rec = payload.record as ParsedDrivePkRecord;
+  if (!Array.isArray(rec.strukturKepengurusan) || rec.strukturKepengurusan.length === 0) {
+    throw new Error(
+      'Dokumen tidak memiliki data Struktur Kepengurusan (Surat Pengesahan tanpa struktur tidak dimasukkan).'
+    );
+  }
   const status = evaluateSkActiveStatus(rec.tgl_mulai_sk, rec.tgl_berakhir_sk, rec.masaKhidmat);
   return {
     ...rec,
@@ -139,8 +155,27 @@ export async function saveParsedRecordsToMasterPK(
   vakumCount: number;
   nonAktifCount: number;
 }> {
-  const existingSnap = await getDocs(query(collection(db, 'pks')));
+  const [existingSnap, pimpinanSnap] = await Promise.all([
+    getDocs(query(collection(db, 'pks'), limit(500))),
+    getDocs(query(collection(db, 'pimpinan'), where('jenis', '==', 'PK'), limit(500))),
+  ]);
+
   const existingPks = existingSnap.docs.map((d) => ({ id: d.id, ...d.data() } as MasterPK));
+  const existingPimpinans = pimpinanSnap.docs.map((d) => {
+    const raw = d.data();
+    const rawName = raw._isEncrypted && raw.namaLembaga ? decryptData(raw.namaLembaga) : raw.namaLembaga;
+    return {
+      id: d.id,
+      raw,
+      normName: normalizeInstitutionMatchKey(rawName),
+    };
+  });
+
+  const zoneCounts = new Map<string, number>();
+  for (const p of existingPks) {
+    const z = p.zona || 'Zona 1';
+    zoneCounts.set(z, (zoneCounts.get(z) || 0) + 1);
+  }
 
   let importedCount = 0;
   let createdCount = 0;
@@ -149,7 +184,14 @@ export async function saveParsedRecordsToMasterPK(
   let vakumCount = 0;
   let nonAktifCount = 0;
 
-  for (const item of records) {
+  const ops: BatchedWriteOp[] = [];
+  const nowIso = new Date().toISOString();
+
+  const validRecords = records.filter(
+    (item) => Array.isArray(item.strukturKepengurusan) && item.strukturKepengurusan.length > 0
+  );
+
+  for (const item of validRecords) {
     const evaluatedStatus = evaluateSkActiveStatus(
       item.tgl_mulai_sk,
       item.tgl_berakhir_sk,
@@ -168,15 +210,31 @@ export async function saveParsedRecordsToMasterPK(
 
     const statusSk = evaluatedStatus === 'Aktif' ? 'active' : 'expired';
     const struktur = (item.strukturKepengurusan || []).slice(0, 100);
+    const targetZona = item.zona || existingMatch?.zona || 'Zona 1';
+    const targetKecamatan = item.kecamatan || existingMatch?.kecamatan || '';
+
+    const resolvedCoords = resolveEntityCoordinates({
+      primaryLat: existingMatch?.lat,
+      primaryLng: existingMatch?.lng,
+      kecamatan: targetKecamatan,
+      alamat: existingMatch?.alamat || (targetKecamatan ? `Kec. ${targetKecamatan}, Kab. Cirebon` : 'Kab. Cirebon'),
+      organisasi: item.organisasi,
+    });
+
+    let targetPkDocId: string;
+    let targetPkId: string;
 
     if (existingMatch) {
-      await pkService.updatePK(
-        existingMatch.id,
-        {
+      targetPkDocId = existingMatch.id;
+      targetPkId = existingMatch.pkId || '';
+      ops.push({
+        type: 'update',
+        ref: doc(db, 'pks', existingMatch.id),
+        data: {
           namaPK: item.namaPK,
           organisasi: item.organisasi,
-          kecamatan: item.kecamatan || existingMatch.kecamatan || '',
-          zona: item.zona || existingMatch.zona || 'Zona 1',
+          kecamatan: targetKecamatan,
+          zona: targetZona,
           koorzon: item.koorzon || existingMatch.koorzon || 'Koorzon 1',
           namaKetua: item.namaKetua || existingMatch.namaKetua || '',
           namaSekretaris: item.namaSekretaris || existingMatch.namaSekretaris || '',
@@ -191,23 +249,35 @@ export async function saveParsedRecordsToMasterPK(
           driveFileId: item.driveFileId || existingMatch.driveFileId || '',
           driveFileName: item.driveFileName || existingMatch.driveFileName || '',
           driveFileUrl: item.driveFileUrl || existingMatch.driveFileUrl || '',
+          lat: resolvedCoords.lat,
+          lng: resolvedCoords.lng,
+          updatedAt: nowIso,
+          updatedBy: userId,
         },
-        userId
-      );
+      });
       updatedCount++;
       importedCount++;
     } else {
-      const pkId = await pkService.generatePkId(item.namaPK, item.zona || 'Zona 1');
-      await pkService.addPK(
-        {
-          pkId,
+      const nextCount = (zoneCounts.get(targetZona) || 0) + 1;
+      zoneCounts.set(targetZona, nextCount);
+      const cleanNama = item.namaPK.replace(/\s+/g, '').toUpperCase();
+      const cleanZona = targetZona.replace(/\s+/g, '').toUpperCase();
+      targetPkId = `${cleanNama}_${cleanZona}_${String(nextCount).padStart(3, '0')}`;
+
+      const newPkRef = makeDocRef(db, 'pks');
+      targetPkDocId = newPkRef.id;
+      ops.push({
+        type: 'set',
+        ref: newPkRef,
+        data: {
+          pkId: targetPkId,
           namaPK: item.namaPK,
-          alamat: item.kecamatan ? `Kec. ${item.kecamatan}, Kab. Cirebon` : 'Kab. Cirebon',
-          zona: item.zona || 'Zona 1',
+          alamat: targetKecamatan ? `Kec. ${targetKecamatan}, Kab. Cirebon` : 'Kab. Cirebon',
+          zona: targetZona,
           koorzon: item.koorzon || 'Koorzon 1',
           status: evaluatedStatus,
           organisasi: item.organisasi,
-          kecamatan: item.kecamatan || '',
+          kecamatan: targetKecamatan,
           namaKetua: item.namaKetua || '',
           namaSekretaris: item.namaSekretaris || '',
           namaPembina: item.namaPembina || '',
@@ -219,6 +289,8 @@ export async function saveParsedRecordsToMasterPK(
           statusVisitasi: 'Unvisited',
           priority: 'Medium',
           taskType: 'Regular Visit',
+          lat: resolvedCoords.lat,
+          lng: resolvedCoords.lng,
           nomor_sk: item.nomor_sk || '',
           status_sk: statusSk,
           masaKhidmat: item.masaKhidmat || '',
@@ -227,13 +299,74 @@ export async function saveParsedRecordsToMasterPK(
           driveFileId: item.driveFileId || '',
           driveFileName: item.driveFileName || '',
           driveFileUrl: item.driveFileUrl || '',
+          createdAt: nowIso,
+          createdBy: userId,
         },
-        userId
-      );
+      });
       createdCount++;
       importedCount++;
     }
+
+    const matchedPim = existingPimpinans.find(
+      (p) =>
+        p.raw.pkDocId === targetPkDocId ||
+        (targetPkId && p.raw.pkId === targetPkId) ||
+        (normKey && p.normName === normKey)
+    );
+
+    if (matchedPim) {
+      const shouldEncrypt = matchedPim.raw._isEncrypted === true;
+      const wrapField = (val: string) => (shouldEncrypt && val ? encryptData(val).encrypted : val);
+      const pimPatch: Record<string, any> = {
+        pkDocId: targetPkDocId,
+        pkId: targetPkId,
+        statusPimpinan: evaluatedStatus,
+        organisasi: item.organisasi,
+        kecamatan: targetKecamatan,
+        zona: targetZona,
+        koorzon: item.koorzon || matchedPim.raw.koorzon || 'Koorzon 1',
+        lat: resolvedCoords.lat,
+        lng: resolvedCoords.lng,
+        updatedAt: nowIso,
+      };
+      if (item.namaPK) pimPatch.namaLembaga = wrapField(item.namaPK);
+      if (item.namaKetua) pimPatch.namaKetua = wrapField(item.namaKetua);
+      ops.push({ type: 'update', ref: doc(db, 'pimpinan', matchedPim.id), data: pimPatch });
+    } else {
+      const newPimRef = makeDocRef(db, 'pimpinan');
+      const pimPayload: Record<string, any> = {
+        namaLembaga: item.namaPK,
+        jenis: 'PK',
+        namaKetua: item.namaKetua || '',
+        noHp: '',
+        email: '',
+        alamatDomisili: targetKecamatan ? `Kec. ${targetKecamatan}, Kab. Cirebon` : 'Kab. Cirebon',
+        masaKhidmat: item.masaKhidmat || computeDefaultMasaKhidmatPeriod('PK'),
+        statusPimpinan: evaluatedStatus,
+        organisasi: item.organisasi,
+        kecamatan: targetKecamatan,
+        zona: targetZona,
+        koorzon: item.koorzon || 'Koorzon 1',
+        lat: resolvedCoords.lat,
+        lng: resolvedCoords.lng,
+        pkDocId: targetPkDocId,
+        pkId: targetPkId,
+        jumlahAnggota: existingMatch?.jumlahAnggota || 0,
+        syncedFrom: 'pks',
+        createdAt: nowIso,
+        createdBy: userId,
+      };
+      ['namaKetua', 'noHp', 'email', 'alamatDomisili', 'namaLembaga'].forEach((f) => {
+        if (pimPayload[f]) {
+          pimPayload[f] = encryptData(pimPayload[f]).encrypted;
+        }
+      });
+      pimPayload._isEncrypted = true;
+      ops.push({ type: 'set', ref: newPimRef, data: pimPayload });
+    }
   }
+
+  await commitBatchedWrites(db, ops);
 
   return {
     importedCount,

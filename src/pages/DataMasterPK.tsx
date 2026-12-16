@@ -6,13 +6,14 @@ import {
   BarChart3, PieChart as PieIcon, TrendingUp, Layers, Users, CheckCircle2,
   Navigation, Loader2, FolderKanban, ShieldCheck, FileText, Upload, ExternalLink, UserCheck, Network
 } from 'lucide-react';
-import { onSnapshot, query, collection, limit, where } from 'firebase/firestore';
+import { onSnapshot, query, collection, limit, where, getDocs, QueryDocumentSnapshot, DocumentData } from 'firebase/firestore';
 import { db } from '../firebase';
 import { pkService, MasterPK, PkStrukturItem } from '../services/pkService';
 import { syncAllData, SyncReport } from '../services/dataSyncService';
 import { useFirebase } from '../components/FirebaseProvider';
 import { useToast } from '../components/Toast';
 import { ConfirmDialog } from '../components/ConfirmDialog';
+import { PaginationFooter } from '../components/PaginationFooter';
 import * as XLSX from 'xlsx';
 import { motion, AnimatePresence } from 'framer-motion';
 import { cn } from '../lib/utils';
@@ -21,7 +22,8 @@ import {
   ResponsiveContainer, BarChart, Bar, PieChart, Pie, Cell, 
   Tooltip, Legend, XAxis, YAxis, CartesianGrid 
 } from 'recharts';
-import { isAdminOrDeveloper } from '../utils/rbac';
+import { isAdminOrDeveloper, isPKOrAbove } from '../utils/rbac';
+import { fetchFirestorePage, safeGetCountFromServer } from '../utils/firestorePagination';
 import { ReadOnlyBanner } from '../components/ReadOnlyBanner';
 import MapPicker from '../components/MapPicker';
 import {
@@ -119,6 +121,17 @@ export const DataMasterPK: React.FC = () => {
   const [searchParams] = useSearchParams();
   const [pks, setPks] = useState<MasterPK[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [hasMore, setHasMore] = useState(false);
+  const [lastDoc, setLastDoc] = useState<QueryDocumentSnapshot<DocumentData> | null>(null);
+  const [totalCount, setTotalCount] = useState<number | null>(null);
+  const [pkServerSummary, setPkServerSummary] = useState<{
+    total: number;
+    aktif: number;
+    vakum: number;
+    nonAktif: number;
+  } | null>(null);
+  const [memberTierCounts, setMemberTierCounts] = useState({ pr: 0, pk: 0, pac: 0 });
   const [searchTerm, setSearchTerm] = useState(searchParams.get('search') || '');
   const [selectedZona, setSelectedZona] = useState<string>('Semua');
   const [selectedStatus, setSelectedStatus] = useState<string>('Semua');
@@ -141,14 +154,18 @@ export const DataMasterPK: React.FC = () => {
   const [hasManualPin, setHasManualPin] = useState(false);
   const [geocodeHint, setGeocodeHint] = useState<string | null>(null);
 
-  // Sync & SK Drive Reader state
+  // Sync & SK Drive Importer state
   const [isSyncing, setIsSyncing] = useState(false);
   const [isDriveModalOpen, setIsDriveModalOpen] = useState(false);
   const [driveUrlInput, setDriveUrlInput] = useState(TARGET_DRIVE_FOLDER_URL);
   const [isDriveScanning, setIsDriveScanning] = useState(false);
   const [isDriveSaving, setIsDriveSaving] = useState(false);
   const [scannedDriveRecords, setScannedDriveRecords] = useState<ParsedDrivePkRecord[]>([]);
-  const [scannedFolderMeta, setScannedFolderMeta] = useState<{ folderName: string; totalFilesScanned: number } | null>(null);
+  const [scannedFolderMeta, setScannedFolderMeta] = useState<{
+    folderName: string;
+    totalFilesScanned: number;
+    skippedWithoutStrukturCount: number;
+  } | null>(null);
   const [selectedStrukturPk, setSelectedStrukturPk] = useState<MasterPK | null>(null);
   const [isParsingUpload, setIsParsingUpload] = useState(false);
   const [syncReport, setSyncReport] = useState<SyncReport | null>(null);
@@ -157,18 +174,23 @@ export const DataMasterPK: React.FC = () => {
   const handleScanDriveFolder = async (forceRefresh = false) => {
     setIsDriveScanning(true);
     try {
-      const result = await scanKomisariatFromDriveFolder(driveUrlInput, forceRefresh);
+      const result = await scanKomisariatFromDriveFolder(driveUrlInput.trim() || TARGET_DRIVE_FOLDER_URL, forceRefresh);
       setScannedDriveRecords(result.records);
       setScannedFolderMeta({
         folderName: result.folderName,
         totalFilesScanned: result.totalFilesScanned,
+        skippedWithoutStrukturCount: result.skippedWithoutStrukturCount,
       });
+      const skipNote =
+        result.skippedWithoutStrukturCount > 0
+          ? ` (${result.skippedWithoutStrukturCount} dokumen Surat Pengesahan/tanpa struktur dilewati)`
+          : '';
       showToast(
-        `Berhasil membaca ${result.records.length} lembaga komisariat (Nama Lembaga, Ketua & Struktur Kepengurusan) dari "${result.folderName}".`,
+        `Berhasil membaca ${result.records.length} SK berkepengurusan dari Google Drive (${result.folderName})${skipNote}.`,
         'success'
       );
     } catch (err: any) {
-      showToast('Gagal memindai folder Google Drive: ' + (err?.message || 'error'), 'error');
+      showToast('Gagal membaca folder Google Drive: ' + (err?.message || 'error'), 'error');
     } finally {
       setIsDriveScanning(false);
     }
@@ -188,6 +210,7 @@ export const DataMasterPK: React.FC = () => {
         'success'
       );
       setIsDriveModalOpen(false);
+      await loadPksPage(true);
     } catch (err: any) {
       showToast('Gagal menyimpan data SK ke Master PK: ' + (err?.message || 'error'), 'error');
     } finally {
@@ -275,6 +298,7 @@ export const DataMasterPK: React.FC = () => {
         `${created + updated} SK Komisariat dari Ruang Kerja berhasil didata & disinkronkan ke Master PK.`,
         'success'
       );
+      await loadPksPage(true);
     } catch (err: any) {
       showToast('Gagal menyinkronkan SK Ruang Kerja ke Master PK: ' + (err?.message || 'error'), 'error');
     } finally {
@@ -293,6 +317,7 @@ export const DataMasterPK: React.FC = () => {
       const report = await syncAllData({ uid: user?.uid, email: user?.email || undefined });
       setSyncReport(report);
       setIsSyncModalOpen(true);
+      await loadPksPage(true);
       showToast(
         `Sinkronisasi berhasil! Rekonsiliasi ${report.memberCountsUpdated} data kader & ${report.pkWorkspaceLinksUpdated} koneksi Ruang Kerja PK.`,
         'success'
@@ -305,24 +330,70 @@ export const DataMasterPK: React.FC = () => {
     }
   };
 
-  useEffect(() => {
-    const q = pkService.getPKsQuery();
-    const unsub = onSnapshot(q, (snapshot) => {
-      const data = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as MasterPK));
-      setPks(data);
-      setLoading(false);
-    }, (err) => {
+  const loadPksPage = async (reset: boolean) => {
+    if (reset) {
+      setLoading(true);
+    } else {
+      if (!lastDoc || loadingMore) return;
+      setLoadingMore(true);
+    }
+
+    try {
+      if (reset) {
+        const [total, aktif, vakum, nonAktif, prCount, pkCount, pacCount] = await Promise.all([
+          safeGetCountFromServer(query(collection(db, 'pks'))),
+          safeGetCountFromServer(query(collection(db, 'pks'), where('status', '==', 'Aktif'))),
+          safeGetCountFromServer(query(collection(db, 'pks'), where('status', '==', 'Vakum'))),
+          safeGetCountFromServer(query(collection(db, 'pks'), where('status', '==', 'Non Aktif'))),
+          isPKOrAbove(role)
+            ? safeGetCountFromServer(query(collection(db, 'members'), where('statusPimpinan', '==', 'PR')))
+            : Promise.resolve(null),
+          isPKOrAbove(role)
+            ? safeGetCountFromServer(query(collection(db, 'members'), where('statusPimpinan', '==', 'PK')))
+            : Promise.resolve(null),
+          isPKOrAbove(role)
+            ? safeGetCountFromServer(query(collection(db, 'members'), where('statusPimpinan', '==', 'PAC')))
+            : Promise.resolve(null),
+        ]);
+        setTotalCount(total);
+        if (total !== null) {
+          setPkServerSummary({
+            total,
+            aktif: aktif ?? 0,
+            vakum: vakum ?? 0,
+            nonAktif: nonAktif ?? 0,
+          });
+        }
+        setMemberTierCounts({
+          pr: prCount ?? 0,
+          pk: pkCount ?? 0,
+          pac: pacCount ?? 0,
+        });
+      }
+
+      const page = await fetchFirestorePage<MasterPK>(
+        pkService.getPKsBaseQuery(),
+        (d) => ({ id: d.id, ...d.data() } as MasterPK),
+        { pageSize: 50, cursor: reset ? null : lastDoc }
+      );
+
+      setPks((prev) => {
+        const merged = reset ? page.items : [...prev, ...page.items];
+        return Array.from(new Map(merged.map((item) => [item.id, item])).values());
+      });
+      setLastDoc(page.lastDoc);
+      setHasMore(page.hasMore);
+    } catch (err) {
       console.error('Error fetching PKs:', err);
       showToast('Gagal memuat data PK', 'error');
+    } finally {
       setLoading(false);
-    });
+      setLoadingMore(false);
+    }
+  };
 
-    const unsubMembers = onSnapshot(query(collection(db, 'members'), limit(500)), (snapshot) => {
-      const data = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
-      setMembers(data);
-    }, (err) => {
-      console.warn('Error fetching members for distribution chart:', err);
-    });
+  useEffect(() => {
+    void loadPksPage(true);
 
     const unsubPkWorkspaces = onSnapshot(
       query(collection(db, 'workspaces'), where('tingkatan', '==', 'PK'), limit(300)),
@@ -335,29 +406,49 @@ export const DataMasterPK: React.FC = () => {
     );
 
     return () => {
-      unsub();
-      unsubMembers();
       unsubPkWorkspaces();
     };
-  }, []);
+  }, [role]);
+
+  useEffect(() => {
+    if (chartView !== 'zona' || members.length > 0 || !isPKOrAbove(role)) return;
+    let cancelled = false;
+    getDocs(query(collection(db, 'members'), limit(500)))
+      .then((snapshot) => {
+        if (!cancelled) {
+          setMembers(snapshot.docs.map((d) => ({ id: d.id, ...d.data() })));
+        }
+      })
+      .catch((err) => {
+        console.warn('Error fetching members for zona chart:', err);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [chartView, members.length, role]);
 
   // Aggregated distribution data across tingkatan (PR / PK / PAC) - Purely from actual database
   const distributionData = useMemo(() => {
-    // Count real members from members collection by tingkat / statusPimpinan
-    const prMembersCount = members.filter(m => {
-      const t = (m.statusPimpinan || m.tingkat || m.level || '').toUpperCase();
-      return t === 'PR' || t === 'RANTING';
-    }).length;
+    const prMembersCount = members.length > 0
+      ? members.filter(m => {
+          const t = (m.statusPimpinan || m.tingkat || m.level || '').toUpperCase();
+          return t === 'PR' || t === 'RANTING';
+        }).length
+      : memberTierCounts.pr;
 
-    const pkMembersCount = members.filter(m => {
-      const t = (m.statusPimpinan || m.tingkat || m.level || '').toUpperCase();
-      return t === 'PK' || t === 'KOMISARIAT';
-    }).length;
+    const pkMembersCount = members.length > 0
+      ? members.filter(m => {
+          const t = (m.statusPimpinan || m.tingkat || m.level || '').toUpperCase();
+          return t === 'PK' || t === 'KOMISARIAT';
+        }).length
+      : memberTierCounts.pk;
 
-    const pacMembersCount = members.filter(m => {
-      const t = (m.statusPimpinan || m.tingkat || m.level || '').toUpperCase();
-      return t === 'PAC' || t === 'ANAK CABANG';
-    }).length;
+    const pacMembersCount = members.length > 0
+      ? members.filter(m => {
+          const t = (m.statusPimpinan || m.tingkat || m.level || '').toUpperCase();
+          return t === 'PAC' || t === 'ANAK CABANG';
+        }).length
+      : memberTierCounts.pac;
 
     // Aggregate PK from Master PK database
     const pkFromMaster = pks.reduce((sum, p) => sum + (Number(p.jumlahAnggota) || 0), 0);
@@ -446,7 +537,7 @@ export const DataMasterPK: React.FC = () => {
       effectivePkCount,
       effectivePacCount
     };
-  }, [members, pks]);
+  }, [members, pks, memberTierCounts]);
 
   const isPkInKoorzonScope = (pkZona?: string, pkKecamatan?: string): boolean => {
     if (canEditDatabase || capability.isWakilAdminInWindow) return true;
@@ -685,6 +776,7 @@ export const DataMasterPK: React.FC = () => {
       }
       setIsModalOpen(false);
       setFormData(INITIAL_PK_DATA);
+      await loadPksPage(true);
     } catch (err: any) {
       showToast('Gagal menyimpan: ' + err.message, 'error');
     } finally {
@@ -703,6 +795,7 @@ export const DataMasterPK: React.FC = () => {
       await pkService.deletePK(deleteConfirmId);
       showToast('Komisariat berhasil dihapus', 'success');
       setDeleteConfirmId(null);
+      await loadPksPage(true);
     } catch (err: any) {
       showToast('Gagal menghapus: ' + err.message, 'error');
     }
@@ -735,6 +828,21 @@ export const DataMasterPK: React.FC = () => {
   };
 
   const pkStatusSummary = useMemo(() => {
+    if (pkServerSummary && !hasMore) {
+      let aktif = 0;
+      let vakum = 0;
+      let nonAktif = 0;
+      for (const p of pks) {
+        const s = resolveEffectivePkStatus(p);
+        if (s === 'Aktif') aktif++;
+        else if (s === 'Vakum') vakum++;
+        else nonAktif++;
+      }
+      return { total: pks.length, aktif, vakum, nonAktif };
+    }
+    if (pkServerSummary) {
+      return pkServerSummary;
+    }
     let aktif = 0;
     let vakum = 0;
     let nonAktif = 0;
@@ -745,7 +853,7 @@ export const DataMasterPK: React.FC = () => {
       else nonAktif++;
     }
     return { total: pks.length, aktif, vakum, nonAktif };
-  }, [pks]);
+  }, [pks, pkServerSummary, hasMore]);
 
   const filteredPks = pks.filter(p => {
     const term = searchTerm.toLowerCase().trim();
@@ -1311,6 +1419,14 @@ export const DataMasterPK: React.FC = () => {
             </tbody>
           </table>
         </div>
+        <PaginationFooter
+          loadedCount={pks.length}
+          totalCount={totalCount}
+          hasMore={hasMore}
+          loadingMore={loadingMore}
+          onLoadMore={() => void loadPksPage(false)}
+          entityLabel="komisariat"
+        />
       </div>
 
       {/* Add / Edit PK Modal */}
@@ -1898,8 +2014,8 @@ export const DataMasterPK: React.FC = () => {
                     <FileText size={18} className="text-teal-500" />
                     Pembaca SK Komisariat Google Drive
                   </h3>
-                  <p className="text-xs text-[var(--text-muted)] mt-0.5">
-                    Membaca langsung isi file SK (.docx / .doc / .pdf) untuk mengambil Nama Lembaga, Nama Ketua, Struktur Kepengurusan, dan Status Aktif/Vakum/Non Aktif.
+                  <p className="text-xs text-[var(--text-muted)] mt-1">
+                    Hanya mengambil berkas SK yang memiliki data <strong>Struktur Kepengurusan</strong> (dokumen Surat Pengesahan saja tanpa struktur tidak dimasukkan), beserta <strong>Nama Lembaga</strong>, <strong>Nama Ketua</strong>, dan status keaktifan (Aktif / Vakum / Non Aktif).
                   </p>
                 </div>
                 <button
@@ -1922,11 +2038,11 @@ export const DataMasterPK: React.FC = () => {
                 <button
                   type="button"
                   disabled={isDriveScanning}
-                  onClick={() => handleScanDriveFolder(true)}
+                  onClick={() => void handleScanDriveFolder(true)}
                   className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-xs font-bold whitespace-nowrap disabled:opacity-50"
                 >
                   {isDriveScanning ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
-                  <span>{isDriveScanning ? 'Memindai SK...' : 'Pindai Ulang Drive'}</span>
+                  <span>{isDriveScanning ? 'Membaca SK...' : 'Pindai Ulang Drive'}</span>
                 </button>
                 <label className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-xs font-bold text-[var(--text-main)] hover:bg-teal-500/10 cursor-pointer whitespace-nowrap">
                   {isParsingUpload ? <Loader2 size={14} className="animate-spin" /> : <Upload size={14} className="text-teal-500" />}
@@ -1948,7 +2064,13 @@ export const DataMasterPK: React.FC = () => {
               {scannedFolderMeta && (
                 <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-teal-500/5 border border-teal-500/20 text-[11px] shrink-0">
                   <span className="font-bold text-[var(--text-main)]">
-                    Folder: {scannedFolderMeta.folderName} · {scannedDriveRecords.length} Lembaga unik terbaca (dari {scannedFolderMeta.totalFilesScanned} file SK)
+                    Folder: {scannedFolderMeta.folderName} · {scannedDriveRecords.length} SK dengan struktur kepengurusan
+                    {scannedFolderMeta.skippedWithoutStrukturCount > 0 && (
+                      <span className="font-normal text-[var(--text-muted)]">
+                        {' '}
+                        (dari {scannedFolderMeta.totalFilesScanned} file, {scannedFolderMeta.skippedWithoutStrukturCount} Surat Pengesahan / tanpa struktur dilewati)
+                      </span>
+                    )}
                   </span>
                   <div className="flex items-center gap-2 font-mono">
                     <span className="text-emerald-600 dark:text-emerald-400">
@@ -1970,12 +2092,12 @@ export const DataMasterPK: React.FC = () => {
                 {isDriveScanning ? (
                   <div className="py-16 text-center text-xs text-[var(--text-muted)] space-y-2">
                     <Loader2 size={28} className="animate-spin text-teal-500 mx-auto" />
-                    <p className="font-bold text-[var(--text-main)]">Sedang membaca file SK dari Google Drive...</p>
-                    <p>Mengekstrak Nama Lembaga, Nama Ketua, Struktur Kepengurusan, dan Masa Aktif SK.</p>
+                    <p className="font-bold text-[var(--text-main)]">Membaca dokumen SK Komisariat dari Google Drive...</p>
+                    <p>Mengekstrak Nama Lembaga, Ketua, dan Struktur Kepengurusan.</p>
                   </div>
                 ) : scannedDriveRecords.length === 0 ? (
                   <div className="py-12 text-center text-xs text-[var(--text-muted)]">
-                    Belum ada data SK terbaca. Klik &quot;Pindai Ulang Drive&quot; atau unggah file SK.
+                    Belum ada SK terbaca. Klik &quot;Pindai Ulang Drive&quot; atau unggah 1 file SK (.docx/.pdf).
                   </div>
                 ) : (
                   <table className="w-full text-left border-collapse text-xs">
@@ -2033,7 +2155,7 @@ export const DataMasterPK: React.FC = () => {
                               }
                               className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-teal-500/10 text-teal-600 dark:text-teal-400 border border-teal-500/25 text-[10px] font-bold hover:bg-teal-500/20"
                             >
-                              <Network size={11} /> {rec.strukturKepengurusan.length} Pengurus
+                              <Network size={11} /> Lihat ({rec.strukturKepengurusan.length} Pengurus)
                             </button>
                           </td>
                           <td className="py-2.5 px-3.5">
@@ -2062,7 +2184,7 @@ export const DataMasterPK: React.FC = () => {
                 )}
               </div>
 
-              <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-[var(--border-main)] shrink-0">
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-[var(--border-main)] shrink-0">
                 <button
                   type="button"
                   onClick={() => setIsDriveModalOpen(false)}

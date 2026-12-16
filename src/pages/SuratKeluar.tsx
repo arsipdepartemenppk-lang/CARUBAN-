@@ -4,12 +4,13 @@ import {
   Plus, Search, Download, Trash2, Edit2, 
   Calendar, CheckCircle, X, Send, Eye, Camera, Upload, Star
 } from 'lucide-react';
-import { collection, limit, onSnapshot, query, orderBy, where, addDoc, updateDoc, deleteDoc, doc } from 'firebase/firestore';
+import { collection, query, orderBy, where, addDoc, updateDoc, deleteDoc, doc, QueryDocumentSnapshot, DocumentData } from 'firebase/firestore';
 import { db } from '../firebase';
 import { useFirebase } from '../components/FirebaseProvider';
 import { useWorkspace } from '../components/workspace/WorkspaceProvider';
 import { useToast } from '../components/Toast';
 import { ConfirmDialog } from '../components/ConfirmDialog';
+import { PaginationFooter } from '../components/PaginationFooter';
 import { motion, AnimatePresence } from 'framer-motion';
 import { cn } from '../lib/utils';
 import * as XLSX from 'xlsx';
@@ -18,6 +19,7 @@ import { uploadDocumentFile } from '../utils/uploadUtils';
 import { FilePreviewModal, getDownloadHref } from '../components/FilePreviewModal';
 import { sendAdminNotification } from '../utils/adminNotificationService';
 import { isAdminOrDeveloper } from '../utils/rbac';
+import { fetchFirestorePage, safeGetCountFromServer } from '../utils/firestorePagination';
 import { ReadOnlyBanner } from '../components/ReadOnlyBanner';
 import { useFavorites } from '../hooks/useFavorites';
 import { downloadAuthenticatedFile } from '../utils/safeDownload';
@@ -48,6 +50,10 @@ export const SuratKeluar: React.FC = () => {
   const canEditDatabase = isGlobalAdmin || (capability.isWorkspaceMode && capability.canManageLettersLockedTier);
   const [suratList, setSuratList] = useState<SuratKeluarItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [hasMore, setHasMore] = useState(false);
+  const [lastDoc, setLastDoc] = useState<QueryDocumentSnapshot<DocumentData> | null>(null);
+  const [totalCount, setTotalCount] = useState<number | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
   const [filterMode, setFilterMode] = useState<'all' | 'favorite'>('all');
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -88,24 +94,56 @@ export const SuratKeluar: React.FC = () => {
     fileType: ''
   });
 
-  useEffect(() => {
-    const isPersonalPrOrAbove = ['admin', 'developer', 'PC', 'PAC', 'PK', 'PR'].includes(role || '');
-    const useWorkspaceScope = ((capability.isWorkspaceMode && !isGlobalAdmin) || !isPersonalPrOrAbove) && Boolean(activeWorkspace?.id);
-    const q =
-      useWorkspaceScope && activeWorkspace?.id
-        ? query(collection(db, 'suratKeluar'), where('workspace_id', '==', activeWorkspace.id), limit(500))
-        : query(collection(db, 'suratKeluar'), orderBy('tanggalKirim', 'desc'), limit(500));
-    const unsub = onSnapshot(q, (snapshot) => {
-      const data = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as SuratKeluarItem));
-      data.sort((a, b) => String(b.tanggalKirim || '').localeCompare(String(a.tanggalKirim || '')));
-      setSuratList(data);
-      setLoading(false);
-    }, (err) => {
+  const loadSuratPage = async (reset: boolean) => {
+    if (reset) {
+      setLoading(true);
+    } else {
+      if (!lastDoc || loadingMore) return;
+      setLoadingMore(true);
+    }
+
+    try {
+      const isPersonalPrOrAbove = ['admin', 'developer', 'PC', 'PAC', 'PK', 'PR'].includes(role || '');
+      const useWorkspaceScope = ((capability.isWorkspaceMode && !isGlobalAdmin) || !isPersonalPrOrAbove) && Boolean(activeWorkspace?.id);
+      const baseQuery =
+        useWorkspaceScope && activeWorkspace?.id
+          ? query(
+              collection(db, 'suratKeluar'),
+              where('workspace_id', '==', activeWorkspace.id),
+              orderBy('tanggalKirim', 'desc')
+            )
+          : query(collection(db, 'suratKeluar'), orderBy('tanggalKirim', 'desc'));
+
+      if (reset) {
+        const count = await safeGetCountFromServer(baseQuery);
+        setTotalCount(count);
+      }
+
+      const page = await fetchFirestorePage<SuratKeluarItem>(
+        baseQuery,
+        (d) => ({ id: d.id, ...d.data() } as SuratKeluarItem),
+        { pageSize: 50, cursor: reset ? null : lastDoc }
+      );
+
+      setSuratList((prev) => {
+        const merged = reset ? page.items : [...prev, ...page.items];
+        const deduped = Array.from(new Map(merged.map((item) => [item.id, item])).values());
+        deduped.sort((a, b) => String(b.tanggalKirim || '').localeCompare(String(a.tanggalKirim || '')));
+        return deduped;
+      });
+      setLastDoc(page.lastDoc);
+      setHasMore(page.hasMore);
+    } catch (err) {
       console.error('Error fetching suratKeluar:', err);
       showToast('Gagal memuat surat keluar', 'error');
+    } finally {
       setLoading(false);
-    });
-    return () => unsub();
+      setLoadingMore(false);
+    }
+  };
+
+  useEffect(() => {
+    void loadSuratPage(true);
   }, [role, activeWorkspace?.id, capability.isWorkspaceMode, isGlobalAdmin]);
 
   // Auto-open starred or deep-linked surat keluar (?open=<id>)
@@ -204,6 +242,7 @@ export const SuratKeluar: React.FC = () => {
       }
       setIsModalOpen(false);
       setEditingId(null);
+      await loadSuratPage(true);
     } catch (err: any) {
       showToast('Gagal menyimpan: ' + err.message, 'error');
     }
@@ -220,6 +259,7 @@ export const SuratKeluar: React.FC = () => {
       await deleteDoc(doc(db, 'suratKeluar', deleteConfirmId));
       showToast('Surat keluar berhasil dihapus', 'success');
       setDeleteConfirmId(null);
+      await loadSuratPage(true);
     } catch (err: any) {
       showToast('Gagal menghapus: ' + err.message, 'error');
     }
@@ -621,6 +661,14 @@ export const SuratKeluar: React.FC = () => {
             </tbody>
           </table>
         </div>
+        <PaginationFooter
+          loadedCount={suratList.length}
+          totalCount={totalCount}
+          hasMore={hasMore}
+          loadingMore={loadingMore}
+          onLoadMore={() => void loadSuratPage(false)}
+          entityLabel="surat keluar"
+        />
       </div>
 
       {/* Modal Add / Edit */}

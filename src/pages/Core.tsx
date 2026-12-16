@@ -261,8 +261,11 @@ const CoreModule: React.FC = () => {
       (error) => console.warn('Visitasi sync notice:', error)
     );
 
+    const qMembers = isPKOrAbove(role)
+      ? query(collection(db, 'members'), limit(500))
+      : query(collection(db, 'members'), where('userId', '==', user.uid), limit(5));
     const unsubMembers = onSnapshot(
-      query(collection(db, 'members'), limit(500)),
+      qMembers,
       (snapshot) => {
         setMembers(snapshot.docs.map((d) => ({ id: d.id, ...d.data() })));
       },
@@ -320,8 +323,11 @@ const CoreModule: React.FC = () => {
       (error) => console.warn('Agendas sync notice:', error)
     );
 
+    const qAttendances = isPROrAbove(role)
+      ? query(collection(db, 'attendances'), limit(500))
+      : query(collection(db, 'attendances'), where('scannedBy', '==', user.uid), limit(50));
     const unsubAttendances = onSnapshot(
-      query(collection(db, 'attendances'), limit(500)),
+      qAttendances,
       (snapshot) => setAttendances(snapshot.docs.map((d) => ({ id: d.id, ...d.data() }))),
       (error) => console.warn('Attendances sync notice:', error)
     );

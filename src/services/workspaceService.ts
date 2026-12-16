@@ -1591,20 +1591,24 @@ export async function deleteWorkspaceWithMembers(params: {
     if (params.workspace.tingkatan === 'PK') {
       try {
         const linkedSnap = await getDocs(
-          query(collection(db, 'pks'), where('workspace_id', '==', params.workspace.id))
+          query(collection(db, 'pks'), where('workspace_id', '==', params.workspace.id), limit(50))
         );
-        const now = new Date().toISOString();
-        for (const pkDoc of linkedSnap.docs) {
-          await updateDoc(doc(db, 'pks', pkDoc.id), {
-            workspace_id: '',
-            nomor_sk: '',
-            status_sk: '',
-            tgl_mulai_sk: '',
-            tgl_berakhir_sk: '',
-            lastSyncedAt: now,
-            updatedAt: now,
-            updatedBy: params.actor.uid,
+        if (!linkedSnap.empty) {
+          const unlinkBatch = writeBatch(db);
+          const now = new Date().toISOString();
+          linkedSnap.docs.forEach((pkDoc) => {
+            unlinkBatch.update(doc(db, 'pks', pkDoc.id), {
+              workspace_id: '',
+              nomor_sk: '',
+              status_sk: '',
+              tgl_mulai_sk: '',
+              tgl_berakhir_sk: '',
+              lastSyncedAt: now,
+              updatedAt: now,
+              updatedBy: params.actor.uid,
+            });
           });
+          await unlinkBatch.commit();
         }
       } catch (unlinkErr) {
         console.warn('Unlink deleted workspace from Master PK notice:', unlinkErr);

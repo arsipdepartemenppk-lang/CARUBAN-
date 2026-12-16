@@ -19,8 +19,9 @@ import { jsPDF } from 'jspdf';
 import { addDoc, collection, limit, onSnapshot, orderBy, query, serverTimestamp } from 'firebase/firestore';
 import { db } from '../firebase';
 import { useFirebase } from '../components/FirebaseProvider';
+import { useNotifications } from '../components/NotificationProvider';
 import { useToast } from '../components/Toast';
-import { isNotificationRelevantToUser, sendAdminNotification } from '../utils/adminNotificationService';
+import { sendAdminNotification } from '../utils/adminNotificationService';
 import { isAdminOrDeveloper } from '../utils/rbac';
 import { formatDisplayDate, toJSDate } from '../utils/dateUtils';
 import { Role } from '../types';
@@ -75,6 +76,7 @@ const MENU_ROLE_FILTERS: { id: 'all' | Role; label: string }[] = [
 
 export default function Panduan() {
   const { user, userData, role } = useFirebase();
+  const { relevantNotifications } = useNotifications();
   const { showToast } = useToast();
   const isAdmin = isAdminOrDeveloper(role);
 
@@ -83,7 +85,6 @@ export default function Panduan() {
   const [menuRoleFilter, setMenuRoleFilter] = useState<'all' | Role>('all');
   const [isCompactMenuView, setIsCompactMenuView] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
-  const [regularNotifs, setRegularNotifs] = useState<LiveGuideNotification[]>([]);
   const [globalNotifs, setGlobalNotifs] = useState<LiveGuideNotification[]>([]);
   const [lastSyncedAt, setLastSyncedAt] = useState<Date>(() => new Date());
 
@@ -93,27 +94,17 @@ export default function Panduan() {
   const [broadcastLink, setBroadcastLink] = useState('/panduan');
   const [broadcasting, setBroadcasting] = useState(false);
 
+  const regularNotifs = useMemo<LiveGuideNotification[]>(
+    () =>
+      relevantNotifications.slice(0, 25).map((item) => ({
+        ...item,
+        source: 'notifications' as const,
+      })),
+    [relevantNotifications]
+  );
+
   useEffect(() => {
     if (!user) return;
-
-    const qNotif = query(
-      collection(db, 'notifications'),
-      orderBy('createdAt', 'desc'),
-      limit(25)
-    );
-    const unsubNotif = onSnapshot(
-      qNotif,
-      (snap) => {
-        const items = snap.docs
-          .map((d) => ({ id: d.id, ...(d.data() as any), source: 'notifications' as const }))
-          .filter((item) => isNotificationRelevantToUser(item, user.uid, role));
-        setRegularNotifs(items);
-        setLastSyncedAt(new Date());
-      },
-      (err) => {
-        console.warn('Panduan notifications sync notice:', err?.message || err);
-      }
-    );
 
     const qGlobal = query(
       collection(db, 'global_notifications'),
@@ -137,10 +128,9 @@ export default function Panduan() {
     );
 
     return () => {
-      unsubNotif();
       unsubGlobal();
     };
-  }, [user, role]);
+  }, [user]);
 
   const liveUpdates = useMemo(() => {
     const merged = [...globalNotifs, ...regularNotifs];

@@ -1,6 +1,15 @@
 import React, { useState, useEffect } from 'react';
 import { useSearchParams, Link } from 'react-router-dom';
-import { collection, addDoc, updateDoc, limit, onSnapshot, query, deleteDoc, doc } from 'firebase/firestore';
+import {
+  collection,
+  doc,
+  documentId,
+  orderBy,
+  query,
+  writeBatch,
+  QueryDocumentSnapshot,
+  DocumentData,
+} from 'firebase/firestore';
 import { db, auth, handleFirestoreError, OperationType } from '../firebase';
 import { useFirebase } from '../components/FirebaseProvider';
 import { useTheme } from '../components/ThemeProvider';
@@ -15,9 +24,12 @@ import { cn } from '../lib/utils';
 import { logActivity } from '../utils/activityLogger';
 import { encryptData, decryptData } from '../utils/securityEncryption';
 import { syncAllData, SyncReport } from '../services/dataSyncService';
-import { isAdminOrDeveloper } from '../utils/rbac';
+import { isAdminOrDeveloper, isPKOrAbove } from '../utils/rbac';
+import { fetchFirestorePage, safeGetCountFromServer } from '../utils/firestorePagination';
+import { makeDocRef } from '../utils/firestoreBatch';
 import { ReadOnlyBanner } from '../components/ReadOnlyBanner';
 import { ConfirmDialog } from '../components/ConfirmDialog';
+import { PaginationFooter } from '../components/PaginationFooter';
 import MapPicker from '../components/MapPicker';
 import {
   DEFAULT_CIREBON_LAT,
@@ -89,6 +101,10 @@ const DatabasePimpinan: React.FC = () => {
   const [searchParams] = useSearchParams();
   const isDark = theme === 'dark';
   const [pimpinan, setPimpinan] = useState<Pimpinan[]>([]);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [hasMore, setHasMore] = useState(false);
+  const [lastDoc, setLastDoc] = useState<QueryDocumentSnapshot<DocumentData> | null>(null);
+  const [totalCount, setTotalCount] = useState<number | null>(null);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
@@ -123,6 +139,7 @@ const DatabasePimpinan: React.FC = () => {
       const report = await syncAllData({ uid: user?.uid, email: user?.email || undefined });
       setSyncReport(report);
       setIsSyncModalOpen(true);
+      await loadPimpinanPage(true);
       showToast(`Sinkronisasi selesai! ${report.totalMembers} kader & ${report.totalPKs} PK tersinkron.`, 'success');
     } catch (err: any) {
       console.error('Error synchronizing in DatabasePimpinan:', err);
@@ -133,27 +150,56 @@ const DatabasePimpinan: React.FC = () => {
   };
   const [formData, setFormData] = useState(INITIAL_PIMPINAN_FORM);
 
+  const loadPimpinanPage = async (reset: boolean) => {
+    if (!user || !isPKOrAbove(role)) {
+      setPimpinan([]);
+      setHasMore(false);
+      setTotalCount(0);
+      return;
+    }
+    if (!reset && (!lastDoc || loadingMore)) return;
+    if (!reset) setLoadingMore(true);
+
+    try {
+      const baseQuery = query(collection(db, 'pimpinan'), orderBy(documentId()));
+      if (reset) {
+        const count = await safeGetCountFromServer(baseQuery);
+        setTotalCount(count);
+      }
+
+      const page = await fetchFirestorePage<Pimpinan>(
+        baseQuery,
+        (docSnap) => {
+          const raw = docSnap.data();
+          const item = { id: docSnap.id, ...raw } as any;
+          if (raw._isEncrypted) {
+            ['namaKetua', 'noHp', 'email', 'alamatDomisili', 'namaLembaga'].forEach((f) => {
+              if (raw[f]) item[f] = decryptData(raw[f]);
+            });
+          }
+          return item as Pimpinan;
+        },
+        { pageSize: 50, cursor: reset ? null : lastDoc }
+      );
+
+      setPimpinan((prev) => {
+        const merged = reset ? page.items : [...prev, ...page.items];
+        const deduped = Array.from(new Map(merged.map((p) => [p.id, p])).values());
+        deduped.sort((a, b) => (a.namaLembaga || '').localeCompare(b.namaLembaga || ''));
+        return deduped;
+      });
+      setLastDoc(page.lastDoc);
+      setHasMore(page.hasMore);
+    } catch (error) {
+      console.warn('Pimpinan load notice:', error);
+    } finally {
+      setLoadingMore(false);
+    }
+  };
+
   useEffect(() => {
-    const q = query(collection(db, 'pimpinan'), limit(500));
-    const unsubscribe = onSnapshot(q, (snapshot) => {
-      const data = snapshot.docs.map(doc => {
-        const raw = doc.data();
-        const item = { id: doc.id, ...raw } as any;
-        if (raw._isEncrypted) {
-          ['namaKetua', 'noHp', 'email', 'alamatDomisili', 'namaLembaga'].forEach(f => {
-            if (raw[f]) item[f] = decryptData(raw[f]);
-          });
-        }
-        return item;
-      }) as Pimpinan[];
-      // Client-side sort
-      data.sort((a, b) => (a.namaLembaga || '').localeCompare(b.namaLembaga || ''));
-      setPimpinan(data);
-    }, (error) => {
-      console.warn('Pimpinan snapshot sync notice:', error);
-    });
-    return () => unsubscribe();
-  }, []);
+    void loadPimpinanPage(true);
+  }, [user?.uid, role]);
 
   const handleKecamatanChange = (kecamatan: string, organisasi: 'IPNU' | 'IPPNU') => {
     const zones = organisasi === 'IPNU' ? IPNU_ZONES : IPPNU_ZONES;
@@ -388,27 +434,26 @@ const DatabasePimpinan: React.FC = () => {
       }
 
       if (editingId) {
+        const batch = writeBatch(db);
+        const nowIso = new Date().toISOString();
+
         if (formData.jenis === 'PK' && existingItem?.pkDocId) {
-          try {
-            await updateDoc(doc(db, 'pks', existingItem.pkDocId), {
-              namaPK: formData.namaLembaga,
-              alamat: formData.alamatDomisili || '',
-              zona: formData.zona || 'Zona 1',
-              koorzon: formData.koorzon || '',
-              status: formData.statusPimpinan || 'Aktif',
-              organisasi: formData.organisasi || 'IPNU',
-              kecamatan: formData.kecamatan || '',
-              namaKetua: formData.namaKetua || '',
-              noHp: formData.noHp || '',
-              emailKomisariat: formData.email || '',
-              lat: resolvedCoords.lat,
-              lng: resolvedCoords.lng,
-              updatedAt: new Date().toISOString(),
-              updatedBy: user?.uid || 'system',
-            });
-          } catch (pkErr) {
-            console.warn('Sync PK update notice:', pkErr);
-          }
+          batch.update(doc(db, 'pks', existingItem.pkDocId), {
+            namaPK: formData.namaLembaga,
+            alamat: formData.alamatDomisili || '',
+            zona: formData.zona || 'Zona 1',
+            koorzon: formData.koorzon || '',
+            status: formData.statusPimpinan || 'Aktif',
+            organisasi: formData.organisasi || 'IPNU',
+            kecamatan: formData.kecamatan || '',
+            namaKetua: formData.namaKetua || '',
+            noHp: formData.noHp || '',
+            emailKomisariat: formData.email || '',
+            lat: resolvedCoords.lat,
+            lng: resolvedCoords.lng,
+            updatedAt: nowIso,
+            updatedBy: user?.uid || 'system',
+          });
         }
 
         ['namaKetua', 'noHp', 'email', 'alamatDomisili', 'namaLembaga'].forEach(f => {
@@ -419,49 +464,50 @@ const DatabasePimpinan: React.FC = () => {
         });
         pData._isEncrypted = true;
 
-        await updateDoc(doc(db, 'pimpinan', editingId), {
+        batch.update(doc(db, 'pimpinan', editingId), {
           ...pData,
-          updatedAt: new Date().toISOString(),
+          updatedAt: nowIso,
           updatedBy: user?.uid || 'system',
         });
+        await batch.commit();
         await logActivity(user?.uid, user?.email, 'UPDATE_PIMPINAN', 'Pimpinan', editingId, { namaLembaga: formData.namaLembaga, jenis: formData.jenis });
         showToast(`Data ${formData.namaLembaga} (${formData.jenis}) & titik peta berhasil diperbarui`, 'success');
       } else {
+        const batch = writeBatch(db);
+        const nowIso = new Date().toISOString();
+
         // If adding PK, also ensure it exists in Master PK (pks)
         if (formData.jenis === 'PK') {
-          try {
-            const cleanNama = formData.namaLembaga.replace(/\s+/g, '').toUpperCase().slice(0, 10);
-            const cleanZona = (formData.zona || 'ZONA1').replace(/\s+/g, '').toUpperCase();
-            const generatedPkId = `${cleanNama}_${cleanZona}_${Math.floor(100 + Math.random() * 900)}`;
+          const cleanNama = formData.namaLembaga.replace(/\s+/g, '').toUpperCase().slice(0, 10);
+          const cleanZona = (formData.zona || 'ZONA1').replace(/\s+/g, '').toUpperCase();
+          const generatedPkId = `${cleanNama}_${cleanZona}_${Math.floor(100 + Math.random() * 900)}`;
 
-            const pkRef = await addDoc(collection(db, 'pks'), {
-              pkId: generatedPkId,
-              namaPK: formData.namaLembaga,
-              alamat: formData.alamatDomisili || '',
-              zona: formData.zona || 'Zona 1',
-              koorzon: formData.koorzon || '',
-              status: formData.statusPimpinan || 'Aktif',
-              organisasi: formData.organisasi || 'IPNU',
-              kecamatan: formData.kecamatan || '',
-              namaKetua: formData.namaKetua || '',
-              noHp: formData.noHp || '',
-              emailKomisariat: formData.email || '',
-              tanggalBerdiri: '2024-01-01',
-              jumlahAnggota: 0,
-              statusVisitasi: 'Unvisited',
-              priority: 'Medium',
-              taskType: 'Regular Visit',
-              lat: resolvedCoords.lat,
-              lng: resolvedCoords.lng,
-              createdAt: new Date().toISOString(),
-              createdBy: user?.uid
-            });
+          const pkRef = makeDocRef(db, 'pks');
+          batch.set(pkRef, {
+            pkId: generatedPkId,
+            namaPK: formData.namaLembaga,
+            alamat: formData.alamatDomisili || '',
+            zona: formData.zona || 'Zona 1',
+            koorzon: formData.koorzon || '',
+            status: formData.statusPimpinan || 'Aktif',
+            organisasi: formData.organisasi || 'IPNU',
+            kecamatan: formData.kecamatan || '',
+            namaKetua: formData.namaKetua || '',
+            noHp: formData.noHp || '',
+            emailKomisariat: formData.email || '',
+            tanggalBerdiri: '2024-01-01',
+            jumlahAnggota: 0,
+            statusVisitasi: 'Unvisited',
+            priority: 'Medium',
+            taskType: 'Regular Visit',
+            lat: resolvedCoords.lat,
+            lng: resolvedCoords.lng,
+            createdAt: nowIso,
+            createdBy: user?.uid
+          });
 
-            pData.pkDocId = pkRef.id;
-            pData.pkId = generatedPkId;
-          } catch (pkErr) {
-            console.warn('Sync PK creation notice:', pkErr);
-          }
+          pData.pkDocId = pkRef.id;
+          pData.pkId = generatedPkId;
         }
 
         ['namaKetua', 'noHp', 'email', 'alamatDomisili', 'namaLembaga'].forEach(f => {
@@ -472,11 +518,13 @@ const DatabasePimpinan: React.FC = () => {
         });
         pData._isEncrypted = true;
 
-        const docRef = await addDoc(collection(db, 'pimpinan'), {
+        const docRef = makeDocRef(db, 'pimpinan');
+        batch.set(docRef, {
           ...pData,
-          createdAt: new Date().toISOString(),
+          createdAt: nowIso,
           createdBy: user?.uid
         });
+        await batch.commit();
         await logActivity(user?.uid, user?.email, 'CREATE_PIMPINAN', 'Pimpinan', docRef.id, { namaLembaga: formData.namaLembaga, jenis: formData.jenis });
         showToast(`Pimpinan ${formData.namaLembaga} (${formData.jenis}) berhasil ditambahkan dan disinkronkan`, 'success');
       }
@@ -486,6 +534,7 @@ const DatabasePimpinan: React.FC = () => {
       setGeocodeHint(null);
       setFormData(INITIAL_PIMPINAN_FORM);
       setFormErrors({});
+      await loadPimpinanPage(true);
     } catch (error) {
       console.error('Error saving pimpinan:', error);
       handleFirestoreError(error, editingId ? OperationType.UPDATE : OperationType.CREATE, 'pimpinan', auth);
@@ -504,17 +553,16 @@ const DatabasePimpinan: React.FC = () => {
     const id = deleteConfirmId;
     const pimpinanToDelete = pimpinan.find(p => p.id === id);
     try {
-      await deleteDoc(doc(db, 'pimpinan', id));
+      const batch = writeBatch(db);
+      batch.delete(doc(db, 'pimpinan', id));
       if (pimpinanToDelete?.jenis === 'PK' && pimpinanToDelete.pkDocId) {
-        try {
-          await deleteDoc(doc(db, 'pks', pimpinanToDelete.pkDocId));
-        } catch (pkErr) {
-          console.warn('Sync delete PK notice:', pkErr);
-        }
+        batch.delete(doc(db, 'pks', pimpinanToDelete.pkDocId));
       }
+      await batch.commit();
       await logActivity(user?.uid, user?.email, 'DELETE_PIMPINAN', 'Pimpinan', id, { namaLembaga: pimpinanToDelete?.namaLembaga });
       showToast('Data pimpinan berhasil dihapus', 'success');
       setDeleteConfirmId(null);
+      await loadPimpinanPage(true);
     } catch (error) {
       console.error('Error deleting pimpinan:', error);
       handleFirestoreError(error, OperationType.DELETE, `pimpinan/${id}`, auth);
@@ -714,6 +762,17 @@ const DatabasePimpinan: React.FC = () => {
             </div>
           </motion.div>
         ))}
+      </div>
+
+      <div className="rounded-2xl border border-[var(--border-main)] bg-[var(--bg-card)] overflow-hidden">
+        <PaginationFooter
+          loadedCount={pimpinan.length}
+          totalCount={totalCount}
+          hasMore={hasMore}
+          loadingMore={loadingMore}
+          onLoadMore={() => void loadPimpinanPage(false)}
+          entityLabel="pimpinan"
+        />
       </div>
 
       <AnimatePresence>

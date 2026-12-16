@@ -5,11 +5,12 @@ import {
   UserCheck, Lock, Unlock, Mail, Star, Award,
   ShieldAlert, Activity, FileLock2, KeyRound, Link2, Unlink, UserPlus, Database, X
 } from 'lucide-react';
-import { collection, limit, onSnapshot, query, orderBy, updateDoc, doc, deleteDoc, setDoc, getDocs, where } from 'firebase/firestore';
+import { collection, limit, query, orderBy, updateDoc, doc, deleteDoc, setDoc, getDocs, where, documentId, QueryDocumentSnapshot, DocumentData } from 'firebase/firestore';
 import { db } from '../firebase';
 import { useFirebase } from '../components/FirebaseProvider';
 import { useToast } from '../components/Toast';
 import { ConfirmDialog } from '../components/ConfirmDialog';
+import { PaginationFooter } from '../components/PaginationFooter';
 import { SecurityHealthCheck } from '../components/SecurityHealthCheck';
 import { Role } from '../types';
 import { cn } from '../lib/utils';
@@ -21,6 +22,7 @@ import {
   isPcSekretarisJabatan,
   isPermanentAdminDeveloperEmail,
 } from '../utils/rbac';
+import { fetchFirestorePage, safeGetCountFromServer } from '../utils/firestorePagination';
 import { UserOriginSelector } from '../components/UserOriginSelector';
 import {
   BanomType,
@@ -80,6 +82,10 @@ export const AdminUserManagement: React.FC = () => {
   const { showToast } = useToast();
   const [users, setUsers] = useState<AppUser[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [hasMore, setHasMore] = useState(false);
+  const [lastDoc, setLastDoc] = useState<QueryDocumentSnapshot<DocumentData> | null>(null);
+  const [totalCount, setTotalCount] = useState<number | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
   const [roleFilter, setRoleFilter] = useState<string>('Semua');
   const [banomFilter, setBanomFilter] = useState<'Semua' | 'IPNU' | 'IPPNU'>('Semua');
@@ -119,35 +125,58 @@ export const AdminUserManagement: React.FC = () => {
     waUrl: string;
   } | null>(null);
 
-  useEffect(() => {
-    const q = query(collection(db, 'users'), limit(500));
-    const unsub = onSnapshot(q, (snapshot) => {
-      const data = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as AppUser));
-      setUsers(data);
-      setLoading(false);
-    }, (err) => {
+  const loadUsersPage = async (reset: boolean) => {
+    if (reset) {
+      setLoading(true);
+    } else {
+      if (!lastDoc || loadingMore) return;
+      setLoadingMore(true);
+    }
+
+    try {
+      const baseQuery = query(collection(db, 'users'), orderBy(documentId()));
+      if (reset) {
+        const count = await safeGetCountFromServer(baseQuery);
+        setTotalCount(count);
+      }
+
+      const page = await fetchFirestorePage<AppUser>(
+        baseQuery,
+        (d) => ({ id: d.id, ...d.data() } as AppUser),
+        { pageSize: 50, cursor: reset ? null : lastDoc }
+      );
+
+      setUsers((prev) => {
+        const merged = reset ? page.items : [...prev, ...page.items];
+        return Array.from(new Map(merged.map((item) => [item.id, item])).values());
+      });
+      setLastDoc(page.lastDoc);
+      setHasMore(page.hasMore);
+    } catch (err) {
       console.error('Error fetching users:', err);
       showToast('Gagal memuat pengguna', 'error');
+    } finally {
       setLoading(false);
-    });
-    return () => unsub();
-  }, []);
+      setLoadingMore(false);
+    }
+  };
 
   useEffect(() => {
-    const unsubMembers = onSnapshot(
-      query(collection(db, 'members'), limit(500)),
-      (snapshot) => {
-        const list = snapshot.docs
-          .map((d) => decryptMemberRecord(d.data(), d.id))
-          .filter(Boolean);
-        setMembersList(list);
-      },
-      (err) => {
-        console.warn('Error fetching members for user linking:', err);
-      }
-    );
-    return () => unsubMembers();
+    void loadUsersPage(true);
   }, []);
+
+  const ensureMembersLoadedForLinking = async () => {
+    if (membersList.length > 0) return;
+    try {
+      const snapshot = await getDocs(query(collection(db, 'members'), limit(300)));
+      const list = snapshot.docs
+        .map((d) => decryptMemberRecord(d.data(), d.id))
+        .filter(Boolean);
+      setMembersList(list);
+    } catch (err) {
+      console.warn('Error fetching members for user linking:', err);
+    }
+  };
 
   const getLinkedMemberForUser = (u: AppUser) => {
     if (u.memberId) {
@@ -172,6 +201,7 @@ export const AdminUserManagement: React.FC = () => {
     setLinkTargetUser(u);
     setMemberSearch(u.email || u.displayName || '');
     setIsLinkModalOpen(true);
+    void ensureMembersLoadedForLinking();
   };
 
   const handleAdminLinkMember = async (member: any) => {
@@ -195,6 +225,7 @@ export const AdminUserManagement: React.FC = () => {
         'success'
       );
       setIsLinkModalOpen(false);
+      await loadUsersPage(true);
     } catch (err: any) {
       showToast('Gagal menghubungkan data anggota: ' + err.message, 'error');
     } finally {
@@ -218,6 +249,8 @@ export const AdminUserManagement: React.FC = () => {
         'success'
       );
       setIsLinkModalOpen(false);
+      setMembersList([]);
+      await loadUsersPage(true);
     } catch (err: any) {
       showToast('Gagal membuat data anggota: ' + err.message, 'error');
     } finally {
@@ -236,6 +269,7 @@ export const AdminUserManagement: React.FC = () => {
       });
       showToast('Tautan profil pengguna dengan database anggota telah dilepas', 'info');
       setIsLinkModalOpen(false);
+      await loadUsersPage(true);
     } catch (err: any) {
       showToast('Gagal memutus tautan: ' + err.message, 'error');
     } finally {
@@ -283,6 +317,7 @@ export const AdminUserManagement: React.FC = () => {
         });
         showToast(`Profil Admin & Developer Tetap untuk ${emailToUse} berhasil dibuat & diotorisasi!`, 'success');
       }
+      await loadUsersPage(true);
     } catch (err: any) {
       console.error('Failed to promote permanent admin:', err);
       showToast('Gagal menetapkan peran admin & developer: ' + err.message, 'error');
@@ -374,6 +409,7 @@ export const AdminUserManagement: React.FC = () => {
         showToast(`Peran & identitas pimpinan berhasil diperbarui (${newRole})`, 'success');
       }
       setIsRoleModalOpen(false);
+      await loadUsersPage(true);
     } catch (err: any) {
       showToast('Gagal mengubah peran: ' + err.message, 'error');
     }
@@ -391,6 +427,7 @@ export const AdminUserManagement: React.FC = () => {
       await deleteDoc(doc(db, 'users', deleteConfirmId));
       showToast('Pengguna telah dihapus dari sistem', 'success');
       setDeleteConfirmId(null);
+      await loadUsersPage(true);
     } catch (err: any) {
       showToast('Gagal menghapus: ' + err.message, 'error');
     }
@@ -859,6 +896,14 @@ export const AdminUserManagement: React.FC = () => {
             </tbody>
           </table>
         </div>
+        <PaginationFooter
+          loadedCount={users.length}
+          totalCount={totalCount}
+          hasMore={hasMore}
+          loadingMore={loadingMore}
+          onLoadMore={() => void loadUsersPage(false)}
+          entityLabel="pengguna"
+        />
       </div>
     </div>
   ) : activeTab === 'security' ? (

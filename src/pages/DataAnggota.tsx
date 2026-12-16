@@ -5,7 +5,20 @@ import {
   Trash2, Edit, Eye, QrCode, Phone, Mail, Award, School, Map as MapIcon, 
   List, RefreshCw, X, Check, ShieldCheck, Wifi, WifiOff, HardDrive, Database, Loader2, Activity, Link2
 } from 'lucide-react';
-import { collection, onSnapshot, query, orderBy, addDoc, updateDoc, deleteDoc, doc } from 'firebase/firestore';
+import {
+  collection,
+  query,
+  orderBy,
+  addDoc,
+  updateDoc,
+  deleteDoc,
+  doc,
+  where,
+  getDocs,
+  documentId,
+  QueryDocumentSnapshot,
+  DocumentData,
+} from 'firebase/firestore';
 import { db } from '../firebase';
 import { useFirebase } from '../components/FirebaseProvider';
 import { useToast } from '../components/Toast';
@@ -14,6 +27,7 @@ import { MemberForm } from '../components/MemberForm';
 import MemberMap from '../components/MemberMap';
 import { CSVImportModal } from '../components/CSVImportModal';
 import { MemberQRModal } from '../components/MemberQRModal';
+import { PaginationFooter } from '../components/PaginationFooter';
 import QRCode from 'react-qr-code';
 import * as XLSX from 'xlsx';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -24,7 +38,6 @@ import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, 
   ResponsiveContainer, Cell, AreaChart, Area 
 } from 'recharts';
-import { where, getDocs, limit as firestoreLimit } from 'firebase/firestore';
 import { generateAutomaticNIA, resolveMemberDualNia } from '../utils/niaGenerator';
 import { handleFirestoreError, OperationType } from '../utils/firebaseUtils';
 import { auth } from '../firebase';
@@ -33,7 +46,9 @@ import {
   encryptMemberRecord,
   syncMemberToLinkedUser,
 } from '../utils/memberUserSync';
-import { isAdminOrDeveloper } from '../utils/rbac';
+import { isAdminOrDeveloper, isPKOrAbove } from '../utils/rbac';
+import { fetchFirestorePage, safeGetCountFromServer } from '../utils/firestorePagination';
+import { BatchedWriteOp, commitBatchedWrites, makeDocRef } from '../utils/firestoreBatch';
 import { ReadOnlyBanner } from '../components/ReadOnlyBanner';
 import { FirstTimeHint } from '../components/FirstTimeHint';
 import { LOGO_IPNU, LOGO_IPPNU } from '../utils/pdfUtils';
@@ -138,6 +153,10 @@ export const DataAnggota: React.FC = () => {
   const [searchParams] = useSearchParams();
   const [members, setMembers] = useState<Member[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [hasMore, setHasMore] = useState(false);
+  const [lastDoc, setLastDoc] = useState<QueryDocumentSnapshot<DocumentData> | null>(null);
+  const [totalCount, setTotalCount] = useState<number | null>(null);
   const [searchTerm, setSearchTerm] = useState(searchParams.get('search') || '');
   const [filterStatus, setFilterStatus] = useState<string>('Semua');
   const [filterOrg, setFilterOrg] = useState<string>('Semua');
@@ -226,8 +245,65 @@ export const DataAnggota: React.FC = () => {
     }
   };
 
+  const loadOfflineFallback = async () => {
+    const cached = await getCachedMemberData();
+    if (cached.members.length > 0) {
+      setMembers(cached.members as Member[]);
+      setOfflineCacheCount(cached.members.length);
+      setIsOfflineMode(true);
+      setLoading(false);
+      showToast(`Memuat ${cached.members.length} data anggota dari cache offline`, 'info');
+    }
+  };
+
+  const loadMembersPage = async (reset: boolean) => {
+    if (!user) return;
+    if (reset) {
+      setLoading(true);
+    } else {
+      if (!lastDoc || loadingMore) return;
+      setLoadingMore(true);
+    }
+
+    try {
+      const baseQuery = isPKOrAbove(role)
+        ? query(collection(db, 'members'), orderBy(documentId()))
+        : query(collection(db, 'members'), where('userId', '==', user.uid));
+
+      if (reset) {
+        const count = await safeGetCountFromServer(baseQuery);
+        setTotalCount(count);
+      }
+
+      const page = await fetchFirestorePage<Member>(
+        baseQuery,
+        (d) => decryptMemberData({ id: d.id, ...d.data() }) as Member,
+        { pageSize: 50, cursor: reset ? null : lastDoc }
+      );
+
+      setMembers((prev) => {
+        const merged = reset ? page.items : [...prev, ...page.items];
+        const deduped = Array.from(new Map(merged.map((m) => [m.id, m])).values());
+        deduped.sort((a, b) => (a.namaLengkap || '').localeCompare(b.namaLengkap || ''));
+        cacheCriticalMemberData(deduped).then(() => {
+          setOfflineCacheCount(deduped.length);
+        });
+        return deduped;
+      });
+      setLastDoc(page.lastDoc);
+      setHasMore(page.hasMore);
+    } catch (error) {
+      console.warn('Network / permission issue fetching members, loading offline cache:', error);
+      if (reset) {
+        await loadOfflineFallback();
+      }
+    } finally {
+      setLoading(false);
+      setLoadingMore(false);
+    }
+  };
+
   useEffect(() => {
-    // Check initial offline cache status
     getOfflineCacheStatus().then(status => {
       setOfflineCacheCount(status.count);
     });
@@ -235,50 +311,21 @@ export const DataAnggota: React.FC = () => {
     const handleOnline = () => setIsOfflineMode(false);
     const handleOffline = () => {
       setIsOfflineMode(true);
-      loadOfflineFallback();
+      void loadOfflineFallback();
     };
 
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
 
-    if (!user) return;
-
-    const loadOfflineFallback = async () => {
-      const cached = await getCachedMemberData();
-      if (cached.members.length > 0) {
-        setMembers(cached.members as Member[]);
-        setOfflineCacheCount(cached.members.length);
-        setIsOfflineMode(true);
-        setLoading(false);
-        showToast(`Memuat ${cached.members.length} data anggota dari cache offline`, 'info');
-      }
-    };
-
-    const q = query(collection(db, 'members'), firestoreLimit(500));
-    const unsub = onSnapshot(q, (snapshot) => {
-      if (!snapshot.empty) {
-        const data = snapshot.docs.map(d => decryptMemberData({ id: d.id, ...d.data() }) as Member);
-        // Sort client-side because names are encrypted in Firestore
-        data.sort((a, b) => (a.namaLengkap || '').localeCompare(b.namaLengkap || ''));
-        setMembers(data);
-        cacheCriticalMemberData(data).then(() => {
-          setOfflineCacheCount(data.length);
-        });
-      } else {
-        setMembers([]);
-      }
-      setLoading(false);
-    }, async (error) => {
-      console.warn('Network / permission issue fetching members, loading offline cache:', error);
-      await loadOfflineFallback();
-    });
+    if (user) {
+      void loadMembersPage(true);
+    }
 
     return () => {
-      unsub();
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
     };
-  }, [user]);
+  }, [user?.uid, role]);
 
   const handleManualOfflineSync = async () => {
     if (members.length === 0) {
@@ -457,6 +504,7 @@ export const DataAnggota: React.FC = () => {
       setIsFormOpen(false);
       setEditingId(null);
       setFormData(INITIAL_FORM_DATA);
+      await loadMembersPage(true);
     } catch (err: any) {
       console.error('Error saving member:', err);
       try {
@@ -481,6 +529,7 @@ export const DataAnggota: React.FC = () => {
       await deleteDoc(doc(db, 'members', deleteConfirmId));
       showToast('Data anggota telah dihapus', 'success');
       setDeleteConfirmId(null);
+      await loadMembersPage(true);
     } catch (err: any) {
       showToast('Gagal menghapus: ' + err.message, 'error');
     }
@@ -492,10 +541,10 @@ export const DataAnggota: React.FC = () => {
       return;
     }
     try {
-      let count = 0;
       const currentNias = [
         ...members.flatMap((m) => [m.nomorIndukAnggota, m.niaCabang, m.niaPusat]).filter(Boolean) as string[],
       ];
+      const batchOps: BatchedWriteOp[] = [];
       for (const item of importedList) {
         if (item.namaLengkap || item.Nama) {
           const pimpinan = item.statusPimpinan || 'PK';
@@ -516,32 +565,37 @@ export const DataAnggota: React.FC = () => {
             organisasi: item.organisasi === 'IPPNU' ? 'IPPNU' : 'IPNU',
           });
 
-          await addDoc(collection(db, 'members'), encryptMemberData({
-            namaLengkap: item.namaLengkap || item.Nama || 'Anggota',
-            nomorIndukAnggota: memberNia,
-            niaCabang: importedCabang || (!importedPusat ? memberNia : ''),
-            niaPusat: importedPusat,
-            noHp: item.noHp || item.Telepon || item.HP || '',
-            email: item.email || item.Email || '',
-            namaSekolah: item.namaSekolah || item.Sekolah || 'Sekolah/Pesantren',
-            alamatSekolah: item.alamatSekolah || '',
-            alamatLengkap: alamatVal,
-            statusPimpinan: pimpinan,
-            kelasTingkat: item.kelasTingkat || 'X',
-            tanggalLahir: item.tanggalLahir || '2005-01-01',
-            minatBakat: item.minatBakat ? String(item.minatBakat).split(',') : ['Organisasi'],
-            foto: item.foto || item.fotoUrl || '',
-            fotoUrl: item.foto || item.fotoUrl || '',
-            lat: importedCoords.lat,
-            lng: importedCoords.lng,
-            statusKeanggotaan: 'Aktif',
-            createdAt: new Date().toISOString()
-          }));
-          count++;
+          batchOps.push({
+            type: 'set',
+            ref: makeDocRef(db, 'members'),
+            data: encryptMemberData({
+              namaLengkap: item.namaLengkap || item.Nama || 'Anggota',
+              nomorIndukAnggota: memberNia,
+              niaCabang: importedCabang || (!importedPusat ? memberNia : ''),
+              niaPusat: importedPusat,
+              noHp: item.noHp || item.Telepon || item.HP || '',
+              email: item.email || item.Email || '',
+              namaSekolah: item.namaSekolah || item.Sekolah || 'Sekolah/Pesantren',
+              alamatSekolah: item.alamatSekolah || '',
+              alamatLengkap: alamatVal,
+              statusPimpinan: pimpinan,
+              kelasTingkat: item.kelasTingkat || 'X',
+              tanggalLahir: item.tanggalLahir || '2005-01-01',
+              minatBakat: item.minatBakat ? String(item.minatBakat).split(',') : ['Organisasi'],
+              foto: item.foto || item.fotoUrl || '',
+              fotoUrl: item.foto || item.fotoUrl || '',
+              lat: importedCoords.lat,
+              lng: importedCoords.lng,
+              statusKeanggotaan: 'Aktif',
+              createdAt: new Date().toISOString()
+            }),
+          });
         }
       }
+      const count = await commitBatchedWrites(db, batchOps);
       showToast(`Berhasil mengimpor ${count} data anggota`, 'success');
       setIsImportOpen(false);
+      await loadMembersPage(true);
     } catch (err: any) {
       showToast('Gagal import: ' + err.message, 'error');
     }
@@ -951,6 +1005,14 @@ export const DataAnggota: React.FC = () => {
               </tbody>
             </table>
           </div>
+          <PaginationFooter
+            loadedCount={members.length}
+            totalCount={totalCount}
+            hasMore={hasMore}
+            loadingMore={loadingMore}
+            onLoadMore={() => void loadMembersPage(false)}
+            entityLabel="anggota"
+          />
         </div>
       )}
 

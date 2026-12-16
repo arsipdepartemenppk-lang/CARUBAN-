@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Search, X, User, FileText, MapPin, ArrowRight, Loader2, Calendar } from 'lucide-react';
-import { collection, getDocs, query, limit } from 'firebase/firestore';
+import { collection, getDocs, query, limit, where } from 'firebase/firestore';
 import { db } from '../firebase';
 import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -21,90 +21,124 @@ export const GlobalSearch: React.FC = () => {
   const [isSearching, setIsSearching] = useState(false);
   const navigate = useNavigate();
   const { resolvedTheme } = useTheme();
-  const { role } = useFirebase();
+  const { role, user } = useFirebase();
   const inputRef = useRef<HTMLInputElement>(null);
+  const sessionCacheRef = useRef<{ key: string; items: any[] } | null>(null);
 
   useEffect(() => {
     if (isOpen) {
       setTimeout(() => inputRef.current?.focus(), 100);
+    } else {
+      sessionCacheRef.current = null;
     }
   }, [isOpen]);
 
   useEffect(() => {
-    if (searchTerm.length < 2 && !startDate && !endDate && statusFilter === 'Semua') {
+    if (!isOpen || (searchTerm.length < 2 && !startDate && !endDate && statusFilter === 'Semua')) {
       setResults([]);
       return;
     }
 
-    const search = async () => {
-      setIsSearching(true);
+    let cancelled = false;
+
+    const loadAllItems = async (): Promise<any[]> => {
+      const cacheKey = `${user?.uid || 'anon'}|${role || 'user'}`;
+      if (sessionCacheRef.current && sessionCacheRef.current.key === cacheKey) {
+        return sessionCacheRef.current.items;
+      }
+
+      const canReadMembersBroad = isPKOrAbove(role);
       const collections = [
-        { id: 'members', label: 'Anggota', icon: User, route: 'anggota', allowed: true },
+        { id: 'members', label: 'Anggota', icon: User, route: 'anggota', allowed: Boolean(user?.uid) },
         { id: 'pks', label: 'Master PK', icon: MapPin, route: 'master-pk', allowed: true },
         { id: 'agendas', label: 'Agenda', icon: Calendar, route: 'agenda', allowed: true },
         { id: 'suratMasuk', label: 'Surat Masuk', icon: FileText, route: 'surat-masuk', allowed: isPROrAbove(role) },
         { id: 'suratKeluar', label: 'Surat Keluar', icon: FileText, route: 'surat-keluar', allowed: isPROrAbove(role) },
         { id: 'visitasis', label: 'Visitasi', icon: MapPin, route: 'visitasi', allowed: isPKOrAbove(role) }
       ].filter(c => c.allowed);
-      
-      const allItems: any[] = [];
-      
-      for (const col of collections) {
-        try {
-          const q = query(collection(db, col.id), limit(100));
-          const snapshot = await getDocs(q);
-          snapshot.forEach(docSnap => {
-            const rawData = docSnap.data();
-            const data = col.id === 'members' && rawData._isEncrypted
-              ? {
-                  ...rawData,
-                  namaLengkap: decryptData(rawData.namaLengkap),
-                  noHp: rawData.noHp ? decryptData(rawData.noHp) : '',
-                  email: rawData.email ? decryptData(rawData.email) : '',
-                  alamatLengkap: rawData.alamatLengkap ? decryptData(rawData.alamatLengkap) : '',
-                }
-              : rawData;
-            
-            const date = data.tglSurat || data.tglDiterima || data.tanggalVisitasi || data.tglVisitasi || data.date || data.createdAt || '';
-            const matchesDate = (!startDate || date >= startDate) && (!endDate || date <= endDate);
-            const matchesStatus = statusFilter === 'Semua' || data.status === statusFilter;
-            
-            if (matchesDate && matchesStatus) {
-              allItems.push({
-                id: docSnap.id,
-                collection: col.id,
-                label: col.label,
-                icon: col.icon,
-                route: col.route,
-                title: data.namaLengkap || data.namaPK || data.title || data.judul || data.noSurat || data.perihal || data.targetLembaga || docSnap.id,
-                subtitle: data.nomorIndukAnggota || data.pkId || data.jabatan || data.asalSurat || data.location || data.tglSurat || data.lokasi || '',
-                raw: data
-              });
-            }
+
+      const snapshots = await Promise.all(
+        collections.map(async (col) => {
+          try {
+            const q =
+              col.id === 'members' && !canReadMembersBroad && user?.uid
+                ? query(collection(db, 'members'), where('userId', '==', user.uid), limit(5))
+                : query(collection(db, col.id), limit(100));
+            const snapshot = await getDocs(q);
+            return { col, snapshot };
+          } catch (error) {
+            console.warn(`GlobalSearch skipped ${col.id}:`, error);
+            return { col, snapshot: null };
+          }
+        })
+      );
+
+      const loaded: any[] = [];
+      for (const { col, snapshot } of snapshots) {
+        if (!snapshot) continue;
+        snapshot.forEach(docSnap => {
+          const rawData = docSnap.data();
+          const data = col.id === 'members' && rawData._isEncrypted
+            ? {
+                ...rawData,
+                namaLengkap: decryptData(rawData.namaLengkap),
+                noHp: rawData.noHp ? decryptData(rawData.noHp) : '',
+                email: rawData.email ? decryptData(rawData.email) : '',
+                alamatLengkap: rawData.alamatLengkap ? decryptData(rawData.alamatLengkap) : '',
+              }
+            : rawData;
+
+          const date = data.tglSurat || data.tglDiterima || data.tanggalVisitasi || data.tglVisitasi || data.date || data.createdAt || '';
+          loaded.push({
+            id: docSnap.id,
+            collection: col.id,
+            label: col.label,
+            icon: col.icon,
+            route: col.route,
+            title: data.namaLengkap || data.namaPK || data.title || data.judul || data.noSurat || data.perihal || data.targetLembaga || docSnap.id,
+            subtitle: data.nomorIndukAnggota || data.pkId || data.jabatan || data.asalSurat || data.location || data.tglSurat || data.lokasi || '',
+            date,
+            status: data.status,
+            raw: data
           });
-        } catch (error) {
-          console.warn(`GlobalSearch skipped ${col.id}:`, error);
-        }
+        });
       }
 
+      sessionCacheRef.current = { key: cacheKey, items: loaded };
+      return loaded;
+    };
+
+    const search = async () => {
+      setIsSearching(true);
+      const baseItems = await loadAllItems();
+      if (cancelled) return;
+
+      const filtered = baseItems.filter((item) => {
+        const matchesDate = (!startDate || item.date >= startDate) && (!endDate || item.date <= endDate);
+        const matchesStatus = statusFilter === 'Semua' || item.status === statusFilter;
+        return matchesDate && matchesStatus;
+      });
+
       if (searchTerm.length >= 2) {
-        const fuse = new Fuse(allItems, {
+        const fuse = new Fuse(filtered, {
           keys: ['title', 'subtitle', 'id'],
           threshold: 0.3,
           includeScore: true
         });
-        const fuseResults = fuse.search(searchTerm);
-        setResults(fuseResults.map(r => r.item));
+        setResults(fuse.search(searchTerm).map(r => r.item));
       } else {
-        setResults(allItems.slice(0, 50));
+        setResults(filtered.slice(0, 50));
       }
-      
+
       setIsSearching(false);
     };
 
-    const timeout = setTimeout(search, 300);
-    return () => clearTimeout(timeout);
-  }, [searchTerm, startDate, endDate, statusFilter, role]);
+    const timeout = setTimeout(search, 250);
+    return () => {
+      cancelled = true;
+      clearTimeout(timeout);
+    };
+  }, [isOpen, searchTerm, startDate, endDate, statusFilter, role, user?.uid]);
 
   return (
     <div className="relative inline-flex">

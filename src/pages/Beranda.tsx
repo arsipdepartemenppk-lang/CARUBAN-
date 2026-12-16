@@ -35,6 +35,7 @@ import {
   orderBy,
   query,
   updateDoc,
+  where,
 } from 'firebase/firestore';
 import { Link } from 'react-router-dom';
 import { motion } from 'framer-motion';
@@ -55,7 +56,8 @@ import { formatDisplayDate } from '../utils/dateUtils';
 import { resolveFavoriteOpenRoute } from '../utils/favoriteNavigation';
 import { uploadDocumentFile } from '../utils/uploadUtils';
 import { copyToClipboard } from '../utils/clipboardUtils';
-import { isAdminOrDeveloper, isPKOrAbove, isPROrAbove } from '../utils/rbac';
+import { safeGetCountFromServer } from '../utils/firestorePagination';
+import { isAdminOrDeveloper, isPCOrAbove, isPKOrAbove, isPROrAbove } from '../utils/rbac';
 import {
   filterActiveStories,
   filterVisiblePosts,
@@ -190,45 +192,41 @@ export const Beranda: React.FC = () => {
 
   useEffect(() => {
     if (!user) return;
+    let isCancelled = false;
 
-    const unsubMembers = onSnapshot(
-      query(collection(db, 'members'), limit(500)),
-      (s) => setStats((prev) => ({ ...prev, members: s.size })),
-      (err) => console.warn('Members listener error:', err)
-    );
+    const loadStatCounts = async () => {
+      const [membersCount, pksCount, visitasisCount, suratMasukCount, suratKeluarCount] =
+        await Promise.all([
+          safeGetCountFromServer(
+            isPKOrAbove(role)
+              ? query(collection(db, 'members'))
+              : query(collection(db, 'members'), where('userId', '==', user.uid))
+          ),
+          safeGetCountFromServer(query(collection(db, 'pks'))),
+          isPKOrAbove(role)
+            ? safeGetCountFromServer(query(collection(db, 'visitasis')))
+            : Promise.resolve(null),
+          isPROrAbove(role)
+            ? safeGetCountFromServer(query(collection(db, 'suratMasuk')))
+            : Promise.resolve(null),
+          isPROrAbove(role)
+            ? safeGetCountFromServer(query(collection(db, 'suratKeluar')))
+            : Promise.resolve(null),
+        ]);
 
-    const unsubPks = onSnapshot(
-      query(collection(db, 'pks'), limit(500)),
-      (s) => setStats((prev) => ({ ...prev, pks: s.size })),
-      (err) => console.warn('PKs listener error:', err)
-    );
-
-    const unsubVisitasis = isPKOrAbove(role)
-      ? onSnapshot(
-          query(collection(db, 'visitasis'), limit(500)),
-          (s) => setStats((prev) => ({ ...prev, visitasis: s.size })),
-          (err) => console.warn('Visitasis listener error:', err)
-        )
-      : () => {};
-
-    const unsubSuratMasuk = isPROrAbove(role)
-      ? onSnapshot(
-          query(collection(db, 'suratMasuk'), limit(500)),
-          (s) => setStats((prev) => ({ ...prev, suratMasuk: s.size })),
-          (err) => console.warn('SuratMasuk listener error:', err)
-        )
-      : () => {};
-
-    const unsubSuratKeluar = isPROrAbove(role)
-      ? onSnapshot(
-          query(collection(db, 'suratKeluar'), limit(500)),
-          (s) => setStats((prev) => ({ ...prev, suratKeluar: s.size })),
-          (err) => console.warn('SuratKeluar listener error:', err)
-        )
-      : () => {};
+      if (isCancelled) return;
+      setStats({
+        members: membersCount ?? 0,
+        pks: pksCount ?? 0,
+        visitasis: visitasisCount ?? 0,
+        suratMasuk: suratMasukCount ?? 0,
+        suratKeluar: suratKeluarCount ?? 0,
+      });
+    };
+    void loadStatCounts();
 
     const unsubAgendas = onSnapshot(
-      query(collection(db, 'agendas'), limit(200)),
+      query(collection(db, 'agendas'), limit(100)),
       (s) =>
         setAgendas(
           s.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<AgendaPreviewItem, 'id'>) }))
@@ -237,24 +235,86 @@ export const Beranda: React.FC = () => {
     );
 
     const unsubStories = onSnapshot(
-      query(collection(db, 'stories'), orderBy('createdAt', 'desc'), limit(60)),
+      query(collection(db, 'stories'), orderBy('createdAt', 'desc'), limit(40)),
       (s) => setStories(s.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<StoryItem, 'id'>) }))),
       (err) => console.warn('Stories listener error:', err)
     );
 
-    const unsubPosts = onSnapshot(
-      query(collection(db, 'internal_posts'), orderBy('createdAt', 'desc'), limit(50)),
-      (s) =>
-        setPosts(
-          s.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<InternalPostItem, 'id'>) }))
-        ),
-      (err) => console.warn('Posts listener error:', err)
-    );
+    const postBuckets: Record<string, InternalPostItem[]> = {};
+    const mergePostBuckets = () => {
+      const map = new Map<string, InternalPostItem>();
+      Object.values(postBuckets).forEach((list) => {
+        list.forEach((item) => map.set(item.id, item));
+      });
+      const merged = Array.from(map.values()).sort((a, b) =>
+        String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
+      );
+      setPosts(merged.slice(0, 50));
+    };
 
+    const unsubPostListeners: (() => void)[] = [];
+    if (isAdminOrDeveloper(role)) {
+      unsubPostListeners.push(
+        onSnapshot(
+          query(collection(db, 'internal_posts'), orderBy('createdAt', 'desc'), limit(50)),
+          (s) =>
+            setPosts(
+              s.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<InternalPostItem, 'id'>) }))
+            ),
+          (err) => console.warn('Posts listener error:', err)
+        )
+      );
+    } else {
+      unsubPostListeners.push(
+        onSnapshot(
+          query(
+            collection(db, 'internal_posts'),
+            where('status', '==', 'published'),
+            orderBy('createdAt', 'desc'),
+            limit(50)
+          ),
+          (s) => {
+            postBuckets.published = s.docs.map((d) => ({
+              id: d.id,
+              ...(d.data() as Omit<InternalPostItem, 'id'>),
+            }));
+            mergePostBuckets();
+          },
+          (err) => console.warn('Published posts listener notice:', err)
+        )
+      );
+      unsubPostListeners.push(
+        onSnapshot(
+          query(
+            collection(db, 'internal_posts'),
+            where('authorUid', '==', user.uid),
+            orderBy('createdAt', 'desc'),
+            limit(20)
+          ),
+          (s) => {
+            postBuckets.own = s.docs.map((d) => ({
+              id: d.id,
+              ...(d.data() as Omit<InternalPostItem, 'id'>),
+            }));
+            mergePostBuckets();
+          },
+          (err) => console.warn('Own posts listener notice:', err)
+        )
+      );
+    }
+
+    const qAct = isPCOrAbove(role)
+      ? query(collection(db, 'activity_logs'), orderBy('timestamp', 'desc'), limit(5))
+      : query(
+          collection(db, 'activity_logs'),
+          where('userId', '==', user.uid),
+          orderBy('timestamp', 'desc'),
+          limit(5)
+        );
     const unsubAct = onSnapshot(
-      query(collection(db, 'activity_logs'), orderBy('timestamp', 'desc'), limit(5)),
+      qAct,
       (s) => setRecentActivities(s.docs.map((d) => ({ id: d.id, ...d.data() }))),
-      (error) => console.warn('Activity logs listener error:', error)
+      (error) => console.warn('Activity logs listener notice:', error)
     );
 
     const now = new Date();
@@ -280,14 +340,10 @@ export const Beranda: React.FC = () => {
     window.addEventListener('offline', handleOfflineEvent);
 
     return () => {
-      unsubMembers();
-      unsubPks();
-      unsubVisitasis();
-      unsubSuratMasuk();
-      unsubSuratKeluar();
+      isCancelled = true;
       unsubAgendas();
       unsubStories();
-      unsubPosts();
+      unsubPostListeners.forEach((unsub) => unsub());
       unsubAct();
       window.clearInterval(syncInterval);
       window.removeEventListener('online', handleOnlineEvent);

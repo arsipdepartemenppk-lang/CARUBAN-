@@ -26,6 +26,7 @@ import { useToast } from '../components/Toast';
 import { analyzeReportReminders, type VisitReminderItem } from '../utils/reportReminders';
 import { sendVisitasiNotification, sendAdminNotification } from '../utils/adminNotificationService';
 import { isPKOrAbove } from '../utils/rbac';
+import { safeGetCountFromServer } from '../utils/firestorePagination';
 
 const Pelaporan: React.FC = () => {
   const { showToast } = useToast();
@@ -63,35 +64,58 @@ const Pelaporan: React.FC = () => {
   useEffect(() => {
     const activeDb = db || fallbackDb;
     if (!activeDb || !user || !isPKOrAbove(role)) return;
-    const unsubscribes = stats.map((stat, index) => {
-      return onSnapshot(query(collection(activeDb, stat.coll), limit(500)), (snapshot) => {
-        setStats(prev => {
-          return prev.map((s, i) => {
-            if (i === index) {
-              return { ...s, count: snapshot.size };
-            }
-            return s;
-          });
-        });
-      }, (error) => {
-        console.warn(`Pelaporan ${stat.coll} sync notice:`, error);
-      });
-    });
+    let isCancelled = false;
 
-    const unsubPks = onSnapshot(query(collection(activeDb, 'pks'), limit(500)), (snapshot) => {
-      setPks(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })));
-    }, (error) => {
-      console.warn('Pelaporan pks sync notice:', error);
-    });
-    
-    const unsubVisitasis = onSnapshot(query(collection(activeDb, 'visitasis'), limit(500)), (snapshot) => {
-      setVisitasis(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })));
-    }, (error) => {
-      console.warn('Pelaporan visitasis sync notice:', error);
-    });
+    const loadStatCounts = async () => {
+      const [membersCount, suratMasukCount, suratKeluarCount, pimpinanCount] = await Promise.all([
+        safeGetCountFromServer(query(collection(activeDb, 'members'))),
+        safeGetCountFromServer(query(collection(activeDb, 'suratMasuk'))),
+        safeGetCountFromServer(query(collection(activeDb, 'suratKeluar'))),
+        safeGetCountFromServer(query(collection(activeDb, 'pimpinan'))),
+      ]);
+      if (isCancelled) return;
+      setStats((prev) =>
+        prev.map((s) => {
+          if (s.coll === 'members') return { ...s, count: membersCount ?? s.count };
+          if (s.coll === 'suratMasuk') return { ...s, count: suratMasukCount ?? s.count };
+          if (s.coll === 'suratKeluar') return { ...s, count: suratKeluarCount ?? s.count };
+          if (s.coll === 'pimpinan') return { ...s, count: pimpinanCount ?? s.count };
+          return s;
+        })
+      );
+    };
+    void loadStatCounts();
+
+    const unsubPks = onSnapshot(
+      query(collection(activeDb, 'pks'), limit(500)),
+      (snapshot) => {
+        const list = snapshot.docs.map((doc) => ({ id: doc.id, ...doc.data() }));
+        setPks(list);
+        setStats((prev) =>
+          prev.map((s) => (s.coll === 'pks' ? { ...s, count: list.length } : s))
+        );
+      },
+      (error) => {
+        console.warn('Pelaporan pks sync notice:', error);
+      }
+    );
+
+    const unsubVisitasis = onSnapshot(
+      query(collection(activeDb, 'visitasis'), limit(500)),
+      (snapshot) => {
+        const list = snapshot.docs.map((doc) => ({ id: doc.id, ...doc.data() }));
+        setVisitasis(list);
+        setStats((prev) =>
+          prev.map((s) => (s.coll === 'visitasis' ? { ...s, count: list.length } : s))
+        );
+      },
+      (error) => {
+        console.warn('Pelaporan visitasis sync notice:', error);
+      }
+    );
 
     return () => {
-      unsubscribes.forEach(unsub => unsub());
+      isCancelled = true;
       unsubPks();
       unsubVisitasis();
     };

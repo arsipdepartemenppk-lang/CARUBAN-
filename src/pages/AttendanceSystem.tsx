@@ -9,6 +9,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { Html5Qrcode, Html5QrcodeSupportedFormats } from 'html5-qrcode';
 import { collection, limit, onSnapshot, query, where, addDoc, orderBy, getDocs, deleteDoc, doc } from 'firebase/firestore';
 import { db } from '../firebase';
+import { commitBatchedWrites } from '../utils/firestoreBatch';
 import { useFirebase } from '../components/FirebaseProvider';
 import { useToast } from '../components/Toast';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -399,7 +400,13 @@ export const AttendanceSystem: React.FC = () => {
       });
 
       if (orphanDocs.length > 0) {
-        await Promise.all(orphanDocs.map((d) => deleteDoc(doc(db, 'attendances', d.id))));
+        await commitBatchedWrites(
+          db,
+          orphanDocs.map((d) => ({
+            type: 'delete',
+            ref: doc(db, 'attendances', d.id),
+          }))
+        );
         setOrphanAttendanceCount(0);
         showToast(
           `${orphanDocs.length} data presensi dari agenda yang sudah dihapus/tidak ada telah dibersihkan`,

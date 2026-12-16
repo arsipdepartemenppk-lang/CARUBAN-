@@ -1,10 +1,11 @@
-import { collection, getDocs, doc, updateDoc, addDoc, deleteDoc, query, where } from 'firebase/firestore';
+import { collection, getDocs, doc, updateDoc, query, where, limit } from 'firebase/firestore';
 import { db, auth } from '../firebase';
 import { MasterPK } from './pkService';
 import { decryptData, encryptData } from '../utils/securityEncryption';
 import { logActivity } from '../utils/activityLogger';
 import { isDefaultCirebonPlaceholder, resolveEntityCoordinates } from '../utils/coordinateSync';
 import { computeDefaultMasaKhidmatPeriod } from '../utils/pedomanIpnuIppnu';
+import { BatchedWriteOp, commitBatchedWrites, makeDocRef } from '../utils/firestoreBatch';
 import {
   buildMasterPkPatchFromWorkspace,
   buildNewMasterPkPayloadFromWorkspace,
@@ -93,12 +94,13 @@ export const syncAllData = async (user?: { uid?: string; email?: string }): Prom
   try {
     // 1. Fetch current collections
     const [pksSnap, pimpinanSnap, membersSnap, pkWsSnap, wsMembersSnap] = await Promise.all([
-      getDocs(collection(db, 'pks')),
-      getDocs(collection(db, 'pimpinan')),
-      getDocs(collection(db, 'members')),
-      getDocs(query(collection(db, 'workspaces'), where('tingkatan', '==', 'PK'))),
-      getDocs(collection(db, 'workspace_members')),
+      getDocs(query(collection(db, 'pks'), limit(1000))),
+      getDocs(query(collection(db, 'pimpinan'), limit(1000))),
+      getDocs(query(collection(db, 'members'), limit(2000))),
+      getDocs(query(collection(db, 'workspaces'), where('tingkatan', '==', 'PK'), limit(500))),
+      getDocs(query(collection(db, 'workspace_members'), where('is_active', '==', true), limit(2000))),
     ]);
+    const batchOps: BatchedWriteOp[] = [];
 
     const pks = pksSnap.docs.map(d => ({ id: d.id, ...d.data() } as MasterPK));
     const pimpinans = pimpinanSnap.docs.map(d => ({ id: d.id, ...decryptPimpinan(d.data()) } as any));
@@ -160,7 +162,7 @@ export const syncAllData = async (user?: { uid?: string; email?: string }): Prom
       }
       if (Object.keys(pkUpdates).length > 0) {
         pkUpdates.lastSyncedAt = new Date().toISOString();
-        await updateDoc(doc(db, 'pks', pk.id), pkUpdates);
+        batchOps.push({ type: 'update', ref: doc(db, 'pks', pk.id), data: pkUpdates });
       }
 
       if (!existingPimpinan) {
@@ -197,7 +199,7 @@ export const syncAllData = async (user?: { uid?: string; email?: string }): Prom
         });
         newPimpinanData._isEncrypted = true;
 
-        await addDoc(collection(db, 'pimpinan'), newPimpinanData);
+        batchOps.push({ type: 'set', ref: makeDocRef(db, 'pimpinan'), data: newPimpinanData });
         pksToPimpinanCount++;
         details.push(`Komisariat "${pk.namaPK}" disinkronkan ke Database Pimpinan.`);
       } else {
@@ -227,7 +229,7 @@ export const syncAllData = async (user?: { uid?: string; email?: string }): Prom
           updatePayload._isEncrypted = true;
         }
 
-        await updateDoc(doc(db, 'pimpinan', existingPimpinan.id), updatePayload);
+        batchOps.push({ type: 'update', ref: doc(db, 'pimpinan', existingPimpinan.id), data: updatePayload });
       }
     }
 
@@ -265,37 +267,46 @@ export const syncAllData = async (user?: { uid?: string; email?: string }): Prom
             organisasi: p.organisasi,
           });
 
-          const newPKRef = await addDoc(collection(db, 'pks'), {
-            pkId: p.pkId || generatedPkId,
-            namaPK: p.namaLembaga,
-            alamat: p.alamatDomisili || '',
-            zona: p.zona || 'Zona 1',
-            koorzon: p.koorzon || 'Koorzon 1',
-            status: p.statusPimpinan || 'Aktif',
-            organisasi: p.organisasi || 'IPNU',
-            kecamatan: p.kecamatan || '',
-            namaKetua: p.namaKetua || '',
-            noHp: p.noHp || '',
-            emailKomisariat: p.email || '',
-            tanggalBerdiri: '2024-01-01',
-            jumlahAnggota: matchingMembers.length,
-            statusVisitasi: 'Unvisited',
-            priority: 'Medium',
-            taskType: 'Regular Visit',
-            lat: pimCoords.lat,
-            lng: pimCoords.lng,
-            createdAt: new Date().toISOString(),
-            createdBy: user?.uid || 'system_sync'
+          const newPKRef = makeDocRef(db, 'pks');
+          batchOps.push({
+            type: 'set',
+            ref: newPKRef,
+            data: {
+              pkId: p.pkId || generatedPkId,
+              namaPK: p.namaLembaga,
+              alamat: p.alamatDomisili || '',
+              zona: p.zona || 'Zona 1',
+              koorzon: p.koorzon || 'Koorzon 1',
+              status: p.statusPimpinan || 'Aktif',
+              organisasi: p.organisasi || 'IPNU',
+              kecamatan: p.kecamatan || '',
+              namaKetua: p.namaKetua || '',
+              noHp: p.noHp || '',
+              emailKomisariat: p.email || '',
+              tanggalBerdiri: '2024-01-01',
+              jumlahAnggota: matchingMembers.length,
+              statusVisitasi: 'Unvisited',
+              priority: 'Medium',
+              taskType: 'Regular Visit',
+              lat: pimCoords.lat,
+              lng: pimCoords.lng,
+              createdAt: new Date().toISOString(),
+              createdBy: user?.uid || 'system_sync'
+            }
           });
 
           // Link back to pimpinan
-          await updateDoc(doc(db, 'pimpinan', p.id), {
-            pkDocId: newPKRef.id,
-            pkId: p.pkId || generatedPkId,
-            lat: pimCoords.lat,
-            lng: pimCoords.lng,
-            jumlahAnggota: matchingMembers.length,
-            lastSyncedAt: new Date().toISOString()
+          batchOps.push({
+            type: 'update',
+            ref: doc(db, 'pimpinan', p.id),
+            data: {
+              pkDocId: newPKRef.id,
+              pkId: p.pkId || generatedPkId,
+              lat: pimCoords.lat,
+              lng: pimCoords.lng,
+              jumlahAnggota: matchingMembers.length,
+              lastSyncedAt: new Date().toISOString()
+            }
           });
 
           pimpinanToPksCount++;
@@ -312,9 +323,13 @@ export const syncAllData = async (user?: { uid?: string; email?: string }): Prom
           return alamat.includes(normPR) || (p.kecamatan && kec === p.kecamatan.toLowerCase());
         });
         if (p.jumlahAnggota !== prMembers.length) {
-          await updateDoc(doc(db, 'pimpinan', p.id), {
-            jumlahAnggota: prMembers.length,
-            lastSyncedAt: new Date().toISOString()
+          batchOps.push({
+            type: 'update',
+            ref: doc(db, 'pimpinan', p.id),
+            data: {
+              jumlahAnggota: prMembers.length,
+              lastSyncedAt: new Date().toISOString()
+            }
           });
           memberCountsUpdated++;
         }
@@ -327,9 +342,13 @@ export const syncAllData = async (user?: { uid?: string; email?: string }): Prom
           return t === 'PAC' || (pKec && kec.includes(pKec));
         });
         if (p.jumlahAnggota !== pacMembers.length) {
-          await updateDoc(doc(db, 'pimpinan', p.id), {
-            jumlahAnggota: pacMembers.length,
-            lastSyncedAt: new Date().toISOString()
+          batchOps.push({
+            type: 'update',
+            ref: doc(db, 'pimpinan', p.id),
+            data: {
+              jumlahAnggota: pacMembers.length,
+              lastSyncedAt: new Date().toISOString()
+            }
           });
           memberCountsUpdated++;
         }
@@ -350,26 +369,26 @@ export const syncAllData = async (user?: { uid?: string; email?: string }): Prom
 
       let touched = false;
       if (Object.keys(pkPatch).length > 0) {
-        try {
-          await updateDoc(doc(db, 'pks', pk.id), {
+        batchOps.push({
+          type: 'update',
+          ref: doc(db, 'pks', pk.id),
+          data: {
             ...pkPatch,
             lastSyncedAt: new Date().toISOString(),
-          });
-          touched = true;
-        } catch (err) {
-          console.warn(`Sync Master PK ${pk.namaPK} <- Workspace warning:`, err);
-        }
+          },
+        });
+        touched = true;
       }
       if (Object.keys(wsPatch).length > 0) {
-        try {
-          await updateDoc(doc(db, 'workspaces', matchedWs.id), {
+        batchOps.push({
+          type: 'update',
+          ref: doc(db, 'workspaces', matchedWs.id),
+          data: {
             ...wsPatch,
             updated_at: new Date().toISOString(),
-          });
-          touched = true;
-        } catch (err) {
-          console.warn(`Sync Workspace ${matchedWs.nama_lembaga} <- Master PK warning:`, err);
-        }
+          },
+        });
+        touched = true;
       }
       if (touched) {
         pkWorkspaceLinksUpdated++;
@@ -397,28 +416,35 @@ export const syncAllData = async (user?: { uid?: string; email?: string }): Prom
       });
       newPkPayload.jumlahAnggota = matchingMembers.length;
 
-      try {
-        const nowIso = new Date().toISOString();
-        const createdRef = await addDoc(collection(db, 'pks'), {
+      const nowIso = new Date().toISOString();
+      const createdRef = makeDocRef(db, 'pks');
+      batchOps.push({
+        type: 'set',
+        ref: createdRef,
+        data: {
           ...newPkPayload,
           createdAt: nowIso,
           createdBy: user?.uid || 'system_sync',
           updatedAt: nowIso,
           updatedBy: user?.uid || 'system_sync',
           lastSyncedAt: nowIso,
-        });
-        workingPks.push({ id: createdRef.id, ...newPkPayload });
-        await updateDoc(doc(db, 'workspaces', ws.id), {
+        },
+      });
+      workingPks.push({ id: createdRef.id, ...newPkPayload });
+      batchOps.push({
+        type: 'update',
+        ref: doc(db, 'workspaces', ws.id),
+        data: {
           master_pk_id: createdRef.id,
           updated_at: nowIso,
-        });
-        pksCreatedFromWorkspaces++;
-        pkWorkspaceLinksUpdated++;
-        details.push(`Ruang Kerja PK "${ws.nama_lembaga}" otomatis didaftarkan ke Master PK.`);
-      } catch (err) {
-        console.warn(`Auto-create Master PK from Workspace ${ws.nama_lembaga} warning:`, err);
-      }
+        },
+      });
+      pksCreatedFromWorkspaces++;
+      pkWorkspaceLinksUpdated++;
+      details.push(`Ruang Kerja PK "${ws.nama_lembaga}" otomatis didaftarkan ke Master PK.`);
     }
+
+    await commitBatchedWrites(db, batchOps);
 
     // Log the synchronization action
     if (user?.uid) {

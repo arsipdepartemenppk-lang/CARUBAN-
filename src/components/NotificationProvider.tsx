@@ -7,8 +7,8 @@ import {
   limit,
   updateDoc,
   doc,
-  deleteDoc,
   arrayUnion,
+  where,
 } from 'firebase/firestore';
 import { db } from '../firebase';
 import { useFirebase } from './FirebaseProvider';
@@ -25,6 +25,7 @@ import {
 } from '../utils/adminNotificationService';
 import { isAdminOrDeveloper } from '../utils/rbac';
 import { toJSDate } from '../utils/dateUtils';
+import { commitBatchedWrites, BatchedWriteOp } from '../utils/firestoreBatch';
 
 export interface AppNotification {
   id: string;
@@ -121,97 +122,178 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
 
     let isInitialLoad = true;
     const seenIds = new Set<string>();
-    const q = query(collection(db, 'notifications'), orderBy('createdAt', 'desc'), limit(100));
+    const buckets: Record<string, AppNotification[]> = {};
+    const initializedBuckets = new Set<string>();
 
-    const unsub = onSnapshot(
-      q,
-      (snapshot) => {
-        const docs = snapshot.docs.map((d) => ({ id: d.id, ...d.data() } as AppNotification));
-        setRawNotifications(docs);
+    const handleNewNotificationPopup = (data: AppNotification) => {
+      if (seenIds.has(data.id)) return;
+      seenIds.add(data.id);
 
-        if (isInitialLoad) {
-          snapshot.docs.forEach((d) => seenIds.add(d.id));
-          isInitialLoad = false;
-          return;
-        }
+      const ctx = contextRef.current;
+      if (!isNotificationRelevantToUser(data, ctx)) return;
+      if (data.createdBy && data.createdBy === ctx.uid) return;
 
-        const ctx = contextRef.current;
-        const currentlyQuiet = isWithinQuietHours(ctx.prefs);
+      const createdTime = data.createdAt ? toJSDate(data.createdAt).getTime() : Date.now();
+      if (Number.isFinite(createdTime) && Date.now() - createdTime > 5 * 60 * 1000) return;
 
-        snapshot.docChanges().forEach((change) => {
-          if (change.type === 'added' && !seenIds.has(change.doc.id)) {
-            seenIds.add(change.doc.id);
-            const data = { id: change.doc.id, ...change.doc.data() } as AppNotification;
+      if (isWithinQuietHours(ctx.prefs)) return;
 
-            if (!isNotificationRelevantToUser(data, ctx)) return;
-            if (data.createdBy && data.createdBy === ctx.uid) return;
+      const toastType =
+        data.type === 'error'
+          ? 'error'
+          : data.type === 'warning'
+            ? 'warning'
+            : data.type === 'success'
+              ? 'success'
+              : 'info';
 
-            const createdTime = data.createdAt ? toJSDate(data.createdAt).getTime() : Date.now();
-            if (Number.isFinite(createdTime) && Date.now() - createdTime > 5 * 60 * 1000) return;
+      window.dispatchEvent(
+        new CustomEvent('global-toast', {
+          detail: {
+            message: `${data.title}${data.message ? ` — ${data.message}` : ''}`,
+            type: toastType,
+          },
+        })
+      );
 
-            // Respect Waktu Tenang (Quiet Hours): mute live toast & browser popups
-            if (currentlyQuiet) return;
+      if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+        try {
+          const browserNotif = new Notification(data.title || 'Notifikasi Baru', {
+            body: data.message || '',
+            icon: '/pwa-192x192.png',
+            tag: data.id,
+          });
 
-            const toastType =
-              data.type === 'error'
-                ? 'error'
-                : data.type === 'warning'
-                  ? 'warning'
-                  : data.type === 'success'
-                    ? 'success'
-                    : 'info';
-
-            window.dispatchEvent(
-              new CustomEvent('global-toast', {
-                detail: {
-                  message: `${data.title}${data.message ? ` — ${data.message}` : ''}`,
-                  type: toastType,
-                },
-              })
-            );
-
-            if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
-              try {
-                const browserNotif = new Notification(data.title || 'Notifikasi Baru', {
-                  body: data.message || '',
-                  icon: '/pwa-192x192.png',
-                  tag: change.doc.id,
-                });
-
-                browserNotif.onclick = () => {
-                  try {
-                    window.focus();
-                    browserNotif.close();
-                  } catch {
-                    // Ignore focus errors in restricted frames
-                  }
-                  if (ctx.uid) {
-                    updateDoc(doc(db, 'notifications', change.doc.id), {
-                      readBy: arrayUnion(ctx.uid),
-                    }).catch(() => {});
-                  }
-                  if (data.link) {
-                    window.dispatchEvent(
-                      new CustomEvent('app-navigate-notification', {
-                        detail: { link: data.link, id: change.doc.id },
-                      })
-                    );
-                  }
-                };
-              } catch {
-                // Ignore Notification constructor errors in restricted environments
-              }
+          browserNotif.onclick = () => {
+            try {
+              window.focus();
+              browserNotif.close();
+            } catch {
+              // Ignore focus errors in restricted frames
             }
-          }
-        });
-      },
-      (error) => {
-        console.warn('Notifications snapshot sync notice:', error?.message || error);
+            if (ctx.uid) {
+              updateDoc(doc(db, 'notifications', data.id), {
+                readBy: arrayUnion(ctx.uid),
+              }).catch(() => {});
+            }
+            if (data.link) {
+              window.dispatchEvent(
+                new CustomEvent('app-navigate-notification', {
+                  detail: { link: data.link, id: data.id },
+                })
+              );
+            }
+          };
+        } catch {
+          // Ignore Notification constructor errors in restricted environments
+        }
       }
+    };
+
+    const syncMerged = (bucketKey: string, docs: AppNotification[], snapshotChanges: any[]) => {
+      buckets[bucketKey] = docs;
+      const mergedMap = new Map<string, AppNotification>();
+      Object.values(buckets).forEach((list) => {
+        list.forEach((item) => mergedMap.set(item.id, item));
+      });
+      const sorted = Array.from(mergedMap.values())
+        .sort((a, b) => toJSDate(b.createdAt).getTime() - toJSDate(a.createdAt).getTime())
+        .slice(0, 100);
+      setRawNotifications(sorted);
+
+      if (!initializedBuckets.has(bucketKey)) {
+        docs.forEach((d) => seenIds.add(d.id));
+        initializedBuckets.add(bucketKey);
+        if (isInitialLoad) {
+          isInitialLoad = false;
+        }
+        return;
+      }
+
+      snapshotChanges.forEach((change) => {
+        if (change.type === 'added') {
+          const data = { id: change.doc.id, ...change.doc.data() } as AppNotification;
+          handleNewNotificationPopup(data);
+        }
+      });
+    };
+
+    const queries: { key: string; q: ReturnType<typeof query> }[] = isAdminOrDeveloper(role)
+      ? [
+          {
+            key: 'all_admin',
+            q: query(collection(db, 'notifications'), orderBy('createdAt', 'desc'), limit(100)),
+          },
+        ]
+      : [
+          {
+            key: 'target_uid',
+            q: query(
+              collection(db, 'notifications'),
+              where('targetUserId', '==', user.uid),
+              orderBy('createdAt', 'desc'),
+              limit(40)
+            ),
+          },
+          {
+            key: 'user_id',
+            q: query(
+              collection(db, 'notifications'),
+              where('userId', '==', user.uid),
+              orderBy('createdAt', 'desc'),
+              limit(30)
+            ),
+          },
+          {
+            key: 'target_all',
+            q: query(
+              collection(db, 'notifications'),
+              where('targetRole', '==', 'all'),
+              orderBy('createdAt', 'desc'),
+              limit(40)
+            ),
+          },
+          ...(role
+            ? [
+                {
+                  key: 'target_role',
+                  q: query(
+                    collection(db, 'notifications'),
+                    where('targetRole', '==', role),
+                    orderBy('createdAt', 'desc'),
+                    limit(40)
+                  ),
+                },
+                {
+                  key: 'target_roles_arr',
+                  q: query(
+                    collection(db, 'notifications'),
+                    where('targetRoles', 'array-contains', role),
+                    orderBy('createdAt', 'desc'),
+                    limit(40)
+                  ),
+                },
+              ]
+            : []),
+        ];
+
+    const unsubs = queries.map(({ key, q }) =>
+      onSnapshot(
+        q,
+        (snapshot) => {
+          const docs = snapshot.docs.map(
+            (d) => ({ id: d.id, ...(d.data() as Record<string, any>) } as AppNotification)
+          );
+          syncMerged(key, docs, snapshot.docChanges());
+        },
+        (error) => {
+          console.warn(`Notifications snapshot (${key}) notice:`, error?.message || error);
+        }
+      )
     );
 
-    return () => unsub();
-  }, [user?.uid]);
+    return () => unsubs.forEach((u) => u());
+  }, [user?.uid, role]);
 
   const relevantNotifications = useMemo(() => {
     if (!user?.uid) return [];
@@ -272,17 +354,20 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
       const targets = resolveTargetDocs(notifOrId);
       if (targets.length === 0) return;
       try {
-        await Promise.all(
-          targets.map((item) => {
-            const isPrivate =
-              item.targetUserId === user.uid ||
-              (item.userId === user.uid && item.targetRole !== 'all');
-            return updateDoc(doc(db, 'notifications', item.id), {
+        const ops: BatchedWriteOp[] = targets.map((item) => {
+          const isPrivate =
+            item.targetUserId === user.uid ||
+            (item.userId === user.uid && item.targetRole !== 'all');
+          return {
+            type: 'update',
+            ref: doc(db, 'notifications', item.id),
+            data: {
               readBy: arrayUnion(user.uid),
               ...(isPrivate ? { read: true } : {}),
-            });
-          })
-        );
+            },
+          };
+        });
+        await commitBatchedWrites(db, ops);
       } catch (error) {
         console.error('Error marking notification as read:', error);
       }
@@ -295,17 +380,20 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
     const unread = relevantNotifications.filter((n) => !isNotificationReadByUser(n, user.uid));
     if (unread.length === 0) return;
     try {
-      await Promise.all(
-        unread.map((item) => {
-          const isPrivate =
-            item.targetUserId === user.uid ||
-            (item.userId === user.uid && item.targetRole !== 'all');
-          return updateDoc(doc(db, 'notifications', item.id), {
+      const ops: BatchedWriteOp[] = unread.map((item) => {
+        const isPrivate =
+          item.targetUserId === user.uid ||
+          (item.userId === user.uid && item.targetRole !== 'all');
+        return {
+          type: 'update',
+          ref: doc(db, 'notifications', item.id),
+          data: {
             readBy: arrayUnion(user.uid),
             ...(isPrivate ? { read: true } : {}),
-          });
-        })
-      );
+          },
+        };
+      });
+      await commitBatchedWrites(db, ops);
     } catch (error) {
       console.error('Error marking all notifications as read:', error);
     }
@@ -318,20 +406,26 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
       if (targets.length === 0) return;
       const isAdminUser = isAdminOrDeveloper(role || userData?.role);
       try {
-        await Promise.all(
-          targets.map((item) => {
-            const isStrictlyPrivate =
-              item.targetUserId === user.uid ||
-              (item.userId === user.uid && item.targetRole !== 'all');
-            if (isAdminUser && isStrictlyPrivate) {
-              return deleteDoc(doc(db, 'notifications', item.id));
-            }
-            return updateDoc(doc(db, 'notifications', item.id), {
+        const ops: BatchedWriteOp[] = targets.map((item) => {
+          const isStrictlyPrivate =
+            item.targetUserId === user.uid ||
+            (item.userId === user.uid && item.targetRole !== 'all');
+          if (isAdminUser && isStrictlyPrivate) {
+            return {
+              type: 'delete',
+              ref: doc(db, 'notifications', item.id),
+            };
+          }
+          return {
+            type: 'update',
+            ref: doc(db, 'notifications', item.id),
+            data: {
               dismissedBy: arrayUnion(user.uid),
               readBy: arrayUnion(user.uid),
-            });
-          })
-        );
+            },
+          };
+        });
+        await commitBatchedWrites(db, ops);
       } catch (error) {
         console.error('Error dismissing notification:', error);
       }

@@ -38,7 +38,7 @@ import { db, auth } from '../firebase';
 import { handleFirestoreError, OperationType } from '../utils/firebaseUtils';
 import { useFirebase } from '../components/FirebaseProvider';
 import { useToast } from '../components/Toast';
-import { isAdminOrDeveloper } from '../utils/rbac';
+import { isAdminOrDeveloper, isPKOrAbove, isPROrAbove } from '../utils/rbac';
 import { ReadOnlyBanner } from '../components/ReadOnlyBanner';
 import { decryptData, encryptData } from '../utils/securityEncryption';
 import { cn } from '../lib/utils';
@@ -262,8 +262,11 @@ const PengembanganKader: React.FC = () => {
   useEffect(() => {
     if (!user) return;
 
+    const qMembers = isPKOrAbove(role)
+      ? query(collection(db, 'members'), limit(500))
+      : query(collection(db, 'members'), where('userId', '==', user.uid), limit(5));
     const unsubMembers = onSnapshot(
-      query(collection(db, 'members'), limit(500)),
+      qMembers,
       (snap) => {
         const list = snap.docs
           .map((d) => decryptMemberRecord(d.id, d.data()))
@@ -277,8 +280,11 @@ const PengembanganKader: React.FC = () => {
       }
     );
 
+    const qKaderisasi = isPKOrAbove(role)
+      ? query(collection(db, 'kaderisasi'), limit(500))
+      : query(collection(db, 'kaderisasi'), where('userId', '==', user.uid), limit(50));
     const unsubKaderisasi = onSnapshot(
-      query(collection(db, 'kaderisasi'), limit(500)),
+      qKaderisasi,
       (snap) => {
         const diklats: DiklatEvent[] = [];
         const pesertas: DiklatPeserta[] = [];
@@ -348,8 +354,11 @@ const PengembanganKader: React.FC = () => {
       (err) => console.warn('Agendas sync notice:', err)
     );
 
+    const qAttendances = isPROrAbove(role)
+      ? query(collection(db, 'attendances'), limit(500))
+      : query(collection(db, 'attendances'), where('scannedBy', '==', user.uid), limit(50));
     const unsubAttendances = onSnapshot(
-      query(collection(db, 'attendances'), limit(1000)),
+      qAttendances,
       (snap) => {
         setAttendances(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
       },
@@ -362,7 +371,7 @@ const PengembanganKader: React.FC = () => {
       unsubAgendas();
       unsubAttendances();
     };
-  }, [user]);
+  }, [user, role]);
 
   // 1. Statistik per Jenjang (Otomatis dari Menu Anggota)
   const jenjangStats = useMemo(() => {

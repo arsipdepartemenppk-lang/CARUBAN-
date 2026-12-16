@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { collection, doc, limit, onSnapshot, orderBy, query, setDoc, updateDoc } from 'firebase/firestore';
+import { collection, doc, limit, onSnapshot, orderBy, query, setDoc, updateDoc, where } from 'firebase/firestore';
 import { db } from '../firebase';
 import {
   Map as MapIcon,
@@ -440,7 +440,7 @@ const Maps: React.FC = () => {
     );
 
     let unsubPimpinan: (() => void) | null = null;
-    if (isPengurusOrAbove(role)) {
+    if (isPKOrAbove(role)) {
       const qPimpinan = query(collection(db, 'pimpinan'), limit(500));
       unsubPimpinan = onSnapshot(
         qPimpinan,
@@ -487,7 +487,9 @@ const Maps: React.FC = () => {
       );
     }
 
-    const qMembers = query(collection(db, 'members'), limit(500));
+    const qMembers = isPKOrAbove(role)
+      ? query(collection(db, 'members'), limit(500))
+      : query(collection(db, 'members'), where('userId', '==', user.uid), limit(5));
     const unsubMembers = onSnapshot(
       qMembers,
       (s) => {

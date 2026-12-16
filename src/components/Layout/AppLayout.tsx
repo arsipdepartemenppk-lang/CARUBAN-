@@ -10,7 +10,7 @@ import {
 import { useFirebase } from '../FirebaseProvider';
 import { useTheme } from '../ThemeProvider';
 import { auth, db } from '../../firebase';
-import { collection, query, where, getDocs, writeBatch, Timestamp } from 'firebase/firestore';
+import { collection, query, where, getDocs, writeBatch, Timestamp, orderBy, limit } from 'firebase/firestore';
 import { handleFirestoreError, OperationType } from '../../utils/firebaseUtils';
 import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
 import { cn } from '../../lib/utils';
@@ -144,9 +144,14 @@ export default function AppLayout() {
         try {
           const firestoreNow = Timestamp.now();
           
-          // 2. Scheduled Posts (single-field query avoids composite index requirement)
+          // 2. Scheduled Posts (bounded with composite index status + scheduledAt)
           const postsRef = collection(db, 'internal_posts');
-          const postQ = query(postsRef, where('status', '==', 'scheduled'));
+          const postQ = query(
+            postsRef,
+            where('status', '==', 'scheduled'),
+            orderBy('scheduledAt', 'asc'),
+            limit(50)
+          );
           const postSnapshot = await getDocs(postQ);
           const nowMs = firestoreNow.toMillis();
           const dueDocs = postSnapshot.docs.filter((d) => {

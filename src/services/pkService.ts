@@ -1,10 +1,20 @@
-import { collection, addDoc, updateDoc, deleteDoc, doc, query, orderBy, getDocs, limit } from 'firebase/firestore';
-import { db } from '../firebase';
+import {
+  collection,
+  doc,
+  query,
+  orderBy,
+  getDocs,
+  getCountFromServer,
+  where,
+  limit,
+  writeBatch,
+} from 'firebase/firestore';
+import { db, auth } from '../firebase';
 import { handleFirestoreError, OperationType } from '../utils/firebaseUtils';
-import { auth } from '../firebase';
 import { decryptData, encryptData } from '../utils/securityEncryption';
 import { isValidLatLng, resolveEntityCoordinates } from '../utils/coordinateSync';
 import { computeDefaultMasaKhidmatPeriod } from '../utils/pedomanIpnuIppnu';
+import { makeDocRef } from '../utils/firestoreBatch';
 
 export interface PkStrukturItem {
   jabatan: string;
@@ -57,9 +67,43 @@ const normalizePkTitle = (raw?: string) =>
     .replace(/^(pk|pimpinan komisariat)\s+/i, '')
     .replace(/[^a-z0-9]/g, '');
 
+async function findMatchingPimpinanForPK(pkDocId: string, pkId?: string, namaPK?: string) {
+  const byDocSnap = await getDocs(
+    query(collection(db, 'pimpinan'), where('pkDocId', '==', pkDocId), limit(1))
+  );
+  if (!byDocSnap.empty) return byDocSnap.docs[0];
+
+  if (pkId) {
+    const byPkIdSnap = await getDocs(
+      query(collection(db, 'pimpinan'), where('pkId', '==', pkId), limit(1))
+    );
+    if (!byPkIdSnap.empty) return byPkIdSnap.docs[0];
+  }
+
+  const targetKey = normalizePkTitle(namaPK);
+  if (targetKey) {
+    const byJenisSnap = await getDocs(
+      query(collection(db, 'pimpinan'), where('jenis', '==', 'PK'), limit(150))
+    );
+    return (
+      byJenisSnap.docs.find((d) => {
+        const item = d.data();
+        const rawName =
+          item._isEncrypted && item.namaLembaga
+            ? decryptData(item.namaLembaga)
+            : item.namaLembaga;
+        return normalizePkTitle(rawName) === targetKey;
+      }) || null
+    );
+  }
+
+  return null;
+}
+
 export const pkService = {
-  getPKsQuery: () => query(collection(db, COLLECTION_NAME), orderBy('pkId', 'asc'), limit(500)),
-  
+  getPKsBaseQuery: () => query(collection(db, COLLECTION_NAME), orderBy('pkId', 'asc')),
+  getPKsQuery: () => query(collection(db, COLLECTION_NAME), orderBy('pkId', 'asc'), limit(50)),
+
   addPK: async (data: Omit<MasterPK, 'id'>, userId: string) => {
     try {
       const resolvedCoords = resolveEntityCoordinates({
@@ -70,31 +114,26 @@ export const pkService = {
         organisasi: data.organisasi,
       });
 
-      const docRef = await addDoc(collection(db, COLLECTION_NAME), {
+      const pkRef = makeDocRef(db, COLLECTION_NAME);
+      const nowIso = new Date().toISOString();
+      const batch = writeBatch(db);
+
+      batch.set(pkRef, {
         ...data,
         lat: resolvedCoords.lat,
         lng: resolvedCoords.lng,
-        createdAt: new Date().toISOString(),
-        createdBy: userId
+        createdAt: nowIso,
+        createdBy: userId,
       });
 
-      // Synchronize into pimpinan collection
       try {
-        const pimpinanQuery = query(collection(db, 'pimpinan'));
-        const pimpinanSnap = await getDocs(pimpinanQuery);
-        const targetKey = normalizePkTitle(data.namaPK);
-        const existingPimpinan = pimpinanSnap.docs.find(d => {
-          const item = d.data();
-          const rawName = item._isEncrypted && item.namaLembaga ? decryptData(item.namaLembaga) : item.namaLembaga;
-          return (
-            item.jenis === 'PK' &&
-            (item.pkDocId === docRef.id ||
-              (data.pkId && item.pkId === data.pkId) ||
-              (targetKey && normalizePkTitle(rawName) === targetKey))
-          );
-        });
-
+        const existingPimpinan = await findMatchingPimpinanForPK(
+          pkRef.id,
+          data.pkId,
+          data.namaPK
+        );
         if (!existingPimpinan) {
+          const pimRef = makeDocRef(db, 'pimpinan');
           const pimPayload: any = {
             namaLembaga: data.namaPK,
             jenis: 'PK',
@@ -102,7 +141,7 @@ export const pkService = {
             noHp: data.noHp || '',
             email: data.emailKomisariat || '',
             alamatDomisili: data.alamat || '',
-            masaKhidmat: computeDefaultMasaKhidmatPeriod('PK'),
+            masaKhidmat: data.masaKhidmat || computeDefaultMasaKhidmatPeriod('PK'),
             statusPimpinan: data.status || 'Aktif',
             organisasi: data.organisasi || 'IPNU',
             kecamatan: data.kecamatan || '',
@@ -110,12 +149,12 @@ export const pkService = {
             koorzon: data.koorzon || '',
             lat: resolvedCoords.lat,
             lng: resolvedCoords.lng,
-            pkDocId: docRef.id,
+            pkDocId: pkRef.id,
             pkId: data.pkId || '',
             jumlahAnggota: data.jumlahAnggota || 0,
             syncedFrom: 'pks',
-            createdAt: new Date().toISOString(),
-            createdBy: userId
+            createdAt: nowIso,
+            createdBy: userId,
           };
           ['namaKetua', 'noHp', 'email', 'alamatDomisili', 'namaLembaga'].forEach((f) => {
             if (pimPayload[f]) {
@@ -124,13 +163,14 @@ export const pkService = {
             }
           });
           pimPayload._isEncrypted = true;
-          await addDoc(collection(db, 'pimpinan'), pimPayload);
+          batch.set(pimRef, pimPayload);
         }
       } catch (syncErr) {
         console.warn('Sync to pimpinan warning:', syncErr);
       }
 
-      return docRef;
+      await batch.commit();
+      return pkRef;
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, COLLECTION_NAME, auth);
       throw error;
@@ -157,36 +197,25 @@ export const pkService = {
         nextData.lng = resolved.lng;
       }
 
-      await updateDoc(doc(db, COLLECTION_NAME, id), {
+      const nowIso = new Date().toISOString();
+      const batch = writeBatch(db);
+      batch.update(doc(db, COLLECTION_NAME, id), {
         ...nextData,
-        updatedAt: new Date().toISOString(),
-        updatedBy: userId
+        updatedAt: nowIso,
+        updatedBy: userId,
       });
 
-      // Synchronize update into pimpinan collection
       try {
-        const pimpinanQuery = query(collection(db, 'pimpinan'));
-        const pimpinanSnap = await getDocs(pimpinanQuery);
-        const targetKey = normalizePkTitle(data.namaPK);
-        const matchingDoc = pimpinanSnap.docs.find(d => {
-          const item = d.data();
-          const rawName = item._isEncrypted && item.namaLembaga ? decryptData(item.namaLembaga) : item.namaLembaga;
-          return (
-            item.jenis === 'PK' &&
-            (item.pkDocId === id ||
-              (data.pkId && item.pkId === data.pkId) ||
-              (targetKey && normalizePkTitle(rawName) === targetKey))
-          );
-        });
-
+        const matchingDoc = await findMatchingPimpinanForPK(id, data.pkId, data.namaPK);
         if (matchingDoc) {
           const existing = matchingDoc.data();
           const shouldEncrypt = existing._isEncrypted === true;
-          const wrapField = (val: string) => (shouldEncrypt && val ? encryptData(val).encrypted : val);
+          const wrapField = (val: string) =>
+            shouldEncrypt && val ? encryptData(val).encrypted : val;
 
           const updatePayload: any = {
             pkDocId: id,
-            updatedAt: new Date().toISOString()
+            updatedAt: nowIso,
           };
           if (data.pkId) updatePayload.pkId = data.pkId;
           if (data.namaPK) updatePayload.namaLembaga = wrapField(data.namaPK);
@@ -205,11 +234,13 @@ export const pkService = {
             updatePayload.lng = Number(nextData.lng);
           }
 
-          await updateDoc(doc(db, 'pimpinan', matchingDoc.id), updatePayload);
+          batch.update(doc(db, 'pimpinan', matchingDoc.id), updatePayload);
         }
       } catch (syncErr) {
         console.warn('Sync update to pimpinan warning:', syncErr);
       }
+
+      await batch.commit();
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, `${COLLECTION_NAME}/${id}`, auth);
       throw error;
@@ -218,22 +249,21 @@ export const pkService = {
 
   deletePK: async (id: string) => {
     try {
-      await deleteDoc(doc(db, COLLECTION_NAME, id));
+      const batch = writeBatch(db);
+      batch.delete(doc(db, COLLECTION_NAME, id));
 
-      // Optionally delete or unlink from pimpinan collection
       try {
-        const pimpinanQuery = query(collection(db, 'pimpinan'));
-        const pimpinanSnap = await getDocs(pimpinanQuery);
-        const matchingDoc = pimpinanSnap.docs.find(d => {
-          const item = d.data();
-          return item.jenis === 'PK' && item.pkDocId === id;
-        });
-        if (matchingDoc) {
-          await deleteDoc(doc(db, 'pimpinan', matchingDoc.id));
+        const byDocSnap = await getDocs(
+          query(collection(db, 'pimpinan'), where('pkDocId', '==', id), limit(1))
+        );
+        if (!byDocSnap.empty) {
+          batch.delete(doc(db, 'pimpinan', byDocSnap.docs[0].id));
         }
       } catch (syncErr) {
         console.warn('Sync delete to pimpinan warning:', syncErr);
       }
+
+      await batch.commit();
     } catch (error) {
       handleFirestoreError(error, OperationType.DELETE, `${COLLECTION_NAME}/${id}`, auth);
       throw error;
@@ -241,12 +271,13 @@ export const pkService = {
   },
 
   generatePkId: async (namaPK: string, zona: string) => {
-    const q = query(collection(db, COLLECTION_NAME));
-    const snapshot = await getDocs(q);
-    const pksInZona = snapshot.docs.filter(doc => doc.data().zona === zona);
-    const count = pksInZona.length + 1;
+    const countSnap = await getCountFromServer(
+      query(collection(db, COLLECTION_NAME), where('zona', '==', zona))
+    );
+    const count = countSnap.data().count + 1;
     const cleanNama = namaPK.replace(/\s+/g, '').toUpperCase();
     const cleanZona = zona.replace(/\s+/g, '').toUpperCase();
     return `${cleanNama}_${cleanZona}_${String(count).padStart(3, '0')}`;
-  }
+  },
 };
+

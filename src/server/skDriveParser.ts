@@ -34,7 +34,16 @@ export interface ParsedDrivePkRecord {
 
 const DRIVE_ID_REGEX = /^[a-zA-Z0-9_-]{10,80}$/;
 const SK_CACHE_DIR = '/tmp/drive_sk_cache';
-const folderScanCache = new Map<string, { timestamp: number; records: ParsedDrivePkRecord[]; totalFilesScanned: number; folderName: string }>();
+const folderScanCache = new Map<
+  string,
+  {
+    timestamp: number;
+    records: ParsedDrivePkRecord[];
+    totalFilesScanned: number;
+    skippedWithoutStrukturCount: number;
+    folderName: string;
+  }
+>();
 
 const MONTHS_ID: Record<string, number> = {
   januari: 1, jan: 1,
@@ -222,10 +231,31 @@ async function extractDocxContent(buf: Buffer): Promise<ExtractedDocContent> {
     .filter(Boolean)
     .join('\n');
 
-  // Isolate Lampiran section
-  const lampIdx = cleanedXml.lastIndexOf('Lampiran');
-  const susunanIdx = cleanedXml.lastIndexOf('SUSUNAN PENGURUS');
-  const startIdx = lampIdx > -1 ? lampIdx : susunanIdx > -1 ? susunanIdx : 0;
+  // Isolate Lampiran / Susunan Kepengurusan section cleanly without falling back onto Surat Pengesahan body
+  const lampRegex = /(?:Lampiran\s*(?:Nomor|SP|SK|:)|(?:^|>)[^<]*(?:SUSUNAN|STRUKTUR)\s+(?:KE)?PENGURUS(?:AN)?|BADAN\s+PENGURUS\s+HARIAN)/gi;
+  let startIdx = -1;
+  let m: RegExpExecArray | null;
+  while ((m = lampRegex.exec(cleanedXml)) !== null) {
+    const pStart = cleanedXml.lastIndexOf('<w:p', m.index);
+    const beforeInPara = cleanedXml
+      .slice(pStart > -1 ? pStart : Math.max(0, m.index - 300), m.index)
+      .replace(/<[^>]+>/g, '');
+    // Skip inline phrase "Mengesahkan Susunan Pengurus" or "pada Lampiran" inside MEMUTUSKAN
+    if (/mengesahkan\s*$/i.test(beforeInPara) || /(?:pada|dalam|di|sebagaimana)\s*$/i.test(beforeInPara)) {
+      continue;
+    }
+    startIdx = m.index;
+  }
+
+  const hasSuratPengesahan = /SURAT\s+PENGESAHAN/i.test(plainText);
+  if (startIdx === -1) {
+    if (hasSuratPengesahan) {
+      // Surat Pengesahan-only document without an actual Lampiran/Susunan Kepengurusan section
+      return { plainText, lampiranRows: [], lampiranTailLines: [] };
+    }
+    startIdx = 0;
+  }
+
   const tailXml = cleanedXml.slice(startIdx);
 
   // Extract all tables in Lampiran
@@ -283,9 +313,22 @@ function extractLegacyDocContent(buf: Buffer): ExtractedDocContent {
   }
 
   const plainText = plainLines.join('\n');
-  const lampIdx = plainLines.findIndex((l) => /Lampiran/i.test(l));
-  const susunanIdx = plainLines.findIndex((l) => /SUSUNAN PENGURUS/i.test(l));
-  const startLine = lampIdx > -1 ? lampIdx : susunanIdx > -1 ? susunanIdx : 0;
+  const findSusunanLine = (linesArr: string[]) => {
+    for (let idx = linesArr.length - 1; idx >= 0; idx--) {
+      const l = linesArr[idx];
+      if (/mengesahkan\s+(?:susunan|struktur)/i.test(l)) continue;
+      if (/^Lampiran\b/i.test(l) || /(?:SUSUNAN|STRUKTUR)\s+(?:KE)?PENGURUS(?:AN)?/i.test(l) || /^BADAN\s+PENGURUS\s+HARIAN/i.test(l)) {
+        return idx;
+      }
+    }
+    return -1;
+  };
+  const susunanStartLine = findSusunanLine(plainLines);
+  const hasSuratPengesahan = /SURAT\s+PENGESAHAN/i.test(plainText);
+  if (susunanStartLine === -1 && hasSuratPengesahan) {
+    return { plainText, lampiranRows: [], lampiranTailLines: [] };
+  }
+  const startLine = susunanStartLine > -1 ? susunanStartLine : 0;
   const lampLines = plainLines.slice(startLine);
 
   const lampiranRows: { cells: string[][] }[] = [];
@@ -333,9 +376,23 @@ async function extractPdfContent(buf: Buffer): Promise<ExtractedDocContent> {
   }
 
   const plainText = allLines.join('\n');
-  const lampIdx = allLines.findIndex((l) => /Lampiran/i.test(l));
-  const susunanIdx = allLines.findIndex((l) => /SUSUNAN PENGURUS/i.test(l));
-  const startLine = lampIdx > -1 ? lampIdx : susunanIdx > -1 ? susunanIdx : 0;
+  let susunanStartLine = -1;
+  for (let idx = allLines.length - 1; idx >= 0; idx--) {
+    const l = allLines[idx];
+    if (/mengesahkan\s+(?:susunan|struktur)/i.test(l)) continue;
+    if (/^Lampiran\b/i.test(l) || /(?:SUSUNAN|STRUKTUR)\s+(?:KE)?PENGURUS(?:AN)?/i.test(l) || /^BADAN\s+PENGURUS\s+HARIAN/i.test(l)) {
+      susunanStartLine = idx;
+      break;
+    }
+  }
+  if (susunanStartLine === -1 && /SURAT\s+PENGESAHAN/i.test(plainText)) {
+    return {
+      plainText,
+      lampiranRows: [],
+      lampiranTailLines: [],
+    };
+  }
+  const startLine = susunanStartLine > -1 ? susunanStartLine : 0;
   return {
     plainText,
     lampiranRows: [],
@@ -384,6 +441,9 @@ function isSkFooterNoise(line: string): boolean {
   );
 }
 
+const DECREE_NOISE_LABEL_REGEX = /^(Lampiran|Nomor|Tentang|Menimbang|Mengingat|Memperhatikan|Memutuskan|Menetapkan|Pertama|Kedua|Ketiga|Keempat|Kelima|Ditetapkan|Pada\s+tanggal|Tembusan|Surat\s+Pengesahan|Masa\s+Khidmat|Berlaku)/i;
+const DECREE_NOISE_VALUE_REGEX = /^(Bahwa\b|Undang|Peraturan|Keputusan|Kongres|Konferensi|Mengesahkan\b|Berlaku\b|Ditetapkan\b|Surat\s+Pengesahan)/i;
+
 function parseStrukturFromContent(content: ExtractedDocContent): ParsedSkStrukturItem[] {
   const items: ParsedSkStrukturItem[] = [];
 
@@ -391,6 +451,8 @@ function parseStrukturFromContent(content: ExtractedDocContent): ParsedSkStruktu
     const jabatan = rawJabatan.replace(/[:]+$/g, '').replace(/\s+/g, ' ').trim();
     const nama = cleanPersonName(rawNama);
     if (!jabatan || !nama || isSkFooterNoise(nama)) return;
+    if (DECREE_NOISE_LABEL_REGEX.test(jabatan) || DECREE_NOISE_VALUE_REGEX.test(nama)) return;
+    if (nama.length > 90) return;
     const kategori = forcedCategory || classifyRoleCategory(jabatan);
     items.push({ jabatan, nama, kategori });
   };
@@ -408,9 +470,13 @@ function parseStrukturFromContent(content: ExtractedDocContent): ParsedSkStruktu
         .filter((l) => l && l !== ':');
 
       if (labelLines.length > 0 && valueLines.length > 0) {
-        // Ignore PC signature rows
-        if (labelLines.some((l) => /^(AHMAD YUSUF|SIHABUDIN|NIA\.)/i.test(l))) continue;
-        if (labelLines.length === 1 && valueLines.length === 1 && /^(Ketua|Sekretaris)$/i.test(labelLines[0]) && /^(Sekretaris|SIHABUDIN|AHMAD YUSUF)$/i.test(valueLines[0])) {
+        // Ignore PC signature rows (2-column Ketua | Sekretaris signature blocks or PC names)
+        if (labelLines.some((l) => /^(AHMAD YUSUF|SIHABUDIN|NIA\.|PC\.?\s*IPP?NU|PIMPINAN\s+CABANG)/i.test(l))) continue;
+        if (valueLines.some((l) => /^(AHMAD YUSUF|SIHABUDIN|NIA\.|PC\.?\s*IPP?NU|PIMPINAN\s+CABANG)/i.test(l))) continue;
+        if (
+          /^(?:Ketua|Sekretaris)(?:\s+Umum)?$/i.test(labelLines[0]) &&
+          /^(?:Sekretaris|Ketua)(?:\s+Umum)?$/i.test(valueLines[0])
+        ) {
           continue;
         }
 
@@ -463,7 +529,7 @@ function parseStrukturFromContent(content: ExtractedDocContent): ParsedSkStruktu
     const line = lines[i].trim();
     if (!line) continue;
 
-    if (/SUSUNAN PENGURUS/i.test(line)) {
+    if (/(?:SUSUNAN|STRUKTUR)\s+(?:KE)?PENGURUS(?:AN)?/i.test(line) && !/mengesahkan/i.test(line)) {
       inSusunan = true;
       continue;
     }
@@ -579,11 +645,22 @@ export function parseSkTextToRecord(
   const { plainText } = content;
   if (!plainText || plainText.length < 80) return null;
 
-  // Verify this is actually an SK / Surat Pengesahan / Susunan Pengurus document (skip guidelines like PEDOMAN MOP)
+  // Verify this is a PK Komisariat document (skip non-komisariat manuals like PEDOMAN MOP)
+  const hasSusunanHeading =
+    /(?:SUSUNAN|STRUKTUR)\s+(?:KE)?PENGURUS(?:AN)?/i.test(plainText) ||
+    /BADAN\s+PENGURUS\s+HARIAN/i.test(plainText);
   const isSkDoc =
     /SURAT\s+PENGESAHAN/i.test(plainText) ||
-    (/SUSUNAN\s+PENGURUS/i.test(plainText) && /PIMPINAN\s+KOMISARIAT/i.test(plainText));
+    (hasSusunanHeading && /PIMPINAN\s+KOMISARIAT|PK\.?\s*IPP?NU/i.test(`${plainText}\n${meta.driveFileName}`));
   if (!isSkDoc) return null;
+
+  // Struktur Kepengurusan & Nama Ketua — wajib ada data struktur kepengurusan.
+  // Dokumen Surat Pengesahan saja (tanpa data struktur kepengurusan) tidak dimasukkan.
+  const strukturKepengurusan = parseStrukturFromContent(content);
+  const hasSuratPengesahanOnly = /SURAT\s+PENGESAHAN/i.test(plainText) && strukturKepengurusan.length < 2;
+  if (strukturKepengurusan.length === 0 || hasSuratPengesahanOnly) {
+    return null;
+  }
 
   const isIppnu =
     /IKATAN\s+PELAJAR\s+PUTRI\s+NAHDLATUL\s+ULAMA/i.test(plainText) ||
@@ -604,7 +681,7 @@ export function parseSkTextToRecord(
   // Nama Lembaga
   let rawLembaga = '';
   const tentangMatch = plainText.match(
-    /SUSUNAN\s+PENGURUS\s+PIMPINAN\s+KOMISARIAT\s+IKATAN\s+PELAJAR\s+(?:PUTRI\s+)?NAHDLATUL\s+ULAMA\s+([^\n]+(?:\n(?!(?:MASA\s+KHIDMAT|Bismillah|PELINDUNG))[^\n]+)?)/i
+    /(?:SUSUNAN|STRUKTUR)\s+(?:KE)?PENGURUS(?:AN)?\s+PIMPINAN\s+KOMISARIAT\s+IKATAN\s+PELAJAR\s+(?:PUTRI\s+)?NAHDLATUL\s+ULAMA\s+([^\n]+(?:\n(?!(?:MASA\s+KHIDMAT|Bismillah|PELINDUNG))[^\n]+)?)/i
   );
   if (tentangMatch?.[1]) {
     rawLembaga = tentangMatch[1].replace(/\n/g, ' ').trim();
@@ -676,8 +753,7 @@ export function parseSkTextToRecord(
 
   const { status, status_sk } = evaluateSkValidityStatus(tgl_berakhir_sk, masaKhidmat);
 
-  // Struktur Kepengurusan & Nama Ketua
-  const strukturKepengurusan = parseStrukturFromContent(content);
+  // Nama Ketua, Sekretaris, Pembina dari strukturKepengurusan yang sudah tervalidasi
   const ketuaItem = strukturKepengurusan.find((s) => /^ketua$/i.test(s.jabatan));
   const sekItem = strukturKepengurusan.find((s) => /^sekretaris$/i.test(s.jabatan));
   const pembinaItems = strukturKepengurusan.filter((s) => /pembina/i.test(s.jabatan));
@@ -780,7 +856,7 @@ function selectUniqueSkFiles(entries: { id: string; name: string; webViewLink: s
     const lower = name.toLowerCase();
     let score = lower.endsWith('.docx') ? 30 : lower.endsWith('.pdf') ? 20 : 10;
     if (!/^salinan\s+/i.test(name)) score += 100;
-    if (/surat\s+pengesah/i.test(name)) score += 5;
+    if (/(?:susunan|struktur)/i.test(name)) score += 10;
     return score;
   };
 
@@ -848,6 +924,7 @@ export function registerSkDriveParserRoutes(app: express.Express) {
           folderId,
           folderName: cached.folderName,
           totalFilesScanned: cached.totalFilesScanned,
+          skippedWithoutStrukturCount: cached.skippedWithoutStrukturCount,
           records: cached.records,
         });
       }
@@ -866,6 +943,7 @@ export function registerSkDriveParserRoutes(app: express.Express) {
 
       const uniqueFiles = selectUniqueSkFiles(allEntries);
       const parsedRaw: ParsedDrivePkRecord[] = [];
+      let skippedWithoutStrukturCount = 0;
 
       // Process in batches of 8 for speed without overwhelming upstream
       const BATCH_SIZE = 8;
@@ -886,7 +964,11 @@ export function registerSkDriveParserRoutes(app: express.Express) {
           })
         );
         for (const r of batchResults) {
-          if (r) parsedRaw.push(r);
+          if (r && r.strukturKepengurusan.length > 0) {
+            parsedRaw.push(r);
+          } else {
+            skippedWithoutStrukturCount++;
+          }
         }
       }
 
@@ -933,6 +1015,7 @@ export function registerSkDriveParserRoutes(app: express.Express) {
         timestamp: Date.now(),
         folderName: root.folderName,
         totalFilesScanned: uniqueFiles.length,
+        skippedWithoutStrukturCount,
         records,
       });
 
@@ -940,6 +1023,7 @@ export function registerSkDriveParserRoutes(app: express.Express) {
         folderId,
         folderName: root.folderName,
         totalFilesScanned: uniqueFiles.length,
+        skippedWithoutStrukturCount,
         records,
       });
     } catch (error: any) {
@@ -960,9 +1044,9 @@ export function registerSkDriveParserRoutes(app: express.Express) {
         driveFileId: '',
         driveFileUrl: '',
       });
-      if (!parsed) {
+      if (!parsed || parsed.strukturKepengurusan.length === 0) {
         return res.status(422).json({
-          error: 'Dokumen tidak terbaca sebagai Surat Pengesahan / Susunan Pengurus Komisariat.',
+          error: 'Dokumen tidak memiliki data Struktur Kepengurusan (Surat Pengesahan tanpa struktur tidak dimasukkan).',
         });
       }
       return res.json({ record: parsed });
