@@ -1,6 +1,5 @@
-import { ref, uploadBytesResumable, getDownloadURL } from 'firebase/storage';
-import { storage } from '../firebase';
 import imageCompression from 'browser-image-compression';
+import { auth } from '../firebase';
 import { getFirebaseIdToken } from './authFetch';
 
 export interface UploadedFileResult {
@@ -10,9 +9,143 @@ export interface UploadedFileResult {
   fileSize: number;
 }
 
+const MAX_TRANSIENT_RETRIES = 2;
+const RETRY_DELAYS_MS = [900, 1800];
+
+export function isHtmlLikeResponse(responseText: string, contentType?: string | null): boolean {
+  const ct = String(contentType || '').toLowerCase();
+  if (ct.includes('text/html')) return true;
+  const trimmed = String(responseText || '').trim().toLowerCase();
+  if (!trimmed) return false;
+  return (
+    trimmed.startsWith('<!doctype') ||
+    trimmed.startsWith('<html') ||
+    trimmed.startsWith('<head') ||
+    trimmed.startsWith('<body') ||
+    trimmed.includes('<title>cookie check</title>') ||
+    trimmed.includes('warmup')
+  );
+}
+
+export function isTransientUploadStatus(status: number): boolean {
+  return status === 0 || status === 502 || status === 503 || status === 504;
+}
+
+export function parseUploadJsonResponse(
+  status: number,
+  responseText: string,
+  contentType?: string | null
+): {
+  ok: true;
+  data: { url: string; filename?: string; mimeType?: string; size?: number };
+} | {
+  ok: false;
+  retryable: boolean;
+  error: string;
+} {
+  if (status >= 200 && status < 300) {
+    if (isHtmlLikeResponse(responseText, contentType) || !String(responseText || '').trim()) {
+      return {
+        ok: false,
+        retryable: true,
+        error: 'Server sedang memulai ulang atau sesi pratinjau perlu dimuat ulang. Silakan coba beberapa saat lagi.',
+      };
+    }
+    try {
+      const parsed = JSON.parse(responseText);
+      if (!parsed || typeof parsed.url !== 'string' || !parsed.url.trim()) {
+        return {
+          ok: false,
+          retryable: false,
+          error: 'Respon server tidak menyertakan tautan berkas yang valid.',
+        };
+      }
+      return { ok: true, data: parsed };
+    } catch {
+      return {
+        ok: false,
+        retryable: true,
+        error: 'Respon server tidak valid saat mengunggah berkas.',
+      };
+    }
+  }
+
+  if (isTransientUploadStatus(status) || isHtmlLikeResponse(responseText, contentType)) {
+    return {
+      ok: false,
+      retryable: true,
+      error: `Server sedang sibuk atau memulai ulang (HTTP ${status || 'jaringan'}).`,
+    };
+  }
+
+  let errorMessage = responseText || `HTTP ${status}`;
+  try {
+    const parsed = JSON.parse(responseText);
+    if (parsed?.error) errorMessage = String(parsed.error);
+    else if (parsed?.message) errorMessage = String(parsed.message);
+  } catch {
+    // Keep plain text status fallback
+  }
+
+  return {
+    ok: false,
+    retryable: false,
+    error: `Gagal mengunggah berkas: ${errorMessage}`,
+  };
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function sendUploadRequest(
+  fileToUpload: File | Blob,
+  originalName: string,
+  idToken: string | null,
+  onProgress?: (progress: number) => void
+): Promise<{ status: number; responseText: string; contentType: string | null }> {
+  return new Promise((resolve, reject) => {
+    const formData = new FormData();
+    formData.append('file', fileToUpload, originalName);
+
+    const xhr = new XMLHttpRequest();
+    xhr.timeout = 90_000;
+
+    xhr.upload.addEventListener('progress', (event) => {
+      if (event.lengthComputable && onProgress) {
+        const progress = Math.min(99, Math.round((event.loaded / event.total) * 100));
+        onProgress(progress);
+      }
+    });
+
+    xhr.addEventListener('load', () => {
+      resolve({
+        status: xhr.status,
+        responseText: xhr.responseText || '',
+        contentType: xhr.getResponseHeader('content-type'),
+      });
+    });
+
+    xhr.addEventListener('error', () => {
+      reject(new Error('Koneksi terputus saat mengunggah berkas'));
+    });
+
+    xhr.addEventListener('timeout', () => {
+      reject(new Error('Waktu unggah berkas habis. Periksa koneksi internet Anda.'));
+    });
+
+    xhr.open('POST', '/api/media/upload');
+    xhr.setRequestHeader('Accept', 'application/json');
+    if (idToken) {
+      xhr.setRequestHeader('Authorization', `Bearer ${idToken}`);
+    }
+    xhr.send(formData);
+  });
+}
+
 /**
- * Uploads any letter/document file (PDF, JPG/PNG, DOC/DOCX) and returns rich metadata
- * so letters can be previewed inline and downloaded with original filenames.
+ * Uploads any letter/document/media file and returns rich metadata
+ * so files can be previewed inline and downloaded with original filenames.
  */
 export async function uploadDocumentFile(
   file: File | Blob,
@@ -20,7 +153,7 @@ export async function uploadDocumentFile(
   _userId: string,
   onProgress?: (progress: number) => void
 ): Promise<UploadedFileResult> {
-  let fileToUpload = file;
+  let fileToUpload: File | Blob = file;
   const originalName =
     file instanceof File
       ? file.name
@@ -42,64 +175,69 @@ export async function uploadDocumentFile(
     }
   }
 
-  const idToken = await getFirebaseIdToken();
+  let idToken = await getFirebaseIdToken();
+  let refreshedAuthOnce = false;
+  let lastErrorMessage = 'Respon server tidak valid saat mengunggah berkas';
 
-  return new Promise((resolve, reject) => {
-    const formData = new FormData();
-    formData.append('file', fileToUpload, originalName);
+  for (let attempt = 0; attempt <= MAX_TRANSIENT_RETRIES; attempt++) {
+    try {
+      const result = await sendUploadRequest(fileToUpload, originalName, idToken, onProgress);
 
-    const xhr = new XMLHttpRequest();
-
-    xhr.upload.addEventListener('progress', (event) => {
-      if (event.lengthComputable && onProgress) {
-        const progress = Math.round((event.loaded / event.total) * 100);
-        onProgress(progress);
-      }
-    });
-
-    xhr.addEventListener('load', () => {
-      if (xhr.status >= 200 && xhr.status < 300) {
+      if (result.status === 401 && !refreshedAuthOnce && auth.currentUser) {
+        refreshedAuthOnce = true;
         try {
-          const response = JSON.parse(xhr.responseText);
-          if (onProgress) onProgress(100);
-          resolve({
-            url: response.url,
-            fileName: response.filename || originalName,
-            fileType: response.mimeType || originalType,
-            fileSize: response.size || fileToUpload.size,
-          });
+          const freshToken = await auth.currentUser.getIdToken(true);
+          if (freshToken) {
+            idToken = freshToken;
+            continue;
+          }
         } catch {
-          reject(new Error('Respon server tidak valid saat mengunggah berkas'));
+          // Fall through to normal 401 error reporting
         }
-      } else {
-        let errorMessage = xhr.responseText || xhr.statusText;
-        try {
-          const parsed = JSON.parse(xhr.responseText);
-          if (parsed?.error) errorMessage = parsed.error;
-        } catch {}
-        reject(new Error(`Gagal mengunggah berkas: ${errorMessage}`));
       }
-    });
 
-    xhr.addEventListener('error', () => {
-      reject(new Error('Koneksi terputus saat mengunggah berkas'));
-    });
+      const parsed = parseUploadJsonResponse(result.status, result.responseText, result.contentType);
+      if (parsed.ok && 'data' in parsed) {
+        if (onProgress) onProgress(100);
+        return {
+          url: parsed.data.url,
+          fileName: parsed.data.filename || originalName,
+          fileType: parsed.data.mimeType || originalType,
+          fileSize: parsed.data.size || fileToUpload.size,
+        };
+      }
 
-    xhr.open('POST', '/api/media/upload');
-    if (idToken) {
-      xhr.setRequestHeader('Authorization', `Bearer ${idToken}`);
+      if ('error' in parsed) {
+        lastErrorMessage = parsed.error;
+        if (!parsed.retryable || attempt >= MAX_TRANSIENT_RETRIES) {
+          throw new Error(parsed.error);
+        }
+      }
+    } catch (err: any) {
+      const message = err?.message || lastErrorMessage;
+      const isNetworkOrTransient =
+        err?.message === 'Koneksi terputus saat mengunggah berkas' ||
+        err?.message === 'Waktu unggah berkas habis. Periksa koneksi internet Anda.' ||
+        message === lastErrorMessage;
+
+      if (!isNetworkOrTransient || attempt >= MAX_TRANSIENT_RETRIES) {
+        throw new Error(message);
+      }
+      lastErrorMessage = message;
     }
-    xhr.send(formData);
-  });
+
+    await sleep(RETRY_DELAYS_MS[attempt] ?? 1500);
+  }
+
+  throw new Error(lastErrorMessage);
 }
 
 /**
- * Uploads a media file via the server API (Cloudinary) with local fallback.
- * @param onProgress Optional callback to report upload progress (0-100)
+ * Uploads a media file via the server API (Cloudinary with SQLite fallback).
  */
 export async function uploadMedia(
-  file: File | Blob, 
-  path: string, 
+  file: File | Blob,
+  path: string,
   userId: string,
   onProgress?: (progress: number) => void
 ): Promise<string> {

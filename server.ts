@@ -23,6 +23,7 @@ import {
   verifyWebhookSecretHeader,
 } from './src/utils/webhookSecurity';
 import { isFirebaseIamPermissionError } from './src/utils/firebaseServerErrors';
+import { injectShareMetaTags, resolveShareOrigin } from './src/utils/shareMetaTags';
 import {
   buildGeocodeCandidates,
   classifyNominatimResultPrecision,
@@ -99,6 +100,7 @@ if (!fs.existsSync(uploadsDir)) {
 
 // Initialize SQLite Database (media blobs & WAF stats persistence)
 const db = new sqlite3.Database('/tmp/database.sqlite');
+db.configure('busyTimeout', 5000);
 
 db.serialize(() => {
   db.run(`
@@ -722,6 +724,9 @@ async function startServer() {
   // --- Security: Multer Configuration with Disk Storage ---
   const storage = multer.diskStorage({
     destination: (_req, _file, cb) => {
+      if (!fs.existsSync(uploadsDir)) {
+        fs.mkdirSync(uploadsDir, { recursive: true });
+      }
       cb(null, uploadsDir);
     },
     filename: (_req, file, cb) => {
@@ -742,10 +747,15 @@ async function startServer() {
         'image/png',
         'image/gif',
         'image/webp',
+        'image/avif',
+        'image/heic',
+        'image/heif',
         'image/svg+xml',
         'video/mp4',
         'video/webm',
         'video/quicktime',
+        'video/x-m4v',
+        'video/3gpp',
         'audio/mpeg',
         'audio/wav',
         'audio/ogg',
@@ -759,17 +769,18 @@ async function startServer() {
         'text/plain',
         'application/octet-stream',
       ];
-      const allowedExtensions = /\.(jpe?g|png|gif|webp|mp4|webm|mov|mp3|wav|ogg|pdf|docx?|xlsx?|txt)$/i;
+      const allowedExtensions = /\.(jpe?g|png|gif|webp|avif|heic|heif|mp4|webm|mov|m4v|3gp|mp3|wav|ogg|pdf|docx?|xlsx?|txt)$/i;
 
       if (allowedTypes.includes(file.mimetype) || allowedExtensions.test(file.originalname || '')) {
         cb(null, true);
       } else {
-        cb(new Error('Tipe file tidak didukung! Gunakan PDF, JPG/PNG, atau DOC/DOCX.'));
+        cb(new Error('Tipe file tidak didukung! Gunakan JPG/PNG/WEBP, MP4, PDF, atau DOC/DOCX.'));
       }
     },
   });
 
   app.post('/api/media/upload', requireAuth, (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
     upload.single('file')(req, res, async (uploadErr: any) => {
       if (uploadErr) {
         return res.status(400).json({ error: uploadErr.message || 'Gagal memproses file unggahan' });
@@ -804,7 +815,11 @@ async function startServer() {
               resource_type: 'auto',
             });
 
-            fs.unlinkSync(req.file.path);
+            try {
+              fs.unlinkSync(req.file.path);
+            } catch {
+              // Ignore cleanup notice
+            }
             return res.json({
               id: mediaId,
               url: result.secure_url,
@@ -820,26 +835,28 @@ async function startServer() {
         }
 
         const fileBuffer = await fs.promises.readFile(req.file.path);
-        const stmt = db.prepare('INSERT INTO media (id, data, mimeType, filename, localPath) VALUES (?, ?, ?, ?, ?)');
-        stmt.run(mediaId, fileBuffer, resolvedMime, originalName, localPath, (err) => {
-          if (err) {
-            console.error('Database error:', err);
-            return res.status(500).json({ error: 'Gagal menyimpan media ke database' });
+        db.run(
+          'INSERT INTO media (id, data, mimeType, filename, localPath) VALUES (?, ?, ?, ?, ?)',
+          [mediaId, fileBuffer, resolvedMime, originalName, localPath],
+          (err) => {
+            if (err) {
+              console.error('Database error:', err);
+              return res.status(500).json({ error: 'Gagal menyimpan media ke database' });
+            }
+            return res.json({
+              id: mediaId,
+              url: apiMediaUrl,
+              localPath,
+              filename: originalName,
+              mimeType: resolvedMime,
+              size: req.file.size,
+              persistent: false,
+            });
           }
-          res.json({
-            id: mediaId,
-            url: apiMediaUrl,
-            localPath,
-            filename: originalName,
-            mimeType: resolvedMime,
-            size: req.file.size,
-            persistent: false,
-          });
-        });
-        stmt.finalize();
+        );
       } catch (error) {
         console.error('File processing error:', error);
-        res.status(500).json({ error: 'Gagal memproses file' });
+        return res.status(500).json({ error: 'Gagal memproses file' });
       }
     });
   });
@@ -863,9 +880,9 @@ async function startServer() {
       res.setHeader('Cache-Control', 'public, max-age=31536000');
 
       if (row.localPath) {
-        const filename = row.localPath.split('/').pop();
-        const fullPath = path.join(uploadsDir, filename);
-        if (fs.existsSync(fullPath)) {
+        const filename = path.basename(String(row.localPath));
+        const fullPath = path.resolve(uploadsDir, filename);
+        if (fullPath.startsWith(uploadsDir + path.sep) && fs.existsSync(fullPath)) {
           return res.sendFile(fullPath);
         }
       }
@@ -2312,8 +2329,29 @@ Aturan:
     next(err);
   });
 
+  const shouldServeShareHtml = (req: express.Request) => {
+    if (req.method !== 'GET') return false;
+    if (
+      req.path.startsWith('/api/') ||
+      req.path.startsWith('/@') ||
+      req.path.startsWith('/src/') ||
+      req.path.startsWith('/node_modules/') ||
+      req.path.startsWith('/assets/')
+    ) {
+      return false;
+    }
+    if (path.extname(req.path)) return false;
+    const accept = String(req.headers.accept || '');
+    const ua = String(req.get('user-agent') || '');
+    const isPreviewBot =
+      /WhatsApp|TelegramBot|facebookexternalhit|Facebot|Twitterbot|Discordbot|Slackbot|LinkedInBot|Googlebot/i.test(
+        ua
+      );
+    return isPreviewBot || accept.includes('text/html') || req.path === '/' || req.path === '/login';
+  };
+
   if (process.env.NODE_ENV !== 'production') {
-    let viteMiddleware: any = null;
+    let viteInstance: any = null;
     const viteReadyPromise = import('vite')
       .then(({ createServer: createViteServer }) =>
         createViteServer({
@@ -2325,7 +2363,7 @@ Aturan:
         })
       )
       .then((vite) => {
-        viteMiddleware = vite.middlewares;
+        viteInstance = vite;
         return vite;
       })
       .catch((err) => {
@@ -2334,20 +2372,58 @@ Aturan:
       });
 
     app.use(async (req, res, next) => {
-      if (!viteMiddleware) {
+      if (!viteInstance) {
         await viteReadyPromise;
       }
-      if (viteMiddleware) {
-        return viteMiddleware(req, res, next);
+      if (viteInstance) {
+        if (shouldServeShareHtml(req)) {
+          try {
+            const indexPath = path.join(process.cwd(), 'index.html');
+            const rawHtml = await fs.promises.readFile(indexPath, 'utf-8');
+            const transformed = await viteInstance.transformIndexHtml(req.originalUrl, rawHtml);
+            const origin = resolveShareOrigin({
+              forwardedProto: req.headers['x-forwarded-proto'],
+              forwardedHost: req.headers['x-forwarded-host'],
+              host: req.headers.host,
+              protocol: req.protocol,
+              fallbackUrl: process.env.APP_URL,
+            });
+            const finalHtml = injectShareMetaTags(transformed, origin, req.path);
+            return res.status(200).set({ 'Content-Type': 'text/html' }).end(finalHtml);
+          } catch (htmlErr) {
+            viteInstance.ssrFixStacktrace?.(htmlErr as Error);
+            return next(htmlErr);
+          }
+        }
+        return viteInstance.middlewares(req, res, next);
       }
       next();
     });
   } else {
     const distPath = path.join(process.cwd(), 'dist');
+    const distIndexPath = path.join(distPath, 'index.html');
+    const sendProdShareHtml = async (req: express.Request, res: express.Response) => {
+      try {
+        const rawHtml = await fs.promises.readFile(distIndexPath, 'utf-8');
+        const origin = resolveShareOrigin({
+          forwardedProto: req.headers['x-forwarded-proto'],
+          forwardedHost: req.headers['x-forwarded-host'],
+          host: req.headers.host,
+          protocol: req.protocol,
+          fallbackUrl: process.env.APP_URL,
+        });
+        return res
+          .status(200)
+          .set({ 'Content-Type': 'text/html' })
+          .send(injectShareMetaTags(rawHtml, origin, req.path));
+      } catch {
+        return res.sendFile(distIndexPath);
+      }
+    };
+
+    app.get('/', sendProdShareHtml);
     app.use(express.static(distPath));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.join(distPath, 'index.html'));
-    });
+    app.get('*', sendProdShareHtml);
   }
 
   app.listen(PORT, '0.0.0.0', () => {

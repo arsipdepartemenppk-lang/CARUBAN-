@@ -11,14 +11,17 @@ import {
   Trash2,
 } from 'lucide-react';
 import { cn } from '../lib/utils';
-import type { ActivityTor, TorRabItem, TorRundownItem } from '../types/workspace';
+import type { ActivityTor, TorRabCategory, TorRabItem, TorRundownItem } from '../types/workspace';
 import {
   TOR_LIMITS,
+  TOR_RAB_CATEGORIES,
   TOR_TEMPLATES,
+  computeTorRabByCategory,
   computeTorRabTotal,
   createEmptyTor,
   formatRupiahTor,
   hasTorContent,
+  inferRabCategory,
 } from '../utils/torTemplates';
 
 export interface ImportableProgramTorOption {
@@ -62,6 +65,7 @@ export const TorBuilderSection: React.FC<TorBuilderSectionProps> = ({
   const rundownCount = value.susunan_acara?.length || 0;
   const rabItems = value.rincian_anggaran || [];
   const rabTotal = useMemo(() => computeTorRabTotal(value), [value]);
+  const rabBreakdown = useMemo(() => computeTorRabByCategory(value), [value]);
 
   const accentText =
     accent === 'orange'
@@ -130,11 +134,11 @@ export const TorBuilderSection: React.FC<TorBuilderSectionProps> = ({
     onChange({ ...value, susunan_acara: current.filter((_, i) => i !== idx) });
   };
 
-  const addRabRow = () => {
+  const addRabRow = (kategori: TorRabCategory = 'Kesekretariatan') => {
     if (rabItems.length >= TOR_LIMITS.rab_max_items) return;
     const next: TorRabItem[] = [
       ...rabItems,
-      { uraian: '', volume: '1 paket', nominal: 0 },
+      { kategori, uraian: '', volume: '1 paket', nominal: 0 },
     ];
     onChange({ ...value, rincian_anggaran: next });
   };
@@ -178,7 +182,7 @@ export const TorBuilderSection: React.FC<TorBuilderSectionProps> = ({
             <p className="text-[11px] text-[var(--text-muted)] tabular-nums">
               {filled
                 ? `${rundownCount} sesi rundown${rabTotal > 0 ? ` · Total RAB ${formatRupiahTor(rabTotal)}` : ''}`
-                : 'Latar belakang, tema, tujuan, sasaran, susunan acara & rincian anggaran'}
+                : 'Latar belakang, tema, tujuan, sasaran, susunan acara & rincian anggaran 3 bagian'}
             </p>
           </div>
         </button>
@@ -189,7 +193,7 @@ export const TorBuilderSection: React.FC<TorBuilderSectionProps> = ({
               type="button"
               onClick={onPreviewDraft}
               className={cn(
-                'inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-bold cursor-pointer',
+                'inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-bold cursor-pointer whitespace-nowrap',
                 accentBtn
               )}
             >
@@ -200,7 +204,7 @@ export const TorBuilderSection: React.FC<TorBuilderSectionProps> = ({
           <button
             type="button"
             onClick={() => setExpanded((prev) => !prev)}
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[var(--border-main)] bg-[var(--bg-card)] text-[11px] font-semibold text-[var(--text-main)] cursor-pointer"
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[var(--border-main)] bg-[var(--bg-card)] text-[11px] font-semibold text-[var(--text-main)] cursor-pointer whitespace-nowrap"
           >
             {expanded ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
             <span>{expanded ? 'Tutup' : 'Susun TOR'}</span>
@@ -398,7 +402,7 @@ export const TorBuilderSection: React.FC<TorBuilderSectionProps> = ({
                 onClick={addRundownRow}
                 disabled={rundownCount >= TOR_LIMITS.susunan_max_items}
                 className={cn(
-                  'inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-bold cursor-pointer disabled:opacity-40',
+                  'inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-bold cursor-pointer disabled:opacity-40 whitespace-nowrap',
                   accentBtn
                 )}
               >
@@ -455,87 +459,161 @@ export const TorBuilderSection: React.FC<TorBuilderSectionProps> = ({
             )}
           </div>
 
-          {/* Rincian Anggaran Biaya (RAB) Builder */}
-          <div className="rounded-xl border border-[var(--border-main)] bg-[var(--bg-card)] p-3 space-y-2">
+          {/* Rincian Anggaran Biaya (RAB) 3 Bagian */}
+          <div className="rounded-xl border border-[var(--border-main)] bg-[var(--bg-card)] p-3 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <p className="text-[11px] font-bold text-[var(--text-main)] tabular-nums">
-                H. Rincian Anggaran (RAB){rabItems.length > 0 ? ` — Total: ${formatRupiahTor(rabTotal)}` : ''}
-              </p>
-              <div className="flex items-center gap-1.5">
-                {onApplyRabTotal && rabTotal > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => onApplyRabTotal(rabTotal)}
-                    className="px-2.5 py-1 rounded-lg border border-sky-500/30 bg-sky-500/10 text-sky-600 dark:text-sky-400 text-[10.5px] font-bold cursor-pointer"
-                  >
-                    Pakai sbg Estimasi Biaya
-                  </button>
-                )}
+              <div>
+                <p className="text-[11px] font-bold text-[var(--text-main)] tabular-nums">
+                  H. Rincian Anggaran Biaya (RAB — 3 Bagian)
+                  {rabItems.length > 0 ? ` · Total: ${formatRupiahTor(rabTotal)}` : ''}
+                </p>
+                <p className="text-[10.5px] text-[var(--text-muted)]">
+                  Tersusun dalam 1. Kesekretariatan, 2. Konsumsi, dan 3. Yang Lainnya ({rabItems.length}/{TOR_LIMITS.rab_max_items} item).
+                </p>
+              </div>
+              {onApplyRabTotal && rabTotal > 0 && (
                 <button
                   type="button"
-                  onClick={addRabRow}
-                  disabled={rabItems.length >= TOR_LIMITS.rab_max_items}
-                  className={cn(
-                    'inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-bold cursor-pointer disabled:opacity-40',
-                    accentBtn
-                  )}
+                  onClick={() => onApplyRabTotal(rabTotal)}
+                  className="px-2.5 py-1 rounded-lg border border-sky-500/30 bg-sky-500/10 text-sky-600 dark:text-sky-400 text-[10.5px] font-bold cursor-pointer whitespace-nowrap"
                 >
-                  <Plus size={12} /> Tambah Item
+                  Pakai sbg Estimasi Biaya
                 </button>
-              </div>
+              )}
             </div>
 
-            {rabItems.length === 0 ? (
-              <p className="text-[11px] text-[var(--text-muted)]">
-                Belum ada rincian anggaran. Opsional untuk menyusun estimasi kebutuhan dana kegiatan.
-              </p>
-            ) : (
-              <div className="space-y-1.5">
-                {rabItems.map((row, idx) => (
+            <div className="space-y-2.5">
+              {TOR_RAB_CATEGORIES.map((cat) => {
+                const indexedRows = rabItems
+                  .map((row, idx) => ({
+                    row,
+                    idx,
+                    resolvedCategory: inferRabCategory(row.uraian, row.kategori),
+                  }))
+                  .filter((entry) => entry.resolvedCategory === cat.key);
+                const groupSubtotal =
+                  rabBreakdown.groups.find((g) => g.category === cat.key)?.subtotal || 0;
+
+                return (
                   <div
-                    key={idx}
-                    className="grid grid-cols-1 sm:grid-cols-12 gap-1.5 items-center"
+                    key={cat.key}
+                    className="rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] p-2.5 space-y-2"
                   >
-                    <input
-                      type="text"
-                      maxLength={TOR_LIMITS.rab_uraian}
-                      value={row.uraian}
-                      onChange={(e) => updateRabRow(idx, { uraian: e.target.value })}
-                      placeholder="Uraian kebutuhan (mis. Konsumsi)"
-                      className="sm:col-span-5 rounded-lg border border-[var(--border-main)] bg-[var(--bg-app)] px-2.5 py-1.5 text-xs text-[var(--text-main)]"
-                    />
-                    <input
-                      type="text"
-                      maxLength={TOR_LIMITS.rab_volume}
-                      value={row.volume || ''}
-                      onChange={(e) => updateRabRow(idx, { volume: e.target.value })}
-                      placeholder="Volume (mis. 50 pax)"
-                      className="sm:col-span-3 rounded-lg border border-[var(--border-main)] bg-[var(--bg-app)] px-2.5 py-1.5 text-xs text-[var(--text-main)]"
-                    />
-                    <input
-                      type="number"
-                      min={0}
-                      value={row.nominal || ''}
-                      onChange={(e) =>
-                        updateRabRow(idx, {
-                          nominal: Math.max(0, Number(e.target.value) || 0),
-                        })
-                      }
-                      placeholder="Nominal (Rp)"
-                      className="sm:col-span-3 rounded-lg border border-[var(--border-main)] bg-[var(--bg-app)] px-2.5 py-1.5 text-xs font-mono tabular-nums text-right text-[var(--text-main)]"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => removeRabRow(idx)}
-                      className="sm:col-span-1 inline-flex items-center justify-center p-1.5 rounded-lg text-rose-500 hover:bg-rose-500/10 cursor-pointer"
-                      title="Hapus item anggaran"
-                    >
-                      <Trash2 size={13} />
-                    </button>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <p className="text-xs font-extrabold text-[var(--text-main)]">
+                          {cat.label}
+                        </p>
+                        <p className="text-[10.5px] text-[var(--text-muted)]">
+                          {cat.description}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span className="text-[11px] font-mono font-bold tabular-nums text-[var(--text-main)]">
+                          {formatRupiahTor(groupSubtotal)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => addRabRow(cat.key)}
+                          disabled={rabItems.length >= TOR_LIMITS.rab_max_items}
+                          className={cn(
+                            'inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-bold cursor-pointer disabled:opacity-40 whitespace-nowrap',
+                            accentBtn
+                          )}
+                        >
+                          <Plus size={12} /> Tambah
+                        </button>
+                      </div>
+                    </div>
+
+                    {indexedRows.length === 0 ? (
+                      <p className="text-[11px] text-[var(--text-muted)] italic">
+                        Belum ada item pada bagian {cat.shortLabel}. Klik &ldquo;+ Tambah&rdquo; bila dibutuhkan.
+                      </p>
+                    ) : (
+                      <div className="space-y-1.5">
+                        {indexedRows.map(({ row, idx, resolvedCategory }) => (
+                          <div
+                            key={idx}
+                            className="grid grid-cols-1 sm:grid-cols-12 gap-1.5 items-center"
+                          >
+                            <select
+                              value={resolvedCategory}
+                              onChange={(e) =>
+                                updateRabRow(idx, {
+                                  kategori: e.target.value as TorRabCategory,
+                                })
+                              }
+                              aria-label="Bagian RAB"
+                              className="sm:col-span-3 rounded-lg border border-[var(--border-main)] bg-[var(--bg-card)] px-2 py-1.5 text-[11px] font-semibold text-[var(--text-main)]"
+                            >
+                              {TOR_RAB_CATEGORIES.map((opt) => (
+                                <option key={opt.key} value={opt.key}>
+                                  {opt.label}
+                                </option>
+                              ))}
+                            </select>
+                            <input
+                              type="text"
+                              maxLength={TOR_LIMITS.rab_uraian}
+                              value={row.uraian}
+                              onChange={(e) => updateRabRow(idx, { uraian: e.target.value })}
+                              placeholder={cat.placeholder}
+                              className="sm:col-span-4 rounded-lg border border-[var(--border-main)] bg-[var(--bg-card)] px-2.5 py-1.5 text-xs text-[var(--text-main)]"
+                            />
+                            <input
+                              type="text"
+                              maxLength={TOR_LIMITS.rab_volume}
+                              value={row.volume || ''}
+                              onChange={(e) => updateRabRow(idx, { volume: e.target.value })}
+                              placeholder="Volume (mis. 50 pax)"
+                              className="sm:col-span-2 rounded-lg border border-[var(--border-main)] bg-[var(--bg-card)] px-2.5 py-1.5 text-xs text-[var(--text-main)]"
+                            />
+                            <input
+                              type="number"
+                              min={0}
+                              value={row.nominal || ''}
+                              onChange={(e) =>
+                                updateRabRow(idx, {
+                                  nominal: Math.max(0, Number(e.target.value) || 0),
+                                })
+                              }
+                              placeholder="Nominal (Rp)"
+                              className="sm:col-span-2 rounded-lg border border-[var(--border-main)] bg-[var(--bg-card)] px-2.5 py-1.5 text-xs font-mono tabular-nums text-right text-[var(--text-main)]"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => removeRabRow(idx)}
+                              className="sm:col-span-1 inline-flex items-center justify-center p-1.5 rounded-lg text-rose-500 hover:bg-rose-500/10 cursor-pointer"
+                              title="Hapus item anggaran"
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
+                );
+              })}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--border-main)] text-[11px]">
+              <div className="flex flex-wrap items-center gap-2 text-[var(--text-muted)] tabular-nums">
+                {rabBreakdown.groups.map((g, gIdx) => (
+                  <React.Fragment key={g.category}>
+                    {gIdx > 0 && <span aria-hidden="true">·</span>}
+                    <span>
+                      {g.shortLabel}:{' '}
+                      <strong className="text-[var(--text-main)]">{formatRupiahTor(g.subtotal)}</strong>
+                    </span>
+                  </React.Fragment>
                 ))}
               </div>
-            )}
+              <span className="font-extrabold tabular-nums text-emerald-600 dark:text-emerald-400">
+                Total RAB: {formatRupiahTor(rabTotal)}
+              </span>
+            </div>
           </div>
         </div>
       )}

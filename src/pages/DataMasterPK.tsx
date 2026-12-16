@@ -38,6 +38,7 @@ import {
   ensureMasterPkSyncedForWorkspace,
   proposePendingUpdate,
 } from '../services/workspaceService';
+import { importKomisariatFromDriveFolder, TARGET_DRIVE_FOLDER_URL } from '../services/drivePkImport';
 import {
   evaluatePkCompleteness,
   matchPkToWorkspace,
@@ -107,8 +108,26 @@ export const DataMasterPK: React.FC = () => {
 
   // Sync state
   const [isSyncing, setIsSyncing] = useState(false);
+  const [isDriveImporting, setIsDriveImporting] = useState(false);
   const [syncReport, setSyncReport] = useState<SyncReport | null>(null);
   const [isSyncModalOpen, setIsSyncModalOpen] = useState(false);
+
+  const handleDriveImport = async () => {
+    if (!canEditDatabase) {
+      showToast('Akses ditolak: Hanya Admin dan Developer yang dapat mengimpor data SK Google Drive.', 'error');
+      return;
+    }
+    setIsDriveImporting(true);
+    showToast('Mengimpor data Komisariat dari Google Drive & mengevaluasi masa aktif SK...', 'info');
+    try {
+      const res = await importKomisariatFromDriveFolder(user?.uid || 'system');
+      showToast(`Berhasil mengimpor ${res.importedCount} Komisariat (${res.activeCount} Aktif, ${res.vakumCount} Vakum) sesuai masa berlaku SK!`, 'success');
+    } catch (err: any) {
+      showToast('Gagal mengimpor dari Google Drive: ' + (err?.message || 'error'), 'error');
+    } finally {
+      setIsDriveImporting(false);
+    }
+  };
 
   const [members, setMembers] = useState<any[]>([]);
   const [pkWorkspaces, setPkWorkspaces] = useState<Workspace[]>([]);
@@ -635,6 +654,18 @@ export const DataMasterPK: React.FC = () => {
             >
               <RefreshCw size={15} className={cn("text-white", isSyncing && "animate-spin")} />
               <span>{isSyncing ? 'Menyingkronkan...' : 'Sinkronkan Basis Data'}</span>
+            </button>
+          )}
+
+          {canEditDatabase && (
+            <button
+              onClick={handleDriveImport}
+              disabled={isDriveImporting}
+              className="flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-[var(--bg-card)] border border-teal-500/40 text-xs font-bold text-teal-400 hover:bg-teal-500/10 transition-all shadow-sm disabled:opacity-50"
+              title="Impor Data Komisariat & SK dari Google Drive dengan status Aktif/Vakum dinamis"
+            >
+              <FolderKanban size={16} className={cn(isDriveImporting && "animate-spin")} />
+              <span>{isDriveImporting ? 'Mengimpor SK...' : 'Impor SK Google Drive'}</span>
             </button>
           )}
 

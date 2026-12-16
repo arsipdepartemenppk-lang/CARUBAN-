@@ -72,5 +72,13 @@ describe('letterAttachment multi-page & attachment helpers', () => {
     expect(textSheet.kind).toBe('dokumen_teks');
     expect(textSheet.bodyText).toBeTruthy();
     expect(textSheet.columns).toEqual([]);
+
+    const rabSheet = createDefaultAttachmentSheet('rincian_anggaran', 2);
+    expect(rabSheet.kind).toBe('rincian_anggaran');
+    const labels = rabSheet.rows.map((r) => r[1]);
+    expect(labels).toContain('KESEKRETARIATAN');
+    expect(labels).toContain('KONSUMSI');
+    expect(labels).toContain('YANG LAINNYA');
+    expect(labels).toContain('TOTAL ESTIMASI KESELURUHAN');
   });
 });

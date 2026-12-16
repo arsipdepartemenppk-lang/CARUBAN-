@@ -7,9 +7,9 @@ import { parseAttendeeLabel } from './notulensiAttendance';
 import { toRomanNumeral, type LetterAttachmentSheet } from '../types/letterAttachment';
 import type { ActivityTor, Workspace, WorkspaceNotulensi } from '../types/workspace';
 import {
+  computeTorRabByCategory,
   computeTorRabTotal,
   formatRupiahTor,
-  normalizeRabItems,
   normalizeRundownItems,
 } from './torTemplates';
 
@@ -938,6 +938,7 @@ export async function downloadOfficialLetterPdf(options: OfficialLetterPdfOption
         const cleanBody = (att.rows || []).map((row) =>
           cleanHead.map((_, colIdx) => sanitizePdfText(row[colIdx] ?? ''))
         );
+        const isRabSheet = att.kind === 'rincian_anggaran';
         autoTable(doc, {
           startY: y,
           margin: { left: marginX, right: marginX, top: 18, bottom: 20 },
@@ -956,10 +957,32 @@ export async function downloadOfficialLetterPdf(options: OfficialLetterPdfOption
             textColor: [17, 24, 39],
             fontStyle: 'bold',
           },
-          columnStyles:
-            cleanHead[0]?.toLowerCase() === 'no'
-              ? { 0: { cellWidth: 12, halign: 'center' } }
-              : undefined,
+          columnStyles: isRabSheet
+            ? {
+                0: { cellWidth: 14, halign: 'center' },
+                3: { cellWidth: 38, halign: 'right' },
+              }
+            : cleanHead[0]?.toLowerCase() === 'no'
+            ? { 0: { cellWidth: 12, halign: 'center' } }
+            : undefined,
+          didParseCell: isRabSheet
+            ? (hookData) => {
+                if (hookData.section !== 'body') return;
+                const rowVals = cleanBody[hookData.row.index] || [];
+                const col0 = (rowVals[0] || '').trim();
+                const col1 = (rowVals[1] || '').trim().toLowerCase();
+                const isGroupHeader = /^\d+$/.test(col0) && !(rowVals[2] || '').trim() && !(rowVals[3] || '').trim();
+                const isSubtotal = col1.startsWith('subtotal');
+                const isTotal = col1.startsWith('total');
+                if (isGroupHeader || isTotal) {
+                  hookData.cell.styles.fontStyle = 'bold';
+                  hookData.cell.styles.fillColor = isTotal ? [236, 253, 245] : [241, 245, 249];
+                } else if (isSubtotal) {
+                  hookData.cell.styles.fontStyle = 'bold';
+                  hookData.cell.styles.fillColor = [248, 250, 252];
+                }
+              }
+            : undefined,
         });
         y = ((doc as any).lastAutoTable?.finalY || y + 20) + 6;
       }
@@ -1414,8 +1437,8 @@ export async function downloadActivityTorPdf(
   y += 6;
 
   // Metadata summary table
-  const rabList = normalizeRabItems(tor.rincian_anggaran);
-  const rabTotal = computeTorRabTotal(tor);
+  const { groups: rabGroups, grandTotal: rabTotal } = computeTorRabByCategory(tor);
+  const hasAnyRab = rabGroups.some((g) => g.items.length > 0);
   const effectiveBudget = rabTotal > 0 ? rabTotal : Number(estimasiBiaya || 0);
 
   const metaRows: string[][] = [];
@@ -1507,21 +1530,54 @@ export async function downloadActivityTorPdf(
     y = ((doc as any).lastAutoTable?.finalY || y + 20) + 6;
   }
 
-  if (rabList.length > 0) {
-    ensurePage(24);
+  if (hasAnyRab) {
+    ensurePage(28);
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(10.5);
     doc.setTextColor(15, 23, 42);
-    doc.text(`${sectionLetter()}. Rencana Anggaran Biaya (RAB)`, 14, y);
+    doc.text(`${sectionLetter()}. Rencana Anggaran Biaya (RAB — 3 Bagian)`, 14, y);
     y += 4;
 
-    const rabBody = rabList.map((item, idx) => [
-      String(idx + 1),
-      sanitizePdfText(item.uraian),
-      sanitizePdfText(item.volume || '-'),
-      sanitizePdfText(formatRupiahTor(item.nominal)),
+    const rabBody: string[][] = [];
+    const headerRowIndices = new Set<number>();
+    const subtotalRowIndices = new Set<number>();
+
+    rabGroups.forEach((group) => {
+      headerRowIndices.add(rabBody.length);
+      rabBody.push([
+        String(group.number),
+        sanitizePdfText(group.shortLabel.toUpperCase()),
+        '',
+        '',
+      ]);
+      if (group.items.length === 0) {
+        rabBody.push(['-', 'Belum ada rincian kebutuhan', '-', sanitizePdfText(formatRupiahTor(0))]);
+      } else {
+        group.items.forEach((item, idx) => {
+          rabBody.push([
+            `${group.number}.${idx + 1}`,
+            sanitizePdfText(item.uraian),
+            sanitizePdfText(item.volume || '-'),
+            sanitizePdfText(formatRupiahTor(item.nominal)),
+          ]);
+        });
+      }
+      subtotalRowIndices.add(rabBody.length);
+      rabBody.push([
+        '',
+        sanitizePdfText(`Subtotal ${group.shortLabel}`),
+        '',
+        sanitizePdfText(formatRupiahTor(group.subtotal)),
+      ]);
+    });
+
+    const totalRowIdx = rabBody.length;
+    rabBody.push([
+      '',
+      'Total Estimasi Keseluruhan RAB',
+      '',
+      sanitizePdfText(formatRupiahTor(rabTotal)),
     ]);
-    rabBody.push(['', 'Total Estimasi Anggaran', '', sanitizePdfText(formatRupiahTor(rabTotal))]);
 
     autoTable(doc, {
       startY: y,
@@ -1531,16 +1587,24 @@ export async function downloadActivityTorPdf(
       theme: 'grid',
       headStyles: { fillColor: [15, 23, 42], textColor: [255, 255, 255] },
       columnStyles: {
-        0: { cellWidth: 10, halign: 'center' },
+        0: { cellWidth: 14, halign: 'center' },
         1: { cellWidth: 'auto' },
         2: { cellWidth: 36 },
         3: { cellWidth: 36, halign: 'right' },
       },
       styles: { fontSize: 9, cellPadding: 2.3 },
       didParseCell: (hookData) => {
-        if (hookData.row.index === rabBody.length - 1) {
+        if (hookData.section !== 'body') return;
+        const rIdx = hookData.row.index;
+        if (headerRowIndices.has(rIdx)) {
           hookData.cell.styles.fontStyle = 'bold';
           hookData.cell.styles.fillColor = [241, 245, 249];
+        } else if (subtotalRowIndices.has(rIdx)) {
+          hookData.cell.styles.fontStyle = 'bold';
+          hookData.cell.styles.fillColor = [248, 250, 252];
+        } else if (rIdx === totalRowIdx) {
+          hookData.cell.styles.fontStyle = 'bold';
+          hookData.cell.styles.fillColor = [236, 253, 245];
         }
       },
     });

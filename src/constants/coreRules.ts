@@ -103,6 +103,8 @@ export interface CorePillarMeta {
   shortLabel: string;
   description: string;
   coachingAction: string;
+  appSourceMenu: string;
+  appSourceRoute: string;
   questions: string[];
 }
 
@@ -111,11 +113,13 @@ export const PK_CORE_PILLARS: CorePillarMeta[] = [
     key: 'legalitas',
     label: 'Legalitas & Tata Kelola PK',
     shortLabel: 'Legalitas',
-    description: 'Fondasi pendirian, keabsahan SK/SP, struktur pengurus, rapat kerja, dan atribut PK.',
-    coachingAction: 'Dampingi pengurusan/perpanjangan SK ke PAC & PC serta lengkapi struktur dan jadwal rapat rutin pengurus.',
+    description: 'Fondasi pendirian, keabsahan SK/SP di Ruang Kerja, struktur pengurus, rapat kerja, dan atribut PK.',
+    coachingAction: 'Dampingi pengurusan/aktivasi SK di Ruang Kerja Pimpinan & Master PK serta lengkapi notulensi rapat kerja.',
+    appSourceMenu: 'Master PK & Ruang Kerja SK',
+    appSourceRoute: '/ruang-kerja',
     questions: [
-      'Kepemilikan SK/SP Kepengurusan PK yang masih aktif berlaku',
-      'Kelengkapan struktur pengurus harian dan departemen sesuai kebutuhan sekolah/pondok',
+      'Kepemilikan SK/SP Kepengurusan PK yang masih aktif berlaku di Ruang Kerja',
+      'Kelengkapan struktur pengurus harian dan departemen sesuai SK',
       'Pelaksanaan Rapat Kerja (Raker) serta rutinitas & notulensi rapat pengurus',
       'Ketersediaan papan nama, stempel resmi, bendera, dan atribut PK',
       'Keteraturan regenerasi/pergantian masa khidmat sebelum SK berakhir',
@@ -125,13 +129,15 @@ export const PK_CORE_PILLARS: CorePillarMeta[] = [
     key: 'administrasi',
     label: 'Administrasi & Kesekretariatan',
     shortLabel: 'Administrasi',
-    description: 'Tertib persuratan, pengarsipan proposal/LPJ digital, buku agenda, dan presensi.',
-    coachingAction: 'Adakan klinik kesekretariatan bersama Sekretaris PC/PAC untuk merapikan penomoran surat, buku agenda, dan arsip PDF.',
+    description: 'Tertib persuratan masuk/keluar, penyusunan TOR & RAB proker, notulensi rapat, dan presensi QR.',
+    coachingAction: 'Adakan klinik kesekretariatan memakai Template Surat Resmi, Notulensi Rapat, dan Presensi QR Caruban Core.',
+    appSourceMenu: 'Persuratan, Notulensi & TOR',
+    appSourceRoute: '/templates',
     questions: [
       'Ketertiban penomoran dan arsip surat masuk maupun surat keluar resmi',
-      'Kelengkapan Buku Agenda Kegiatan, Buku Tamu, dan Buku Inventaris PK',
-      'Pengarsipan digital proposal dan LPJ kegiatan dalam format PDF terstruktur',
-      'Penggunaan presensi QR / daftar hadir tertib di setiap pertemuan PK',
+      'Kelengkapan dokumen notulensi rapat, buku agenda, dan inventaris PK',
+      'Penyusunan Kerangka Acuan Kerja (TOR) serta pengarsipan proposal/LPJ PDF',
+      'Penggunaan presensi QR / daftar hadir terintegrasi di setiap pertemuan PK',
       'Keaktifan pelaporan kondisi dan surat pemberitahuan kegiatan ke PAC & PC',
     ],
   },
@@ -139,8 +145,10 @@ export const PK_CORE_PILLARS: CorePillarMeta[] = [
     key: 'kaderisasi',
     label: 'Kaderisasi & Keanggotaan',
     shortLabel: 'Kaderisasi',
-    description: 'Pelaksanaan Makesta, pendataan anggota & NIA, upgrading pengurus, dan RTL kader.',
-    coachingAction: 'Jadwalkan pendampingan Makesta mandiri/gabungan zona dan bimbing input data anggota baru ke Master Data Anggota.',
+    description: 'Pelaksanaan Makesta, pembaruan Data Anggota & NIA, presensi kaderisasi, dan RTL alumni.',
+    coachingAction: 'Jadwalkan Makesta zona di menu Agenda serta bimbing pendataan anggota baru ber-NIA di Master Data Anggota.',
+    appSourceMenu: 'Data Anggota (NIA) & Agenda QR',
+    appSourceRoute: '/anggota',
     questions: [
       'Pelaksanaan kaderisasi formal (Makesta atau delegasi Lakmud) pada periode berjalan',
       'Pembaruan database anggota & pengajuan Nomor Induk Anggota (NIA) siswa/santri',
@@ -153,11 +161,13 @@ export const PK_CORE_PILLARS: CorePillarMeta[] = [
     key: 'keuangan',
     label: 'Keuangan & Kemandirian PK',
     shortLabel: 'Keuangan',
-    description: 'Kas rutin pengurus/anggota, buku kas umum, transparansi laporan, dan usaha mandiri.',
-    coachingAction: 'Bantu penyusunan format Buku Kas Umum sederhana dan rancang program kas rutin atau wirausaha pelajar yang ringan.',
+    description: 'Pembukuan kas di menu Pelaporan, RAB 3 bagian pada TOR proker, transparansi, dan usaha mandiri.',
+    coachingAction: 'Rapikan pencatatan transaksi kas serta susun RAB 3 bagian (Kesekretariatan, Konsumsi, Yang Lainnya) per proker.',
+    appSourceMenu: 'Pelaporan Kas & RAB TOR',
+    appSourceRoute: '/laporan',
     questions: [
       'Pengelolaan iuran/kas rutin anggota dan pengurus secara konsisten',
-      'Kerapian pembukuan keuangan (Buku Kas Umum dan bukti transaksi/nota)',
+      'Kerapian pembukuan keuangan (catatan kas masuk/keluar & RAB proker)',
       'Transparansi laporan keuangan berkala kepada pengurus dan pembina',
       'Inisiatif kemandirian finansial melalui kewirausahaan pelajar/koperasi PK',
       'Penggalian dukungan dana kegiatan sah (kas sekolah/OSIS/alumni/donatur)',
@@ -167,8 +177,10 @@ export const PK_CORE_PILLARS: CorePillarMeta[] = [
     key: 'inovasi',
     label: 'Program Kerja, Inovasi & Eksternal',
     shortLabel: 'Program & Eksternal',
-    description: 'Program unggulan sekolah/pondok, komunikasi dengan pembina/kepala sekolah, dan media.',
-    coachingAction: 'Fasilitasi audiensi PC/Koorzon dengan Kepala Sekolah/Pembina serta rancang 1 program unggulan PK yang berdampak di sekolah.',
+    description: 'Realisasi Program Kerja ber-TOR, rekam Visitasi Koorzon, komunikasi sekolah/pesantren, dan publikasi.',
+    coachingAction: 'Fasilitasi audiensi PC/Koorzon lewat menu Visitasi & dorong realisasi Program Kerja ber-TOR yang berdampak.',
+    appSourceMenu: 'Program Kerja, Agenda & Visitasi',
+    appSourceRoute: '/visitasi',
     questions: [
       'Terlaksananya program kerja unggulan yang sesuai kultur sekolah atau pesantren',
       'Hubungan harmonis & komunikasi aktif dengan Kepala Sekolah/Pengasuh dan Pembina PK',

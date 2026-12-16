@@ -1,23 +1,34 @@
 import { describe, expect, it } from 'vitest';
 import {
   TOR_LIMITS,
+  TOR_RAB_CATEGORIES,
   TOR_TEMPLATES,
+  computeTorRabByCategory,
   computeTorRabTotal,
   createEmptyTor,
   formatTorPlainText,
   hasTorContent,
+  inferRabCategory,
   sanitizeTorPayload,
 } from '../torTemplates';
 
 describe('torTemplates', () => {
-  it('provides ready-to-use IPNU/IPPNU TOR presets with rundown and RAB', () => {
+  it('provides ready-to-use IPNU/IPPNU TOR presets with rundown and 3-part RAB', () => {
     expect(TOR_TEMPLATES.length).toBeGreaterThanOrEqual(4);
+    expect(TOR_RAB_CATEGORIES.map((c) => c.label)).toEqual([
+      '1. Kesekretariatan',
+      '2. Konsumsi',
+      '3. Yang Lainnya',
+    ]);
     for (const tpl of TOR_TEMPLATES) {
       expect(hasTorContent(tpl.tor)).toBe(true);
       expect(tpl.tor.latar_belakang.trim().length).toBeGreaterThan(20);
       expect(tpl.tor.tujuan.trim().length).toBeGreaterThan(20);
       expect(tpl.tor.susunan_acara.length).toBeGreaterThan(0);
       expect(computeTorRabTotal(tpl.tor)).toBeGreaterThan(0);
+      const breakdown = computeTorRabByCategory(tpl.tor);
+      expect(breakdown.groups).toHaveLength(3);
+      expect(breakdown.groups.every((g) => g.items.length > 0)).toBe(true);
     }
   });
 
@@ -35,7 +46,7 @@ describe('torTemplates', () => {
     ).toBe(true);
   });
 
-  it('sanitizes TOR payloads with bounded sizes and omits undefined fields', () => {
+  it('sanitizes TOR payloads with bounded sizes, infers missing RAB categories, and omits undefined fields', () => {
     expect(sanitizeTorPayload(createEmptyTor())).toBeUndefined();
 
     const oversized = {
@@ -53,6 +64,7 @@ describe('torTemplates', () => {
         { uraian: 'Konsumsi', volume: '50 pax', nominal: 500000 },
         { uraian: '   ', volume: '', nominal: 0 },
         { uraian: 'ATK', nominal: -100 },
+        { uraian: 'Spanduk Utama', volume: '1 buah', nominal: 150000 },
       ],
     };
 
@@ -66,15 +78,29 @@ describe('torTemplates', () => {
     expect('metode_pelaksanaan' in sanitized!).toBe(false);
     expect('pengisi' in sanitized!.susunan_acara[0]).toBe(false);
     expect(sanitized!.rincian_anggaran).toEqual([
-      { uraian: 'Konsumsi', volume: '50 pax', nominal: 500000 },
-      { uraian: 'ATK', nominal: 0 },
+      { kategori: 'Konsumsi', uraian: 'Konsumsi', volume: '50 pax', nominal: 500000 },
+      { kategori: 'Kesekretariatan', uraian: 'ATK', nominal: 0 },
+      { kategori: 'Lainnya', uraian: 'Spanduk Utama', volume: '1 buah', nominal: 150000 },
     ]);
   });
 
-  it('computes RAB total and formats readable WhatsApp/text summary', () => {
+  it('respects explicit category override over keyword inference', () => {
+    expect(inferRabCategory('Sewa Sound System', 'Lainnya')).toBe('Lainnya');
+    expect(inferRabCategory('Air Mineral untuk Tamu', 'Kesekretariatan')).toBe('Kesekretariatan');
+    expect(inferRabCategory('Cetak Sertifikat Kader')).toBe('Kesekretariatan');
+    expect(inferRabCategory('Snack Peserta')).toBe('Konsumsi');
+  });
+
+  it('computes 3-part RAB subtotals & total and formats readable WhatsApp/text summary', () => {
     const template = TOR_TEMPLATES[0];
     const total = computeTorRabTotal(template.tor);
     expect(total).toBe(2900000);
+
+    const { groups, grandTotal } = computeTorRabByCategory(template.tor);
+    expect(grandTotal).toBe(2900000);
+    expect(groups.find((g) => g.category === 'Kesekretariatan')?.subtotal).toBe(750000);
+    expect(groups.find((g) => g.category === 'Konsumsi')?.subtotal).toBe(1800000);
+    expect(groups.find((g) => g.category === 'Lainnya')?.subtotal).toBe(350000);
 
     const summary = formatTorPlainText(
       {
@@ -91,6 +117,9 @@ describe('torTemplates', () => {
     expect(summary).toContain('Departemen Kaderisasi');
     expect(summary).toContain('Susunan Acara (Rundown)');
     expect(summary).toContain('Rencana Anggaran Biaya (RAB)');
+    expect(summary).toContain('1. Kesekretariatan');
+    expect(summary).toContain('2. Konsumsi');
+    expect(summary).toContain('3. Yang Lainnya');
     expect(summary).toContain('2.900.000');
   });
 });

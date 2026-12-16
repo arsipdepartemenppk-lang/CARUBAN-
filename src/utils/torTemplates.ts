@@ -1,4 +1,38 @@
-import type { ActivityTor, TorRabItem, TorRundownItem } from '../types/workspace';
+import type { ActivityTor, TorRabCategory, TorRabItem, TorRundownItem } from '../types/workspace';
+
+export const TOR_RAB_CATEGORIES: ReadonlyArray<{
+  key: TorRabCategory;
+  number: number;
+  label: string;
+  shortLabel: string;
+  description: string;
+  placeholder: string;
+}> = [
+  {
+    key: 'Kesekretariatan',
+    number: 1,
+    label: '1. Kesekretariatan',
+    shortLabel: 'Kesekretariatan',
+    description: 'ATK, cetak surat/proposal, penggandaan modul, sertifikat & ID card',
+    placeholder: 'Contoh: Penggandaan Proposal, ATK & Sertifikat',
+  },
+  {
+    key: 'Konsumsi',
+    number: 2,
+    label: '2. Konsumsi',
+    shortLabel: 'Konsumsi',
+    description: 'Snack, makan peserta/panitia, air mineral & jamuan narasumber/tamu',
+    placeholder: 'Contoh: Konsumsi Peserta & Air Mineral',
+  },
+  {
+    key: 'Lainnya',
+    number: 3,
+    label: '3. Yang Lainnya',
+    shortLabel: 'Yang Lainnya',
+    description: 'Perlengkapan, spanduk/dekorasi, dokumentasi, narasumber, transport & cadangan',
+    placeholder: 'Contoh: Spanduk, Perlengkapan & Transportasi',
+  },
+];
 
 export const TOR_LIMITS = {
   latar_belakang: 2000,
@@ -67,9 +101,9 @@ export const TOR_TEMPLATES: TorPresetTemplate[] = [
         { waktu: '22.00 - 23.30', agenda: 'Muhasabah, Pembaiatan Kader & Penutupan', pengisi: 'Tim Instruktur & Ketua' },
       ],
       rincian_anggaran: [
-        { uraian: 'Konsumsi Peserta & Pemateri', volume: '60 paket x 3 kali', nominal: 1800000 },
-        { uraian: 'Perlengkapan ATK, Modul & Sertifikat Kader', volume: '50 paket', nominal: 750000 },
-        { uraian: 'Dekorasi, Banner & Dokumentasi', volume: '1 paket', nominal: 350000 },
+        { kategori: 'Kesekretariatan', uraian: 'Perlengkapan ATK, Modul & Sertifikat Kader', volume: '50 paket', nominal: 750000 },
+        { kategori: 'Konsumsi', uraian: 'Konsumsi Peserta & Pemateri', volume: '60 paket x 3 kali', nominal: 1800000 },
+        { kategori: 'Lainnya', uraian: 'Dekorasi, Banner & Dokumentasi', volume: '1 paket', nominal: 350000 },
       ],
     },
   },
@@ -98,8 +132,9 @@ export const TOR_TEMPLATES: TorPresetTemplate[] = [
         { waktu: '21.30 - 22.00', agenda: 'Penetapan Notulensi, Tindak Lanjut & Doa Penutup', pengisi: 'Notulis & Ketua' },
       ],
       rincian_anggaran: [
-        { uraian: 'Konsumsi Rapat Pengurus', volume: '30 kotak', nominal: 300000 },
-        { uraian: 'Penggandaan Draf Matriks Proker', volume: '1 paket', nominal: 100000 },
+        { kategori: 'Kesekretariatan', uraian: 'Penggandaan Draf Matriks Proker & Undangan', volume: '1 paket', nominal: 100000 },
+        { kategori: 'Konsumsi', uraian: 'Konsumsi Rapat Pengurus', volume: '30 kotak', nominal: 300000 },
+        { kategori: 'Lainnya', uraian: 'Perlengkapan Ruang & Kebersihan Sekretariat', volume: '1 paket', nominal: 100000 },
       ],
     },
   },
@@ -127,9 +162,9 @@ export const TOR_TEMPLATES: TorPresetTemplate[] = [
         { waktu: '11.30 - 12.00', agenda: 'Penyerahan Cinderamata, Foto Bersama & Penutupan', pengisi: 'Panitia' },
       ],
       rincian_anggaran: [
-        { uraian: 'Honorarium / Transport Narasumber', volume: '2 orang', nominal: 600000 },
-        { uraian: 'Konsumsi Peserta & Tamu', volume: '100 paket', nominal: 1000000 },
-        { uraian: 'Spanduk, Sertifikat & Publikasi', volume: '1 paket', nominal: 300000 },
+        { kategori: 'Kesekretariatan', uraian: 'Cetak Sertifikat, Surat & Daftar Hadir', volume: '100 lembar', nominal: 200000 },
+        { kategori: 'Konsumsi', uraian: 'Konsumsi Peserta & Tamu', volume: '100 paket', nominal: 1000000 },
+        { kategori: 'Lainnya', uraian: 'Honorarium Narasumber, Spanduk & Publikasi', volume: '2 narasumber + 1 paket', nominal: 700000 },
       ],
     },
   },
@@ -156,9 +191,9 @@ export const TOR_TEMPLATES: TorPresetTemplate[] = [
         { waktu: '17.30 - 18.15', agenda: 'Doa Penutup & Ramah Tamah', pengisi: 'Seluruh Peserta' },
       ],
       rincian_anggaran: [
-        { uraian: 'Paket Santunan / Sembako Sosial', volume: '40 paket', nominal: 2000000 },
-        { uraian: 'Konsumsi & Air Mineral', volume: '60 paket', nominal: 450000 },
-        { uraian: 'Perlengkapan & Spanduk Acara', volume: '1 paket', nominal: 250000 },
+        { kategori: 'Kesekretariatan', uraian: 'Cetak Kupon, Undangan & Administrasi Penyaluran', volume: '1 paket', nominal: 100000 },
+        { kategori: 'Konsumsi', uraian: 'Konsumsi & Air Mineral', volume: '60 paket', nominal: 450000 },
+        { kategori: 'Lainnya', uraian: 'Paket Santunan / Sembako Sosial & Spanduk', volume: '40 paket', nominal: 2150000 },
       ],
     },
   },
@@ -167,6 +202,32 @@ export const TOR_TEMPLATES: TorPresetTemplate[] = [
 function clampString(val: unknown, maxLen: number): string {
   if (typeof val !== 'string') return '';
   return val.trim().slice(0, maxLen);
+}
+
+export function inferRabCategory(uraian: string, explicitKategori?: unknown): TorRabCategory {
+  if (
+    explicitKategori === 'Kesekretariatan' ||
+    explicitKategori === 'Konsumsi' ||
+    explicitKategori === 'Lainnya'
+  ) {
+    return explicitKategori;
+  }
+  const lower = (uraian || '').toLowerCase();
+  if (
+    /(kesekretariatan|atk|cetak|kertas|sertifikat|modul|surat|id\s*card|ganda|proposal|lpj|buku|fotokopi|map|pulpen|kupon|presensi|amplop)/.test(
+      lower
+    )
+  ) {
+    return 'Kesekretariatan';
+  }
+  if (
+    /(konsumsi|makan|snack|minum|air\s*mineral|nasi|kotak|box|jamuan|kopi|teh|kue|prasmanan|takjil)/.test(
+      lower
+    )
+  ) {
+    return 'Konsumsi';
+  }
+  return 'Lainnya';
 }
 
 export function normalizeRundownItems(raw: unknown): TorRundownItem[] {
@@ -201,8 +262,10 @@ export function normalizeRabItems(raw: unknown): TorRabItem[] {
     const nominalNum = Number(item.nominal);
     const nominal = Number.isFinite(nominalNum) && nominalNum >= 0 ? Math.round(nominalNum) : 0;
     if (!uraian && !volume && nominal === 0) continue;
+    const resolvedUraian = uraian || 'Kebutuhan Kegiatan';
     const normalized: TorRabItem = {
-      uraian: uraian || 'Kebutuhan Kegiatan',
+      kategori: inferRabCategory(resolvedUraian, item.kategori),
+      uraian: resolvedUraian,
       nominal,
     };
     if (volume) normalized.volume = volume;
@@ -210,6 +273,36 @@ export function normalizeRabItems(raw: unknown): TorRabItem[] {
     if (items.length >= TOR_LIMITS.rab_max_items) break;
   }
   return items;
+}
+
+export interface TorRabCategoryGroup {
+  category: TorRabCategory;
+  number: number;
+  label: string;
+  shortLabel: string;
+  items: TorRabItem[];
+  subtotal: number;
+}
+
+export function computeTorRabByCategory(tor?: Partial<ActivityTor> | null): {
+  groups: TorRabCategoryGroup[];
+  grandTotal: number;
+} {
+  const normalized = normalizeRabItems(tor?.rincian_anggaran);
+  const groups: TorRabCategoryGroup[] = TOR_RAB_CATEGORIES.map((cat) => {
+    const items = normalized.filter((item) => inferRabCategory(item.uraian, item.kategori) === cat.key);
+    const subtotal = items.reduce((sum, item) => sum + item.nominal, 0);
+    return {
+      category: cat.key,
+      number: cat.number,
+      label: cat.label,
+      shortLabel: cat.shortLabel,
+      items,
+      subtotal,
+    };
+  });
+  const grandTotal = groups.reduce((sum, g) => sum + g.subtotal, 0);
+  return { groups, grandTotal };
 }
 
 export function hasTorContent(tor?: Partial<ActivityTor> | null): boolean {
@@ -313,15 +406,24 @@ export function formatTorPlainText(meta: TorSummaryMeta, tor: ActivityTor): stri
     lines.push('');
   }
 
-  const rab = normalizeRabItems(tor.rincian_anggaran);
-  if (rab.length > 0) {
+  const { groups, grandTotal } = computeTorRabByCategory(tor);
+  const hasAnyRab = groups.some((g) => g.items.length > 0);
+  if (hasAnyRab) {
     lines.push(`*H. Rencana Anggaran Biaya (RAB)*`);
-    rab.forEach((row, idx) => {
-      lines.push(
-        `${idx + 1}. ${row.uraian}${row.volume ? ` (${row.volume})` : ''}: ${formatRupiahTor(row.nominal)}`
-      );
+    groups.forEach((group) => {
+      lines.push(`*${group.label}*`);
+      if (group.items.length === 0) {
+        lines.push(`- Belum ada rincian kebutuhan`);
+      } else {
+        group.items.forEach((row, idx) => {
+          lines.push(
+            `${group.number}.${idx + 1} ${row.uraian}${row.volume ? ` (${row.volume})` : ''}: ${formatRupiahTor(row.nominal)}`
+          );
+        });
+      }
+      lines.push(`Subtotal ${group.shortLabel}: ${formatRupiahTor(group.subtotal)}`);
     });
-    lines.push(`*Total RAB:* ${formatRupiahTor(computeTorRabTotal(tor))}`);
+    lines.push(`*Total Keseluruhan RAB:* ${formatRupiahTor(grandTotal)}`);
   } else if (meta.estimasiBiaya && meta.estimasiBiaya > 0) {
     lines.push(`*Estimasi Anggaran:* ${formatRupiahTor(meta.estimasiBiaya)}`);
   }

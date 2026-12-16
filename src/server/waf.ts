@@ -170,7 +170,12 @@ class WebApplicationFirewall {
       routeLimit = currentLimits.sensitive;
     }
 
-    const rateKey = `${ip}:${url.startsWith('/api/gemini/') ? 'ai' : 'general'}`;
+    const bucket = url.startsWith('/api/gemini/')
+      ? 'ai'
+      : url.startsWith('/api/media/upload')
+      ? 'upload'
+      : 'general';
+    const rateKey = `${ip}:${bucket}`;
     let record = this.requestMap.get(rateKey);
 
     if (!record || (now - record.firstRequestTime) > currentLimits.windowMs) {

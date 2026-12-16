@@ -804,7 +804,7 @@ service cloud.firestore {
       allow update: if isSignedIn() && (
         isAdmin() ||
         (resource.data.authorUid == request.auth.uid && request.resource.data.authorUid == resource.data.authorUid) ||
-        (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['likes', 'comments', 'upvotes', 'downvotes']))
+        (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['likes', 'comments', 'favorites', 'upvotes', 'downvotes']))
       );
       allow delete: if isAdmin() || (isSignedIn() && resource.data.authorUid == request.auth.uid);
     }

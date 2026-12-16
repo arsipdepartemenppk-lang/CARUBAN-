@@ -13,6 +13,8 @@ import {
   where,
 } from 'firebase/firestore';
 import {
+  AlertCircle,
+  ArrowUpRight,
   Award,
   BarChart3,
   BookOpenText,
@@ -24,16 +26,17 @@ import {
   ExternalLink,
   Eye,
   FileText,
+  Layers,
   Loader2,
   MessageSquareText,
   Plus,
   Search,
   ShieldCheck,
+  Sparkles,
   Trash2,
   Trophy,
   Users,
   X,
-  AlertCircle,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { auth, db, handleFirestoreError, OperationType } from '../firebase';
@@ -43,12 +46,27 @@ import { ConfirmDialog } from '../components/ConfirmDialog';
 import { ReadOnlyBanner } from '../components/ReadOnlyBanner';
 import { cn } from '../lib/utils';
 import { logActivity } from '../utils/activityLogger';
-import { isAdminOrDeveloper, isPCOrAbove, isPKOrAbove } from '../utils/rbac';
+import {
+  isAdminOrDeveloper,
+  isPCOrAbove,
+  isPcSekretarisJabatan,
+  isPKOrAbove,
+  isPROrAbove,
+} from '../utils/rbac';
 import { MasterPK } from '../services/pkService';
 import { Visitasi } from './DataVisitasi';
 import { sendCoreNotification } from '../utils/adminNotificationService';
 import { useWorkspace } from '../components/workspace/WorkspaceProvider';
 import { computeDefaultMasaKhidmatPeriod } from '../utils/pedomanIpnuIppnu';
+import {
+  Workspace,
+  WorkspaceNotulensi,
+  WorkspaceProgram,
+} from '../types/workspace';
+import {
+  computePkAppTelemetry,
+  PkAppTelemetry,
+} from '../utils/coreTelemetry';
 import {
   calculateCoreScoreAndGrade,
   CoreEvaluationRecord,
@@ -129,6 +147,14 @@ const CoreModule: React.FC = () => {
   const [pks, setPks] = useState<MasterPK[]>([]);
   const [visitasis, setVisitasis] = useState<Visitasi[]>([]);
   const [members, setMembers] = useState<any[]>([]);
+  const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
+  const [suratKeluar, setSuratKeluar] = useState<any[]>([]);
+  const [suratMasuk, setSuratMasuk] = useState<any[]>([]);
+  const [agendas, setAgendas] = useState<any[]>([]);
+  const [attendances, setAttendances] = useState<any[]>([]);
+  const [programs, setPrograms] = useState<WorkspaceProgram[]>([]);
+  const [notulensi, setNotulensi] = useState<WorkspaceNotulensi[]>([]);
+  const [kasTransaksi, setKasTransaksi] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
 
   const [activeTab, setActiveTab] = useState<'ekosistem' | 'evaluasi' | 'bimbingan'>('ekosistem');
@@ -243,13 +269,132 @@ const CoreModule: React.FC = () => {
       (error) => console.warn('Members sync notice:', error)
     );
 
+    const isSekretarisPcUser =
+      isAdmin ||
+      (role === 'PC' &&
+        (userData?.isPcSekretaris === true || isPcSekretarisJabatan(userData?.jabatan)));
+    const qWorkspaces = isSekretarisPcUser
+      ? query(collection(db, 'workspaces'), limit(500))
+      : query(collection(db, 'workspaces'), where('status_sk', '==', 'active'), limit(500));
+    const unsubWorkspaces = onSnapshot(
+      qWorkspaces,
+      (snapshot) => {
+        setWorkspaces(snapshot.docs.map((d) => ({ id: d.id, ...d.data() } as Workspace)));
+      },
+      (error) => console.warn('Workspaces sync notice:', error)
+    );
+
+    const canReadLettersBroad = isPROrAbove(role);
+    let unsubSuratKeluar = () => {};
+    let unsubSuratMasuk = () => {};
+    if (canReadLettersBroad) {
+      unsubSuratKeluar = onSnapshot(
+        query(collection(db, 'suratKeluar'), limit(500)),
+        (snapshot) => setSuratKeluar(snapshot.docs.map((d) => ({ id: d.id, ...d.data() }))),
+        (error) => console.warn('Surat keluar sync notice:', error)
+      );
+      unsubSuratMasuk = onSnapshot(
+        query(collection(db, 'suratMasuk'), limit(500)),
+        (snapshot) => setSuratMasuk(snapshot.docs.map((d) => ({ id: d.id, ...d.data() }))),
+        (error) => console.warn('Surat masuk sync notice:', error)
+      );
+    } else if (capability.isWorkspaceMode && activeWorkspace?.id) {
+      unsubSuratKeluar = onSnapshot(
+        query(collection(db, 'suratKeluar'), where('workspace_id', '==', activeWorkspace.id), limit(500)),
+        (snapshot) => setSuratKeluar(snapshot.docs.map((d) => ({ id: d.id, ...d.data() }))),
+        (error) => console.warn('Surat keluar sync notice:', error)
+      );
+      unsubSuratMasuk = onSnapshot(
+        query(collection(db, 'suratMasuk'), where('workspace_id', '==', activeWorkspace.id), limit(500)),
+        (snapshot) => setSuratMasuk(snapshot.docs.map((d) => ({ id: d.id, ...d.data() }))),
+        (error) => console.warn('Surat masuk sync notice:', error)
+      );
+    } else {
+      setSuratKeluar([]);
+      setSuratMasuk([]);
+    }
+
+    const unsubAgendas = onSnapshot(
+      query(collection(db, 'agendas'), limit(500)),
+      (snapshot) => setAgendas(snapshot.docs.map((d) => ({ id: d.id, ...d.data() }))),
+      (error) => console.warn('Agendas sync notice:', error)
+    );
+
+    const unsubAttendances = onSnapshot(
+      query(collection(db, 'attendances'), limit(500)),
+      (snapshot) => setAttendances(snapshot.docs.map((d) => ({ id: d.id, ...d.data() }))),
+      (error) => console.warn('Attendances sync notice:', error)
+    );
+
+    let unsubPrograms = () => {};
+    let unsubNotulensi = () => {};
+    if (isAdmin) {
+      unsubPrograms = onSnapshot(
+        query(collection(db, 'workspace_programs'), limit(500)),
+        (snapshot) => setPrograms(snapshot.docs.map((d) => ({ id: d.id, ...d.data() } as WorkspaceProgram))),
+        (error) => console.warn('Workspace programs sync notice:', error)
+      );
+      unsubNotulensi = onSnapshot(
+        query(collection(db, 'workspace_notulensi'), limit(500)),
+        (snapshot) => setNotulensi(snapshot.docs.map((d) => ({ id: d.id, ...d.data() } as WorkspaceNotulensi))),
+        (error) => console.warn('Workspace notulensi sync notice:', error)
+      );
+    } else if (capability.isWorkspaceMode && activeWorkspace?.id) {
+      unsubPrograms = onSnapshot(
+        query(collection(db, 'workspace_programs'), where('workspace_id', '==', activeWorkspace.id), limit(500)),
+        (snapshot) => setPrograms(snapshot.docs.map((d) => ({ id: d.id, ...d.data() } as WorkspaceProgram))),
+        (error) => console.warn('Workspace programs sync notice:', error)
+      );
+      unsubNotulensi = onSnapshot(
+        query(collection(db, 'workspace_notulensi'), where('workspace_id', '==', activeWorkspace.id), limit(500)),
+        (snapshot) => setNotulensi(snapshot.docs.map((d) => ({ id: d.id, ...d.data() } as WorkspaceNotulensi))),
+        (error) => console.warn('Workspace notulensi sync notice:', error)
+      );
+    } else {
+      setPrograms([]);
+      setNotulensi([]);
+    }
+
+    let unsubKas = () => {};
+    if (isPCOrAbove(role)) {
+      unsubKas = onSnapshot(
+        query(collection(db, 'kas_transaksi'), limit(500)),
+        (snapshot) => setKasTransaksi(snapshot.docs.map((d) => ({ id: d.id, ...d.data() }))),
+        (error) => console.warn('Kas sync notice:', error)
+      );
+    } else if (capability.isWorkspaceMode && activeWorkspace?.id) {
+      unsubKas = onSnapshot(
+        query(collection(db, 'kas_transaksi'), where('workspace_id', '==', activeWorkspace.id), limit(500)),
+        (snapshot) => setKasTransaksi(snapshot.docs.map((d) => ({ id: d.id, ...d.data() }))),
+        (error) => console.warn('Kas sync notice:', error)
+      );
+    } else {
+      setKasTransaksi([]);
+    }
+
     return () => {
       unsubEval();
       unsubPks();
       unsubVisitasi();
       unsubMembers();
+      unsubWorkspaces();
+      unsubSuratKeluar();
+      unsubSuratMasuk();
+      unsubAgendas();
+      unsubAttendances();
+      unsubPrograms();
+      unsubNotulensi();
+      unsubKas();
     };
-  }, [user, role, capability.isWorkspaceMode, activeWorkspace?.id]);
+  }, [
+    user,
+    role,
+    isAdmin,
+    userData?.isPcSekretaris,
+    userData?.jabatan,
+    capability.isWorkspaceMode,
+    activeWorkspace?.id,
+  ]);
 
   const pkEvaluationsOnly = useMemo(() => {
     return evaluations.filter(
@@ -275,16 +420,13 @@ const CoreModule: React.FC = () => {
         latestEval?: CoreEvaluationRecord;
         verifiedEval?: CoreEvaluationRecord;
         tahapPembinaan: PKCoachingStage;
+        telemetry: PkAppTelemetry;
       }
     >();
 
     pks.forEach((pk) => {
       const key = pk.id;
       const pkNorm = normalizeNameKey(pk.namaPK);
-      const matchedMembers = members.filter((m) => {
-        const schoolNorm = normalizeNameKey(m.namaSekolah);
-        return schoolNorm && pkNorm && (schoolNorm.includes(pkNorm) || pkNorm.includes(schoolNorm));
-      });
       const matchedVisits = visitasis.filter((v) => {
         const vNorm = normalizeNameKey(v.targetLembaga);
         return vNorm && pkNorm && (vNorm.includes(pkNorm) || pkNorm.includes(vNorm));
@@ -300,6 +442,22 @@ const CoreModule: React.FC = () => {
       const latestEval = matchedEvals[0];
       const verifiedEval = matchedEvals.find((ev) => isVerifiedCoreStatus(ev.status));
       const activeEval = verifiedEval || latestEval;
+
+      const telemetry = computePkAppTelemetry({
+        pk,
+        namaPK: pk.namaPK,
+        organisasi: pk.organisasi || 'IPNU',
+        members,
+        visitasis,
+        workspaces,
+        suratKeluar,
+        suratMasuk,
+        agendas,
+        attendances,
+        programs,
+        notulensi,
+        kasTransaksi,
+      });
 
       const stage: PKCoachingStage =
         activeEval?.tahapPembinaan ||
@@ -318,12 +476,13 @@ const CoreModule: React.FC = () => {
         zona: pk.zona || 'Tanpa Zona',
         koorzon: pk.koorzon || '-',
         kecamatan: pk.kecamatan || '-',
-        memberCount: Math.max(pk.jumlahAnggota || 0, matchedMembers.length),
-        visitCount: matchedVisits.length || pk.jumlahKunjungan || 0,
+        memberCount: telemetry.memberCount,
+        visitCount: telemetry.visitCount,
         lastVisit: matchedVisits[0],
         latestEval,
         verifiedEval,
         tahapPembinaan: stage,
+        telemetry,
       });
     });
 
@@ -343,6 +502,21 @@ const CoreModule: React.FC = () => {
         return vNorm && evNorm && (vNorm.includes(evNorm) || evNorm.includes(vNorm));
       });
 
+      const telemetry = computePkAppTelemetry({
+        namaPK: ev.entityName,
+        organisasi: ev.organisasi || 'IPNU',
+        members,
+        visitasis,
+        workspaces,
+        suratKeluar,
+        suratMasuk,
+        agendas,
+        attendances,
+        programs,
+        notulensi,
+        kasTransaksi,
+      });
+
       map.set(key, {
         key,
         namaPK: ev.entityName,
@@ -353,18 +527,32 @@ const CoreModule: React.FC = () => {
         zona: ev.zona || 'Tanpa Zona',
         koorzon: ev.koorzon || '-',
         kecamatan: ev.kecamatan || '-',
-        memberCount: 0,
-        visitCount: matchedVisits.length,
+        memberCount: telemetry.memberCount,
+        visitCount: telemetry.visitCount,
         lastVisit: matchedVisits[0],
         latestEval: ev,
         verifiedEval: isVerifiedCoreStatus(ev.status) ? ev : undefined,
         tahapPembinaan:
           ev.tahapPembinaan || calculateCoreScoreAndGrade(ev.scores).recommendedStage,
+        telemetry,
       });
     });
 
     return Array.from(map.values());
-  }, [pks, members, visitasis, pkEvaluationsOnly]);
+  }, [
+    pks,
+    members,
+    visitasis,
+    pkEvaluationsOnly,
+    workspaces,
+    suratKeluar,
+    suratMasuk,
+    agendas,
+    attendances,
+    programs,
+    notulensi,
+    kasTransaksi,
+  ]);
 
   const uniqueZonas = useMemo(() => {
     const zSet = new Set<string>();
@@ -435,6 +623,11 @@ const CoreModule: React.FC = () => {
           pkEvaluationsOnly.length
         ).toFixed(1)
       : '0.0';
+  const connectedAppsCount = ecosystemRows.filter(
+    (r) => r.telemetry.hasActiveSkWorkspace || r.telemetry.connectedPillarsCount >= 2
+  ).length;
+  const connectedAppsPct =
+    totalPKCount > 0 ? Math.round((connectedAppsCount / totalPKCount) * 100) : 0;
   const needCoachingCount = ecosystemRows.filter(
     (r) => r.tahapPembinaan === 'Perlu Pendampingan' || r.tahapPembinaan === 'Perintis / Vakum'
   ).length;
@@ -443,6 +636,49 @@ const CoreModule: React.FC = () => {
     () => ecosystemRows.find((r) => r.key === detailPkKey) || null,
     [ecosystemRows, detailPkKey]
   );
+
+  const selectedPkTelemetry = useMemo(() => {
+    if (!isModalOpen) return null;
+    const matchedPk = formData.pkDocId
+      ? pks.find((p) => p.id === formData.pkDocId)
+      : pks.find(
+          (p) =>
+            normalizeNameKey(p.namaPK) &&
+            normalizeNameKey(p.namaPK) === normalizeNameKey(formData.entityName)
+        );
+    if (!formData.entityName.trim() && !matchedPk) return null;
+    return computePkAppTelemetry({
+      pk: matchedPk,
+      namaPK: matchedPk?.namaPK || formData.entityName,
+      organisasi: formData.organisasi,
+      members,
+      visitasis,
+      workspaces,
+      suratKeluar,
+      suratMasuk,
+      agendas,
+      attendances,
+      programs,
+      notulensi,
+      kasTransaksi,
+    });
+  }, [
+    isModalOpen,
+    formData.pkDocId,
+    formData.entityName,
+    formData.organisasi,
+    pks,
+    members,
+    visitasis,
+    workspaces,
+    suratKeluar,
+    suratMasuk,
+    agendas,
+    attendances,
+    programs,
+    notulensi,
+    kasTransaksi,
+  ]);
 
   const handleSelectMasterPK = (pkIdDoc: string) => {
     if (pkIdDoc === '__manual__') {
@@ -549,6 +785,21 @@ const CoreModule: React.FC = () => {
           : [...prev.kendalaChecklist, item],
       };
     });
+  };
+
+  const handleApplySuggestedScores = () => {
+    if (!selectedPkTelemetry) return;
+    const computedSuggested = calculateCoreScoreAndGrade(selectedPkTelemetry.suggestedScores);
+    setFormData((prev) => ({
+      ...prev,
+      statusSK: selectedPkTelemetry.skStatusLabel,
+      scores: selectedPkTelemetry.suggestedScores,
+      tahapPembinaan: prev.id ? prev.tahapPembinaan : computedSuggested.recommendedStage,
+    }));
+    showToast(
+      `Skor 5 pilar & status SK diselaraskan dari data aplikasi (${computedSuggested.finalScore}% · Grade ${computedSuggested.grade}).`,
+      'success'
+    );
   };
 
   const saveEvaluationWithStatus = async (targetStatus: CoreEvaluationRecord['status']) => {
@@ -885,14 +1136,18 @@ const CoreModule: React.FC = () => {
           <p className="text-2xl font-bold tabular-nums text-emerald-600 dark:text-emerald-400">
             {avgScore}%
           </p>
-          <p className="text-xs text-[var(--text-muted)]">{pkEvaluationsOnly.length} laporan masuk</p>
+          <p className="text-xs text-[var(--text-muted)]">
+            {pkEvaluationsOnly.length} laporan · {verifiedEvals.length} terverifikasi
+          </p>
         </div>
         <div className="bg-[var(--bg-card)] border border-[var(--border-main)] rounded-2xl p-4 space-y-1">
-          <p className="text-xs font-medium text-[var(--text-muted)]">PK Terverifikasi PC</p>
+          <p className="text-xs font-medium text-[var(--text-muted)]">PK Terhubung Modul Aplikasi</p>
           <p className="text-2xl font-bold tabular-nums text-[var(--text-main)]">
-            {verifiedEvals.length}
+            {connectedAppsCount}
           </p>
-          <p className="text-xs text-[var(--text-muted)]">Terhubung ke Leaderboard</p>
+          <p className="text-xs text-[var(--text-muted)] tabular-nums">
+            {connectedAppsPct}% aktif Ruang Kerja SK · Surat · Kader
+          </p>
         </div>
         <div className="bg-[var(--bg-card)] border border-[var(--border-main)] rounded-2xl p-4 space-y-1">
           <p className="text-xs font-medium text-[var(--text-muted)]">Prioritas Pendampingan</p>
@@ -1014,10 +1269,10 @@ const CoreModule: React.FC = () => {
               <div className="px-5 py-4 border-b border-[var(--border-main)] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <div>
                   <h2 className="text-sm font-bold text-[var(--text-main)]">
-                    Matriks Ekosistem Pimpinan Komisariat
+                    Matriks Ekosistem & Telemetri Modul PK
                   </h2>
                   <p className="text-xs text-[var(--text-muted)]">
-                    Terintegrasi otomatis dengan Master PK, Data Anggota, Jadwal Visitasi, dan Skor Akreditasi CORE.
+                    Terintegrasi langsung dengan Master PK, Ruang Kerja SK, Persuratan, Data Anggota & NIA, Proker/TOR/RAB, dan Visitasi.
                   </p>
                 </div>
                 <span className="text-xs font-medium tabular-nums text-[var(--text-muted)]">
@@ -1050,8 +1305,8 @@ const CoreModule: React.FC = () => {
                     <thead>
                       <tr className="border-b border-[var(--border-main)] text-xs font-semibold text-[var(--text-muted)] bg-[var(--bg-app)]/60">
                         <th className="py-3 px-4">Komisariat & Wilayah</th>
-                        <th className="py-3 px-4 text-right">Kader</th>
-                        <th className="py-3 px-4 text-right">Visitasi</th>
+                        <th className="py-3 px-4">Legalitas SK & Kader</th>
+                        <th className="py-3 px-4">Aktivitas Ekosistem Aplikasi</th>
                         <th className="py-3 px-4 text-right">Skor CORE</th>
                         <th className="py-3 px-4">Tahap Pembinaan</th>
                         <th className="py-3 px-4 text-right">Tindakan</th>
@@ -1061,6 +1316,8 @@ const CoreModule: React.FC = () => {
                       {filteredEcosystem.map((row) => {
                         const evalToShow = row.verifiedEval || row.latestEval;
                         const statusNorm = evalToShow ? normalizeEvaluationStatus(evalToShow.status) : null;
+                        const tel = row.telemetry;
+                        const suratTotal = tel.suratKeluarCount + tel.suratMasukCount;
                         return (
                           <tr key={row.key} className="hover:bg-[var(--bg-app)]/50 transition-colors">
                             <td className="py-3.5 px-4">
@@ -1069,18 +1326,30 @@ const CoreModule: React.FC = () => {
                                 {row.organisasi} · {row.jenjang} · {row.zona} · Kec. {row.kecamatan}
                               </div>
                             </td>
-                            <td className="py-3.5 px-4 text-right tabular-nums font-medium text-[var(--text-main)]">
-                              {row.memberCount}
-                            </td>
-                            <td className="py-3.5 px-4 text-right">
-                              <div className="tabular-nums font-medium text-[var(--text-main)]">
-                                {row.visitCount}x
+                            <td className="py-3.5 px-4">
+                              <div className="text-xs font-semibold text-[var(--text-main)]">
+                                {tel.hasActiveSkWorkspace ? 'Ruang Kerja SK Aktif' : tel.skStatusLabel}
                               </div>
-                              {row.lastVisit?.tanggalVisitasi && (
-                                <div className="text-[11px] text-[var(--text-muted)] tabular-nums">
-                                  {row.lastVisit.tanggalVisitasi}
+                              <div className="text-[11px] text-[var(--text-muted)] tabular-nums mt-0.5">
+                                {row.memberCount} kader · {tel.niaCount} NIA
+                              </div>
+                            </td>
+                            <td className="py-3.5 px-4">
+                              <div className="text-xs text-[var(--text-main)] tabular-nums">
+                                {suratTotal} Surat · {tel.agendaCount} Agenda · {tel.programCount} Proker
+                                {tel.torCount > 0 ? ` (${tel.torCount} TOR)` : ''} · {row.visitCount}x Visitasi
+                              </div>
+                              <div className="flex items-center gap-2 mt-1">
+                                <div className="w-20 h-1.5 rounded-full bg-[var(--bg-app)] overflow-hidden">
+                                  <div
+                                    className="h-full bg-emerald-600 rounded-full"
+                                    style={{ width: `${tel.digitalReadinessPercent}%` }}
+                                  />
                                 </div>
-                              )}
+                                <span className="text-[11px] text-[var(--text-muted)] tabular-nums">
+                                  {tel.digitalReadinessPercent}% siap digital ({tel.connectedPillarsCount}/5 pilar)
+                                </span>
+                              </div>
                             </td>
                             <td className="py-3.5 px-4 text-right">
                               {evalToShow ? (
@@ -1120,9 +1389,9 @@ const CoreModule: React.FC = () => {
                               >
                                 {row.tahapPembinaan}
                               </div>
-                              {evalToShow?.statusSK && (
-                                <div className="text-[11px] text-[var(--text-muted)]">{evalToShow.statusSK}</div>
-                              )}
+                              <div className="text-[11px] text-[var(--text-muted)]">
+                                {evalToShow?.statusSK || tel.skStatusLabel}
+                              </div>
                             </td>
                             <td className="py-3.5 px-4 text-right">
                               <div className="inline-flex items-center gap-1.5">
@@ -1512,6 +1781,57 @@ const CoreModule: React.FC = () => {
                 </div>
               )}
 
+              <div className="border border-[var(--border-main)] rounded-xl p-3.5 space-y-2.5 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="font-semibold text-[var(--text-main)] flex items-center gap-1.5">
+                    <Layers size={14} className="text-emerald-600 dark:text-emerald-400" />
+                    <span>Jejak Integrasi Modul Caruban Core (5 Pilar)</span>
+                  </p>
+                  <span className="text-[11px] font-semibold tabular-nums text-emerald-700 dark:text-emerald-400">
+                    {detailRow.telemetry.connectedPillarsCount}/5 pilar terhubung ·{' '}
+                    {detailRow.telemetry.digitalReadinessPercent}% kesiapan digital
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {PK_CORE_PILLARS.map((pillar) => {
+                    const ev = detailRow.telemetry.pillarEvidence[pillar.key];
+                    return (
+                      <div
+                        key={pillar.key}
+                        className="bg-[var(--bg-app)] border border-[var(--border-main)] rounded-lg p-2.5 flex flex-col justify-between gap-1.5"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <span className="font-semibold text-[var(--text-main)]">
+                            {pillar.shortLabel}
+                          </span>
+                          <span
+                            className={cn(
+                              'text-[11px] font-medium shrink-0',
+                              ev.hasEvidence
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : 'text-[var(--text-muted)]'
+                            )}
+                          >
+                            {ev.hasEvidence ? 'Tercatat' : 'Belum ada data'}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
+                          {ev.summary}
+                        </p>
+                        <Link
+                          to={ev.appRoute}
+                          onClick={() => setDetailPkKey(null)}
+                          className="text-[11px] font-semibold text-sky-600 dark:text-sky-400 hover:underline inline-flex items-center gap-1 w-fit"
+                        >
+                          <span>Buka {ev.appMenuLabel}</span>
+                          <ArrowUpRight size={12} />
+                        </Link>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
               <div className="border border-[var(--border-main)] rounded-xl p-3 space-y-1 text-xs">
                 <p className="font-semibold text-[var(--text-main)] flex items-center gap-1.5">
                   <Compass size={14} className="text-sky-600" />
@@ -1741,7 +2061,7 @@ const CoreModule: React.FC = () => {
 
                 {/* 5 Pillars Rubric */}
                 <div className="space-y-3">
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <h3 className="text-xs font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
                       2. Penilaian 5 Pilar Ekosistem PK (Skor 1–5)
                     </h3>
@@ -1750,7 +2070,34 @@ const CoreModule: React.FC = () => {
                     </span>
                   </div>
 
-                  {PK_CORE_PILLARS.map((pillar, pIdx) => (
+                  {selectedPkTelemetry && (
+                    <div className="bg-emerald-500/5 border border-emerald-500/25 rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div className="space-y-1">
+                        <p className="text-xs font-bold text-emerald-700 dark:text-emerald-400 flex items-center gap-1.5">
+                          <Sparkles size={14} />
+                          <span>Asisten Penilaian Berbasis Data Aplikasi ({selectedPkTelemetry.connectedPillarsCount}/5 pilar aktif)</span>
+                        </p>
+                        <p className="text-[11px] text-[var(--text-muted)] tabular-nums">
+                          {selectedPkTelemetry.skStatusLabel} ·{' '}
+                          {selectedPkTelemetry.suratKeluarCount + selectedPkTelemetry.suratMasukCount} Surat ·{' '}
+                          {selectedPkTelemetry.memberCount} Kader ({selectedPkTelemetry.niaCount} NIA) ·{' '}
+                          {selectedPkTelemetry.programCount} Proker ({selectedPkTelemetry.torCount} TOR) ·{' '}
+                          {selectedPkTelemetry.visitCount}x Visitasi
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleApplySuggestedScores}
+                        className="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                      >
+                        Isi Skor Otomatis dari Data Aplikasi
+                      </button>
+                    </div>
+                  )}
+
+                  {PK_CORE_PILLARS.map((pillar, pIdx) => {
+                    const pillarEv = selectedPkTelemetry?.pillarEvidence[pillar.key];
+                    return (
                     <div
                       key={pillar.key}
                       className="bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl p-3.5 space-y-2.5"
@@ -1761,6 +2108,11 @@ const CoreModule: React.FC = () => {
                             0{pIdx + 1}. {pillar.label}
                           </h4>
                           <p className="text-[11px] text-[var(--text-muted)]">{pillar.description}</p>
+                          {pillarEv && (
+                            <p className="text-[11px] text-emerald-700 dark:text-emerald-400 mt-0.5 font-medium">
+                              Data Aplikasi ({pillarEv.appMenuLabel}): {pillarEv.summary}
+                            </p>
+                          )}
                         </div>
                         <span className="text-xs font-bold tabular-nums text-emerald-600 dark:text-emerald-400 shrink-0">
                           {formComputed.pillarAverages[pillar.key]}%
@@ -1801,7 +2153,8 @@ const CoreModule: React.FC = () => {
                         })}
                       </div>
                     </div>
-                  ))}
+                    );
+                  })}
                 </div>
 
                 {/* Kendala & Coaching Notes */}

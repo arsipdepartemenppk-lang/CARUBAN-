@@ -159,7 +159,10 @@ export interface TorRundownItem {
   pengisi?: string;
 }
 
+export type TorRabCategory = 'Kesekretariatan' | 'Konsumsi' | 'Lainnya';
+
 export interface TorRabItem {
+  kategori?: TorRabCategory;
   uraian: string;
   volume?: string;
   nominal: number;

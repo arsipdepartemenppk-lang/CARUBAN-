@@ -31,6 +31,7 @@ import {
   BookOpenText,
   LogIn,
   ChevronUp,
+  Share2,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useTheme } from '../components/ThemeProvider';
@@ -55,6 +56,7 @@ import {
 } from '../utils/adminNotificationService';
 import { normalizeWhatsAppNumber } from '../utils/whatsappUtils';
 import { safeLocalStorage, safeSessionStorage } from '../utils/safeStorage';
+import { copyToClipboard } from '../utils/clipboardUtils';
 
 const isOfficialAdmin = (email?: string | null) =>
   isPermanentAdminDeveloperEmail(email);
@@ -95,6 +97,7 @@ export default function Login() {
   const [forgotLoading, setForgotLoading] = useState(false);
   const [forgotMessage, setForgotMessage] = useState<React.ReactNode>('');
   const [forgotSuccess, setForgotSuccess] = useState(false);
+  const [shareNotice, setShareNotice] = useState<string>('');
 
   const suppressAutoRedirectRef = useRef(false);
   const navigate = useNavigate();
@@ -797,9 +800,17 @@ export default function Login() {
                 className="relative z-10"
               />
             </motion.div>
-            <h1 className="sr-only">
-              CARUBAN CORE — Digitalisasi Organisasi, Melestarikan Tradisi
+            <h1 className="mt-1.5 text-base sm:text-lg font-extrabold tracking-tight text-slate-900 dark:text-zinc-50">
+              Portal Manajemen Organisasi Digital
             </h1>
+            <div className="mt-2.5 w-full rounded-2xl border border-white/60 dark:border-white/15 bg-white/70 dark:bg-zinc-950/60 backdrop-blur-md px-4 py-3 shadow-sm">
+              <p className="text-xs leading-relaxed text-slate-700 dark:text-zinc-300">
+                Sistem informasi resmi <strong className="font-semibold text-slate-900 dark:text-zinc-100">PC IPNU–IPPNU Kabupaten Cirebon</strong> untuk pengelolaan database kader &amp; NIA, Ruang Kerja SK, persuratan &amp; TOR/RAB, agenda presensi QR, visitasi zona, hingga akreditasi CORE PK.
+              </p>
+              <p className="mt-1.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
+                Kader &amp; NIA · Ruang Kerja SK · Persuratan &amp; TOR · Agenda QR · CORE
+              </p>
+            </div>
           </div>
         </div>
 
@@ -811,16 +822,49 @@ export default function Login() {
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -6 }}
               transition={{ duration: 0.2 }}
-              className="flex justify-center"
+              className="flex flex-col items-center gap-2.5"
             >
               <button
                 type="button"
                 onClick={() => setIsAuthBoxOpen(true)}
-                className="w-full max-w-[240px] py-3.5 px-6 rounded-2xl border backdrop-blur-md transition-all bg-white/75 hover:bg-white/90 dark:bg-zinc-950/65 dark:hover:bg-zinc-900/80 border-white/60 dark:border-white/15 text-slate-900 dark:text-zinc-50 font-bold text-sm tracking-wide shadow-[0_16px_40px_-10px_rgba(15,23,42,0.28)] dark:shadow-2xl flex items-center justify-center gap-2 active:scale-[0.98] cursor-pointer"
+                className="w-full max-w-[260px] py-3.5 px-6 rounded-2xl border backdrop-blur-md transition-all bg-white/80 hover:bg-white/95 dark:bg-zinc-950/70 dark:hover:bg-zinc-900/85 border-white/60 dark:border-white/15 text-slate-900 dark:text-zinc-50 font-bold text-sm tracking-wide shadow-[0_16px_40px_-10px_rgba(15,23,42,0.28)] dark:shadow-2xl flex items-center justify-center gap-2 active:scale-[0.98] cursor-pointer whitespace-nowrap"
               >
                 <LogIn size={17} className="text-emerald-600 dark:text-[var(--accent-primary)]" />
-                <span>Masuk</span>
+                <span>Masuk ke Portal</span>
               </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const shareUrl = `${window.location.origin}/login`;
+                  const shareTitle = 'Caruban Core — PC IPNU IPPNU Kabupaten Cirebon';
+                  const shareText =
+                    'Portal manajemen organisasi digital PC IPNU–IPPNU Kabupaten Cirebon (Data Kader & NIA, Ruang Kerja SK, Persuratan & TOR/RAB, Agenda QR, dan Akreditasi CORE PK).';
+                  if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+                    try {
+                      await navigator.share({ title: shareTitle, text: shareText, url: shareUrl });
+                      return;
+                    } catch {
+                      // Fall through to clipboard copy if share sheet dismissed/unsupported
+                    }
+                  }
+                  const copied = await copyToClipboard(`${shareTitle}\n${shareText}\n${shareUrl}`);
+                  setShareNotice(
+                    copied
+                      ? 'Tautan dan keterangan aplikasi disalin ke clipboard.'
+                      : 'Salin tautan dari bilah alamat browser untuk membagikan aplikasi.'
+                  );
+                  setTimeout(() => setShareNotice(''), 3500);
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl border border-white/55 dark:border-white/15 bg-white/60 hover:bg-white/85 dark:bg-zinc-950/55 dark:hover:bg-zinc-900/75 backdrop-blur-md text-[11px] font-semibold text-slate-700 dark:text-zinc-300 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Share2 size={13} className="text-emerald-600 dark:text-[var(--accent-primary)]" />
+                <span>Bagikan Tautan Aplikasi</span>
+              </button>
+              {shareNotice && (
+                <p className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400 bg-white/80 dark:bg-zinc-950/70 px-3 py-1 rounded-lg border border-emerald-500/25">
+                  {shareNotice}
+                </p>
+              )}
             </motion.div>
           ) : (
             <motion.div

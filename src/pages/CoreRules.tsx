@@ -168,18 +168,26 @@ export default function CoreRules() {
             {PK_CORE_PILLARS.map((pillar, idx) => (
               <div
                 key={pillar.key}
-                className="bg-[var(--bg-card)] border border-[var(--border-main)] p-5 rounded-2xl space-y-2.5"
+                className="bg-[var(--bg-card)] border border-[var(--border-main)] p-5 rounded-2xl space-y-2.5 flex flex-col justify-between"
               >
-                <p className="text-xs font-bold text-emerald-600 dark:text-emerald-400">
-                  Pilar 0{idx + 1}
-                </p>
-                <h3 className="text-base font-bold text-[var(--text-main)]">{pillar.label}</h3>
-                <p className="text-xs text-[var(--text-muted)] leading-relaxed">{pillar.description}</p>
-                <ul className="text-xs text-[var(--text-muted)] space-y-1 pt-2 border-t border-[var(--border-main)] list-disc pl-4">
-                  {pillar.questions.slice(0, 3).map((q) => (
-                    <li key={q}>{q}</li>
-                  ))}
-                </ul>
+                <div className="space-y-2">
+                  <p className="text-xs font-bold text-emerald-600 dark:text-emerald-400">
+                    Pilar 0{idx + 1} · {pillar.appSourceMenu}
+                  </p>
+                  <h3 className="text-base font-bold text-[var(--text-main)]">{pillar.label}</h3>
+                  <p className="text-xs text-[var(--text-muted)] leading-relaxed">{pillar.description}</p>
+                  <ul className="text-xs text-[var(--text-muted)] space-y-1 pt-2 border-t border-[var(--border-main)] list-disc pl-4">
+                    {pillar.questions.slice(0, 3).map((q) => (
+                      <li key={q}>{q}</li>
+                    ))}
+                  </ul>
+                </div>
+                <Link
+                  to={pillar.appSourceRoute}
+                  className="text-xs font-semibold text-emerald-600 dark:text-emerald-400 hover:underline pt-2 inline-block"
+                >
+                  Buka menu {pillar.appSourceMenu} →
+                </Link>
               </div>
             ))}
 

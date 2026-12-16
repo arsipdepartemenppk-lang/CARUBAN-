@@ -2,10 +2,9 @@ import React, { useState } from 'react';
 import { Copy, Download, FileSpreadsheet, X } from 'lucide-react';
 import type { ActivityTor } from '../types/workspace';
 import {
-  computeTorRabTotal,
+  computeTorRabByCategory,
   formatRupiahTor,
   formatTorPlainText,
-  normalizeRabItems,
   normalizeRundownItems,
 } from '../utils/torTemplates';
 import { downloadActivityTorPdf } from '../utils/letterPdfExport';
@@ -38,8 +37,8 @@ export const TorPreviewModal: React.FC<TorPreviewModalProps> = ({ target, onClos
 
   const { tor } = target;
   const rundown = normalizeRundownItems(tor.susunan_acara);
-  const rabList = normalizeRabItems(tor.rincian_anggaran);
-  const rabTotal = computeTorRabTotal(tor);
+  const { groups: rabGroups, grandTotal: rabTotal } = computeTorRabByCategory(tor);
+  const hasAnyRab = rabGroups.some((g) => g.items.length > 0);
 
   const handleCopySummary = async () => {
     const text = formatTorPlainText(target, tor);
@@ -196,45 +195,75 @@ export const TorPreviewModal: React.FC<TorPreviewModalProps> = ({ target, onClos
             </div>
           )}
 
-          {/* RAB Table */}
-          {rabList.length > 0 && (
+          {/* RAB Table (3 Bagian) */}
+          {hasAnyRab && (
             <div className="space-y-1.5">
               <h4 className="text-xs font-extrabold text-[var(--text-main)]">
-                Rencana Anggaran Biaya (RAB)
+                Rencana Anggaran Biaya (RAB — 3 Bagian)
               </h4>
               <div className="rounded-xl border border-[var(--border-main)] overflow-x-auto">
                 <table className="w-full text-left border-collapse text-xs">
                   <thead>
                     <tr className="bg-[var(--bg-app)] border-b border-[var(--border-main)] text-[11px] font-bold text-[var(--text-muted)]">
-                      <th className="py-2 px-3 w-10 text-center">No</th>
+                      <th className="py-2 px-3 w-14 text-center">No</th>
                       <th className="py-2 px-3">Uraian Kebutuhan</th>
                       <th className="py-2 px-3 w-36">Volume</th>
                       <th className="py-2 px-3 w-36 text-right">Nominal</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {rabList.map((row, idx) => (
-                      <tr
-                        key={idx}
-                        className="border-b border-[var(--border-main)]"
-                      >
-                        <td className="py-2 px-3 text-center tabular-nums text-[var(--text-muted)]">
-                          {idx + 1}
-                        </td>
-                        <td className="py-2 px-3 font-semibold text-[var(--text-main)]">
-                          {row.uraian}
-                        </td>
-                        <td className="py-2 px-3 text-[var(--text-muted)]">
-                          {row.volume || '-'}
-                        </td>
-                        <td className="py-2 px-3 text-right font-mono tabular-nums font-semibold text-[var(--text-main)]">
-                          {formatRupiahTor(row.nominal)}
-                        </td>
-                      </tr>
+                    {rabGroups.map((group) => (
+                      <React.Fragment key={group.category}>
+                        <tr className="bg-[var(--bg-app)]/75 border-b border-[var(--border-main)] font-extrabold text-[var(--text-main)]">
+                          <td className="py-2 px-3 text-center tabular-nums">{group.number}</td>
+                          <td colSpan={3} className="py-2 px-3 uppercase tracking-wide text-[11px]">
+                            {group.shortLabel}
+                          </td>
+                        </tr>
+                        {group.items.length === 0 ? (
+                          <tr className="border-b border-[var(--border-main)] text-[var(--text-muted)]">
+                            <td className="py-2 px-3 text-center">-</td>
+                            <td colSpan={2} className="py-2 px-3 italic">
+                              Belum ada rincian kebutuhan
+                            </td>
+                            <td className="py-2 px-3 text-right font-mono tabular-nums">
+                              {formatRupiahTor(0)}
+                            </td>
+                          </tr>
+                        ) : (
+                          group.items.map((row, idx) => (
+                            <tr
+                              key={`${group.category}-${idx}`}
+                              className="border-b border-[var(--border-main)]"
+                            >
+                              <td className="py-2 px-3 text-center tabular-nums text-[var(--text-muted)]">
+                                {group.number}.{idx + 1}
+                              </td>
+                              <td className="py-2 px-3 font-semibold text-[var(--text-main)]">
+                                {row.uraian}
+                              </td>
+                              <td className="py-2 px-3 text-[var(--text-muted)]">
+                                {row.volume || '-'}
+                              </td>
+                              <td className="py-2 px-3 text-right font-mono tabular-nums font-semibold text-[var(--text-main)]">
+                                {formatRupiahTor(row.nominal)}
+                              </td>
+                            </tr>
+                          ))
+                        )}
+                        <tr className="bg-[var(--bg-app)]/40 border-b border-[var(--border-main)] font-bold text-[var(--text-main)]">
+                          <td colSpan={3} className="py-1.5 px-3 text-right text-[11px] text-[var(--text-muted)]">
+                            Subtotal {group.shortLabel}
+                          </td>
+                          <td className="py-1.5 px-3 text-right font-mono tabular-nums">
+                            {formatRupiahTor(group.subtotal)}
+                          </td>
+                        </tr>
+                      </React.Fragment>
                     ))}
                     <tr className="bg-[var(--bg-app)] font-extrabold text-[var(--text-main)]">
                       <td colSpan={3} className="py-2 px-3 text-right">
-                        Total Estimasi RAB
+                        Total Estimasi Keseluruhan RAB
                       </td>
                       <td className="py-2 px-3 text-right font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
                         {formatRupiahTor(rabTotal)}
