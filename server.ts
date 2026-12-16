@@ -15,6 +15,7 @@ import { GoogleGenAI, Type, ThinkingLevel } from '@google/genai';
 import { waf } from './src/server/waf';
 import { createAuthMiddleware, PERMANENT_ADMIN_EMAILS } from './src/server/authMiddleware';
 import { registerLibraryProxyRoutes } from './src/server/libraryProxyRoutes';
+import { registerSkDriveParserRoutes } from './src/server/skDriveParser';
 import {
   NOTIFICATION_PRIVILEGED_ROLES,
   encryptMemberWebhookPayload,
@@ -2316,6 +2317,7 @@ Aturan:
 
   // Register modular library proxy routes (Google Drive public shelves + Archive.org PDF/OCR proxies)
   registerLibraryProxyRoutes(app);
+  registerSkDriveParserRoutes(app);
 
   app.use('/api/*', (req, res) => {
     res.status(404).json({ error: `API route not found: ${req.originalUrl}` });

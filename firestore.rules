@@ -373,6 +373,11 @@ service cloud.firestore {
              (!('status_sk' in data) || (data.status_sk is string && data.status_sk.size() <= 40)) &&
              (!('tgl_mulai_sk' in data) || (data.tgl_mulai_sk is string && data.tgl_mulai_sk.size() <= 40)) &&
              (!('tgl_berakhir_sk' in data) || (data.tgl_berakhir_sk is string && data.tgl_berakhir_sk.size() <= 40)) &&
+             (!('masaKhidmat' in data) || (data.masaKhidmat is string && data.masaKhidmat.size() <= 40)) &&
+             (!('driveFileId' in data) || (data.driveFileId is string && data.driveFileId.size() <= 160)) &&
+             (!('driveFileName' in data) || (data.driveFileName is string && data.driveFileName.size() <= 260)) &&
+             (!('driveFileUrl' in data) || (data.driveFileUrl is string && data.driveFileUrl.size() <= 500)) &&
+             (!('strukturKepengurusan' in data) || (data.strukturKepengurusan is list && data.strukturKepengurusan.size() <= 100)) &&
              (!('jumlahAnggota' in data) || data.jumlahAnggota is number);
     }
 
@@ -394,7 +399,9 @@ service cloud.firestore {
         request.resource.data.keys().hasOnly([
           'pkId', 'namaPK', 'organisasi', 'kecamatan', 'zona', 'koorzon',
           'status', 'alamat', 'lat', 'lng', 'namaKetua', 'namaSekretaris',
-          'namaPembina', 'noHp', 'emailKomisariat', 'tanggalBerdiri',
+          'namaPembina', 'strukturKepengurusan', 'masaKhidmat',
+          'driveFileId', 'driveFileName', 'driveFileUrl',
+          'noHp', 'emailKomisariat', 'tanggalBerdiri',
           'jumlahAnggota', 'statusVisitasi', 'priority', 'taskType',
           'workspace_id', 'nomor_sk', 'status_sk', 'tgl_mulai_sk', 'tgl_berakhir_sk',
           'createdAt', 'createdBy', 'updatedAt', 'updatedBy', 'lastSyncedAt'
@@ -411,7 +418,8 @@ service cloud.firestore {
         request.resource.data.diff(resource.data).affectedKeys().hasOnly([
           'workspace_id', 'nomor_sk', 'status_sk', 'tgl_mulai_sk', 'tgl_berakhir_sk',
           'status', 'kecamatan', 'zona', 'koorzon', 'alamat', 'lat', 'lng',
-          'namaKetua', 'namaSekretaris', 'namaPembina',
+          'namaKetua', 'namaSekretaris', 'namaPembina', 'strukturKepengurusan', 'masaKhidmat',
+          'driveFileId', 'driveFileName', 'driveFileUrl',
           'lastSyncedAt', 'updatedAt', 'updatedBy'
         ])
       );

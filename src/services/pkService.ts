@@ -6,6 +6,12 @@ import { decryptData, encryptData } from '../utils/securityEncryption';
 import { isValidLatLng, resolveEntityCoordinates } from '../utils/coordinateSync';
 import { computeDefaultMasaKhidmatPeriod } from '../utils/pedomanIpnuIppnu';
 
+export interface PkStrukturItem {
+  jabatan: string;
+  nama: string;
+  kategori?: 'Pelindung & Pembina' | 'Badan Pengurus Harian' | 'Departemen' | 'Lembaga';
+}
+
 export interface MasterPK {
   id: string;
   pkId: string;
@@ -34,8 +40,13 @@ export interface MasterPK {
   status_sk?: string;
   tgl_mulai_sk?: string;
   tgl_berakhir_sk?: string;
+  masaKhidmat?: string;
   namaPembina?: string;
   namaSekretaris?: string;
+  strukturKepengurusan?: PkStrukturItem[];
+  driveFileId?: string;
+  driveFileName?: string;
+  driveFileUrl?: string;
 }
 
 const COLLECTION_NAME = 'pks';

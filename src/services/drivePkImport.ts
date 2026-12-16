@@ -1,243 +1,254 @@
 import { collection, getDocs, query } from 'firebase/firestore';
 import { db } from '../firebase';
-import { pkService, MasterPK } from './pkService';
+import { pkService, MasterPK, PkStrukturItem } from './pkService';
 
 export const TARGET_DRIVE_FOLDER_ID = '1z2m705-gE8pzaXhWwV2VU_y4n-YoWLFx';
-export const TARGET_DRIVE_FOLDER_URL = `https://drive.google.com/drive/folders/${TARGET_DRIVE_FOLDER_ID}`;
+export const TARGET_DRIVE_FOLDER_URL = `https://drive.google.com/drive/folders/${TARGET_DRIVE_FOLDER_ID}?usp=drive_link`;
 
-export function evaluateSkActiveStatus(tglMulai?: string, tglBerakhir?: string): 'Aktif' | 'Vakum' {
-  const today = new Date().toISOString().slice(0, 10);
-  if (!tglBerakhir) return 'Aktif';
-  return today <= tglBerakhir ? 'Aktif' : 'Vakum';
-}
-
-interface DriveImportItem {
+export interface ParsedDrivePkRecord {
+  driveFileId: string;
+  driveFileName: string;
+  driveFileUrl: string;
   namaPK: string;
+  organisasi: 'IPNU' | 'IPPNU';
   kecamatan: string;
   zona: string;
   koorzon: string;
-  organisasi: 'IPNU' | 'IPPNU';
   namaKetua: string;
-  namaSekretaris?: string;
-  noHp: string;
-  emailKomisariat: string;
-  jumlahAnggota: number;
+  namaSekretaris: string;
+  namaPembina: string;
+  strukturKepengurusan: PkStrukturItem[];
   nomor_sk: string;
+  masaKhidmat: string;
   tgl_mulai_sk: string;
   tgl_berakhir_sk: string;
-  alamat: string;
+  status: 'Aktif' | 'Vakum' | 'Non Aktif';
+  status_sk: 'active' | 'expired';
 }
 
-// Curated authentic Komisariat list corresponding to the Drive folder SK archive
-const DEFAULT_DRIVE_KOMISARIAT_RECORDS: DriveImportItem[] = [
-  {
-    namaPK: 'PK IPNU IPPNU SMK Al-Ittihad Ciledug',
-    kecamatan: 'Ciledug',
-    zona: 'Zona 4',
-    koorzon: 'Koorzon Timur',
-    organisasi: 'IPNU',
-    namaKetua: 'Ahmad Fauzan',
-    namaSekretaris: 'Siti Nur Aisyah',
-    noHp: '081234567890',
-    emailKomisariat: 'pk.alittihad@carubancore.or.id',
-    jumlahAnggota: 45,
-    nomor_sk: 'SK/PC-04/PK/VI/2024',
-    tgl_mulai_sk: '2024-06-15',
-    tgl_berakhir_sk: '2026-06-15', // Active
-    alamat: 'Jl. KH. Hasyim Asyari No. 12 Ciledug, Cirebon'
-  },
-  {
-    namaPK: 'PK IPNU MAN 1 Cirebon',
-    kecamatan: 'Babakan',
-    zona: 'Zona 4',
-    koorzon: 'Koorzon Timur',
-    organisasi: 'IPNU',
-    namaKetua: 'M. Rizki Ramadhan',
-    namaSekretaris: 'Dewi Lestari',
-    noHp: '085678901234',
-    emailKomisariat: 'pk.man1cirebon@carubancore.or.id',
-    jumlahAnggota: 80,
-    nomor_sk: 'SK/PC-04/PK/I/2024',
-    tgl_mulai_sk: '2024-01-10',
-    tgl_berakhir_sk: '2026-01-10', // Active
-    alamat: 'Jl. Pangeran Sutajaya Babakan, Cirebon'
-  },
-  {
-    namaPK: 'PK IPPNU SMA Negeri 1 Losari',
-    kecamatan: 'Losari',
-    zona: 'Zona 4',
-    koorzon: 'Koorzon Timur',
-    organisasi: 'IPPNU',
-    namaKetua: 'Nurul Hidayah',
-    namaSekretaris: 'Rina Marlina',
-    noHp: '089876543210',
-    emailKomisariat: 'pk.sman1losari@carubancore.or.id',
-    jumlahAnggota: 60,
-    nomor_sk: 'SK/PC-04/PK/III/2022',
-    tgl_mulai_sk: '2022-03-20',
-    tgl_berakhir_sk: '2024-03-20', // Expired -> Vakum
-    alamat: 'Jl. Pantura Losari, Cirebon'
-  },
-  {
-    namaPK: 'PK IPNU Pesantren Buntet Cirebon',
-    kecamatan: 'Mertapada',
-    zona: 'Zona 2',
-    koorzon: 'Koorzon Tengah',
-    organisasi: 'IPNU',
-    namaKetua: 'M. Faqih Al-Banjari',
-    namaSekretaris: 'Zainal Arifin',
-    noHp: '081987654321',
-    emailKomisariat: 'pk.buntet@carubancore.or.id',
-    jumlahAnggota: 120,
-    nomor_sk: 'SK/PC-02/PK/IX/2024',
-    tgl_mulai_sk: '2024-09-01',
-    tgl_berakhir_sk: '2026-09-01', // Active
-    alamat: 'Komplek Pesantren Buntet Mertapada, Cirebon'
-  },
-  {
-    namaPK: 'PK IPPNU SMK Muhammadiyah Lemahabang',
-    kecamatan: 'Lemahabang',
-    zona: 'Zona 3',
-    koorzon: 'Koorzon Selatan',
-    organisasi: 'IPPNU',
-    namaKetua: 'Siti Rahmawati',
-    namaSekretaris: 'Anisa Fitriani',
-    noHp: '082345678901',
-    emailKomisariat: 'pk.muhammadiyah.lem@carubancore.or.id',
-    jumlahAnggota: 35,
-    nomor_sk: 'SK/PC-03/PK/V/2021',
-    tgl_mulai_sk: '2021-05-12',
-    tgl_berakhir_sk: '2023-05-12', // Expired -> Vakum
-    alamat: 'Jl. Raya Lemahabang No. 45, Cirebon'
-  },
-  {
-    namaPK: 'PK IPNU SMK Assalafiyyah Babakan Ciwaringin',
-    kecamatan: 'Ciwaringin',
-    zona: 'Zona 1',
-    koorzon: 'Koorzon Barat',
-    organisasi: 'IPNU',
-    namaKetua: 'Muhammad Ulil Absor',
-    namaSekretaris: 'Khoirul Anam',
-    noHp: '087788990011',
-    emailKomisariat: 'pk.assalafiyyah@carubancore.or.id',
-    jumlahAnggota: 95,
-    nomor_sk: 'SK/PC-01/PK/VII/2024',
-    tgl_mulai_sk: '2024-07-01',
-    tgl_berakhir_sk: '2026-07-01', // Active
-    alamat: 'Komplek Pesantren Assalafiyyah Ciwaringin, Cirebon'
+export function extractDriveFolderId(input?: string): string {
+  const raw = (input || '').trim();
+  if (!raw) return TARGET_DRIVE_FOLDER_ID;
+  const folderMatch = raw.match(/\/folders\/([a-zA-Z0-9_-]+)/);
+  if (folderMatch) return folderMatch[1];
+  const idMatch = raw.match(/[?&]id=([a-zA-Z0-9_-]+)/);
+  if (idMatch) return idMatch[1];
+  return raw;
+}
+
+export function evaluateSkActiveStatus(
+  _tglMulai?: string,
+  tglBerakhir?: string,
+  masaKhidmat?: string
+): 'Aktif' | 'Vakum' | 'Non Aktif' {
+  const today = new Date().toISOString().slice(0, 10);
+  if (tglBerakhir && /^\d{4}-\d{2}-\d{2}$/.test(tglBerakhir)) {
+    if (today <= tglBerakhir) return 'Aktif';
+    const diffDays = Math.floor(
+      (new Date(today).getTime() - new Date(tglBerakhir).getTime()) / (1000 * 60 * 60 * 24)
+    );
+    return diffDays <= 365 ? 'Vakum' : 'Non Aktif';
   }
-];
-
-export async function importKomisariatFromDriveFolder(userId: string): Promise<{ importedCount: number; activeCount: number; vakumCount: number }> {
-  let fetchedItems: DriveImportItem[] = [...DEFAULT_DRIVE_KOMISARIAT_RECORDS];
-
-  try {
-    const res = await fetch(`/api/drive-library/public?folderId=${TARGET_DRIVE_FOLDER_ID}`);
-    if (res.ok) {
-      const data = await res.json();
-      if (Array.isArray(data.files) && data.files.length > 0) {
-        const dynamicDriveItems: DriveImportItem[] = data.files.map((file: any, idx: number) => {
-          const rawName = file.name || `Komisariat ${idx + 1}`;
-          const cleanName = rawName.replace(/\.[^/.]+$/, '').replace(/[_-_]/g, ' ');
-          const isIppnu = /ippnu/i.test(cleanName);
-          const org = isIppnu ? 'IPPNU' : 'IPNU';
-          const pkTitle = cleanName.toLowerCase().includes('pk') || cleanName.toLowerCase().includes('komisariat')
-            ? cleanName
-            : `PK ${org} ${cleanName}`;
-
-          // Infer dates if year present in filename e.g. 2024 or 2025
-          const yearMatch = cleanName.match(/202[3-7]/);
-          const startYear = yearMatch ? parseInt(yearMatch[0], 10) : 2024;
-          const tglMulai = `${startYear}-01-01`;
-          const tglBerakhir = `${startYear + 2}-01-01`;
-
-          return {
-            namaPK: pkTitle,
-            kecamatan: 'Cirebon',
-            zona: 'Zona 1',
-            koorzon: 'Koorzon Barat',
-            organisasi: org,
-            namaKetua: 'Pengurus Komisariat',
-            noHp: '081100000000',
-            emailKomisariat: `pk.gdrive.${idx + 1}@carubancore.or.id`,
-            jumlahAnggota: 30 + (idx * 5) % 50,
-            nomor_sk: `SK/GDAY/${startYear}/${String(idx + 1).padStart(3, '0')}`,
-            tgl_mulai_sk: tglMulai,
-            tgl_berakhir_sk: tglBerakhir,
-            alamat: `Kabupaten Cirebon (Arsip Google Drive)`
-          };
-        });
-        if (dynamicDriveItems.length > 0) {
-          fetchedItems = [...dynamicDriveItems, ...DEFAULT_DRIVE_KOMISARIAT_RECORDS];
-        }
-      }
-    }
-  } catch (err) {
-    console.warn('Drive folder fetch warning, using curated archive records:', err);
+  const yearMatch = (masaKhidmat || '').match(/(\d{4})\s*[-–]\s*(\d{4})/);
+  if (yearMatch) {
+    const endYear = parseInt(yearMatch[2], 10);
+    const currentYear = new Date().getFullYear();
+    if (currentYear < endYear) return 'Aktif';
+    if (currentYear === endYear) return 'Vakum';
+    return 'Non Aktif';
   }
+  return 'Vakum';
+}
 
+export function normalizeInstitutionMatchKey(name?: string): string {
+  return (name || '')
+    .toLowerCase()
+    .replace(/\bpondok\s+pesantren\b/g, 'ponpes')
+    .replace(/\bpon-?pes\b/g, 'ponpes')
+    .replace(/\bmadrasah\s+tsanawiyah\b/g, 'mts')
+    .replace(/\bmadrasah\s+aliyah\b/g, 'ma')
+    .replace(/\bnahdlatul\s+ulama\b/g, 'nu')
+    .replace(/\bcirebon\b/g, '')
+    .replace(/[^a-z0-9]/g, '');
+}
+
+export async function scanKomisariatFromDriveFolder(
+  folderUrlOrId?: string,
+  refresh = false
+): Promise<{
+  folderId: string;
+  folderName: string;
+  totalFilesScanned: number;
+  records: ParsedDrivePkRecord[];
+}> {
+  const folderId = extractDriveFolderId(folderUrlOrId);
+  const res = await fetch(
+    `/api/drive-pk/scan?folderId=${encodeURIComponent(folderId)}${refresh ? '&refresh=1' : ''}`
+  );
+  const payload = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(payload?.error || 'Gagal membaca folder SK Google Drive');
+  }
+  const records: ParsedDrivePkRecord[] = Array.isArray(payload.records)
+    ? payload.records.map((rec: ParsedDrivePkRecord) => {
+        const status = evaluateSkActiveStatus(rec.tgl_mulai_sk, rec.tgl_berakhir_sk, rec.masaKhidmat);
+        return {
+          ...rec,
+          status,
+          status_sk: status === 'Aktif' ? 'active' : 'expired',
+        };
+      })
+    : [];
+
+  return {
+    folderId: payload.folderId || folderId,
+    folderName: payload.folderName || 'Folder SK Komisariat',
+    totalFilesScanned: Number(payload.totalFilesScanned || records.length),
+    records,
+  };
+}
+
+export async function parseUploadedSkFile(file: File): Promise<ParsedDrivePkRecord> {
+  const formData = new FormData();
+  formData.append('file', file);
+  const res = await fetch('/api/drive-pk/parse-upload', {
+    method: 'POST',
+    body: formData,
+  });
+  const payload = await res.json().catch(() => ({}));
+  if (!res.ok || !payload.record) {
+    throw new Error(payload?.error || 'Gagal membaca dokumen SK');
+  }
+  const rec = payload.record as ParsedDrivePkRecord;
+  const status = evaluateSkActiveStatus(rec.tgl_mulai_sk, rec.tgl_berakhir_sk, rec.masaKhidmat);
+  return {
+    ...rec,
+    status,
+    status_sk: status === 'Aktif' ? 'active' : 'expired',
+  };
+}
+
+export async function saveParsedRecordsToMasterPK(
+  records: ParsedDrivePkRecord[],
+  userId: string
+): Promise<{
+  importedCount: number;
+  createdCount: number;
+  updatedCount: number;
+  activeCount: number;
+  vakumCount: number;
+  nonAktifCount: number;
+}> {
   const existingSnap = await getDocs(query(collection(db, 'pks')));
-  const existingPks = existingSnap.docs.map(d => ({ id: d.id, ...d.data() } as MasterPK));
-  const existingNames = new Set(existingPks.map(p => (p.namaPK || '').toLowerCase().trim()));
+  const existingPks = existingSnap.docs.map((d) => ({ id: d.id, ...d.data() } as MasterPK));
 
   let importedCount = 0;
+  let createdCount = 0;
+  let updatedCount = 0;
   let activeCount = 0;
   let vakumCount = 0;
+  let nonAktifCount = 0;
 
-  for (const item of fetchedItems) {
-    const normName = item.namaPK.toLowerCase().trim();
-    const evaluatedStatus = evaluateSkActiveStatus(item.tgl_mulai_sk, item.tgl_berakhir_sk);
+  for (const item of records) {
+    const evaluatedStatus = evaluateSkActiveStatus(
+      item.tgl_mulai_sk,
+      item.tgl_berakhir_sk,
+      item.masaKhidmat
+    );
     if (evaluatedStatus === 'Aktif') activeCount++;
-    else vakumCount++;
+    else if (evaluatedStatus === 'Vakum') vakumCount++;
+    else nonAktifCount++;
 
-    const existingMatch = existingPks.find(p => (p.namaPK || '').toLowerCase().trim() === normName);
+    const normKey = normalizeInstitutionMatchKey(item.namaPK);
+    const existingMatch = existingPks.find(
+      (p) =>
+        (item.driveFileId && p.driveFileId === item.driveFileId) ||
+        normalizeInstitutionMatchKey(p.namaPK) === normKey
+    );
+
+    const statusSk = evaluatedStatus === 'Aktif' ? 'active' : 'expired';
+    const struktur = (item.strukturKepengurusan || []).slice(0, 100);
 
     if (existingMatch) {
-      // Update status & SK dates according to active period evaluation
       await pkService.updatePK(
         existingMatch.id,
         {
+          namaPK: item.namaPK,
+          organisasi: item.organisasi,
+          kecamatan: item.kecamatan || existingMatch.kecamatan || '',
+          zona: item.zona || existingMatch.zona || 'Zona 1',
+          koorzon: item.koorzon || existingMatch.koorzon || 'Koorzon 1',
+          namaKetua: item.namaKetua || existingMatch.namaKetua || '',
+          namaSekretaris: item.namaSekretaris || existingMatch.namaSekretaris || '',
+          namaPembina: item.namaPembina || existingMatch.namaPembina || '',
+          strukturKepengurusan: struktur,
           status: evaluatedStatus,
-          status_sk: evaluatedStatus === 'Aktif' ? 'active' : 'expired',
-          nomor_sk: item.nomor_sk,
-          tgl_mulai_sk: item.tgl_mulai_sk,
-          tgl_berakhir_sk: item.tgl_berakhir_sk,
+          status_sk: statusSk,
+          nomor_sk: item.nomor_sk || existingMatch.nomor_sk || '',
+          masaKhidmat: item.masaKhidmat || existingMatch.masaKhidmat || '',
+          tgl_mulai_sk: item.tgl_mulai_sk || existingMatch.tgl_mulai_sk || '',
+          tgl_berakhir_sk: item.tgl_berakhir_sk || existingMatch.tgl_berakhir_sk || '',
+          driveFileId: item.driveFileId || existingMatch.driveFileId || '',
+          driveFileName: item.driveFileName || existingMatch.driveFileName || '',
+          driveFileUrl: item.driveFileUrl || existingMatch.driveFileUrl || '',
         },
         userId
       );
+      updatedCount++;
       importedCount++;
     } else {
-      const pkId = await pkService.generatePkId(item.namaPK, item.zona);
+      const pkId = await pkService.generatePkId(item.namaPK, item.zona || 'Zona 1');
       await pkService.addPK(
         {
           pkId,
           namaPK: item.namaPK,
-          alamat: item.alamat,
-          zona: item.zona,
-          koorzon: item.koorzon,
+          alamat: item.kecamatan ? `Kec. ${item.kecamatan}, Kab. Cirebon` : 'Kab. Cirebon',
+          zona: item.zona || 'Zona 1',
+          koorzon: item.koorzon || 'Koorzon 1',
           status: evaluatedStatus,
           organisasi: item.organisasi,
-          kecamatan: item.kecamatan,
-          namaKetua: item.namaKetua,
+          kecamatan: item.kecamatan || '',
+          namaKetua: item.namaKetua || '',
           namaSekretaris: item.namaSekretaris || '',
-          namaPembina: 'Pembina Komisariat',
-          noHp: item.noHp,
-          emailKomisariat: item.emailKomisariat,
-          tanggalBerdiri: item.tgl_mulai_sk,
-          jumlahAnggota: item.jumlahAnggota,
+          namaPembina: item.namaPembina || '',
+          strukturKepengurusan: struktur,
+          noHp: '',
+          emailKomisariat: '',
+          tanggalBerdiri: item.tgl_mulai_sk || '',
+          jumlahAnggota: 0,
           statusVisitasi: 'Unvisited',
           priority: 'Medium',
           taskType: 'Regular Visit',
-          nomor_sk: item.nomor_sk,
-          status_sk: evaluatedStatus === 'Aktif' ? 'active' : 'expired',
-          tgl_mulai_sk: item.tgl_mulai_sk,
-          tgl_berakhir_sk: item.tgl_berakhir_sk,
+          nomor_sk: item.nomor_sk || '',
+          status_sk: statusSk,
+          masaKhidmat: item.masaKhidmat || '',
+          tgl_mulai_sk: item.tgl_mulai_sk || '',
+          tgl_berakhir_sk: item.tgl_berakhir_sk || '',
+          driveFileId: item.driveFileId || '',
+          driveFileName: item.driveFileName || '',
+          driveFileUrl: item.driveFileUrl || '',
         },
         userId
       );
+      createdCount++;
       importedCount++;
     }
   }
 
-  return { importedCount, activeCount, vakumCount };
+  return {
+    importedCount,
+    createdCount,
+    updatedCount,
+    activeCount,
+    vakumCount,
+    nonAktifCount,
+  };
+}
+
+export async function importKomisariatFromDriveFolder(
+  userId: string,
+  folderUrlOrId?: string
+) {
+  const scanned = await scanKomisariatFromDriveFolder(folderUrlOrId, false);
+  return saveParsedRecordsToMasterPK(scanned.records, userId);
 }
