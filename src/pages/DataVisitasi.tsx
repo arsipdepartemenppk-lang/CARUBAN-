@@ -132,6 +132,12 @@ export const DataVisitasi: React.FC = () => {
     waUrl: string;
   } | null>(null);
   const [revitalisasiPks, setRevitalisasiPks] = useState<MasterPK[]>([]);
+  const [radarStatusFilter, setRadarStatusFilter] = useState<
+    'Semua' | 'Perlu Revitalisasi' | 'Masa Tenggang'
+  >('Semua');
+  const [radarPriorityFilter, setRadarPriorityFilter] = useState<
+    'Semua' | 'Prioritas' | 'Non-Prioritas'
+  >('Semua');
 
   const [formData, setFormData] = useState<{
     targetLembaga: string;
@@ -244,20 +250,23 @@ export const DataVisitasi: React.FC = () => {
   useEffect(() => {
     if (!user || !isPKOrAbove(role)) return;
     let cancelled = false;
-    getDocs(
-      query(
-        collection(db, 'master_pk'),
-        where('statusAktif', 'in', ['Perlu Revitalisasi', 'Masa Tenggang']),
-        limit(100)
-      )
-    )
+    getDocs(query(collection(db, 'master_pk'), limit(500)))
       .then((snap) => {
         if (cancelled) return;
-        const mapped = snap.docs.map((d) => pkService.mapDoc(d.id, d.data()));
+        const priorityWeight = (priority?: string) =>
+          priority === 'High' ? 0 : priority === 'Medium' ? 1 : 2;
+        const statusWeight = (s: string) => (s === 'Perlu Revitalisasi' ? 0 : 1);
+
+        const mapped = snap.docs
+          .map((d) => pkService.mapDoc(d.id, d.data()))
+          .filter((pk) => pk.statusAktif !== 'Aktif' || pk.status !== 'Aktif');
+
         mapped.sort((a, b) => {
-          const rank = (s: string) => (s === 'Perlu Revitalisasi' ? 0 : 1);
-          const diff = rank(a.statusAktif) - rank(b.statusAktif);
-          return diff !== 0 ? diff : a.namaPk.localeCompare(b.namaPk);
+          const sDiff = statusWeight(a.statusAktif) - statusWeight(b.statusAktif);
+          if (sDiff !== 0) return sDiff;
+          const pDiff = priorityWeight(a.priority) - priorityWeight(b.priority);
+          if (pDiff !== 0) return pDiff;
+          return a.namaPk.localeCompare(b.namaPk, 'id');
         });
         setRevitalisasiPks(mapped);
       })
@@ -280,6 +289,21 @@ export const DataVisitasi: React.FC = () => {
       return true;
     });
   }, [revitalisasiPks, canEditDatabase, capability.isWorkspaceMode, capability.isKoorzon, capability.assignedZona]);
+
+  const filteredRadarPks = useMemo(() => {
+    return priorityKoorzonPks.filter((pk) => {
+      if (radarStatusFilter !== 'Semua' && pk.statusAktif !== radarStatusFilter) {
+        return false;
+      }
+      if (radarPriorityFilter === 'Prioritas' && pk.priority !== 'High') {
+        return false;
+      }
+      if (radarPriorityFilter === 'Non-Prioritas' && pk.priority === 'High') {
+        return false;
+      }
+      return true;
+    });
+  }, [priorityKoorzonPks, radarStatusFilter, radarPriorityFilter]);
 
   const updatePendingCount = async () => {
     try {
@@ -640,96 +664,143 @@ export const DataVisitasi: React.FC = () => {
         <ReadOnlyBanner role={role} moduleName="Data Visitasi & Supervisi" />
       ) : null}
 
-      {/* Radar Revitalisasi & Prioritas Kunjungan Koorzon */}
+      {/* Radar Visitasi PK Non-Aktif (Prioritas maupun Non-Prioritas) */}
       {priorityKoorzonPks.length > 0 && (
         <div className="bg-[var(--bg-card)] border border-rose-500/30 rounded-3xl p-4 sm:p-5 space-y-3 shadow-sm">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
             <div className="flex items-center gap-2.5">
               <div className="w-9 h-9 rounded-xl bg-rose-500/10 border border-rose-500/25 text-rose-500 flex items-center justify-center shrink-0">
                 <AlertTriangle size={18} />
               </div>
               <div>
                 <h2 className="text-sm font-black text-[var(--text-main)]">
-                  Radar Prioritas Visitasi &amp; Revitalisasi PK ({priorityKoorzonPks.length})
+                  Daftar Radar Visitasi PK Non-Aktif ({priorityKoorzonPks.length})
                 </h2>
                 <p className="text-[11px] text-[var(--text-muted)]">
-                  Komisariat berstatus <strong>Perlu Revitalisasi</strong> atau <strong>Masa Tenggang</strong> (&lt;60 hari habis masa khidmat) untuk agenda Koorzon &amp; CORE PK.
+                  Semua komisariat selain status <strong>Aktif</strong> (Perlu Revitalisasi &amp; Masa Tenggang), baik berstatus prioritas maupun reguler, otomatis masuk daftar radar visitasi.
                 </p>
               </div>
             </div>
-            <div className="flex items-center gap-2 text-[10px] font-bold">
+            <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-bold">
               <span className="px-2.5 py-1 rounded-lg bg-rose-500/10 text-rose-500 border border-rose-500/25">
                 {priorityKoorzonPks.filter((p) => p.statusAktif === 'Perlu Revitalisasi').length} Perlu Revitalisasi
               </span>
               <span className="px-2.5 py-1 rounded-lg bg-amber-500/10 text-amber-500 border border-amber-500/25">
                 {priorityKoorzonPks.filter((p) => p.statusAktif === 'Masa Tenggang').length} Masa Tenggang
               </span>
+              <span className="px-2.5 py-1 rounded-lg bg-teal-500/10 text-teal-500 border border-teal-500/25">
+                {priorityKoorzonPks.filter((p) => p.priority === 'High').length} Prioritas
+              </span>
+              <span className="px-2.5 py-1 rounded-lg bg-[var(--bg-app)] text-[var(--text-muted)] border border-[var(--border-main)]">
+                {priorityKoorzonPks.filter((p) => p.priority !== 'High').length} Non-Prioritas
+              </span>
             </div>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5 max-h-60 overflow-y-auto pr-1">
-            {priorityKoorzonPks.slice(0, 12).map((pk) => {
-              const isCritical = pk.statusAktif === 'Perlu Revitalisasi';
-              return (
-                <div
-                  key={pk.id}
-                  className={cn(
-                    'p-3 rounded-2xl border bg-[var(--bg-app)] flex items-start justify-between gap-2.5',
-                    isCritical ? 'border-rose-500/30' : 'border-amber-500/30'
-                  )}
-                >
-                  <div className="min-w-0 space-y-1">
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      <span
-                        className={cn(
-                          'px-2 py-0.5 rounded text-[9px] font-black uppercase border',
-                          isCritical
-                            ? 'bg-rose-500/10 text-rose-500 border-rose-500/25'
-                            : 'bg-amber-500/10 text-amber-500 border-amber-500/25'
-                        )}
-                      >
-                        {pk.statusAktif}
-                      </span>
-                      <span className="text-[10px] font-bold text-[var(--text-muted)]">
-                        {pk.zona} · {pk.kecamatan || '-'}
-                      </span>
-                    </div>
-                    <p className="text-xs font-bold text-[var(--text-main)] truncate" title={pk.namaPk}>
-                      {pk.namaPk}
-                    </p>
-                    <p className="text-[10px] text-[var(--text-muted)] truncate">
-                      Periode: {pk.periodeTerakhir || '-'} {pk.tanggalBerakhirTerakhir ? `(s.d. ${pk.tanggalBerakhirTerakhir})` : ''}
-                    </p>
-                  </div>
-                  {canEditVisitasi && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setEditingId(null);
-                        setFormData({
-                          targetLembaga: pk.namaPk,
-                          zona: pk.zona || capability.assignedZona || 'Zona 1',
-                          tanggalVisitasi: new Date().toISOString().slice(0, 10),
-                          waktu: '09:00',
-                          status: 'Terjadwal',
-                          timVisitasi: 'Koorzon, Departemen Organisasi, Departemen Kaderisasi',
-                          catatanKaderisasi: '',
-                          catatanAdministrasi: '',
-                          rekomendasi: `Prioritas ${pk.statusAktif} (${pk.periodeTerakhir || 'SK belum diperpanjang'}) — Pendampingan Raker/RAK & Pengajuan SK baru.`,
-                          contactPhone: pk.noHp || '',
-                          dokumentasiUrl: '',
-                        });
-                        setIsModalOpen(true);
-                      }}
-                      className="shrink-0 min-h-[36px] px-2.5 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-[10px] font-bold transition-all active:scale-95"
-                    >
-                      Jadwalkan
-                    </button>
-                  )}
-                </div>
-              );
-            })}
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={radarStatusFilter}
+              onChange={(e) => setRadarStatusFilter(e.target.value as any)}
+              aria-label="Filter Status Radar Visitasi"
+              className="min-h-[36px] bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-2.5 py-1 text-[11px] font-bold text-[var(--text-main)] focus:outline-none"
+            >
+              <option value="Semua">Semua Status Non-Aktif ({priorityKoorzonPks.length})</option>
+              <option value="Perlu Revitalisasi">Perlu Revitalisasi</option>
+              <option value="Masa Tenggang">Masa Tenggang</option>
+            </select>
+
+            <select
+              value={radarPriorityFilter}
+              onChange={(e) => setRadarPriorityFilter(e.target.value as any)}
+              aria-label="Filter Prioritas Radar Visitasi"
+              className="min-h-[36px] bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-2.5 py-1 text-[11px] font-bold text-[var(--text-main)] focus:outline-none"
+            >
+              <option value="Semua">Semua Prioritas (Prioritas &amp; Reguler)</option>
+              <option value="Prioritas">Khusus Prioritas</option>
+              <option value="Non-Prioritas">Khusus Non-Prioritas / Reguler</option>
+            </select>
           </div>
+
+          {filteredRadarPks.length === 0 ? (
+            <div className="p-4 rounded-2xl border border-dashed border-[var(--border-main)] text-center text-xs text-[var(--text-muted)]">
+              Tidak ada komisariat non-aktif yang cocok dengan filter radar saat ini.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5 max-h-[420px] overflow-y-auto pr-1">
+              {filteredRadarPks.map((pk) => {
+                const isCritical = pk.statusAktif === 'Perlu Revitalisasi';
+                const isHighPriority = pk.priority === 'High';
+                return (
+                  <div
+                    key={pk.id}
+                    className={cn(
+                      'p-3 rounded-2xl border bg-[var(--bg-app)] flex items-start justify-between gap-2.5',
+                      isCritical ? 'border-rose-500/30' : 'border-amber-500/30'
+                    )}
+                  >
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span
+                          className={cn(
+                            'px-2 py-0.5 rounded text-[9px] font-black uppercase border',
+                            isCritical
+                              ? 'bg-rose-500/10 text-rose-500 border-rose-500/25'
+                              : 'bg-amber-500/10 text-amber-500 border-amber-500/25'
+                          )}
+                        >
+                          {pk.statusAktif}
+                        </span>
+                        <span
+                          className={cn(
+                            'px-1.5 py-0.5 rounded text-[9px] font-bold uppercase border',
+                            isHighPriority
+                              ? 'bg-teal-500/10 text-teal-500 border-teal-500/25'
+                              : 'bg-[var(--bg-card)] text-[var(--text-muted)] border-[var(--border-main)]'
+                          )}
+                        >
+                          {isHighPriority ? 'Prioritas' : 'Non-Prioritas'}
+                        </span>
+                        <span className="text-[10px] font-bold text-[var(--text-muted)]">
+                          {pk.zona} · {pk.kecamatan || '-'}
+                        </span>
+                      </div>
+                      <p className="text-xs font-bold text-[var(--text-main)] truncate" title={pk.namaPk}>
+                        {pk.namaPk}
+                      </p>
+                      <p className="text-[10px] text-[var(--text-muted)] truncate">
+                        Periode: {pk.periodeTerakhir || '-'} {pk.tanggalBerakhirTerakhir ? `(s.d. ${pk.tanggalBerakhirTerakhir})` : ''}
+                      </p>
+                    </div>
+                    {canEditVisitasi && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingId(null);
+                          setFormData({
+                            targetLembaga: pk.namaPk,
+                            zona: pk.zona || capability.assignedZona || 'Zona 1',
+                            tanggalVisitasi: new Date().toISOString().slice(0, 10),
+                            waktu: '09:00',
+                            status: 'Terjadwal',
+                            timVisitasi: 'Koorzon, Departemen Organisasi, Departemen Kaderisasi',
+                            catatanKaderisasi: '',
+                            catatanAdministrasi: '',
+                            rekomendasi: `${isHighPriority ? 'Prioritas' : 'Agenda'} ${pk.statusAktif} (${pk.periodeTerakhir || 'SK belum diperpanjang'}) — Pendampingan Raker/RAK & Pengajuan SK baru.`,
+                            contactPhone: pk.noHp || '',
+                            dokumentasiUrl: '',
+                          });
+                          setIsModalOpen(true);
+                        }}
+                        className="shrink-0 min-h-[36px] px-2.5 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-[10px] font-bold transition-all active:scale-95"
+                      >
+                        Jadwalkan
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 
