@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   ArrowUpRight,
+  Award,
   BookOpen,
   Building2,
   Calendar,
@@ -12,16 +13,19 @@ import {
   Compass,
   Eye,
   FileText,
+  Hash,
   Image as ImageIcon,
   Loader2,
   MapPin,
   Moon,
-  Play,
   Plus,
+  Quote,
   RefreshCw,
+  Search,
   Send,
   Star,
   Trash2,
+  UserCheck,
   Users,
   X,
 } from 'lucide-react';
@@ -30,6 +34,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  increment,
   limit,
   onSnapshot,
   orderBy,
@@ -45,10 +50,8 @@ import { useTheme } from '../components/ThemeProvider';
 import { useToast } from '../components/Toast';
 import { useFavorites, type FavoriteDocument } from '../hooks/useFavorites';
 import { FilePreviewModal } from '../components/FilePreviewModal';
-import { PostCard } from '../components/PostCard';
+import { PostCard, type PostEditPayload } from '../components/PostCard';
 import { PostPreviewModal } from '../components/PostPreviewModal';
-import StoryEditor from '../components/StoryEditor';
-import StoryViewerModal from '../components/StoryViewerModal';
 import { cn } from '../lib/utils';
 import { PRAYER_SCHEDULE } from '../data/sholatData';
 import { syncQueue } from '../services/syncQueue';
@@ -59,14 +62,21 @@ import { copyToClipboard } from '../utils/clipboardUtils';
 import { safeGetCountFromServer } from '../utils/firestorePagination';
 import { isAdminOrDeveloper, isPCOrAbove, isPKOrAbove, isPROrAbove } from '../utils/rbac';
 import {
-  filterActiveStories,
-  filterVisiblePosts,
+  buildExcerpt,
+  CATEGORY_PLACEHOLDERS,
+  computeAuthorScholarStats,
+  computeTopAuthors,
+  extractHashtags,
+  filterAndSortScholarPosts,
   getUpcomingAgendas,
+  isPostPublishedNow,
+  normalizeAuthorInstitution,
   POST_CATEGORIES,
   toggleUidInArray,
   type InternalPostItem,
   type PostCategory,
-  type StoryItem,
+  type PostSortMode,
+  type QuotedPostSnapshot,
 } from '../utils/berandaFeedUtils';
 
 interface AgendaPreviewItem {
@@ -77,68 +87,6 @@ interface AgendaPreviewItem {
   location?: string;
   status?: string;
 }
-
-const StoryThumbnailCard: React.FC<{ story: StoryItem; onClick: () => void }> = ({
-  story,
-  onClick,
-}) => {
-  const [broken, setBroken] = useState(false);
-
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className="relative w-20 h-28 rounded-2xl overflow-hidden shrink-0 group cursor-pointer border border-[var(--border-main)] ring-2 ring-emerald-500/70 bg-zinc-900 text-left"
-    >
-      {broken || !story.mediaUrl ? (
-        <div className="w-full h-full bg-gradient-to-br from-emerald-900 via-teal-900 to-zinc-950 flex items-center justify-center text-lg font-bold text-white/80">
-          {story.authorName?.charAt(0).toUpperCase() || 'K'}
-        </div>
-      ) : story.mediaType === 'video' ? (
-        <video
-          src={`${story.mediaUrl}#t=0.5`}
-          preload="metadata"
-          muted
-          playsInline
-          onError={() => setBroken(true)}
-          className="w-full h-full object-cover group-hover:scale-105 transition-transform"
-        />
-      ) : (
-        <img
-          src={story.mediaUrl}
-          alt={`Story ${story.authorName}`}
-          className="w-full h-full object-cover group-hover:scale-105 transition-transform"
-          referrerPolicy="no-referrer"
-          onError={() => setBroken(true)}
-        />
-      )}
-      <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/20 to-black/30 pointer-events-none" />
-      <div className="absolute top-1.5 left-1.5 w-6 h-6 rounded-lg bg-emerald-600 text-white text-[10px] font-bold flex items-center justify-center overflow-hidden border border-white/40">
-        {story.authorPhoto ? (
-          <img
-            src={story.authorPhoto}
-            alt={story.authorName}
-            className="w-full h-full object-cover"
-            referrerPolicy="no-referrer"
-          />
-        ) : (
-          story.authorName?.charAt(0).toUpperCase() || 'K'
-        )}
-      </div>
-      {story.status === 'scheduled' && (
-        <span
-          title="Terjadwal"
-          className="absolute top-1.5 right-1.5 w-5 h-5 rounded-md bg-amber-500/90 text-white flex items-center justify-center"
-        >
-          <Clock size={11} />
-        </span>
-      )}
-      <span className="absolute bottom-1.5 left-1.5 right-1.5 text-[11px] font-semibold text-white truncate">
-        {story.authorName?.split(' ')[0] || 'Kader'}
-      </span>
-    </button>
-  );
-};
 
 export const Beranda: React.FC = () => {
   const { user, userData, role } = useFirebase();
@@ -161,7 +109,6 @@ export const Beranda: React.FC = () => {
   });
   const [agendas, setAgendas] = useState<AgendaPreviewItem[]>([]);
   const [recentActivities, setRecentActivities] = useState<any[]>([]);
-  const [stories, setStories] = useState<StoryItem[]>([]);
   const [posts, setPosts] = useState<InternalPostItem[]>([]);
 
   const [nextPrayer, setNextPrayer] = useState({ name: 'Dzuhur', time: '11:52' });
@@ -171,22 +118,28 @@ export const Beranda: React.FC = () => {
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
 
-  // Story upload & viewer state
-  const storyInputRef = useRef<HTMLInputElement>(null);
-  const [storyDraftFile, setStoryDraftFile] = useState<File | null>(null);
-  const [storyDraftType, setStoryDraftType] = useState<'image' | 'video'>('image');
-  const [viewerStoryIndex, setViewerStoryIndex] = useState<number | null>(null);
-
-  // Feed composer & filter state
+  // Pustaka & Mimbar Pelajar composer state
+  const composerRef = useRef<HTMLFormElement>(null);
   const postImageInputRef = useRef<HTMLInputElement>(null);
+  const openedReadIdsRef = useRef<Set<string>>(new Set());
+
+  const [postTitle, setPostTitle] = useState('');
   const [postContent, setPostContent] = useState('');
-  const [postCategory, setPostCategory] = useState<PostCategory>('Informasi');
+  const [postCategory, setPostCategory] = useState<PostCategory>('Artikel');
+  const [postTagsInput, setPostTagsInput] = useState('');
+  const [threadParts, setThreadParts] = useState<string[]>([]);
+  const [quotingPost, setQuotingPost] = useState<QuotedPostSnapshot | null>(null);
   const [postMediaFile, setPostMediaFile] = useState<File | null>(null);
   const [postMediaPreview, setPostMediaPreview] = useState<string>('');
   const [showPostSchedule, setShowPostSchedule] = useState(false);
   const [postScheduledAt, setPostScheduledAt] = useState('');
   const [isPublishingPost, setIsPublishingPost] = useState(false);
+
+  // Search, sort, category, and author filter state
   const [feedCategoryFilter, setFeedCategoryFilter] = useState<string>('Semua');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [sortMode, setSortMode] = useState<PostSortMode>('terbaru');
+  const [authorUidFilter, setAuthorUidFilter] = useState<string | null>(null);
   const [previewPostId, setPreviewPostId] = useState<string | null>(null);
   const [showDraftPreview, setShowDraftPreview] = useState(false);
 
@@ -234,12 +187,6 @@ export const Beranda: React.FC = () => {
       (err) => console.warn('Agendas listener error:', err)
     );
 
-    const unsubStories = onSnapshot(
-      query(collection(db, 'stories'), orderBy('createdAt', 'desc'), limit(40)),
-      (s) => setStories(s.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<StoryItem, 'id'>) }))),
-      (err) => console.warn('Stories listener error:', err)
-    );
-
     const postBuckets: Record<string, InternalPostItem[]> = {};
     const mergePostBuckets = () => {
       const map = new Map<string, InternalPostItem>();
@@ -249,14 +196,14 @@ export const Beranda: React.FC = () => {
       const merged = Array.from(map.values()).sort((a, b) =>
         String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
       );
-      setPosts(merged.slice(0, 50));
+      setPosts(merged.slice(0, 80));
     };
 
     const unsubPostListeners: (() => void)[] = [];
     if (isAdminOrDeveloper(role)) {
       unsubPostListeners.push(
         onSnapshot(
-          query(collection(db, 'internal_posts'), orderBy('createdAt', 'desc'), limit(50)),
+          query(collection(db, 'internal_posts'), orderBy('createdAt', 'desc'), limit(80)),
           (s) =>
             setPosts(
               s.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<InternalPostItem, 'id'>) }))
@@ -271,7 +218,7 @@ export const Beranda: React.FC = () => {
             collection(db, 'internal_posts'),
             where('status', '==', 'published'),
             orderBy('createdAt', 'desc'),
-            limit(50)
+            limit(80)
           ),
           (s) => {
             postBuckets.published = s.docs.map((d) => ({
@@ -289,7 +236,7 @@ export const Beranda: React.FC = () => {
             collection(db, 'internal_posts'),
             where('authorUid', '==', user.uid),
             orderBy('createdAt', 'desc'),
-            limit(20)
+            limit(30)
           ),
           (s) => {
             postBuckets.own = s.docs.map((d) => ({
@@ -342,7 +289,6 @@ export const Beranda: React.FC = () => {
     return () => {
       isCancelled = true;
       unsubAgendas();
-      unsubStories();
       unsubPostListeners.forEach((unsub) => unsub());
       unsubAct();
       window.clearInterval(syncInterval);
@@ -357,19 +303,17 @@ export const Beranda: React.FC = () => {
     };
   }, [postMediaPreview]);
 
-  const activeStories = useMemo(
-    () => filterActiveStories(stories, user?.uid, isAdmin),
-    [stories, user?.uid, isAdmin]
-  );
-
   const visiblePosts = useMemo(
     () =>
-      filterVisiblePosts(posts, {
+      filterAndSortScholarPosts(posts, {
         category: feedCategoryFilter,
+        search: searchQuery,
+        sort: sortMode,
+        authorUidFilter,
         currentUid: user?.uid,
         isAdmin,
       }),
-    [posts, feedCategoryFilter, user?.uid, isAdmin]
+    [posts, feedCategoryFilter, searchQuery, sortMode, authorUidFilter, user?.uid, isAdmin]
   );
 
   const hasScheduledPosts = useMemo(
@@ -381,6 +325,24 @@ export const Beranda: React.FC = () => {
       ),
     [posts, isAdmin, user?.uid]
   );
+
+  const activeAuthorSummary = useMemo(() => {
+    const targetUid = authorUidFilter || user?.uid;
+    if (!targetUid) return null;
+    const summary = computeAuthorScholarStats(posts, targetUid);
+    if (!authorUidFilter && summary.worksCount === 0) {
+      return {
+        ...summary,
+        authorName:
+          userData?.displayName || user?.displayName || user?.email?.split('@')[0] || 'Kader Pelajar',
+        authorPhoto: userData?.photoURL || user?.photoURL || '',
+        authorInstitution: normalizeAuthorInstitution(userData, role),
+      };
+    }
+    return summary;
+  }, [posts, authorUidFilter, user, userData, role]);
+
+  const topAuthors = useMemo(() => computeTopAuthors(posts, 5), [posts]);
 
   const upcomingAgendas = useMemo(() => getUpcomingAgendas(agendas), [agendas]);
 
@@ -414,77 +376,12 @@ export const Beranda: React.FC = () => {
     }
   };
 
-  const handleStoryFilePicked = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    if (file.type.startsWith('video/')) {
-      setStoryDraftType('video');
-      setStoryDraftFile(file);
-    } else if (file.type.startsWith('image/')) {
-      setStoryDraftType('image');
-      setStoryDraftFile(file);
-    } else {
-      showToast('Gunakan foto (JPG/PNG/WEBP) atau video pendek untuk Story.', 'error');
-    }
-  };
-
-  const handleShareStory = async (
-    file: File,
-    type: 'image' | 'video',
-    music?: { title: string; artist: string; previewUrl: string },
-    scheduledAt?: string
-  ) => {
-    if (!user) return;
-    try {
-      const uploaded = await uploadDocumentFile(file, 'stories', user.uid);
-      const publishBaseMs =
-        scheduledAt && isAdmin && Number.isFinite(Date.parse(scheduledAt))
-          ? Date.parse(scheduledAt)
-          : Date.now();
-      const isScheduledFuture = Boolean(scheduledAt && isAdmin && publishBaseMs > Date.now());
-
-      await addDoc(collection(db, 'stories'), {
-        authorUid: user.uid,
-        authorName:
-          userData?.displayName || user.displayName || user.email?.split('@')[0] || 'Kader',
-        authorPhoto: userData?.photoURL || user.photoURL || '',
-        authorRole: role || 'Anggota',
-        mediaUrl: uploaded.url,
-        mediaType: type,
-        ...(music ? { music } : {}),
-        status: isScheduledFuture ? 'scheduled' : 'published',
-        ...(isScheduledFuture ? { scheduledAt: new Date(publishBaseMs).toISOString() } : {}),
-        createdAt: new Date().toISOString(),
-        expiresAt: new Date(publishBaseMs + 24 * 60 * 60 * 1000).toISOString(),
-      });
-      showToast(
-        isScheduledFuture ? 'Story dijadwalkan untuk tayang otomatis.' : 'Story 24 jam berhasil dibagikan!',
-        'success'
-      );
-    } catch (err: any) {
-      console.error('Failed to publish story:', err);
-      showToast(err?.message || 'Gagal mengunggah story.', 'error');
-      throw err;
-    }
-  };
-
-  const handleDeleteStory = async (story: StoryItem) => {
-    try {
-      await deleteDoc(doc(db, 'stories', story.id));
-      showToast('Story dihapus.', 'info');
-    } catch (err) {
-      console.error('Delete story failed:', err);
-      showToast('Gagal menghapus story.', 'error');
-    }
-  };
-
   const handleSelectPostPhoto = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
     if (!file.type.startsWith('image/')) {
-      showToast('Pilih file foto (JPG, PNG, WEBP) untuk lampiran kiriman.', 'error');
+      showToast('Pilih file foto (JPG, PNG, WEBP) untuk lampiran karya.', 'error');
       return;
     }
     if (postMediaPreview) URL.revokeObjectURL(postMediaPreview);
@@ -498,11 +395,74 @@ export const Beranda: React.FC = () => {
     setPostMediaPreview('');
   };
 
+  const handleAddThreadPart = () => {
+    if (threadParts.length >= 8) {
+      showToast('Maksimal 8 bagian lanjutan per utas.', 'info');
+      return;
+    }
+    setThreadParts((prev) => [...prev, '']);
+  };
+
+  const handleUpdateThreadPart = (index: number, value: string) => {
+    setThreadParts((prev) => prev.map((item, idx) => (idx === index ? value : item)));
+  };
+
+  const handleRemoveThreadPart = (index: number) => {
+    setThreadParts((prev) => prev.filter((_, idx) => idx !== index));
+  };
+
+  const handleStartQuote = (post: InternalPostItem) => {
+    const snapshot: QuotedPostSnapshot = {
+      id: post.id,
+      ...(post.title ? { title: post.title } : {}),
+      authorUid: post.authorUid,
+      authorName: post.authorName,
+      ...(post.authorInstitution ? { authorInstitution: post.authorInstitution } : {}),
+      ...(post.category ? { category: post.category } : {}),
+      excerpt: buildExcerpt(post, 180),
+    };
+    setQuotingPost(snapshot);
+    setPostCategory('Tanggapan');
+    composerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    showToast(`Mengutip karya ${post.authorName}. Tulis tanggapan Anda.`, 'info');
+  };
+
+  const handleOpenPostPreview = (postId: string) => {
+    const target = posts.find((p) => p.id === postId);
+    if (!target) {
+      showToast('Karya yang dirujuk tidak ditemukan di linimasa saat ini.', 'info');
+      return;
+    }
+    setPreviewPostId(postId);
+    if (isPostPublishedNow(target) && !openedReadIdsRef.current.has(postId)) {
+      openedReadIdsRef.current.add(postId);
+      updateDoc(doc(db, 'internal_posts', postId), {
+        readCount: increment(1),
+      }).catch((err) => console.warn('Read counter update notice:', err));
+    }
+  };
+
+  const cleanThreadPartsForSave = threadParts
+    .map((p) => p.trim())
+    .filter((p) => p.length > 0);
+  const extractedTags = extractHashtags(
+    [postContent, ...cleanThreadPartsForSave].join(' '),
+    postTagsInput
+  );
+  const hasComposerPayload = Boolean(
+    postTitle.trim() ||
+      postContent.trim() ||
+      cleanThreadPartsForSave.length > 0 ||
+      postMediaFile
+  );
+
   const publishPostDraft = async () => {
     if (!user || isPublishingPost) return;
+    const cleanTitle = postTitle.trim();
     const cleanText = postContent.trim();
-    if (!cleanText && !postMediaFile) {
-      showToast('Tulis pesan atau lampirkan foto sebelum mempublikasikan.', 'error');
+
+    if (!cleanText && cleanThreadPartsForSave.length === 0 && !postMediaFile) {
+      showToast('Tulis karya, isi utas, atau lampirkan foto sebelum mempublikasikan.', 'error');
       return;
     }
 
@@ -519,37 +479,56 @@ export const Beranda: React.FC = () => {
       const schedMs =
         isAdmin && showPostSchedule && postScheduledAt ? Date.parse(postScheduledAt) : NaN;
       const isScheduledFuture = Number.isFinite(schedMs) && schedMs > Date.now();
+      const authorInstitution = normalizeAuthorInstitution(userData, role);
 
       await addDoc(collection(db, 'internal_posts'), {
         authorUid: user.uid,
         authorName:
           userData?.displayName || user.displayName || user.email?.split('@')[0] || 'Kader',
         authorPhoto: userData?.photoURL || user.photoURL || '',
+        authorRole: role || 'Anggota',
+        authorInstitution,
         isVerified: isAdmin || role === 'PC',
+        ...(cleanTitle ? { title: cleanTitle } : {}),
         content: cleanText,
+        ...(cleanThreadPartsForSave.length > 0 ? { threadParts: cleanThreadPartsForSave } : {}),
+        ...(extractedTags.length > 0 ? { tags: extractedTags } : {}),
+        ...(quotingPost ? { quotedPost: quotingPost } : {}),
         ...(mediaUrl ? { mediaUrl, mediaType } : {}),
         category: postCategory,
         likes: [],
         favorites: [],
         comments: [],
+        citationCount: 0,
+        readCount: 0,
         status: isScheduledFuture ? 'scheduled' : 'published',
         ...(isScheduledFuture ? { scheduledAt: new Date(schedMs).toISOString() } : {}),
         createdAt: new Date().toISOString(),
       });
 
+      if (quotingPost?.id && !isScheduledFuture) {
+        updateDoc(doc(db, 'internal_posts', quotingPost.id), {
+          citationCount: increment(1),
+        }).catch((err) => console.warn('Citation count increment notice:', err));
+      }
+
+      setPostTitle('');
       setPostContent('');
+      setPostTagsInput('');
+      setThreadParts([]);
+      setQuotingPost(null);
       clearPostMedia();
       setShowPostSchedule(false);
       setPostScheduledAt('');
       showToast(
         isScheduledFuture
-          ? 'Kiriman dijadwalkan untuk tayang otomatis.'
-          : 'Kiriman berhasil dipublikasikan ke linimasa.',
+          ? 'Karya dijadwalkan untuk tayang otomatis.'
+          : 'Karya berhasil diterbitkan ke Pustaka & Mimbar Pelajar.',
         'success'
       );
     } catch (err: any) {
       console.error('Create post error:', err);
-      showToast(err?.message || 'Gagal mempublikasikan kiriman.', 'error');
+      showToast(err?.message || 'Gagal menerbitkan karya.', 'error');
     } finally {
       setIsPublishingPost(false);
     }
@@ -568,7 +547,7 @@ export const Beranda: React.FC = () => {
       });
     } catch (err) {
       console.error('Like error:', err);
-      showToast('Gagal memperbarui suka kiriman.', 'error');
+      showToast('Gagal memperbarui apresiasi karya.', 'error');
     }
   };
 
@@ -580,12 +559,14 @@ export const Beranda: React.FC = () => {
         favorites: nextFavs,
       });
       showToast(
-        nextFavs.includes(user.uid) ? 'Kiriman ditandai bintang.' : 'Bintang kiriman dilepas.',
+        nextFavs.includes(user.uid)
+          ? 'Karya disimpan ke Pustaka pribadi.'
+          : 'Karya dihapus dari Pustaka tersimpan.',
         'info'
       );
     } catch (err) {
       console.error('Post favorite error:', err);
-      showToast('Gagal memperbarui tanda bintang kiriman.', 'error');
+      showToast('Gagal memperbarui status simpan karya.', 'error');
     }
   };
 
@@ -604,24 +585,25 @@ export const Beranda: React.FC = () => {
     });
   };
 
-  const handleEditPost = async (postId: string, newContent: string) => {
-    const clean = newContent.trim();
-    if (!clean) return;
+  const handleEditPost = async (postId: string, payload: PostEditPayload) => {
+    if (!payload.content && !payload.title) return;
     await updateDoc(doc(db, 'internal_posts', postId), {
-      content: clean,
+      title: payload.title,
+      content: payload.content,
+      tags: payload.tags,
       updatedAt: new Date().toISOString(),
     });
-    showToast('Kiriman berhasil diperbarui.', 'success');
+    showToast('Karya berhasil diperbarui.', 'success');
   };
 
   const handleUpdatePostCategory = async (postId: string, category: string) => {
     await updateDoc(doc(db, 'internal_posts', postId), { category });
-    showToast('Kategori kiriman diperbarui.', 'info');
+    showToast('Kategori karya diperbarui.', 'info');
   };
 
   const handleDeletePost = async (postId: string) => {
     await deleteDoc(doc(db, 'internal_posts', postId));
-    showToast('Kiriman dihapus dari linimasa.', 'info');
+    showToast('Karya dihapus dari Pustaka & Mimbar Pelajar.', 'info');
   };
 
   const getActivityText = (act: any): string => {
@@ -734,6 +716,13 @@ export const Beranda: React.FC = () => {
     },
   ].filter((a) => a.visible);
 
+  const filterCategories = [
+    'Semua',
+    ...POST_CATEGORIES,
+    'Tersimpan',
+    ...(hasScheduledPosts ? ['Terjadwal'] : []),
+  ];
+
   return (
     <div className="text-[var(--text-main)] space-y-5">
       {/* Compact Hero Header */}
@@ -748,7 +737,7 @@ export const Beranda: React.FC = () => {
               {userData?.displayName || user?.displayName || user?.email?.split('@')[0] || 'Kader'}
             </h1>
             <p className="text-xs text-white/75">
-              Ringkasan organisasi, akses cepat dokumen berbintang, stories 24 jam, dan linimasa kader.
+              Pustaka &amp; Mimbar Pelajar — ruang literasi puisi, pantun, artikel, esai, tanggapan, dan utas kader Cirebon.
             </p>
           </div>
 
@@ -851,71 +840,66 @@ export const Beranda: React.FC = () => {
 
       {/* Main 2-Column Content */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Left: Stories 24h + Composer + Internal Timeline */}
+        {/* Left: Pustaka & Mimbar Pelajar Composer + Search + Feed */}
         <div className="lg:col-span-8 space-y-5">
-          {/* Stories 24 Jam Strip */}
-          <section className="rounded-2xl bg-[var(--bg-card)] border border-[var(--border-main)] p-4 space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 min-w-0">
-                <h2 className="text-sm font-bold text-[var(--text-main)]">Stories Kader</h2>
-                <span className="text-xs text-[var(--text-muted)] tabular-nums">
-                  {activeStories.length} aktif 24 jam
-                </span>
-              </div>
-              {activeStories.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setViewerStoryIndex(0)}
-                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer shrink-0"
-                >
-                  <Play size={12} />
-                  <span>Pratinjau</span>
-                </button>
-              )}
-            </div>
-
-            <div className="flex items-center gap-3 overflow-x-auto pb-1">
-              <button
-                type="button"
-                onClick={() => storyInputRef.current?.click()}
-                className="w-20 h-28 rounded-2xl border-2 border-dashed border-emerald-500/60 bg-emerald-500/5 hover:bg-emerald-500/15 flex flex-col items-center justify-center gap-2 px-2 shrink-0 group cursor-pointer transition-colors"
-              >
-                <div className="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center">
-                  <Plus size={18} />
-                </div>
-                <span className="text-[11px] font-semibold text-[var(--text-main)] text-center leading-tight">
-                  Buat Story
-                </span>
-              </button>
-              <input
-                ref={storyInputRef}
-                type="file"
-                accept="image/*,video/*"
-                onChange={handleStoryFilePicked}
-                className="hidden"
-              />
-
-              {activeStories.length === 0 ? (
-                <p className="text-xs text-[var(--text-muted)] pl-1">
-                  Belum ada story aktif dalam 24 jam terakhir. Bagikan foto atau video kegiatan terbaru.
-                </p>
-              ) : (
-                activeStories.map((story, idx) => (
-                  <StoryThumbnailCard
-                    key={story.id}
-                    story={story}
-                    onClick={() => setViewerStoryIndex(idx)}
-                  />
-                ))
-              )}
-            </div>
-          </section>
-
-          {/* Feed Composer */}
+          {/* Pustaka & Mimbar Pelajar Composer */}
           <form
+            ref={composerRef}
             onSubmit={handleCreatePost}
-            className="rounded-2xl bg-[var(--bg-card)] border border-[var(--border-main)] p-4 space-y-3"
+            className="rounded-2xl bg-[var(--bg-card)] border border-[var(--border-main)] p-4 sm:p-5 space-y-3.5"
           >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-bold text-[var(--text-main)]">
+                  Tulis di Mimbar Pelajar
+                </h2>
+                <p className="text-[11px] text-[var(--text-muted)]">
+                  Puisi, pantun, artikel, esai, resensi, atau tanggapan berutas dari {normalizeAuthorInstitution(userData, role)}.
+                </p>
+              </div>
+              <select
+                value={postCategory}
+                onChange={(e) => setPostCategory(e.target.value as PostCategory)}
+                aria-label="Jenis karya tulis"
+                className="rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] px-3 py-1.5 text-xs font-semibold text-[var(--text-main)] outline-none focus:border-emerald-600"
+              >
+                {POST_CATEGORIES.map((cat) => (
+                  <option key={cat} value={cat}>
+                    {cat}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {/* Active Quote Banner */}
+            {quotingPost && (
+              <div className="rounded-xl border border-emerald-500/35 bg-emerald-500/5 p-3 space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 inline-flex items-center gap-1.5">
+                    <Quote size={12} />
+                    Mengutip karya {quotingPost.authorName}
+                    {quotingPost.category ? ` · ${quotingPost.category}` : ''}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setQuotingPost(null)}
+                    aria-label="Batal mengutip karya"
+                    className="p-1 rounded-md text-[var(--text-muted)] hover:text-[var(--text-main)] cursor-pointer"
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
+                {quotingPost.title && (
+                  <p className="text-xs font-bold text-[var(--text-main)] line-clamp-1">
+                    {quotingPost.title}
+                  </p>
+                )}
+                <p className="text-xs text-[var(--text-muted)] line-clamp-2">
+                  {quotingPost.excerpt}
+                </p>
+              </div>
+            )}
+
             <div className="flex items-start gap-3">
               <div className="w-10 h-10 rounded-xl bg-emerald-600 text-white font-bold text-sm flex items-center justify-center overflow-hidden shrink-0">
                 {userData?.photoURL || user?.photoURL ? (
@@ -929,12 +913,66 @@ export const Beranda: React.FC = () => {
                   (userData?.displayName || user?.email || 'K').charAt(0).toUpperCase()
                 )}
               </div>
-              <textarea
-                rows={2}
-                value={postContent}
-                onChange={(e) => setPostContent(e.target.value)}
-                placeholder="Bagikan pengumuman, laporan kegiatan, atau diskusi kader..."
-                className="flex-1 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] p-3 text-sm text-[var(--text-main)] outline-none focus:border-emerald-600 resize-y"
+              <div className="flex-1 space-y-2.5 min-w-0">
+                <input
+                  type="text"
+                  value={postTitle}
+                  onChange={(e) => setPostTitle(e.target.value)}
+                  maxLength={200}
+                  placeholder={`Judul ${postCategory.toLowerCase()} (opsional, dianjurkan untuk arsip Pustaka)...`}
+                  className="w-full rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] px-3.5 py-2 text-sm font-semibold text-[var(--text-main)] outline-none focus:border-emerald-600"
+                />
+                <textarea
+                  rows={postCategory === 'Puisi' || postCategory === 'Pantun' ? 4 : 3}
+                  value={postContent}
+                  onChange={(e) => setPostContent(e.target.value)}
+                  placeholder={CATEGORY_PLACEHOLDERS[postCategory]}
+                  className="w-full rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] p-3 text-sm text-[var(--text-main)] outline-none focus:border-emerald-600 resize-y"
+                />
+              </div>
+            </div>
+
+            {/* Thread Continuation Parts */}
+            {threadParts.length > 0 && (
+              <div className="space-y-2 pl-0 sm:pl-13">
+                {threadParts.map((part, idx) => (
+                  <div
+                    key={idx}
+                    className="rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] p-3 space-y-2"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold text-sky-700 dark:text-sky-400 tabular-nums">
+                        Bagian Utas #{idx + 2}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveThreadPart(idx)}
+                        className="text-[11px] font-semibold text-rose-600 dark:text-rose-400 hover:underline cursor-pointer"
+                      >
+                        Hapus bagian
+                      </button>
+                    </div>
+                    <textarea
+                      rows={2}
+                      value={part}
+                      onChange={(e) => handleUpdateThreadPart(idx, e.target.value)}
+                      placeholder={`Lanjutkan gagasan atau bait ke-${idx + 2}...`}
+                      className="w-full rounded-lg bg-[var(--bg-card)] border border-[var(--border-main)] p-2.5 text-sm text-[var(--text-main)] outline-none focus:border-emerald-600 resize-y"
+                    />
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* Topics / Tags Input */}
+            <div className="flex items-center gap-2 pl-0 sm:pl-13">
+              <Hash size={14} className="text-[var(--text-muted)] shrink-0" />
+              <input
+                type="text"
+                value={postTagsInput}
+                onChange={(e) => setPostTagsInput(e.target.value)}
+                placeholder="Topik / Tagar (pisahkan spasi atau koma, misal: #Aswaja #SastraPelajar #Makesta)"
+                className="flex-1 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] px-3 py-1.5 text-xs text-[var(--text-main)] outline-none focus:border-emerald-600"
               />
             </div>
 
@@ -982,7 +1020,7 @@ export const Beranda: React.FC = () => {
               </div>
             )}
 
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--border-main)]">
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-[var(--border-main)]">
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
@@ -990,7 +1028,7 @@ export const Beranda: React.FC = () => {
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--bg-app)] border border-[var(--border-main)] hover:border-emerald-500/50 text-xs font-semibold text-[var(--text-main)] transition-colors cursor-pointer"
                 >
                   <ImageIcon size={14} className="text-emerald-600 dark:text-emerald-400" />
-                  <span>Foto</span>
+                  <span>Ilustrasi</span>
                 </button>
                 <input
                   ref={postImageInputRef}
@@ -1000,17 +1038,14 @@ export const Beranda: React.FC = () => {
                   className="hidden"
                 />
 
-                <select
-                  value={postCategory}
-                  onChange={(e) => setPostCategory(e.target.value as PostCategory)}
-                  className="rounded-lg bg-[var(--bg-app)] border border-[var(--border-main)] px-2.5 py-1.5 text-xs font-semibold text-[var(--text-main)] outline-none focus:border-emerald-600"
+                <button
+                  type="button"
+                  onClick={handleAddThreadPart}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--bg-app)] border border-[var(--border-main)] hover:border-sky-500/50 text-xs font-semibold text-[var(--text-main)] transition-colors cursor-pointer"
                 >
-                  {POST_CATEGORIES.map((cat) => (
-                    <option key={cat} value={cat}>
-                      {cat}
-                    </option>
-                  ))}
-                </select>
+                  <Plus size={14} className="text-sky-600 dark:text-sky-400" />
+                  <span>Tambah Utas</span>
+                </button>
 
                 {isAdmin && (
                   <button
@@ -1033,7 +1068,7 @@ export const Beranda: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setShowDraftPreview(true)}
-                  disabled={!postContent.trim() && !postMediaFile}
+                  disabled={!hasComposerPayload}
                   className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] hover:border-emerald-500/50 disabled:opacity-45 text-[var(--text-main)] text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
                 >
                   <Eye size={14} />
@@ -1041,7 +1076,7 @@ export const Beranda: React.FC = () => {
                 </button>
                 <button
                   type="submit"
-                  disabled={isPublishingPost || (!postContent.trim() && !postMediaFile)}
+                  disabled={isPublishingPost || !hasComposerPayload}
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-45 text-white text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
                 >
                   {isPublishingPost ? (
@@ -1049,46 +1084,139 @@ export const Beranda: React.FC = () => {
                   ) : (
                     <Send size={14} />
                   )}
-                  <span>{isPublishingPost ? 'Mengirim...' : 'Publikasikan'}</span>
+                  <span>{isPublishingPost ? 'Menerbitkan...' : 'Terbitkan'}</span>
                 </button>
               </div>
             </div>
           </form>
 
-          {/* Feed Filter + Timeline */}
-          <section className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-sm font-bold text-[var(--text-main)]">Linimasa Organisasi</h2>
-              <div className="flex items-center gap-1 p-1 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] overflow-x-auto">
-                {[
-                  'Semua',
-                  ...POST_CATEGORIES,
-                  ...(hasScheduledPosts ? ['Terjadwal'] : []),
-                ].map((cat) => (
+          {/* Indeks & Pencarian Pustaka Pelajar (Google Scholar Bar) */}
+          <section className="rounded-2xl bg-[var(--bg-card)] border border-[var(--border-main)] p-4 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div className="relative flex-1">
+                <Search
+                  size={15}
+                  className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)]"
+                />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Cari judul karya, puisi, penulis, komisariat, atau #topik..."
+                  className="w-full rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] pl-9 pr-8 py-2 text-xs text-[var(--text-main)] outline-none focus:border-emerald-600"
+                />
+                {searchQuery && (
                   <button
-                    key={cat}
                     type="button"
-                    onClick={() => setFeedCategoryFilter(cat)}
+                    onClick={() => setSearchQuery('')}
+                    aria-label="Hapus pencarian"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)] hover:text-[var(--text-main)] cursor-pointer"
+                  >
+                    <X size={14} />
+                  </button>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                <select
+                  value={sortMode}
+                  onChange={(e) => setSortMode(e.target.value as PostSortMode)}
+                  aria-label="Urutkan karya"
+                  className="rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] px-3 py-2 text-xs font-semibold text-[var(--text-main)] outline-none focus:border-emerald-600"
+                >
+                  <option value="terbaru">Terbaru</option>
+                  <option value="paling_dikutip">Paling Banyak Dikutip</option>
+                  <option value="populer">Paling Populer</option>
+                </select>
+
+                {user?.uid && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setAuthorUidFilter((prev) => (prev === user.uid ? null : user.uid))
+                    }
                     className={cn(
-                      'px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer',
-                      feedCategoryFilter === cat
-                        ? 'bg-emerald-600 text-white'
-                        : 'text-[var(--text-muted)] hover:text-[var(--text-main)]'
+                      'inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer',
+                      authorUidFilter === user.uid
+                        ? 'bg-emerald-600 border-emerald-600 text-white'
+                        : 'bg-[var(--bg-app)] border-[var(--border-main)] text-[var(--text-main)] hover:border-emerald-500/45'
                     )}
                   >
-                    {cat}
+                    <UserCheck size={14} />
+                    <span>Karya Saya</span>
                   </button>
-                ))}
+                )}
               </div>
+            </div>
+
+            {/* Category Tabs */}
+            <div className="flex items-center gap-1 p-1 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] overflow-x-auto">
+              {filterCategories.map((cat) => (
+                <button
+                  key={cat}
+                  type="button"
+                  onClick={() => setFeedCategoryFilter(cat)}
+                  className={cn(
+                    'px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer shrink-0',
+                    feedCategoryFilter === cat
+                      ? 'bg-emerald-600 text-white'
+                      : 'text-[var(--text-muted)] hover:text-[var(--text-main)]'
+                  )}
+                >
+                  {cat}
+                </button>
+              ))}
+            </div>
+
+            {/* Selected Author Filter Banner */}
+            {authorUidFilter && activeAuthorSummary && (
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--border-main)] text-xs">
+                <div className="flex flex-wrap items-center gap-2 min-w-0">
+                  <span className="font-bold text-[var(--text-main)]">
+                    Portofolio: {activeAuthorSummary.authorName}
+                  </span>
+                  {activeAuthorSummary.authorInstitution && (
+                    <>
+                      <span className="text-[var(--text-muted)]" aria-hidden="true">·</span>
+                      <span className="text-[var(--text-muted)]">
+                        {activeAuthorSummary.authorInstitution}
+                      </span>
+                    </>
+                  )}
+                  <span className="text-[var(--text-muted)]" aria-hidden="true">·</span>
+                  <span className="text-emerald-700 dark:text-emerald-400 font-semibold tabular-nums">
+                    {activeAuthorSummary.worksCount} karya · {activeAuthorSummary.citationsCount} sitasi · {activeAuthorSummary.readsCount} dibaca
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setAuthorUidFilter(null)}
+                  className="text-xs font-semibold text-rose-600 dark:text-rose-400 hover:underline cursor-pointer"
+                >
+                  Tampilkan semua penulis
+                </button>
+              </div>
+            )}
+          </section>
+
+          {/* Feed Stream */}
+          <section className="space-y-4">
+            <div className="flex items-center justify-between gap-2 px-0.5">
+              <h2 className="text-sm font-bold text-[var(--text-main)]">
+                Pustaka &amp; Mimbar Pelajar
+              </h2>
+              <span className="text-xs text-[var(--text-muted)] tabular-nums">
+                {visiblePosts.length} karya ditampilkan
+              </span>
             </div>
 
             {visiblePosts.length === 0 ? (
               <div className="rounded-2xl bg-[var(--bg-card)] border border-[var(--border-main)] p-10 text-center space-y-1.5">
                 <p className="text-sm font-semibold text-[var(--text-main)]">
-                  Belum ada kiriman di kategori ini
+                  Belum ada karya yang cocok dengan filter ini
                 </p>
                 <p className="text-xs text-[var(--text-muted)]">
-                  Gunakan kolom komposer di atas untuk membagikan kabar kegiatan atau pengumuman kader.
+                  Tulis puisi, pantun, esai, atau tanggapan baru lewat mimbar di atas, atau ubah kata kunci pencarian.
                 </p>
               </div>
             ) : (
@@ -1103,9 +1231,15 @@ export const Beranda: React.FC = () => {
                     onLike={() => handleToggleLike(post)}
                     onFavorite={() => handleTogglePostFavorite(post)}
                     onComment={(text) => handleAddComment(post, text)}
-                    onEdit={(content) => handleEditPost(post.id, content)}
+                    onQuote={handleStartQuote}
+                    onOpenQuoted={handleOpenPostPreview}
+                    onSelectTag={(tag) => setSearchQuery(tag)}
+                    onFilterAuthor={(uid) =>
+                      setAuthorUidFilter((prev) => (prev === uid ? null : uid))
+                    }
+                    onEdit={(payload) => handleEditPost(post.id, payload)}
                     onUpdateCategory={(cat) => handleUpdatePostCategory(post.id, cat)}
-                    onPreview={() => setPreviewPostId(post.id)}
+                    onPreview={() => handleOpenPostPreview(post.id)}
                     onDelete={() => handleDeletePost(post.id)}
                   />
                 ))}
@@ -1114,8 +1248,108 @@ export const Beranda: React.FC = () => {
           </section>
         </div>
 
-        {/* Right: Item Berbintang, Agenda Mendatang, Aktivitas Terkini */}
+        {/* Right: Indeks Penulis Scholar, Item Berbintang, Agenda Mendatang, Aktivitas Terkini */}
         <aside className="lg:col-span-4 space-y-5">
+          {/* Indeks Penulis & Karya Pelajar (Google Scholar Summary) */}
+          <section className="rounded-2xl bg-[var(--bg-card)] border border-[var(--border-main)] p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-sm font-bold text-[var(--text-main)] inline-flex items-center gap-1.5">
+                <Award size={15} className="text-emerald-600 dark:text-emerald-400" />
+                <span>Indeks Penulis Kader</span>
+              </h2>
+              <span className="text-[11px] text-[var(--text-muted)] tabular-nums">
+                Top {topAuthors.length}
+              </span>
+            </div>
+
+            {activeAuthorSummary && !authorUidFilter && (
+              <div className="rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] p-3 space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-[var(--text-main)] truncate">
+                    Portofolio Anda
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => user?.uid && setAuthorUidFilter(user.uid)}
+                    className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer shrink-0"
+                  >
+                    Filter karya
+                  </button>
+                </div>
+                <div className="grid grid-cols-3 gap-2 text-center pt-1">
+                  <div>
+                    <p className="text-sm font-bold tabular-nums text-[var(--text-main)]">
+                      {activeAuthorSummary.worksCount}
+                    </p>
+                    <p className="text-[10px] text-[var(--text-muted)]">Karya</p>
+                  </div>
+                  <div>
+                    <p className="text-sm font-bold tabular-nums text-[var(--text-main)]">
+                      {activeAuthorSummary.citationsCount}
+                    </p>
+                    <p className="text-[10px] text-[var(--text-muted)]">Sitasi</p>
+                  </div>
+                  <div>
+                    <p className="text-sm font-bold tabular-nums text-[var(--text-main)]">
+                      {activeAuthorSummary.readsCount}
+                    </p>
+                    <p className="text-[10px] text-[var(--text-muted)]">Dibaca</p>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {topAuthors.length === 0 ? (
+              <p className="text-xs text-[var(--text-muted)] leading-relaxed">
+                Belum ada indeks penulis tercatat. Terbitkan karya pertama untuk masuk daftar indeks pustaka.
+              </p>
+            ) : (
+              <div className="divide-y divide-[var(--border-main)]">
+                {topAuthors.map((author) => (
+                  <button
+                    key={author.uid}
+                    type="button"
+                    onClick={() =>
+                      setAuthorUidFilter((prev) => (prev === author.uid ? null : author.uid))
+                    }
+                    className="w-full py-2.5 first:pt-0 last:pb-0 flex items-center justify-between gap-2.5 text-left group cursor-pointer"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div className="w-8 h-8 rounded-lg bg-emerald-600 text-white text-xs font-bold flex items-center justify-center overflow-hidden shrink-0">
+                        {author.authorPhoto ? (
+                          <img
+                            src={author.authorPhoto}
+                            alt={author.authorName}
+                            className="w-full h-full object-cover"
+                            referrerPolicy="no-referrer"
+                          />
+                        ) : (
+                          author.authorName.charAt(0).toUpperCase()
+                        )}
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold text-[var(--text-main)] group-hover:text-emerald-700 dark:group-hover:text-emerald-400 truncate">
+                          {author.authorName}
+                        </p>
+                        <p className="text-[11px] text-[var(--text-muted)] truncate">
+                          {author.authorInstitution || 'Kader Pelajar'}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="text-right shrink-0 tabular-nums">
+                      <p className="text-xs font-bold text-emerald-700 dark:text-emerald-400">
+                        {author.citationsCount} sitasi
+                      </p>
+                      <p className="text-[10px] text-[var(--text-muted)]">
+                        {author.worksCount} karya
+                      </p>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
+          </section>
+
           {/* Panel Item Berbintang (Akses Langsung) */}
           <section className="rounded-2xl bg-[var(--bg-card)] border border-[var(--border-main)] p-4 space-y-3">
             <div className="flex items-center justify-between gap-2">
@@ -1276,33 +1510,6 @@ export const Beranda: React.FC = () => {
         </aside>
       </div>
 
-      {/* Story Editor Modal */}
-      {storyDraftFile && (
-        <StoryEditor
-          file={storyDraftFile}
-          type={storyDraftType}
-          authorName={
-            userData?.displayName || user?.displayName || user?.email?.split('@')[0] || 'Kader'
-          }
-          authorPhoto={userData?.photoURL || user?.photoURL || ''}
-          isAdmin={isAdmin}
-          onShare={handleShareStory}
-          onClose={() => setStoryDraftFile(null)}
-        />
-      )}
-
-      {/* Story 24h Viewer Modal */}
-      {viewerStoryIndex !== null && activeStories.length > 0 && (
-        <StoryViewerModal
-          stories={activeStories}
-          initialIndex={viewerStoryIndex}
-          currentUid={user?.uid}
-          isAdmin={isAdmin}
-          onClose={() => setViewerStoryIndex(null)}
-          onDeleteStory={handleDeleteStory}
-        />
-      )}
-
       {/* Draft Post Preview Modal */}
       <PostPreviewModal
         isOpen={showDraftPreview}
@@ -1313,8 +1520,13 @@ export const Beranda: React.FC = () => {
           authorName:
             userData?.displayName || user?.displayName || user?.email?.split('@')[0] || 'Kader',
           authorPhoto: userData?.photoURL || user?.photoURL || '',
+          authorInstitution: normalizeAuthorInstitution(userData, role),
           isVerified: isAdmin || role === 'PC',
+          title: postTitle.trim() || undefined,
           content: postContent.trim(),
+          threadParts: cleanThreadPartsForSave,
+          tags: extractedTags,
+          quotedPost: quotingPost,
           mediaUrl: postMediaPreview || undefined,
           mediaType: postMediaPreview ? 'image' : undefined,
           category: postCategory,
@@ -1330,7 +1542,7 @@ export const Beranda: React.FC = () => {
         onPublishDraft={publishPostDraft}
       />
 
-      {/* Live Timeline Post Preview Modal */}
+      {/* Live Pustaka & Mimbar Pelajar Reader Modal */}
       <PostPreviewModal
         isOpen={Boolean(activePreviewPost)}
         post={activePreviewPost}
@@ -1340,14 +1552,15 @@ export const Beranda: React.FC = () => {
         onFavorite={
           activePreviewPost ? () => handleTogglePostFavorite(activePreviewPost) : undefined
         }
+        onQuote={activePreviewPost ? () => handleStartQuote(activePreviewPost) : undefined}
         onShare={
           activePreviewPost
             ? async () => {
                 const ok = await copyToClipboard(
-                  `${activePreviewPost.authorName}: ${activePreviewPost.content}\n${window.location.href}`
+                  `${activePreviewPost.title ? `${activePreviewPost.title} — ` : ''}${activePreviewPost.authorName}: ${activePreviewPost.content}\n${window.location.href}`
                 );
                 showToast(
-                  ok ? 'Teks dan tautan disalin.' : 'Gagal menyalin tautan.',
+                  ok ? 'Teks karya dan tautan disalin.' : 'Gagal menyalin tautan.',
                   ok ? 'info' : 'error'
                 );
               }

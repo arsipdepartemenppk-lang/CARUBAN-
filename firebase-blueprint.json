@@ -682,6 +682,38 @@
         "updated_at": { "type": "string", "format": "date-time" }
       },
       "required": ["workspace_id", "judul_rapat", "jenis_rapat", "tanggal", "pimpinan_rapat", "notulis_nama", "pembahasan", "status", "created_by", "created_at"]
+    },
+    "InternalPost": {
+      "title": "InternalPost",
+      "description": "Karya tulis, puisi, pantun, artikel, esai, resensi, dan utas Pustaka & Mimbar Pelajar",
+      "type": "object",
+      "properties": {
+        "authorUid": { "type": "string" },
+        "authorName": { "type": "string", "maxLength": 200 },
+        "authorPhoto": { "type": "string", "maxLength": 2000 },
+        "authorRole": { "type": "string", "maxLength": 80 },
+        "authorInstitution": { "type": "string", "maxLength": 160 },
+        "authorZona": { "type": "string", "maxLength": 60 },
+        "isVerified": { "type": "boolean" },
+        "title": { "type": "string", "maxLength": 220 },
+        "content": { "type": "string", "maxLength": 10000 },
+        "threadParts": { "type": "array", "items": { "type": "string" } },
+        "tags": { "type": "array", "items": { "type": "string" } },
+        "quotedPost": { "type": "object" },
+        "mediaUrl": { "type": "string", "maxLength": 2000 },
+        "mediaType": { "type": "string", "enum": ["image", "video", "audio"] },
+        "category": { "type": "string", "maxLength": 80 },
+        "likes": { "type": "array", "items": { "type": "string" } },
+        "favorites": { "type": "array", "items": { "type": "string" } },
+        "comments": { "type": "array", "items": { "type": "object" } },
+        "citationCount": { "type": "integer" },
+        "readCount": { "type": "integer" },
+        "status": { "type": "string", "enum": ["published", "scheduled"] },
+        "scheduledAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["authorUid", "authorName", "status", "createdAt"]
     }
   },
   "firestore": {
@@ -699,8 +731,8 @@
     "/presence/{userId}": { "schema": "object", "description": "Status kehadiran realtime" },
     "/members/{memberId}": { "schema": "Member", "description": "Koleksi data Anggota" },
     "/pimpinan/{id}": { "schema": "object", "description": "Database Pimpinan PAC/PR/PK" },
-    "/internal_posts/{postId}": { "schema": "object", "description": "Koleksi postingan internal" },
-    "/stories/{storyId}": { "schema": "object", "description": "Koleksi cerita/story" },
+    "/internal_posts/{postId}": { "schema": "InternalPost", "description": "Koleksi karya Pustaka & Mimbar Pelajar" },
+    "/stories/{storyId}": { "schema": "object", "description": "Koleksi legacy nonaktif (fitur Story dihapus permanen)" },
     "/suratMasuk/{suratId}": { "schema": "object", "description": "Koleksi Surat Masuk" },
     "/suratKeluar/{suratId}": { "schema": "object", "description": "Koleksi Surat Keluar" },
     "/agendas/{agendaId}": { "schema": "Agenda", "description": "Buku Agenda Digital" },

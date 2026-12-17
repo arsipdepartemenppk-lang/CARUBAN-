@@ -1338,49 +1338,41 @@ service cloud.firestore {
     function isValidInternalPostCreate(data) {
       return data.keys().hasAll(['authorUid', 'authorName', 'status', 'createdAt']) &&
              data.keys().hasOnly([
-               'authorUid', 'authorName', 'authorPhoto', 'isVerified', 'content',
+               'authorUid', 'authorName', 'authorPhoto', 'authorRole', 'authorInstitution', 'authorZona',
+               'isVerified', 'title', 'content', 'threadParts', 'tags', 'quotedPost',
                'mediaUrl', 'mediaType', 'category', 'likes', 'favorites', 'comments',
-               'upvotes', 'downvotes', 'status', 'scheduledAt', 'createdAt', 'updatedAt'
+               'upvotes', 'downvotes', 'citationCount', 'readCount',
+               'status', 'scheduledAt', 'createdAt', 'updatedAt'
              ]) &&
              data.authorUid == request.auth.uid &&
              data.authorName is string && data.authorName.size() <= 200 &&
              (!('authorPhoto' in data) || (data.authorPhoto is string && data.authorPhoto.size() <= 2000)) &&
+             (!('authorRole' in data) || (data.authorRole is string && data.authorRole.size() <= 80)) &&
+             (!('authorInstitution' in data) || (data.authorInstitution is string && data.authorInstitution.size() <= 160)) &&
+             (!('authorZona' in data) || (data.authorZona is string && data.authorZona.size() <= 60)) &&
              (!('isVerified' in data) || data.isVerified is bool) &&
+             (!('title' in data) || (data.title is string && data.title.size() <= 220)) &&
              (!('content' in data) || (data.content is string && data.content.size() <= 10000)) &&
+             (!('threadParts' in data) || (data.threadParts is list && data.threadParts.size() <= 12)) &&
+             (!('tags' in data) || (data.tags is list && data.tags.size() <= 8)) &&
+             (!('quotedPost' in data) || data.quotedPost == null || (data.quotedPost is map && data.quotedPost.size() <= 10)) &&
              (!('mediaUrl' in data) || (data.mediaUrl is string && data.mediaUrl.size() <= 2000)) &&
-             (!('mediaType' in data) || data.mediaType in ['image', 'video']) &&
+             (!('mediaType' in data) || data.mediaType in ['image', 'video', 'audio']) &&
              (!('category' in data) || (data.category is string && data.category.size() <= 80)) &&
              (!('likes' in data) || (data.likes is list && data.likes.size() <= 2000)) &&
              (!('favorites' in data) || (data.favorites is list && data.favorites.size() <= 2000)) &&
              (!('comments' in data) || (data.comments is list && data.comments.size() <= 2000)) &&
              (!('upvotes' in data) || (data.upvotes is list && data.upvotes.size() <= 2000)) &&
              (!('downvotes' in data) || (data.downvotes is list && data.downvotes.size() <= 2000)) &&
+             (!('citationCount' in data) || (data.citationCount is int && data.citationCount >= 0 && data.citationCount <= 100000)) &&
+             (!('readCount' in data) || (data.readCount is int && data.readCount >= 0 && data.readCount <= 10000000)) &&
              data.status in ['published', 'scheduled'] &&
              (!('scheduledAt' in data) || data.scheduledAt == null || (data.scheduledAt is string && data.scheduledAt.size() <= 64)) &&
              (data.createdAt is timestamp || (data.createdAt is string && data.createdAt.size() <= 64)) &&
              (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
     }
 
-    function isValidStoryData(data) {
-      return data.keys().hasAll(['authorUid', 'authorName', 'mediaUrl', 'mediaType', 'status', 'createdAt']) &&
-             data.keys().hasOnly([
-               'authorUid', 'authorName', 'authorPhoto', 'authorRole',
-               'mediaUrl', 'mediaType', 'music', 'status', 'scheduledAt',
-               'createdAt', 'expiresAt'
-             ]) &&
-             data.authorName is string && data.authorName.size() <= 200 &&
-             (!('authorPhoto' in data) || (data.authorPhoto is string && data.authorPhoto.size() <= 2000)) &&
-             (!('authorRole' in data) || (data.authorRole is string && data.authorRole.size() <= 80)) &&
-             data.mediaUrl is string && data.mediaUrl.size() > 0 && data.mediaUrl.size() <= 2000 &&
-             data.mediaType in ['image', 'video'] &&
-             (!('music' in data) || data.music is map) &&
-             data.status in ['published', 'scheduled'] &&
-             (!('scheduledAt' in data) || data.scheduledAt == null || (data.scheduledAt is string && data.scheduledAt.size() <= 64)) &&
-             (data.createdAt is timestamp || (data.createdAt is string && data.createdAt.size() <= 64)) &&
-             (!('expiresAt' in data) || (data.expiresAt is string && data.expiresAt.size() <= 64));
-    }
-
-    // Social, Community, & Communication
+    // Social, Community, & Pustaka Mimbar Pelajar
     match /internal_posts/{id} {
       allow read: if isAdmin() || (
         isSignedIn() && (
@@ -1397,38 +1389,36 @@ service cloud.firestore {
           request.resource.data.authorUid == resource.data.authorUid &&
           (!('createdAt' in resource.data) || request.resource.data.createdAt == resource.data.createdAt) &&
           request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-            'content', 'category', 'mediaUrl', 'mediaType', 'status', 'scheduledAt', 'updatedAt'
+            'title', 'content', 'threadParts', 'tags', 'category',
+            'authorInstitution', 'authorZona', 'mediaUrl', 'mediaType',
+            'status', 'scheduledAt', 'updatedAt'
           ]) &&
+          (!('title' in request.resource.data) || (request.resource.data.title is string && request.resource.data.title.size() <= 220)) &&
           (!('content' in request.resource.data) || (request.resource.data.content is string && request.resource.data.content.size() <= 10000)) &&
+          (!('threadParts' in request.resource.data) || (request.resource.data.threadParts is list && request.resource.data.threadParts.size() <= 12)) &&
+          (!('tags' in request.resource.data) || (request.resource.data.tags is list && request.resource.data.tags.size() <= 8)) &&
           (!('category' in request.resource.data) || (request.resource.data.category is string && request.resource.data.category.size() <= 80)) &&
           (!('updatedAt' in request.resource.data) || (request.resource.data.updatedAt is string && request.resource.data.updatedAt.size() <= 64))
         ) ||
         (
           (!('status' in resource.data) || resource.data.status == 'published') &&
-          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['likes', 'comments', 'favorites', 'upvotes', 'downvotes']) &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'likes', 'comments', 'favorites', 'upvotes', 'downvotes', 'citationCount', 'readCount'
+          ]) &&
           (!('likes' in request.resource.data) || (request.resource.data.likes is list && request.resource.data.likes.size() <= 2000)) &&
           (!('comments' in request.resource.data) || (request.resource.data.comments is list && request.resource.data.comments.size() <= 2000)) &&
           (!('favorites' in request.resource.data) || (request.resource.data.favorites is list && request.resource.data.favorites.size() <= 2000)) &&
           (!('upvotes' in request.resource.data) || (request.resource.data.upvotes is list && request.resource.data.upvotes.size() <= 2000)) &&
-          (!('downvotes' in request.resource.data) || (request.resource.data.downvotes is list && request.resource.data.downvotes.size() <= 2000))
+          (!('downvotes' in request.resource.data) || (request.resource.data.downvotes is list && request.resource.data.downvotes.size() <= 2000)) &&
+          (!('citationCount' in request.resource.data) || (request.resource.data.citationCount is int && request.resource.data.citationCount >= 0 && request.resource.data.citationCount <= 100000)) &&
+          (!('readCount' in request.resource.data) || (request.resource.data.readCount is int && request.resource.data.readCount >= 0 && request.resource.data.readCount <= 10000000))
         )
       );
       allow delete: if isAdmin() || (isSignedIn() && resource.data.authorUid == request.auth.uid);
     }
     match /stories/{id} {
-      allow read: if isSignedIn();
-      allow create: if isSignedIn() && isValidId(id) &&
-                       request.resource.data.authorUid == request.auth.uid &&
-                       isValidStoryData(request.resource.data);
-      allow update: if isSignedIn() && isValidId(id) && (
-        isAdmin() ||
-        (
-          resource.data.authorUid == request.auth.uid &&
-          request.resource.data.authorUid == resource.data.authorUid &&
-          isValidStoryData(request.resource.data)
-        )
-      );
-      allow delete: if isAdmin() || (isSignedIn() && resource.data.authorUid == request.auth.uid);
+      allow read: if false;
+      allow write: if false;
     }
     match /chat_rooms/{id} {
       allow read: if isSignedIn() && (isAdmin() || ('members' in resource.data && resource.data.members is list && request.auth.uid in resource.data.members));
