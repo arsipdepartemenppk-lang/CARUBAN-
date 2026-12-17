@@ -4,18 +4,32 @@ import path from 'path';
 import JSZip from 'jszip';
 import multer from 'multer';
 import { IPNU_ZONES, IPPNU_ZONES } from '../constants/zones';
+import {
+  computeMasterPkStatusAktif,
+  flatStrukturToGrouped,
+  formatPacInduk,
+  inferJenisLembaga,
+  JenisLembaga,
+  KelengkapanArsipSk,
+  mapStatusAktifToLegacyStatus,
+  MasterPkStatusAktif,
+  MasterPkStrukturGrouped,
+  normalizeInstitutionMatchKey,
+  PkStrukturItem,
+} from '../utils/masterPkUtils';
 
-export interface ParsedSkStrukturItem {
-  jabatan: string;
-  nama: string;
+export type ParsedSkStrukturItem = PkStrukturItem & {
   kategori: 'Pelindung & Pembina' | 'Badan Pengurus Harian' | 'Departemen' | 'Lembaga';
-}
+};
 
 export interface ParsedDrivePkRecord {
   driveFileId: string;
   driveFileName: string;
   driveFileUrl: string;
+  folderName?: string;
   namaPK: string;
+  jenisLembaga: JenisLembaga;
+  pacInduk: string;
   organisasi: 'IPNU' | 'IPPNU';
   kecamatan: string;
   zona: string;
@@ -24,10 +38,15 @@ export interface ParsedDrivePkRecord {
   namaSekretaris: string;
   namaPembina: string;
   strukturKepengurusan: ParsedSkStrukturItem[];
+  struktur: MasterPkStrukturGrouped;
   nomor_sk: string;
   masaKhidmat: string;
   tgl_mulai_sk: string;
   tgl_berakhir_sk: string;
+  kelengkapanArsip: KelengkapanArsipSk;
+  fileSpUrl: string;
+  fileLampiranUrl: string;
+  statusAktif: MasterPkStatusAktif;
   status: 'Aktif' | 'Vakum' | 'Non Aktif';
   status_sk: 'active' | 'expired';
 }
@@ -85,38 +104,16 @@ function parseIndoDateToIso(raw?: string): string {
 }
 
 export function evaluateSkValidityStatus(tglBerakhir?: string, masaKhidmat?: string): {
+  statusAktif: MasterPkStatusAktif;
   status: 'Aktif' | 'Vakum' | 'Non Aktif';
   status_sk: 'active' | 'expired';
 } {
-  const todayStr = new Date().toISOString().slice(0, 10);
-  if (tglBerakhir && /^\d{4}-\d{2}-\d{2}$/.test(tglBerakhir)) {
-    if (todayStr <= tglBerakhir) {
-      return { status: 'Aktif', status_sk: 'active' };
-    }
-    const diffDays = Math.floor(
-      (new Date(todayStr).getTime() - new Date(tglBerakhir).getTime()) / (1000 * 60 * 60 * 24)
-    );
-    return {
-      status: diffDays <= 365 ? 'Vakum' : 'Non Aktif',
-      status_sk: 'expired',
-    };
-  }
-
-  // Fallback using Masa Khidmat end year if exact date wasn't stated
-  const yearMatch = (masaKhidmat || '').match(/(\d{4})\s*[-–]\s*(\d{4})/);
-  if (yearMatch) {
-    const endYear = parseInt(yearMatch[2], 10);
-    const currentYear = new Date().getFullYear();
-    if (currentYear < endYear) {
-      return { status: 'Aktif', status_sk: 'active' };
-    }
-    if (currentYear === endYear) {
-      return { status: 'Vakum', status_sk: 'expired' };
-    }
-    return { status: 'Non Aktif', status_sk: 'expired' };
-  }
-
-  return { status: 'Vakum', status_sk: 'expired' };
+  const statusAktif = computeMasterPkStatusAktif(tglBerakhir, masaKhidmat);
+  return {
+    statusAktif,
+    status: mapStatusAktifToLegacyStatus(statusAktif),
+    status_sk: statusAktif === 'Perlu Revitalisasi' ? 'expired' : 'active',
+  };
 }
 
 const UPPERCASE_WORDS = new Set([
@@ -441,8 +438,8 @@ function isSkFooterNoise(line: string): boolean {
   );
 }
 
-const DECREE_NOISE_LABEL_REGEX = /^(Lampiran|Nomor|Tentang|Menimbang|Mengingat|Memperhatikan|Memutuskan|Menetapkan|Pertama|Kedua|Ketiga|Keempat|Kelima|Ditetapkan|Pada\s+tanggal|Tembusan|Surat\s+Pengesahan|Masa\s+Khidmat|Berlaku)/i;
-const DECREE_NOISE_VALUE_REGEX = /^(Bahwa\b|Undang|Peraturan|Keputusan|Kongres|Konferensi|Mengesahkan\b|Berlaku\b|Ditetapkan\b|Surat\s+Pengesahan)/i;
+const DECREE_NOISE_LABEL_REGEX = /^(Lampiran|Nomor|Tentang|Menimbang|Mengingat|Memperhatikan|Memutuskan|Menetapkan|Pertama|Kedua|Ketiga|Keempat|Kelima|Ditetapkan|Pada\s+tanggal|Tembusan|Surat\s+Pengesahan|Masa\s+Khidmat|Berlaku|Bismillah|Assalamu|Dengan\s+senantiasa|Wallahul|Salinan|Arsip|Ketua\s+Umum|Sekretaris\s+Umum|Pimpinan\s+Cabang|Tanggal|Hijriyah|Hijriah|Masehi)/i;
+const DECREE_NOISE_VALUE_REGEX = /^(Bahwa\b|Undang|Peraturan|Keputusan|Kongres|Konferensi|Mengesahkan\b|Berlaku\b|Ditetapkan\b|Surat\s+Pengesahan|Assalamu|Bismillah|Wallahul|Menimbang\b|Mengingat\b|Memutuskan\b|Tembusan\b|Jakarta\b|Cirebon\b|Arsip\b)/i;
 
 function parseStrukturFromContent(content: ExtractedDocContent): ParsedSkStrukturItem[] {
   const items: ParsedSkStrukturItem[] = [];
@@ -452,7 +449,8 @@ function parseStrukturFromContent(content: ExtractedDocContent): ParsedSkStruktu
     const nama = cleanPersonName(rawNama);
     if (!jabatan || !nama || isSkFooterNoise(nama)) return;
     if (DECREE_NOISE_LABEL_REGEX.test(jabatan) || DECREE_NOISE_VALUE_REGEX.test(nama)) return;
-    if (nama.length > 90) return;
+    if (nama.length < 2 || nama.length > 90) return;
+    if (/^[-–—_./\\:]+$/.test(nama) || /^\d+$/.test(nama)) return;
     const kategori = forcedCategory || classifyRoleCategory(jabatan);
     items.push({ jabatan, nama, kategori });
   };
@@ -638,53 +636,57 @@ function parseStrukturFromContent(content: ExtractedDocContent): ParsedSkStruktu
   });
 }
 
-export function parseSkTextToRecord(
-  content: ExtractedDocContent,
-  meta: { driveFileId: string; driveFileName: string; driveFileUrl: string }
-): ParsedDrivePkRecord | null {
-  const { plainText } = content;
-  if (!plainText || plainText.length < 80) return null;
+interface SpOnlyHint {
+  namaPK: string;
+  organisasi: 'IPNU' | 'IPPNU';
+  masaKhidmat: string;
+  nomor_sk: string;
+  tgl_mulai_sk: string;
+  tgl_berakhir_sk: string;
+  fileSpUrl: string;
+}
 
-  // Verify this is a PK Komisariat document (skip non-komisariat manuals like PEDOMAN MOP)
-  const hasSusunanHeading =
-    /(?:SUSUNAN|STRUKTUR)\s+(?:KE)?PENGURUS(?:AN)?/i.test(plainText) ||
-    /BADAN\s+PENGURUS\s+HARIAN/i.test(plainText);
-  const isSkDoc =
-    /SURAT\s+PENGESAHAN/i.test(plainText) ||
-    (hasSusunanHeading && /PIMPINAN\s+KOMISARIAT|PK\.?\s*IPP?NU/i.test(`${plainText}\n${meta.driveFileName}`));
-  if (!isSkDoc) return null;
-
-  // Struktur Kepengurusan & Nama Ketua — wajib ada data struktur kepengurusan.
-  // Dokumen Surat Pengesahan saja (tanpa data struktur kepengurusan) tidak dimasukkan.
-  const strukturKepengurusan = parseStrukturFromContent(content);
-  const hasSuratPengesahanOnly = /SURAT\s+PENGESAHAN/i.test(plainText) && strukturKepengurusan.length < 2;
-  if (strukturKepengurusan.length === 0 || hasSuratPengesahanOnly) {
-    return null;
-  }
-
+function parseDocumentCommonFields(
+  plainText: string,
+  meta: { driveFileId: string; driveFileName: string; driveFileUrl: string; folderName?: string }
+) {
+  const combinedSource = `${plainText}\n${meta.driveFileName}\n${meta.folderName || ''}`;
+  const isIpnuAndIppnu = /\bIPNU\s*(?:&|\/|DAN|-)\s*IPPNU\b/i.test(combinedSource);
   const isIppnu =
-    /IKATAN\s+PELAJAR\s+PUTRI\s+NAHDLATUL\s+ULAMA/i.test(plainText) ||
-    /PC\.?\s*IPPNU/i.test(plainText) ||
-    /PK\.?\s*IPPNU/i.test(meta.driveFileName);
+    /IKATAN\s+PELAJAR\s+PUTRI\s+NAHDLATUL\s+ULAMA/i.test(combinedSource) ||
+    /PC\.?\s*IPPNU/i.test(combinedSource) ||
+    /PIMPINAN\s+KOMISARIAT\s+IPPNU/i.test(plainText) ||
+    /\bPK\.?\s*IPPNU\b/i.test(plainText) ||
+    /PK\.?\s*IPPNU/i.test(meta.driveFileName) ||
+    (!isIpnuAndIppnu && /\bIPPNU\b/i.test(meta.driveFileName));
   const organisasi: 'IPNU' | 'IPPNU' = isIppnu ? 'IPPNU' : 'IPNU';
 
-  // Nomor SK
   const nomorMatch =
     plainText.match(/Lampiran\s+(?:Nomor\s+SP|SP\s+Nomor)\s*:\s*([0-9A-Za-z./\-]+)/i) ||
-    plainText.match(/SURAT\s+PENGESAHAN[\s\S]{0,120}?Nomor\s*:\s*([0-9A-Za-z./\-]+)/i);
-  const nomor_sk = (nomorMatch?.[1] || '').trim();
+    plainText.match(/SURAT\s+PENGESAHAN[\s\S]{0,160}?Nomor\s*:\s*([0-9A-Za-z./\-]+)/i) ||
+    plainText.match(/Nomor\s+SP\s*:\s*([0-9A-Za-z./\-]+)/i);
+  const rawNomor = (nomorMatch?.[1] || '').trim();
+  const nomor_sk = rawNomor && rawNomor !== '-' ? rawNomor : '-';
 
-  // Masa Khidmat
-  const khidmatMatch = plainText.match(/MASA\s+KHIDMAT\s*[:\s]*(\d{4}\s*[-–]\s*\d{4})/i);
-  const masaKhidmat = (khidmatMatch?.[1] || '').replace(/\s+/g, '');
+  const khidmatMatch =
+    plainText.match(/MASA\s+KHIDMAT\s*[:\s]*(\d{4}\s*[-–]\s*\d{4})/i) ||
+    meta.driveFileName.match(/(?:MASA\s*KHIDMAT\s*[:\s\-_]*)?(\d{4}\s*[-–]\s*\d{4})/i);
+  const masaKhidmat = (khidmatMatch?.[1] || '').replace(/\s+/g, '').replace('–', '-');
 
-  // Nama Lembaga
   let rawLembaga = '';
   const tentangMatch = plainText.match(
     /(?:SUSUNAN|STRUKTUR)\s+(?:KE)?PENGURUS(?:AN)?\s+PIMPINAN\s+KOMISARIAT\s+IKATAN\s+PELAJAR\s+(?:PUTRI\s+)?NAHDLATUL\s+ULAMA\s+([^\n]+(?:\n(?!(?:MASA\s+KHIDMAT|Bismillah|PELINDUNG))[^\n]+)?)/i
   );
   if (tentangMatch?.[1]) {
     rawLembaga = tentangMatch[1].replace(/\n/g, ' ').trim();
+  }
+  if (!rawLembaga) {
+    const shortHeaderMatch = plainText.match(
+      /(?:SUSUNAN|STRUKTUR)\s+(?:KE)?PENGURUS(?:AN)?\s+PIMPINAN\s+KOMISARIAT\s+(?:IPNU|IPPNU)?\s*([^\n]+?)(?:\s+MASA\s+KHIDMAT|\n)/i
+    );
+    if (shortHeaderMatch?.[1]) {
+      rawLembaga = shortHeaderMatch[1].trim();
+    }
   }
   if (!rawLembaga) {
     const menimbangMatch = plainText.match(
@@ -697,20 +699,21 @@ export function parseSkTextToRecord(
   if (!rawLembaga) {
     rawLembaga = meta.driveFileName
       .replace(/\.[^/.]+$/, '')
+      .replace(/_/g, ' ')
       .replace(/^\d+\s+/, '')
-      .replace(/^(Surat\s+Pengesah(?:an)?|SP)\s+/i, '')
+      .replace(/^(?:Surat\s+Pengesah(?:an)?|SP|Susunan\s+(?:Ke)?pengurus(?:an)?)\s*[-–:]?\s*/i, '')
+      .replace(/\b\d{4}\s*[-–]\s*\d{4}\b/g, '')
+      .replace(/\s+/g, ' ')
       .trim();
   }
   const namaPK = formatInstitutionName(rawLembaga, organisasi);
 
-  // Kecamatan
   const kecMatch =
     plainText.match(/Kecamatan\s+([A-Za-z\s]{3,35}?)(?=\s+(?:Kabupaten|Masa|,|\.|\n|MASA))/i) ||
     plainText.match(/Kec\.\s*([A-Za-z\s]{3,35}?)(?=\s+(?:Kabupaten|Nomor|,|\.|\n))/i);
   const rawKec = (kecMatch?.[1] || '').trim();
   const zoneInfo = matchZonaAndKecamatan(rawKec, organisasi);
 
-  // Tanggal Mulai & Tanggal Berakhir SK
   let tgl_mulai_sk = '';
   let tgl_berakhir_sk = '';
 
@@ -726,7 +729,6 @@ export function parseSkTextToRecord(
   }
 
   if (!tgl_mulai_sk) {
-    // Look at Ditetapkan / Pada tanggal date block (skip Hijri month line)
     const ditetapkanBlock =
       plainText.match(/Ditetapkan\s+di\s+[^\n]+[\s\S]{0,160}/i)?.[0] ||
       plainText.match(/Pada\s*tanggal\s*:?[\s\S]{0,140}/i)?.[0] ||
@@ -751,39 +753,149 @@ export function parseSkTextToRecord(
     }
   }
 
-  const { status, status_sk } = evaluateSkValidityStatus(tgl_berakhir_sk, masaKhidmat);
+  return {
+    organisasi,
+    nomor_sk,
+    masaKhidmat,
+    namaPK,
+    zoneInfo,
+    tgl_mulai_sk,
+    tgl_berakhir_sk,
+  };
+}
 
-  // Nama Ketua, Sekretaris, Pembina dari strukturKepengurusan yang sudah tervalidasi
+export function parseSkTextToRecord(
+  content: ExtractedDocContent,
+  meta: {
+    driveFileId: string;
+    driveFileName: string;
+    driveFileUrl: string;
+    folderName?: string;
+    description?: string;
+  }
+): ParsedDrivePkRecord | null {
+  const { plainText } = content;
+  if (!plainText || plainText.length < 60) return null;
+
+  const folderHint = (meta.folderName || '').trim();
+  const descHint = (meta.description || '').trim();
+  const hasSusunanFolder = /susunan\s+(?:ke)?pengurus(?:an)?/i.test(folderHint);
+  const hasSusunanTag = /TIPE\s*:\s*SUSUNAN_PENGURUS/i.test(`${plainText}\n${descHint}`);
+  const hasSusunanHeading =
+    /(?:SUSUNAN|STRUKTUR)\s+(?:KE)?PENGURUS(?:AN)?/i.test(plainText) ||
+    /BADAN\s+PENGURUS\s+HARIAN/i.test(plainText);
+  const hasSuratPengesahan = /SURAT\s+PENGESAHAN/i.test(plainText);
+
+  const isSkDoc =
+    hasSuratPengesahan ||
+    hasSusunanFolder ||
+    hasSusunanTag ||
+    (hasSusunanHeading &&
+      /PIMPINAN\s+KOMISARIAT|PK\.?\s*IPP?NU/i.test(
+        `${plainText}\n${meta.driveFileName}\n${folderHint}`
+      ));
+  if (!isSkDoc) return null;
+
+  // Struktur Kepengurusan & Nama Ketua — dokumen SP saja tanpa daftar pengurus tidak dimasukkan
+  const strukturKepengurusan = parseStrukturFromContent(content) as ParsedSkStrukturItem[];
+  const hasRealUnitPengurus = strukturKepengurusan.some(
+    (s) =>
+      s.kategori === 'Badan Pengurus Harian' ||
+      s.kategori === 'Departemen' ||
+      s.kategori === 'Lembaga'
+  );
+  const fileNameIndicatesSp = /(?:^|[\s_\-])(?:surat[\s_\-]*pengesahan|sp)(?:[\s_\-.]|$)/i.test(
+    meta.driveFileName
+  );
+  const hasSuratPengesahanOnly =
+    (hasSuratPengesahan || fileNameIndicatesSp) &&
+    (strukturKepengurusan.length < 2 || !hasRealUnitPengurus);
+  if (strukturKepengurusan.length === 0 || hasSuratPengesahanOnly) {
+    return null;
+  }
+
+  const common = parseDocumentCommonFields(plainText, meta);
+  const { statusAktif, status, status_sk } = evaluateSkValidityStatus(
+    common.tgl_berakhir_sk,
+    common.masaKhidmat
+  );
+
+  // Tentukan kelengkapan arsip:
+  // Arsip Susunan Pengurus jika berasal dari folder Susunan Kepengurusan, punya tag TIPE:SUSUNAN_PENGURUS, atau tidak memiliki naskah Surat Pengesahan / Nomor SP
+  const isSusunanArchiveOnly =
+    hasSusunanFolder ||
+    hasSusunanTag ||
+    !hasSuratPengesahan ||
+    !common.nomor_sk ||
+    common.nomor_sk === '-';
+
+  const kelengkapanArsip: KelengkapanArsipSk = isSusunanArchiveOnly
+    ? 'Arsip Susunan Pengurus'
+    : 'SK Lengkap';
+  const finalNomorSp = common.nomor_sk && common.nomor_sk !== '-' ? common.nomor_sk : '-';
+  const fileSpUrl = kelengkapanArsip === 'SK Lengkap' ? meta.driveFileUrl : '';
+  const fileLampiranUrl = meta.driveFileUrl;
+
+  const groupedStruktur = flatStrukturToGrouped(strukturKepengurusan);
   const ketuaItem = strukturKepengurusan.find((s) => /^ketua$/i.test(s.jabatan));
   const sekItem = strukturKepengurusan.find((s) => /^sekretaris$/i.test(s.jabatan));
   const pembinaItems = strukturKepengurusan.filter((s) => /pembina/i.test(s.jabatan));
+
+  const jenisLembaga = inferJenisLembaga(common.namaPK);
+  const pacInduk = formatPacInduk(common.zoneInfo.kecamatan, common.organisasi);
 
   return {
     driveFileId: meta.driveFileId,
     driveFileName: meta.driveFileName,
     driveFileUrl: meta.driveFileUrl,
-    namaPK,
-    organisasi,
-    kecamatan: zoneInfo.kecamatan,
-    zona: zoneInfo.zona,
-    koorzon: zoneInfo.koorzon,
+    folderName: folderHint || undefined,
+    namaPK: common.namaPK,
+    jenisLembaga,
+    pacInduk,
+    organisasi: common.organisasi,
+    kecamatan: common.zoneInfo.kecamatan,
+    zona: common.zoneInfo.zona,
+    koorzon: common.zoneInfo.koorzon,
     namaKetua: ketuaItem?.nama || '',
     namaSekretaris: sekItem?.nama || '',
     namaPembina: pembinaItems.map((p) => p.nama).join(', '),
     strukturKepengurusan,
-    nomor_sk,
-    masaKhidmat,
-    tgl_mulai_sk,
-    tgl_berakhir_sk,
+    struktur: groupedStruktur,
+    nomor_sk: finalNomorSp,
+    masaKhidmat: common.masaKhidmat,
+    tgl_mulai_sk: common.tgl_mulai_sk,
+    tgl_berakhir_sk: common.tgl_berakhir_sk,
+    kelengkapanArsip,
+    fileSpUrl,
+    fileLampiranUrl,
+    statusAktif,
     status,
     status_sk,
+  };
+}
+
+function parseSpOnlyHint(
+  content: ExtractedDocContent,
+  meta: { driveFileId: string; driveFileName: string; driveFileUrl: string; folderName?: string }
+): SpOnlyHint | null {
+  if (!/SURAT\s+PENGESAHAN/i.test(content.plainText)) return null;
+  const common = parseDocumentCommonFields(content.plainText, meta);
+  if (!common.namaPK || (!common.nomor_sk || common.nomor_sk === '-')) return null;
+  return {
+    namaPK: common.namaPK,
+    organisasi: common.organisasi,
+    masaKhidmat: common.masaKhidmat,
+    nomor_sk: common.nomor_sk,
+    tgl_mulai_sk: common.tgl_mulai_sk,
+    tgl_berakhir_sk: common.tgl_berakhir_sk,
+    fileSpUrl: meta.driveFileUrl,
   };
 }
 
 export async function extractAndParseSkBuffer(
   buf: Buffer,
   fileName: string,
-  meta: { driveFileId: string; driveFileUrl: string }
+  meta: { driveFileId: string; driveFileUrl: string; folderName?: string }
 ): Promise<ParsedDrivePkRecord | null> {
   const lower = fileName.toLowerCase();
   let content: ExtractedDocContent;
@@ -801,16 +913,63 @@ export async function extractAndParseSkBuffer(
     driveFileId: meta.driveFileId,
     driveFileName: fileName,
     driveFileUrl: meta.driveFileUrl,
+    folderName: meta.folderName,
   });
+}
+
+async function extractBufferAndParseWithSpHint(
+  buf: Buffer,
+  fileName: string,
+  meta: { driveFileId: string; driveFileUrl: string; folderName?: string; isGoogleDoc?: boolean }
+): Promise<{ record: ParsedDrivePkRecord | null; spHint: SpOnlyHint | null }> {
+  const lower = fileName.toLowerCase();
+  let content: ExtractedDocContent;
+  if (lower.endsWith('.docx') || meta.isGoogleDoc) {
+    content = await extractDocxContent(buf);
+  } else if (lower.endsWith('.doc')) {
+    content = extractLegacyDocContent(buf);
+  } else if (lower.endsWith('.pdf')) {
+    content = await extractPdfContent(buf);
+  } else {
+    return { record: null, spHint: null };
+  }
+
+  const record = parseSkTextToRecord(content, {
+    driveFileId: meta.driveFileId,
+    driveFileName: fileName,
+    driveFileUrl: meta.driveFileUrl,
+    folderName: meta.folderName,
+  });
+  const spHint = !record
+    ? parseSpOnlyHint(content, {
+        driveFileId: meta.driveFileId,
+        driveFileName: fileName,
+        driveFileUrl: meta.driveFileUrl,
+        folderName: meta.folderName,
+      })
+    : null;
+  return { record, spHint };
+}
+
+interface DriveFolderEntry {
+  id: string;
+  name: string;
+  webViewLink: string;
+  isFolder: boolean;
+  isGoogleDoc?: boolean;
+  folderName?: string;
 }
 
 async function listDriveFolderEntries(folderId: string): Promise<{
   folderName: string;
-  entries: { id: string; name: string; webViewLink: string; isFolder: boolean }[];
+  entries: DriveFolderEntry[];
 }> {
   const viewRes = await fetch(
     `https://drive.google.com/embeddedfolderview?id=${encodeURIComponent(folderId)}`,
-    { headers: { 'User-Agent': 'Mozilla/5.0 (compatible; CarubanCoreSK/1.0)' } }
+    {
+      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; CarubanCoreSK/1.0)' },
+      signal: AbortSignal.timeout(15000),
+    }
   );
   if (!viewRes.ok) {
     throw new Error(`Google Drive folder HTTP ${viewRes.status}`);
@@ -819,7 +978,15 @@ async function listDriveFolderEntries(folderId: string): Promise<{
   const titleMatch = html.match(/<title>([^<]+)<\/title>/i);
   const folderName = decodeHtmlEntities((titleMatch?.[1] || 'Folder SK Komisariat').trim());
   const rawBlocks = html.split('<div class="flip-entry"').slice(1);
-  const entries: { id: string; name: string; webViewLink: string; isFolder: boolean }[] = [];
+  if (
+    rawBlocks.length === 0 &&
+    /ServiceLogin|accounts\.google\.com|Sign in|Request access|Akses ditolak/i.test(html)
+  ) {
+    throw new Error(
+      "Folder Google Drive tidak dapat diakses publik. Pastikan izin folder disetel 'Siapa saja yang memiliki link'."
+    );
+  }
+  const entries: DriveFolderEntry[] = [];
 
   for (const block of rawBlocks) {
     const idMatch = block.match(/id="entry-([a-zA-Z0-9_-]+)"/);
@@ -834,72 +1001,101 @@ async function listDriveFolderEntries(folderId: string): Promise<{
     );
     const iconUrl = iconMatch?.[1] || '';
     const isFolder = webViewLink.includes('/drive/folders/') || iconUrl.includes('google-apps.folder');
-    entries.push({ id, name, webViewLink, isFolder });
+    const isGoogleDoc =
+      !isFolder &&
+      (webViewLink.includes('docs.google.com/document/') ||
+        iconUrl.includes('google-apps.document') ||
+        iconUrl.includes('type=document'));
+    entries.push({ id, name, webViewLink, isFolder, isGoogleDoc, folderName });
   }
   return { folderName, entries };
 }
 
-function selectUniqueSkFiles(entries: { id: string; name: string; webViewLink: string; isFolder: boolean }[]) {
+function selectUniqueSkFiles(entries: DriveFolderEntry[]) {
   // Filter out folders, Word lock files (~$), and obvious non-SK manuals
   const candidates = entries.filter((e) => {
     if (e.isFolder) return false;
     const n = e.name.trim();
-    if (!/\.(docx|doc|pdf)$/i.test(n)) return false;
+    if (!e.isGoogleDoc && !/\.(docx|doc|pdf)$/i.test(n)) return false;
     if (n.includes('~$')) return false;
     if (/^PEDOMAN\b/i.test(n)) return false;
     return true;
   });
 
-  // Deduplicate "Salinan ..." and multiple extensions (.doc / .pdf / .docx) for the same base filename
-  const byKey = new Map<string, (typeof candidates)[0]>();
-  const rankExt = (name: string) => {
+  // Deduplicate "Salinan ..." and multiple extensions (.doc / .pdf / .docx / Google Docs) per file base within folder
+  const byKey = new Map<string, DriveFolderEntry>();
+  const rankExt = (entry: DriveFolderEntry) => {
+    const name = entry.name;
     const lower = name.toLowerCase();
-    let score = lower.endsWith('.docx') ? 30 : lower.endsWith('.pdf') ? 20 : 10;
+    let score = lower.endsWith('.docx')
+      ? 30
+      : entry.isGoogleDoc
+        ? 25
+        : lower.endsWith('.pdf')
+          ? 20
+          : 10;
     if (!/^salinan\s+/i.test(name)) score += 100;
     if (/(?:susunan|struktur)/i.test(name)) score += 10;
     return score;
   };
 
   for (const c of candidates) {
-    const normKey = c.name
+    const normFolder = (c.folderName || 'root').toLowerCase().replace(/[^a-z0-9]/g, '');
+    const normBase = c.name
       .replace(/^Salinan\s+/i, '')
       .replace(/\.[^/.]+$/, '')
       .toLowerCase()
       .replace(/[^a-z0-9]/g, '');
+    const normKey = `${normFolder}::${normBase}`;
     const existing = byKey.get(normKey);
-    if (!existing || rankExt(c.name) > rankExt(existing.name)) {
+    if (!existing || rankExt(c) > rankExt(existing)) {
       byKey.set(normKey, c);
     }
   }
   return Array.from(byKey.values());
 }
 
-async function fetchDriveFileBuffer(fileId: string): Promise<Buffer> {
+async function fetchDriveFileBuffer(fileId: string, isGoogleDoc = false): Promise<Buffer> {
   fs.mkdirSync(SK_CACHE_DIR, { recursive: true });
-  const cachePath = path.join(SK_CACHE_DIR, `${fileId}.bin`);
+  const cachePath = path.join(SK_CACHE_DIR, `${fileId}${isGoogleDoc ? '_gdoc' : ''}.bin`);
   if (fs.existsSync(cachePath) && fs.statSync(cachePath).size > 512) {
     return fs.readFileSync(cachePath);
   }
 
-  const dlRes = await fetch(
-    `https://drive.usercontent.google.com/download?id=${encodeURIComponent(fileId)}&export=download&confirm=t`,
-    {
-      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; CarubanCoreSK/1.0)' },
-      redirect: 'follow',
+  const downloadUrls = isGoogleDoc
+    ? [`https://docs.google.com/document/d/${encodeURIComponent(fileId)}/export?format=docx`]
+    : [
+        `https://drive.usercontent.google.com/download?id=${encodeURIComponent(fileId)}&export=download&confirm=t`,
+        `https://drive.google.com/uc?export=download&id=${encodeURIComponent(fileId)}`,
+      ];
+
+  let lastErr: Error | null = null;
+  for (const url of downloadUrls) {
+    try {
+      const dlRes = await fetch(url, {
+        headers: { 'User-Agent': 'Mozilla/5.0 (compatible; CarubanCoreSK/1.0)' },
+        redirect: 'follow',
+        signal: AbortSignal.timeout(15000),
+      });
+      if (!dlRes.ok) {
+        lastErr = new Error(`Download failed HTTP ${dlRes.status}`);
+        continue;
+      }
+      const ct = (dlRes.headers.get('content-type') || '').toLowerCase();
+      if (ct.includes('text/html')) {
+        lastErr = new Error('Drive returned HTML instead of binary');
+        continue;
+      }
+      const buf = Buffer.from(await dlRes.arrayBuffer());
+      if (buf.length > 512) {
+        fs.writeFileSync(cachePath, buf);
+      }
+      return buf;
+    } catch (err: any) {
+      lastErr = err instanceof Error ? err : new Error(String(err));
     }
-  );
-  if (!dlRes.ok) {
-    throw new Error(`Download failed HTTP ${dlRes.status}`);
   }
-  const ct = (dlRes.headers.get('content-type') || '').toLowerCase();
-  if (ct.includes('text/html')) {
-    throw new Error('Drive returned HTML instead of binary');
-  }
-  const buf = Buffer.from(await dlRes.arrayBuffer());
-  if (buf.length > 512) {
-    fs.writeFileSync(cachePath, buf);
-  }
-  return buf;
+  throw lastErr || new Error('Download failed');
 }
 
 export function registerSkDriveParserRoutes(app: express.Express) {
@@ -930,12 +1126,35 @@ export function registerSkDriveParserRoutes(app: express.Express) {
       }
 
       const root = await listDriveFolderEntries(folderId);
-      let allEntries = [...root.entries];
-      const subfolders = root.entries.filter((e) => e.isFolder).slice(0, 10);
-      for (const sub of subfolders) {
+      const allEntries: DriveFolderEntry[] = root.entries.map((e) => ({
+        ...e,
+        folderName: root.folderName,
+      }));
+      const visitedFolders = new Set<string>([folderId]);
+      const folderQueue: Array<{ id: string; name: string; depth: number }> = root.entries
+        .filter((e) => e.isFolder)
+        .map((e) => ({ id: e.id, name: e.name, depth: 1 }));
+
+      while (folderQueue.length > 0 && visitedFolders.size < 40) {
+        const sub = folderQueue.shift()!;
+        if (visitedFolders.has(sub.id)) continue;
+        visitedFolders.add(sub.id);
         try {
           const subRes = await listDriveFolderEntries(sub.id);
-          allEntries.push(...subRes.entries);
+          const resolvedName = sub.name || subRes.folderName;
+          allEntries.push(
+            ...subRes.entries.map((e) => ({
+              ...e,
+              folderName: resolvedName,
+            }))
+          );
+          if (sub.depth < 2) {
+            for (const nested of subRes.entries) {
+              if (nested.isFolder && !visitedFolders.has(nested.id)) {
+                folderQueue.push({ id: nested.id, name: nested.name, depth: sub.depth + 1 });
+              }
+            }
+          }
         } catch {
           // Ignore inaccessible subfolder
         }
@@ -943,6 +1162,7 @@ export function registerSkDriveParserRoutes(app: express.Express) {
 
       const uniqueFiles = selectUniqueSkFiles(allEntries);
       const parsedRaw: ParsedDrivePkRecord[] = [];
+      const spHints: SpOnlyHint[] = [];
       let skippedWithoutStrukturCount = 0;
 
       // Process in batches of 8 for speed without overwhelming upstream
@@ -952,64 +1172,100 @@ export function registerSkDriveParserRoutes(app: express.Express) {
         const batchResults = await Promise.all(
           batch.map(async (f) => {
             try {
-              const buf = await fetchDriveFileBuffer(f.id);
-              return await extractAndParseSkBuffer(buf, f.name, {
+              const buf = await fetchDriveFileBuffer(f.id, Boolean(f.isGoogleDoc));
+              return await extractBufferAndParseWithSpHint(buf, f.name, {
                 driveFileId: f.id,
                 driveFileUrl: f.webViewLink,
+                folderName: f.folderName,
+                isGoogleDoc: Boolean(f.isGoogleDoc),
               });
             } catch (err: any) {
               console.warn(`SK parse skip [${f.name}]:`, err?.message || err);
-              return null;
+              return { record: null, spHint: null };
             }
           })
         );
-        for (const r of batchResults) {
-          if (r && r.strukturKepengurusan.length > 0) {
-            parsedRaw.push(r);
+        for (const resItem of batchResults) {
+          const rec = resItem.record;
+          const hasValidStruktur =
+            rec &&
+            Array.isArray(rec.strukturKepengurusan) &&
+            rec.strukturKepengurusan.length > 0 &&
+            rec.strukturKepengurusan.some(
+              (s) =>
+                s.kategori === 'Badan Pengurus Harian' ||
+                s.kategori === 'Departemen' ||
+                s.kategori === 'Lembaga'
+            );
+          if (rec && hasValidStruktur) {
+            parsedRaw.push(rec);
           } else {
+            if (resItem.spHint) spHints.push(resItem.spHint);
             skippedWithoutStrukturCount++;
           }
         }
       }
 
-      // Deduplicate parsed records by normalized namaPK (keep the newest SK / richest struktur)
-      const normalizeInstitutionDedupKey = (name: string) =>
-        name
-          .toLowerCase()
-          .replace(/\bpondok\s+pesantren\b/g, 'ponpes')
-          .replace(/\bpon-?pes\b/g, 'ponpes')
-          .replace(/\bmadrasah\s+tsanawiyah\b/g, 'mts')
-          .replace(/\bmadrasah\s+aliyah\b/g, 'ma')
-          .replace(/\bnahdlatul\s+ulama\b/g, 'nu')
-          .replace(/\bcirebon\b/g, '')
-          .replace(/[^a-z0-9]/g, '');
-
-      const byInstitution = new Map<string, ParsedDrivePkRecord>();
+      // Attach companion SP metadata if a separate SP file matches the same (PK + organisasi + masaKhidmat)
       for (const rec of parsedRaw) {
-        const key = normalizeInstitutionDedupKey(rec.namaPK);
-        const existing = byInstitution.get(key);
-        if (!existing) {
-          byInstitution.set(key, rec);
-        } else {
-          const existingScore =
-            (existing.tgl_berakhir_sk || '0000-00-00') +
-            '_' +
-            String(existing.strukturKepengurusan.length).padStart(3, '0') +
-            (existing.namaKetua ? '1' : '0');
-          const nextScore =
-            (rec.tgl_berakhir_sk || '0000-00-00') +
-            '_' +
-            String(rec.strukturKepengurusan.length).padStart(3, '0') +
-            (rec.namaKetua ? '1' : '0');
-          if (nextScore > existingScore) {
-            byInstitution.set(key, rec);
+        if (rec.kelengkapanArsip === 'SK Lengkap' && rec.fileSpUrl && rec.nomor_sk !== '-') continue;
+        const recInstKey = normalizeInstitutionMatchKey(rec.namaPK);
+        const matchedHint = spHints.find((h) => {
+          if (h.organisasi !== rec.organisasi) return false;
+          if (normalizeInstitutionMatchKey(h.namaPK) !== recInstKey) return false;
+          if (rec.masaKhidmat && h.masaKhidmat) {
+            return rec.masaKhidmat === h.masaKhidmat;
+          }
+          return true;
+        });
+        if (matchedHint) {
+          rec.nomor_sk = matchedHint.nomor_sk || rec.nomor_sk;
+          rec.fileSpUrl = matchedHint.fileSpUrl;
+          rec.kelengkapanArsip = 'SK Lengkap';
+          if (matchedHint.tgl_mulai_sk && !rec.tgl_mulai_sk) rec.tgl_mulai_sk = matchedHint.tgl_mulai_sk;
+          if (matchedHint.tgl_berakhir_sk) {
+            rec.tgl_berakhir_sk = matchedHint.tgl_berakhir_sk;
+            const evaluated = evaluateSkValidityStatus(rec.tgl_berakhir_sk, rec.masaKhidmat);
+            rec.statusAktif = evaluated.statusAktif;
+            rec.status = evaluated.status;
+            rec.status_sk = evaluated.status_sk;
           }
         }
       }
 
-      const records = Array.from(byInstitution.values()).sort((a, b) =>
-        a.namaPK.localeCompare(b.namaPK, 'id')
-      );
+      // Deduplicate by (institutionKey + organisasi + periodKey) so all distinct historical periods are preserved!
+      const byPeriod = new Map<string, ParsedDrivePkRecord>();
+      for (const rec of parsedRaw) {
+        const instKey = normalizeInstitutionMatchKey(rec.namaPK);
+        const periodKey =
+          (rec.masaKhidmat || '').replace(/[^0-9]/g, '') ||
+          (rec.nomor_sk && rec.nomor_sk !== '-' ? rec.nomor_sk.toLowerCase() : '') ||
+          rec.driveFileId;
+        const compositeKey = `${instKey}::${rec.organisasi}::${periodKey}`;
+        const existing = byPeriod.get(compositeKey);
+        if (!existing) {
+          byPeriod.set(compositeKey, rec);
+        } else {
+          const scoreOf = (r: ParsedDrivePkRecord) =>
+            (r.kelengkapanArsip === 'SK Lengkap' ? '2' : '1') +
+            '_' +
+            (r.tgl_berakhir_sk || '0000-00-00') +
+            '_' +
+            String(r.strukturKepengurusan.length).padStart(3, '0') +
+            (r.namaKetua ? '1' : '0');
+          if (scoreOf(rec) > scoreOf(existing)) {
+            byPeriod.set(compositeKey, rec);
+          }
+        }
+      }
+
+      const records = Array.from(byPeriod.values()).sort((a, b) => {
+        const nameCmp = a.namaPK.localeCompare(b.namaPK, 'id');
+        if (nameCmp !== 0) return nameCmp;
+        return String(b.tgl_berakhir_sk || b.masaKhidmat || '').localeCompare(
+          String(a.tgl_berakhir_sk || a.masaKhidmat || '')
+        );
+      });
 
       folderScanCache.set(folderId, {
         timestamp: Date.now(),

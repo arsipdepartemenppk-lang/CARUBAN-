@@ -97,7 +97,7 @@ export interface WorkspaceMember {
   updated_at?: string;
 }
 
-export type PendingUpdateTargetCollection = 'members' | 'pks' | 'pimpinan' | 'workspaces';
+export type PendingUpdateTargetCollection = 'members' | 'master_pk' | 'pks' | 'pimpinan' | 'workspaces';
 export type PendingUpdateStatus = 'pending' | 'approved' | 'rejected';
 
 export interface PendingUpdate {

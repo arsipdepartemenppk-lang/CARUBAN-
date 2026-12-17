@@ -8,6 +8,12 @@ import { resolveEffectiveWorkspaceSkDates } from './pedomanIpnuIppnu';
 import { getSkCountdownInfo } from './timestampUtils';
 import { isNonCadrePatronPosition } from './workspaceRosterUtils';
 import type { MasterPK } from '../services/pkService';
+import {
+  computeMasterPkStatusAktif,
+  formatPacInduk,
+  inferJenisLembaga,
+  mapStatusAktifToLegacyStatus,
+} from './masterPkUtils';
 import type {
   Workspace,
   WorkspaceMember,
@@ -380,15 +386,34 @@ export function buildNewMasterPkPayloadFromWorkspace(
 
   const namaPK = (workspace.nama_lembaga || 'Pimpinan Komisariat').trim().slice(0, 200);
   const pkId = generateFormattedPkId(namaPK, geoInfo.zona, existingPks);
+  const tglMulai = resolvedDates.tglMulaiSk || workspace.tgl_mulai_sk || '';
+  const tglBerakhir = resolvedDates.effectiveEndDate || workspace.tgl_berakhir_sk || '';
+  const startYear = tglMulai ? tglMulai.slice(0, 4) : '';
+  const endYear = tglBerakhir ? tglBerakhir.slice(0, 4) : '';
+  const periodeTerakhir = startYear && endYear ? `${startYear}-${endYear}` : '';
+  const statusAktif = computeMasterPkStatusAktif(tglBerakhir, periodeTerakhir);
+  const nomorSp = String(workspace.nomor_sk || '-').trim() || '-';
+  const fileSpUrl = String(workspace.sk_file_url || '').trim();
 
   return {
     pkId,
+    namaPk: namaPK,
     namaPK,
+    jenisLembaga: inferJenisLembaga(namaPK),
     organisasi,
     kecamatan: geoInfo.kecamatan,
+    pacInduk: formatPacInduk(geoInfo.kecamatan, organisasi),
     zona: geoInfo.zona,
     koorzon: geoInfo.koorzon,
-    status: workspace.status_sk === 'active' ? 'Aktif' : 'Non Aktif',
+    periodeTerakhir,
+    nomorSpTerakhir: nomorSp,
+    tanggalMulaiTerakhir: tglMulai,
+    tanggalBerakhirTerakhir: tglBerakhir,
+    statusAktif,
+    statusArsipTerakhir: fileSpUrl || nomorSp !== '-' ? 'SK Lengkap' : 'Arsip Susunan Pengurus',
+    fileSpUrl,
+    fileLampiranUrl: fileSpUrl,
+    status: mapStatusAktifToLegacyStatus(statusAktif),
     alamat: String(workspace.koordinat_gps?.alamat || '').trim(),
     lat: resolvedCoords.lat,
     lng: resolvedCoords.lng,
@@ -398,18 +423,17 @@ export function buildNewMasterPkPayloadFromWorkspace(
     noHp: '',
     emailKomisariat: '',
     tanggalBerdiri:
-      resolvedDates.tglMulaiSk ||
-      workspace.tgl_mulai_sk ||
+      tglMulai ||
       new Date().toISOString().slice(0, 10),
     jumlahAnggota: 0,
     statusVisitasi: 'Unvisited',
     priority: 'Medium',
     taskType: 'Regular Visit',
     workspace_id: workspace.id,
-    nomor_sk: String(workspace.nomor_sk || '').trim(),
-    status_sk: workspace.status_sk,
-    tgl_mulai_sk: resolvedDates.tglMulaiSk || workspace.tgl_mulai_sk || '',
-    tgl_berakhir_sk: resolvedDates.effectiveEndDate || workspace.tgl_berakhir_sk || '',
+    nomor_sk: nomorSp,
+    status_sk: statusAktif === 'Perlu Revitalisasi' ? 'expired' : workspace.status_sk,
+    tgl_mulai_sk: tglMulai,
+    tgl_berakhir_sk: tglBerakhir,
   };
 }
 
@@ -432,26 +456,44 @@ export function buildMasterPkPatchFromWorkspace(
   const patch: Partial<MasterPK> = {};
 
   if (pk.workspace_id !== workspace.id) patch.workspace_id = workspace.id;
-  if (workspace.nomor_sk && pk.nomor_sk !== workspace.nomor_sk) {
+  if (workspace.nomor_sk && pk.nomorSpTerakhir !== workspace.nomor_sk) {
+    patch.nomorSpTerakhir = workspace.nomor_sk;
     patch.nomor_sk = workspace.nomor_sk;
   }
   if (workspace.status_sk && pk.status_sk !== workspace.status_sk) {
     patch.status_sk = workspace.status_sk;
   }
-  if (resolved.tglMulaiSk && pk.tgl_mulai_sk !== resolved.tglMulaiSk) {
+  if (resolved.tglMulaiSk && pk.tanggalMulaiTerakhir !== resolved.tglMulaiSk) {
+    patch.tanggalMulaiTerakhir = resolved.tglMulaiSk;
     patch.tgl_mulai_sk = resolved.tglMulaiSk;
   }
-  if (resolved.effectiveEndDate && pk.tgl_berakhir_sk !== resolved.effectiveEndDate) {
+  if (resolved.effectiveEndDate && pk.tanggalBerakhirTerakhir !== resolved.effectiveEndDate) {
+    patch.tanggalBerakhirTerakhir = resolved.effectiveEndDate;
     patch.tgl_berakhir_sk = resolved.effectiveEndDate;
   }
+  if (workspace.sk_file_url && pk.fileSpUrl !== workspace.sk_file_url) {
+    patch.fileSpUrl = workspace.sk_file_url;
+    patch.fileLampiranUrl = workspace.sk_file_url;
+    patch.statusArsipTerakhir = 'SK Lengkap';
+  }
+  const effectiveStart = resolved.tglMulaiSk || workspace.tgl_mulai_sk || pk.tanggalMulaiTerakhir || '';
+  const effectiveEnd = resolved.effectiveEndDate || workspace.tgl_berakhir_sk || pk.tanggalBerakhirTerakhir || '';
+  const computedMk =
+    effectiveStart && effectiveEnd ? `${effectiveStart.slice(0, 4)}-${effectiveEnd.slice(0, 4)}` : pk.periodeTerakhir;
+  if (computedMk && pk.periodeTerakhir !== computedMk) {
+    patch.periodeTerakhir = computedMk;
+  }
 
-  if (workspace.status_sk === 'active' && pk.status !== 'Aktif') {
-    patch.status = 'Aktif';
+  const nextStatusAktif = computeMasterPkStatusAktif(effectiveEnd, computedMk);
+  if (workspace.status_sk === 'active' && pk.statusAktif !== nextStatusAktif) {
+    patch.statusAktif = nextStatusAktif;
+    patch.status = mapStatusAktifToLegacyStatus(nextStatusAktif);
   } else if (
     options?.overwriteStatus &&
     (workspace.status_sk === 'expired' || workspace.status_sk === 'rejected') &&
-    pk.status !== 'Non Aktif'
+    pk.statusAktif !== 'Perlu Revitalisasi'
   ) {
+    patch.statusAktif = 'Perlu Revitalisasi';
     patch.status = 'Non Aktif';
   }
 
@@ -464,7 +506,10 @@ export function buildMasterPkPatchFromWorkspace(
       covered_kecamatan: workspace.covered_kecamatan,
       explicitKecamatan: options?.kecamatanOverride,
     });
-    if (geo.kecamatan) patch.kecamatan = geo.kecamatan;
+    if (geo.kecamatan) {
+      patch.kecamatan = geo.kecamatan;
+      patch.pacInduk = formatPacInduk(geo.kecamatan, workspace.banom);
+    }
     if (!String(pk.zona || '').trim() && geo.zona) patch.zona = geo.zona;
     if (!String(pk.koorzon || '').trim() && geo.koorzon) patch.koorzon = geo.koorzon;
   }

@@ -4,7 +4,8 @@ import {
   Building2, Plus, Search, Download, Trash2, Edit2, 
   MapPin, X, Eye, RefreshCw,
   BarChart3, PieChart as PieIcon, TrendingUp, Layers, Users, CheckCircle2,
-  Navigation, Loader2, FolderKanban, ShieldCheck, FileText, Upload, ExternalLink, UserCheck, Network
+  Navigation, Loader2, FolderKanban, ShieldCheck, FileText, Upload, ExternalLink, UserCheck, Network,
+  AlertTriangle, GitMerge, FileCheck2, Calendar
 } from 'lucide-react';
 import { onSnapshot, query, collection, limit, where, getDocs, QueryDocumentSnapshot, DocumentData } from 'firebase/firestore';
 import { db } from '../firebase';
@@ -14,6 +15,7 @@ import { useFirebase } from '../components/FirebaseProvider';
 import { useToast } from '../components/Toast';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { PaginationFooter } from '../components/PaginationFooter';
+import { MasterPkDetailModal } from '../components/MasterPkDetailModal';
 import * as XLSX from 'xlsx';
 import { motion, AnimatePresence } from 'framer-motion';
 import { cn } from '../lib/utils';
@@ -49,6 +51,19 @@ import {
   TARGET_DRIVE_FOLDER_URL,
 } from '../services/drivePkImport';
 import {
+  ALL_MASTER_PK_ZONAS,
+  computeMasterPkStatusAktif,
+  flatStrukturToGrouped,
+  formatPacInduk,
+  groupedStrukturToFlat,
+  inferJenisLembaga,
+  JenisLembaga,
+  KelengkapanArsipSk,
+  mapStatusAktifToLegacyStatus,
+  MasterPkPeriode,
+  MasterPkStatusAktif,
+} from '../utils/masterPkUtils';
+import {
   matchPkToWorkspace,
   matchWorkspaceToPk,
 } from '../utils/pkWorkspaceSync';
@@ -57,6 +72,8 @@ import type { Workspace } from '../types/workspace';
 const INITIAL_PK_DATA = {
   pkId: '',
   namaPK: '',
+  jenisLembaga: 'Sekolah' as JenisLembaga,
+  statusArsipTerakhir: 'Arsip Susunan Pengurus' as KelengkapanArsipSk,
   alamat: '',
   zona: 'Zona 1',
   koorzon: 'Koorzon 1',
@@ -71,6 +88,9 @@ const INITIAL_PK_DATA = {
   masaKhidmat: '',
   tgl_mulai_sk: '',
   tgl_berakhir_sk: '',
+  driveFileUrl: '',
+  fileSpUrl: '',
+  fileLampiranUrl: '',
   noHp: '',
   emailKomisariat: '',
   tanggalBerdiri: '2020-01-01',
@@ -99,11 +119,55 @@ const getEffectiveStruktur = (pk: MasterPK): PkStrukturItem[] => {
   return fallback;
 };
 
-const resolveEffectivePkStatus = (pk: MasterPK): 'Aktif' | 'Vakum' | 'Non Aktif' => {
-  if (pk.tgl_berakhir_sk || pk.masaKhidmat) {
-    return evaluateSkActiveStatus(pk.tgl_mulai_sk, pk.tgl_berakhir_sk, pk.masaKhidmat);
+const resolveEffectivePkStatusAktif = (pk: MasterPK): MasterPkStatusAktif => {
+  const end = pk.tanggalBerakhirTerakhir || pk.tgl_berakhir_sk;
+  const mk = pk.periodeTerakhir || pk.masaKhidmat;
+  if (end || mk) {
+    return computeMasterPkStatusAktif(end, mk);
   }
-  return pk.status || 'Aktif';
+  return pk.statusAktif || 'Perlu Revitalisasi';
+};
+
+const resolveEffectivePkStatus = (pk: MasterPK): 'Aktif' | 'Vakum' | 'Non Aktif' => {
+  return mapStatusAktifToLegacyStatus(resolveEffectivePkStatusAktif(pk));
+};
+
+const doesPkMatchFilters = (
+  p: MasterPK,
+  filters: {
+    searchTerm: string;
+    selectedZona: string;
+    selectedKecamatan: string;
+    selectedStatus: string;
+    selectedKelengkapan: string;
+  }
+): boolean => {
+  const term = filters.searchTerm.toLowerCase().trim();
+  const struktur = getEffectiveStruktur(p);
+  const matchSearch =
+    !term ||
+    (p.namaPk || p.namaPK).toLowerCase().includes(term) ||
+    (p.kecamatan || '').toLowerCase().includes(term) ||
+    (p.pacInduk || '').toLowerCase().includes(term) ||
+    (p.namaKetua || '').toLowerCase().includes(term) ||
+    struktur.some(
+      (s) => s.nama.toLowerCase().includes(term) || s.jabatan.toLowerCase().includes(term)
+    );
+  const matchZona = filters.selectedZona === 'Semua' || p.zona === filters.selectedZona;
+  const matchKecamatan =
+    filters.selectedKecamatan === 'Semua' ||
+    (p.kecamatan || '').toLowerCase() === filters.selectedKecamatan.toLowerCase();
+  const effectiveStatusAktif = resolveEffectivePkStatusAktif(p);
+  const matchStatus =
+    filters.selectedStatus === 'Semua' || effectiveStatusAktif === filters.selectedStatus;
+  const arsipStatus: KelengkapanArsipSk =
+    p.statusArsipTerakhir ||
+    (p.fileSpUrl || (p.nomorSpTerakhir && p.nomorSpTerakhir !== '-')
+      ? 'SK Lengkap'
+      : 'Arsip Susunan Pengurus');
+  const matchKelengkapan =
+    filters.selectedKelengkapan === 'Semua' || arsipStatus === filters.selectedKelengkapan;
+  return matchSearch && matchZona && matchKecamatan && matchStatus && matchKelengkapan;
 };
 
 export const DataMasterPK: React.FC = () => {
@@ -111,12 +175,13 @@ export const DataMasterPK: React.FC = () => {
   const { showToast } = useToast();
   const { activeWorkspace, availableWorkspaces, canPublishSk, capability } = useWorkspace();
   const canEditDatabase = isAdminOrDeveloper(role);
+  const canManageMasterPk = canEditDatabase || canPublishSk;
   const canProposePKUpdate =
-    !canEditDatabase &&
+    !canManageMasterPk &&
     capability.isWorkspaceMode &&
     capability.canProposeDirectoryUpdate &&
     Boolean(activeWorkspace);
-  const canOpenPKForm = canEditDatabase || canProposePKUpdate;
+  const canOpenPKForm = canManageMasterPk || canProposePKUpdate;
   
   const [searchParams] = useSearchParams();
   const [pks, setPks] = useState<MasterPK[]>([]);
@@ -128,13 +193,15 @@ export const DataMasterPK: React.FC = () => {
   const [pkServerSummary, setPkServerSummary] = useState<{
     total: number;
     aktif: number;
-    vakum: number;
-    nonAktif: number;
+    masaTenggang: number;
+    perluRevitalisasi: number;
   } | null>(null);
   const [memberTierCounts, setMemberTierCounts] = useState({ pr: 0, pk: 0, pac: 0 });
   const [searchTerm, setSearchTerm] = useState(searchParams.get('search') || '');
   const [selectedZona, setSelectedZona] = useState<string>('Semua');
+  const [selectedKecamatan, setSelectedKecamatan] = useState<string>('Semua');
   const [selectedStatus, setSelectedStatus] = useState<string>('Semua');
+  const [selectedKelengkapan, setSelectedKelengkapan] = useState<string>('Semua');
 
   useEffect(() => {
     const q = searchParams.get('search');
@@ -167,9 +234,22 @@ export const DataMasterPK: React.FC = () => {
     skippedWithoutStrukturCount: number;
   } | null>(null);
   const [selectedStrukturPk, setSelectedStrukturPk] = useState<MasterPK | null>(null);
+  const [selectedDetailPreviewOnly, setSelectedDetailPreviewOnly] = useState(false);
   const [isParsingUpload, setIsParsingUpload] = useState(false);
   const [syncReport, setSyncReport] = useState<SyncReport | null>(null);
   const [isSyncModalOpen, setIsSyncModalOpen] = useState(false);
+  const [isMergeConfirmOpen, setIsMergeConfirmOpen] = useState(false);
+  const [isMergingDuplicates, setIsMergingDuplicates] = useState(false);
+  const [isCleanupModalOpen, setIsCleanupModalOpen] = useState(false);
+  const [isLoadingCleanupPreview, setIsLoadingCleanupPreview] = useState(false);
+  const [isExecutingCleanup, setIsExecutingCleanup] = useState(false);
+  const [isExportingExcel, setIsExportingExcel] = useState(false);
+  const [cleanupIncludePengesahan, setCleanupIncludePengesahan] = useState(true);
+  const [cleanupIncludeVakum, setCleanupIncludeVakum] = useState(true);
+  const [cleanupIncludeRevitalisasi, setCleanupIncludeRevitalisasi] = useState(false);
+  const [cleanupPreview, setCleanupPreview] = useState<
+    Awaited<ReturnType<typeof pkService.previewAndCleanupPengesahanAndVakumPks>> | null
+  >(null);
 
   const handleScanDriveFolder = async (forceRefresh = false) => {
     setIsDriveScanning(true);
@@ -197,16 +277,22 @@ export const DataMasterPK: React.FC = () => {
   };
 
   const handleSaveScannedDriveRecords = async () => {
-    if (!canEditDatabase) {
-      showToast('Akses ditolak: Hanya Admin dan Developer yang dapat menyimpan hasil impor SK ke Master PK.', 'error');
+    if (!canManageMasterPk) {
+      showToast('Akses ditolak: Hanya Admin, Developer, atau Sekretaris PC yang dapat menyimpan hasil impor SK ke Master PK.', 'error');
       return;
     }
     if (scannedDriveRecords.length === 0) return;
     setIsDriveSaving(true);
     try {
       const res = await saveParsedRecordsToMasterPK(scannedDriveRecords, user?.uid || 'system');
+      const syncExtras = [
+        res.workspacesLinkedCount > 0 ? `${res.workspacesLinkedCount} ruang kerja ditautkan` : '',
+        res.pimpinanSyncedCount > 0 ? `${res.pimpinanSyncedCount} database pimpinan diselaraskan` : '',
+      ]
+        .filter(Boolean)
+        .join(' · ');
       showToast(
-        `Tersimpan ${res.importedCount} komisariat (${res.createdCount} baru, ${res.updatedCount} diperbarui · ${res.activeCount} Aktif, ${res.vakumCount} Vakum, ${res.nonAktifCount} Non Aktif).`,
+        `Tersimpan ${res.importedCount} lembaga (${res.createdCount} baru, ${res.updatedCount} diperbarui · ${res.periodesSavedCount} periode SK · ${res.activeCount} Aktif, ${res.graceCount} Masa Tenggang, ${res.revitalisasiCount} Perlu Revitalisasi · ${res.cadreHistoryLinkedCount} jejak kader${syncExtras ? ` · ${syncExtras}` : ''}).`,
         'success'
       );
       setIsDriveModalOpen(false);
@@ -215,6 +301,100 @@ export const DataMasterPK: React.FC = () => {
       showToast('Gagal menyimpan data SK ke Master PK: ' + (err?.message || 'error'), 'error');
     } finally {
       setIsDriveSaving(false);
+    }
+  };
+
+  const handleMergeDuplicateMasterPks = async () => {
+    if (!canEditDatabase || !user?.uid) {
+      showToast('Akses ditolak: Hanya Admin/Developer yang dapat menggabungkan duplikat Master PK.', 'error');
+      setIsMergeConfirmOpen(false);
+      return;
+    }
+    setIsMergingDuplicates(true);
+    try {
+      const res = await pkService.mergeDuplicateMasterPks(user.uid);
+      const hasChanges =
+        res.mergedGroups > 0 ||
+        res.duplicateDocsRemoved > 0 ||
+        res.legacyPksMigrated > 0 ||
+        res.periodesConsolidated > 0;
+      showToast(
+        hasChanges
+          ? `Konsolidasi selesai: ${res.mergedGroups} grup lembaga digabung, ${res.duplicateDocsRemoved} duplikat dibersihkan, ${res.legacyPksMigrated} arsip lama dimigrasi, ${res.periodesConsolidated} periode disatukan.`
+          : 'Tidak ditemukan duplikat lembaga atau arsip lama yang perlu digabung.',
+        hasChanges ? 'success' : 'info'
+      );
+      setIsMergeConfirmOpen(false);
+      await loadPksPage(true);
+    } catch (err: any) {
+      showToast('Gagal menggabungkan duplikat Master PK: ' + (err?.message || 'error'), 'error');
+    } finally {
+      setIsMergingDuplicates(false);
+    }
+  };
+
+  const refreshCleanupPreview = async (
+    opts?: {
+      includePengesahanOnly?: boolean;
+      includeVakum?: boolean;
+      includeNonAktifRevitalisasi?: boolean;
+    }
+  ) => {
+    if (!canEditDatabase || !user?.uid) return;
+    setIsLoadingCleanupPreview(true);
+    try {
+      const preview = await pkService.previewAndCleanupPengesahanAndVakumPks(user.uid, {
+        dryRun: true,
+        includePengesahanOnly: opts?.includePengesahanOnly ?? cleanupIncludePengesahan,
+        includeVakum: opts?.includeVakum ?? cleanupIncludeVakum,
+        includeNonAktifRevitalisasi:
+          opts?.includeNonAktifRevitalisasi ?? cleanupIncludeRevitalisasi,
+      });
+      setCleanupPreview(preview);
+    } catch (err: any) {
+      showToast('Gagal memindai data Pengesahan & Vakum: ' + (err?.message || 'error'), 'error');
+    } finally {
+      setIsLoadingCleanupPreview(false);
+    }
+  };
+
+  const handleOpenCleanupModal = () => {
+    if (!canEditDatabase) {
+      showToast('Akses ditolak: Hanya Admin dan Developer yang dapat membersihkan data Master PK.', 'error');
+      return;
+    }
+    setCleanupPreview(null);
+    setIsCleanupModalOpen(true);
+    void refreshCleanupPreview();
+  };
+
+  const handleExecuteCleanup = async () => {
+    if (!canEditDatabase || !user?.uid) return;
+    setIsExecutingCleanup(true);
+    try {
+      const res = await pkService.previewAndCleanupPengesahanAndVakumPks(user.uid, {
+        dryRun: false,
+        includePengesahanOnly: cleanupIncludePengesahan,
+        includeVakum: cleanupIncludeVakum,
+        includeNonAktifRevitalisasi: cleanupIncludeRevitalisasi,
+      });
+      const totalDeleted =
+        res.deletedParentsCount +
+        res.deletedPeriodesCount +
+        res.deletedLegacyCount +
+        res.deletedPimpinanCount;
+      showToast(
+        totalDeleted > 0
+          ? `Pembersihan selesai: ${res.deletedParentsCount} lembaga, ${res.deletedPeriodesCount} periode tanpa struktur, ${res.deletedLegacyCount} arsip lama, & ${res.deletedPimpinanCount} entri pimpinan PK dihapus.`
+          : 'Tidak ada data hanya-pengesahan atau komisariat vakum yang perlu dihapus.',
+        'success'
+      );
+      setIsCleanupModalOpen(false);
+      await loadPksPage(true);
+    } catch (err: any) {
+      showToast('Gagal membersihkan data: ' + (err?.message || 'error'), 'error');
+    } finally {
+      setIsExecutingCleanup(false);
     }
   };
 
@@ -229,6 +409,8 @@ export const DataMasterPK: React.FC = () => {
         setFormData((prev: any) => ({
           ...prev,
           namaPK: parsed.namaPK || prev.namaPK,
+          jenisLembaga: parsed.jenisLembaga || prev.jenisLembaga || inferJenisLembaga(parsed.namaPK || prev.namaPK),
+          statusArsipTerakhir: parsed.kelengkapanArsip || prev.statusArsipTerakhir,
           organisasi: parsed.organisasi || prev.organisasi,
           kecamatan: parsed.kecamatan || prev.kecamatan,
           zona: parsed.zona || prev.zona,
@@ -241,6 +423,9 @@ export const DataMasterPK: React.FC = () => {
           masaKhidmat: parsed.masaKhidmat || prev.masaKhidmat,
           tgl_mulai_sk: parsed.tgl_mulai_sk || prev.tgl_mulai_sk,
           tgl_berakhir_sk: parsed.tgl_berakhir_sk || prev.tgl_berakhir_sk,
+          driveFileUrl: parsed.driveFileUrl || prev.driveFileUrl || '',
+          fileSpUrl: parsed.fileSpUrl ?? prev.fileSpUrl ?? '',
+          fileLampiranUrl: parsed.fileLampiranUrl || prev.fileLampiranUrl || '',
           status: parsed.status || prev.status,
         }));
         showToast(
@@ -340,11 +525,11 @@ export const DataMasterPK: React.FC = () => {
 
     try {
       if (reset) {
-        const [total, aktif, vakum, nonAktif, prCount, pkCount, pacCount] = await Promise.all([
-          safeGetCountFromServer(query(collection(db, 'pks'))),
-          safeGetCountFromServer(query(collection(db, 'pks'), where('status', '==', 'Aktif'))),
-          safeGetCountFromServer(query(collection(db, 'pks'), where('status', '==', 'Vakum'))),
-          safeGetCountFromServer(query(collection(db, 'pks'), where('status', '==', 'Non Aktif'))),
+        const [total, aktif, masaTenggang, perluRevitalisasi, prCount, pkCount, pacCount] = await Promise.all([
+          safeGetCountFromServer(query(collection(db, 'master_pk'))),
+          safeGetCountFromServer(query(collection(db, 'master_pk'), where('statusAktif', '==', 'Aktif'))),
+          safeGetCountFromServer(query(collection(db, 'master_pk'), where('statusAktif', '==', 'Masa Tenggang'))),
+          safeGetCountFromServer(query(collection(db, 'master_pk'), where('statusAktif', '==', 'Perlu Revitalisasi'))),
           isPKOrAbove(role)
             ? safeGetCountFromServer(query(collection(db, 'members'), where('statusPimpinan', '==', 'PR')))
             : Promise.resolve(null),
@@ -360,8 +545,8 @@ export const DataMasterPK: React.FC = () => {
           setPkServerSummary({
             total,
             aktif: aktif ?? 0,
-            vakum: vakum ?? 0,
-            nonAktif: nonAktif ?? 0,
+            masaTenggang: masaTenggang ?? 0,
+            perluRevitalisasi: perluRevitalisasi ?? 0,
           });
         }
         setMemberTierCounts({
@@ -373,7 +558,7 @@ export const DataMasterPK: React.FC = () => {
 
       const page = await fetchFirestorePage<MasterPK>(
         pkService.getPKsBaseQuery(),
-        (d) => ({ id: d.id, ...d.data() } as MasterPK),
+        (d) => pkService.mapDoc(d.id, d.data()),
         { pageSize: 50, cursor: reset ? null : lastDoc }
       );
 
@@ -540,7 +725,7 @@ export const DataMasterPK: React.FC = () => {
   }, [members, pks, memberTierCounts]);
 
   const isPkInKoorzonScope = (pkZona?: string, pkKecamatan?: string): boolean => {
-    if (canEditDatabase || capability.isWakilAdminInWindow) return true;
+    if (canManageMasterPk || capability.isWakilAdminInWindow) return true;
     if (!capability.isKoorzon) return false;
     if (capability.coveredKecamatan.length > 0 && pkKecamatan) {
       const kecLower = pkKecamatan.toLowerCase();
@@ -596,6 +781,8 @@ export const DataMasterPK: React.FC = () => {
     setFormData({
       pkId: pk.pkId || '',
       namaPK: pk.namaPK || '',
+      jenisLembaga: pk.jenisLembaga || inferJenisLembaga(pk.namaPK),
+      statusArsipTerakhir: pk.statusArsipTerakhir || (pk.fileSpUrl || (pk.nomor_sk && pk.nomor_sk !== '-') ? 'SK Lengkap' : 'Arsip Susunan Pengurus'),
       alamat: pk.alamat || '',
       zona: pk.zona || 'Zona 1',
       koorzon: pk.koorzon || 'Koorzon 1',
@@ -610,6 +797,9 @@ export const DataMasterPK: React.FC = () => {
       masaKhidmat: pk.masaKhidmat || '',
       tgl_mulai_sk: pk.tgl_mulai_sk || '',
       tgl_berakhir_sk: pk.tgl_berakhir_sk || '',
+      driveFileUrl: pk.driveFileUrl || '',
+      fileSpUrl: pk.fileSpUrl || '',
+      fileLampiranUrl: pk.fileLampiranUrl || '',
       noHp: pk.noHp || '',
       emailKomisariat: pk.emailKomisariat || '',
       tanggalBerdiri: pk.tanggalBerdiri || '2020-01-01',
@@ -641,8 +831,8 @@ export const DataMasterPK: React.FC = () => {
         ...prev,
         kecamatan,
         organisasi,
-        zona: foundZone ? foundZone.zona : '',
-        koorzon: foundZone ? foundZone.koorzon : '',
+        zona: foundZone ? foundZone.zona : (prev.zona || 'Zona 1'),
+        koorzon: foundZone ? foundZone.koorzon : (prev.koorzon || 'Koorzon 1'),
         ...(shouldUpdateCoords && kecamatan ? { lat: nextKecCoords.lat, lng: nextKecCoords.lng } : {}),
       };
     });
@@ -731,7 +921,7 @@ export const DataMasterPK: React.FC = () => {
         lng: resolvedSaveCoords.lng,
       };
 
-      if (!canEditDatabase && canProposePKUpdate && activeWorkspace) {
+      if (!canManageMasterPk && canProposePKUpdate && activeWorkspace) {
         const existingPk = editingId ? pks.find((item) => item.id === editingId) : null;
         let proposedId = payloadData.pkId;
         if (!editingId && !proposedId) {
@@ -740,7 +930,7 @@ export const DataMasterPK: React.FC = () => {
         await proposePendingUpdate({
           workspace: activeWorkspace,
           roleWorkspace: capability.isKoorzon && !capability.isWakilAdminInWindow ? 'KOORZON' : (capability.roleWorkspace || 'WAKIL_ADMIN'),
-          target_collection: 'pks',
+          target_collection: 'master_pk',
           target_doc_id: editingId || `new_${Date.now()}`,
           action_type: editingId ? 'update' : 'create',
           old_data: existingPk ? { ...existingPk } : {},
@@ -801,73 +991,279 @@ export const DataMasterPK: React.FC = () => {
     }
   };
 
-  const handleExportExcel = () => {
-    const exportData = pks.map(p => {
-      const struktur = getEffectiveStruktur(p);
-      const effectiveStatus = resolveEffectivePkStatus(p);
-      return {
-        'Nama Lembaga': p.namaPK,
-        'Organisasi': p.organisasi,
-        'Nama Ketua': p.namaKetua || '-',
-        'Struktur Kepengurusan': struktur.map(s => `${s.jabatan}: ${s.nama}`).join('; ') || '-',
-        'Kecamatan': p.kecamatan || '-',
-        'Zona': p.zona || '-',
-        'Nomor SK': p.nomor_sk || '-',
-        'Masa Khidmat': p.masaKhidmat || '-',
-        'Mulai SK': p.tgl_mulai_sk || '-',
-        'Berakhir SK': p.tgl_berakhir_sk || '-',
-        'Status SK': effectiveStatus,
-      };
-    });
+  const handleExportExcel = async () => {
+    setIsExportingExcel(true);
+    try {
+      let sourcePks = pks;
+      if (hasMore) {
+        const allSnap = await getDocs(pkService.getPKsBaseQuery());
+        sourcePks = allSnap.docs.map((d) => pkService.mapDoc(d.id, d.data()));
+      }
 
-    const worksheet = XLSX.utils.json_to_sheet(exportData);
-    const workbook = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(workbook, worksheet, 'Master PK');
-    XLSX.writeFile(workbook, `Data_Master_PK_IPNU_${new Date().toISOString().slice(0, 10)}.xlsx`);
-    showToast('File Excel Master PK berhasil diunduh', 'success');
+      const targetPks = sourcePks.filter((p) =>
+        doesPkMatchFilters(p, {
+          searchTerm,
+          selectedZona,
+          selectedKecamatan,
+          selectedStatus,
+          selectedKelengkapan,
+        })
+      );
+
+      if (targetPks.length === 0) {
+        showToast('Tidak ada data Master PK yang cocok untuk diekspor.', 'info');
+        return;
+      }
+
+      const periodesByPkId = new Map<string, MasterPkPeriode[]>();
+      for (let i = 0; i < targetPks.length; i += 10) {
+        const chunk = targetPks.slice(i, i + 10);
+        await Promise.all(
+          chunk.map(async (pk) => {
+            try {
+              const list = await pkService.listPeriodes(pk.id);
+              periodesByPkId.set(pk.id, list);
+            } catch {
+              periodesByPkId.set(pk.id, []);
+            }
+          })
+        );
+      }
+
+      const masterRows: Record<string, any>[] = [];
+      const periodeRows: Record<string, any>[] = [];
+
+      let aktifCount = 0;
+      let graceCount = 0;
+      let revitalisasiCount = 0;
+      let skLengkapCount = 0;
+      let arsipSusunanCount = 0;
+      const zonaCounts = new Map<string, number>();
+
+      targetPks.forEach((p, idx) => {
+        const periodes = periodesByPkId.get(p.id) || [];
+        const latestPeriode = periodes[0];
+        const latestStrukturFlat =
+          latestPeriode?.struktur
+            ? groupedStrukturToFlat(latestPeriode.struktur)
+            : getEffectiveStruktur(p);
+
+        const effectiveStatusAktif = resolveEffectivePkStatusAktif(p);
+        if (effectiveStatusAktif === 'Aktif') aktifCount++;
+        else if (effectiveStatusAktif === 'Masa Tenggang') graceCount++;
+        else revitalisasiCount++;
+
+        const arsipStatus: KelengkapanArsipSk =
+          latestPeriode?.kelengkapanArsip ||
+          p.statusArsipTerakhir ||
+          (p.fileSpUrl || (p.nomorSpTerakhir && p.nomorSpTerakhir !== '-')
+            ? 'SK Lengkap'
+            : 'Arsip Susunan Pengurus');
+        if (arsipStatus === 'SK Lengkap') skLengkapCount++;
+        else arsipSusunanCount++;
+
+        const zonaLabel = p.zona || 'Zona 1';
+        zonaCounts.set(zonaLabel, (zonaCounts.get(zonaLabel) || 0) + 1);
+
+        const namaKetua = latestPeriode?.namaKetua || p.namaKetua || '-';
+        const namaSekretaris = latestPeriode?.namaSekretaris || p.namaSekretaris || '-';
+        const namaPembina = latestPeriode?.namaPembina || p.namaPembina || '-';
+        const fileSpUrl = latestPeriode?.fileSpUrl || p.fileSpUrl || '-';
+        const fileLampiranUrl =
+          latestPeriode?.fileLampiranUrl || p.fileLampiranUrl || p.driveFileUrl || '-';
+
+        masterRows.push({
+          No: idx + 1,
+          'ID PK': p.pkId || p.id,
+          'Nama Lembaga': p.namaPk || p.namaPK,
+          'Jenis Lembaga': p.jenisLembaga || inferJenisLembaga(p.namaPk || p.namaPK),
+          Organisasi: p.organisasi,
+          Kecamatan: p.kecamatan || '-',
+          'PAC Induk': p.pacInduk || formatPacInduk(p.kecamatan, p.organisasi) || '-',
+          Zona: zonaLabel,
+          Koorzon: p.koorzon || '-',
+          'Periode Terakhir': latestPeriode?.masaKhidmat || p.periodeTerakhir || p.masaKhidmat || '-',
+          'Nomor SP': latestPeriode?.nomorSp || p.nomorSpTerakhir || p.nomor_sk || '-',
+          'Tanggal Ditetapkan':
+            latestPeriode?.tanggalDitetapkan || p.tanggalMulaiTerakhir || p.tgl_mulai_sk || '-',
+          'Tanggal Berakhir':
+            latestPeriode?.tanggalBerakhir || p.tanggalBerakhirTerakhir || p.tgl_berakhir_sk || '-',
+          'Status Aktif': effectiveStatusAktif,
+          'Kelengkapan Arsip': arsipStatus,
+          'Jumlah Periode': Math.max(periodes.length, p.periodesCount || 0, p.masaKhidmat ? 1 : 0),
+          'Nama Ketua': namaKetua,
+          'Nama Sekretaris': namaSekretaris,
+          'Nama Pembina': namaPembina,
+          'Jumlah Pengurus': latestStrukturFlat.length,
+          'Jumlah Anggota': p.jumlahAnggota || 0,
+          'Struktur Kepengurusan':
+            latestStrukturFlat.map((s) => `${s.jabatan}: ${s.nama}`).join('; ') || '-',
+          'Link File SP': fileSpUrl,
+          'Link File Lampiran': fileLampiranUrl,
+        });
+
+        if (periodes.length > 0) {
+          periodes.forEach((per) => {
+            const perFlat = groupedStrukturToFlat(per.struktur);
+            periodeRows.push({
+              'Nama Lembaga': p.namaPk || p.namaPK,
+              Organisasi: per.organisasi || p.organisasi,
+              Zona: zonaLabel,
+              Kecamatan: p.kecamatan || '-',
+              'Masa Khidmat': per.masaKhidmat || '-',
+              'Periode Terbaru': per.isPeriodeTerbaru ? 'Ya' : 'Tidak',
+              'Nomor SP': per.nomorSp || '-',
+              'Tanggal Ditetapkan': per.tanggalDitetapkan || '-',
+              'Tanggal Berakhir': per.tanggalBerakhir || '-',
+              'Kelengkapan Arsip': per.kelengkapanArsip,
+              'Nama Ketua': per.namaKetua || '-',
+              'Nama Sekretaris': per.namaSekretaris || '-',
+              'Jumlah Pengurus': perFlat.length,
+              'Link File SP': per.fileSpUrl || '-',
+              'Link File Lampiran': per.fileLampiranUrl || '-',
+            });
+          });
+        } else {
+          periodeRows.push({
+            'Nama Lembaga': p.namaPk || p.namaPK,
+            Organisasi: p.organisasi,
+            Zona: zonaLabel,
+            Kecamatan: p.kecamatan || '-',
+            'Masa Khidmat': p.periodeTerakhir || p.masaKhidmat || '-',
+            'Periode Terbaru': 'Ya',
+            'Nomor SP': p.nomorSpTerakhir || p.nomor_sk || '-',
+            'Tanggal Ditetapkan': p.tanggalMulaiTerakhir || p.tgl_mulai_sk || '-',
+            'Tanggal Berakhir': p.tanggalBerakhirTerakhir || p.tgl_berakhir_sk || '-',
+            'Kelengkapan Arsip': arsipStatus,
+            'Nama Ketua': namaKetua,
+            'Nama Sekretaris': namaSekretaris,
+            'Jumlah Pengurus': latestStrukturFlat.length,
+            'Link File SP': fileSpUrl,
+            'Link File Lampiran': fileLampiranUrl,
+          });
+        }
+      });
+
+      const summaryRows: Array<{ Kategori: string; Keterangan: string; Jumlah: number }> = [
+        { Kategori: 'Ringkasan', Keterangan: 'Total Lembaga Komisariat Diekspor', Jumlah: targetPks.length },
+        { Kategori: 'Ringkasan', Keterangan: 'Total Riwayat Periode SK', Jumlah: periodeRows.length },
+        { Kategori: 'Status Aktif', Keterangan: 'Aktif', Jumlah: aktifCount },
+        { Kategori: 'Status Aktif', Keterangan: 'Masa Tenggang (< 60 Hari)', Jumlah: graceCount },
+        { Kategori: 'Status Aktif', Keterangan: 'Perlu Revitalisasi', Jumlah: revitalisasiCount },
+        { Kategori: 'Kelengkapan Arsip', Keterangan: 'SK Lengkap', Jumlah: skLengkapCount },
+        { Kategori: 'Kelengkapan Arsip', Keterangan: 'Arsip Susunan Pengurus', Jumlah: arsipSusunanCount },
+        ...ALL_MASTER_PK_ZONAS.map((z) => ({
+          Kategori: 'Distribusi Zona',
+          Keterangan: z,
+          Jumlah: zonaCounts.get(z) || 0,
+        })),
+      ];
+
+      const wsMaster = XLSX.utils.json_to_sheet(masterRows);
+      wsMaster['!cols'] = [
+        { wch: 5 },  // No
+        { wch: 24 }, // ID PK
+        { wch: 36 }, // Nama Lembaga
+        { wch: 18 }, // Jenis Lembaga
+        { wch: 12 }, // Organisasi
+        { wch: 18 }, // Kecamatan
+        { wch: 24 }, // PAC Induk
+        { wch: 10 }, // Zona
+        { wch: 12 }, // Koorzon
+        { wch: 16 }, // Periode Terakhir
+        { wch: 24 }, // Nomor SP
+        { wch: 16 }, // Tanggal Ditetapkan
+        { wch: 16 }, // Tanggal Berakhir
+        { wch: 18 }, // Status Aktif
+        { wch: 24 }, // Kelengkapan Arsip
+        { wch: 14 }, // Jumlah Periode
+        { wch: 24 }, // Nama Ketua
+        { wch: 24 }, // Nama Sekretaris
+        { wch: 26 }, // Nama Pembina
+        { wch: 15 }, // Jumlah Pengurus
+        { wch: 14 }, // Jumlah Anggota
+        { wch: 60 }, // Struktur Kepengurusan
+        { wch: 40 }, // Link File SP
+        { wch: 40 }, // Link File Lampiran
+      ];
+
+      const wsPeriodes = XLSX.utils.json_to_sheet(periodeRows);
+      wsPeriodes['!cols'] = [
+        { wch: 36 }, // Nama Lembaga
+        { wch: 12 }, // Organisasi
+        { wch: 10 }, // Zona
+        { wch: 18 }, // Kecamatan
+        { wch: 16 }, // Masa Khidmat
+        { wch: 15 }, // Periode Terbaru
+        { wch: 24 }, // Nomor SP
+        { wch: 16 }, // Tanggal Ditetapkan
+        { wch: 16 }, // Tanggal Berakhir
+        { wch: 24 }, // Kelengkapan Arsip
+        { wch: 24 }, // Nama Ketua
+        { wch: 24 }, // Nama Sekretaris
+        { wch: 15 }, // Jumlah Pengurus
+        { wch: 40 }, // Link File SP
+        { wch: 40 }, // Link File Lampiran
+      ];
+
+      const wsSummary = XLSX.utils.json_to_sheet(summaryRows);
+      wsSummary['!cols'] = [{ wch: 22 }, { wch: 38 }, { wch: 14 }];
+
+      const workbook = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(workbook, wsMaster, 'Master PK');
+      XLSX.utils.book_append_sheet(workbook, wsPeriodes, 'Riwayat Periode SK');
+      XLSX.utils.book_append_sheet(workbook, wsSummary, 'Rekapitulasi');
+      XLSX.writeFile(
+        workbook,
+        `Master_PK_IPNU_IPPNU_${new Date().toISOString().slice(0, 10)}.xlsx`
+      );
+      showToast(
+        `Berhasil mengekspor ${targetPks.length} lembaga PK (${periodeRows.length} riwayat periode SK) ke Excel.`,
+        'success'
+      );
+    } catch (err: any) {
+      showToast('Gagal mengekspor Excel Master PK: ' + (err?.message || 'error'), 'error');
+    } finally {
+      setIsExportingExcel(false);
+    }
   };
 
   const pkStatusSummary = useMemo(() => {
-    if (pkServerSummary && !hasMore) {
-      let aktif = 0;
-      let vakum = 0;
-      let nonAktif = 0;
-      for (const p of pks) {
-        const s = resolveEffectivePkStatus(p);
-        if (s === 'Aktif') aktif++;
-        else if (s === 'Vakum') vakum++;
-        else nonAktif++;
-      }
-      return { total: pks.length, aktif, vakum, nonAktif };
-    }
-    if (pkServerSummary) {
+    if (pkServerSummary && hasMore) {
       return pkServerSummary;
     }
     let aktif = 0;
-    let vakum = 0;
-    let nonAktif = 0;
+    let masaTenggang = 0;
+    let perluRevitalisasi = 0;
     for (const p of pks) {
-      const s = resolveEffectivePkStatus(p);
+      const s = resolveEffectivePkStatusAktif(p);
       if (s === 'Aktif') aktif++;
-      else if (s === 'Vakum') vakum++;
-      else nonAktif++;
+      else if (s === 'Masa Tenggang') masaTenggang++;
+      else perluRevitalisasi++;
     }
-    return { total: pks.length, aktif, vakum, nonAktif };
+    return { total: pks.length, aktif, masaTenggang, perluRevitalisasi };
   }, [pks, pkServerSummary, hasMore]);
 
-  const filteredPks = pks.filter(p => {
-    const term = searchTerm.toLowerCase().trim();
-    const struktur = getEffectiveStruktur(p);
-    const matchSearch = !term ||
-      p.namaPK.toLowerCase().includes(term) ||
-      (p.kecamatan || '').toLowerCase().includes(term) ||
-      (p.namaKetua || '').toLowerCase().includes(term) ||
-      struktur.some(s => s.nama.toLowerCase().includes(term) || s.jabatan.toLowerCase().includes(term));
-    const matchZona = selectedZona === 'Semua' || p.zona === selectedZona;
-    const effectiveStatus = resolveEffectivePkStatus(p);
-    const matchStatus = selectedStatus === 'Semua' || effectiveStatus === selectedStatus;
-    return matchSearch && matchZona && matchStatus;
-  });
+  const kecamatanFilterOptions = useMemo(() => {
+    const set = new Set<string>();
+    IPNU_ZONES.forEach((z) => z.kecamatan.forEach((k) => set.add(k)));
+    pks.forEach((p) => {
+      if (p.kecamatan) set.add(p.kecamatan);
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [pks]);
+
+  const filteredPks = useMemo(() => {
+    return pks.filter((p) =>
+      doesPkMatchFilters(p, {
+        searchTerm,
+        selectedZona,
+        selectedKecamatan,
+        selectedStatus,
+        selectedKelengkapan,
+      })
+    );
+  }, [pks, searchTerm, selectedZona, selectedKecamatan, selectedStatus, selectedKelengkapan]);
 
   return (
     <div className="text-[var(--text-main)] space-y-5">
@@ -879,7 +1275,7 @@ export const DataMasterPK: React.FC = () => {
             Master Pimpinan Komisariat (PK)
           </h1>
           <p className="text-sm text-[var(--text-muted)] mt-1">
-            Direktori Nama Lembaga, Nama Ketua, dan Struktur Kepengurusan berdasarkan SK Komisariat.
+            Direktori Induk Lembaga Komisariat, Riwayat Periode SK, &amp; Radar Revitalisasi.
           </p>
         </div>
 
@@ -888,7 +1284,7 @@ export const DataMasterPK: React.FC = () => {
             <button
               onClick={handleSyncData}
               disabled={isSyncing}
-              className="flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-bold text-xs shadow-lg shadow-teal-600/20 active:scale-95 transition-all disabled:opacity-50"
+              className="min-h-[44px] flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-bold text-xs shadow-lg shadow-teal-600/20 active:scale-95 transition-all disabled:opacity-50"
               title="Sinkronkan basis data Anggota, Master PK, dan Database Pimpinan"
             >
               <RefreshCw size={15} className={cn("text-white", isSyncing && "animate-spin")} />
@@ -898,34 +1294,66 @@ export const DataMasterPK: React.FC = () => {
 
           {canEditDatabase && (
             <button
+              type="button"
+              onClick={() => setIsMergeConfirmOpen(true)}
+              disabled={isMergingDuplicates}
+              className="min-h-[44px] flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-[var(--bg-card)] border border-amber-500/40 text-xs font-bold text-amber-600 dark:text-amber-400 hover:bg-amber-500/10 transition-all shadow-sm disabled:opacity-50"
+              title="Satukan lembaga ganda lintas periode & migrasi arsip lama ke satu induk unik"
+            >
+              <GitMerge size={15} className={isMergingDuplicates ? 'animate-spin' : ''} />
+              <span>{isMergingDuplicates ? 'Menggabungkan...' : 'Gabungkan Duplikat Master PK'}</span>
+            </button>
+          )}
+
+          {canEditDatabase && (
+            <button
+              type="button"
+              onClick={handleOpenCleanupModal}
+              disabled={isExecutingCleanup}
+              className="min-h-[44px] flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-[var(--bg-card)] border border-rose-500/40 text-xs font-bold text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 transition-all shadow-sm disabled:opacity-50"
+              title="Hapus data yang hanya menyertakan Surat Pengesahan dan komisariat yang vakum"
+            >
+              <Trash2 size={15} />
+              <span>{isExecutingCleanup ? 'Membersihkan...' : 'Bersihkan SP & Vakum'}</span>
+            </button>
+          )}
+
+          {canManageMasterPk && (
+            <button
               onClick={() => {
                 setIsDriveModalOpen(true);
                 if (scannedDriveRecords.length === 0 && !isDriveScanning) {
                   void handleScanDriveFolder(false);
                 }
               }}
-              className="flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-[var(--bg-card)] border border-teal-500/40 text-xs font-bold text-teal-600 dark:text-teal-400 hover:bg-teal-500/10 transition-all shadow-sm"
-              title="Baca Nama Lembaga, Ketua & Struktur Kepengurusan langsung dari file SK di Google Drive"
+              className="min-h-[44px] flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-[var(--bg-card)] border border-teal-500/40 text-xs font-bold text-teal-600 dark:text-teal-400 hover:bg-teal-500/10 transition-all shadow-sm"
+              title="Baca SK Lengkap maupun Arsip Susunan Pengurus langsung dari Google Drive"
             >
               <FileText size={16} />
-              <span>Baca SK Google Drive</span>
+              <span>Sinkronisasi Drive SK</span>
             </button>
           )}
 
           <button
-            onClick={handleExportExcel}
-            className="flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-main)] text-xs font-bold text-[var(--text-main)] hover:bg-[var(--bg-app)] transition-all shadow-sm"
+            type="button"
+            onClick={() => void handleExportExcel()}
+            disabled={isExportingExcel}
+            className="min-h-[44px] flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-main)] text-xs font-bold text-[var(--text-main)] hover:bg-[var(--bg-app)] transition-all shadow-sm disabled:opacity-50"
           >
-            <Download size={16} className="text-teal-400" />
-            Export Excel
+            {isExportingExcel ? (
+              <Loader2 size={16} className="animate-spin text-teal-400" />
+            ) : (
+              <Download size={16} className="text-teal-400" />
+            )}
+            <span>{isExportingExcel ? 'Menyiapkan Excel...' : 'Export Excel'}</span>
           </button>
 
           {canOpenPKForm && (
             <button
               onClick={handleOpenAdd}
-              className="flex items-center gap-2 px-5 py-2.5 rounded-2xl bg-teal-600 hover:bg-teal-500 text-white font-bold text-xs shadow-lg shadow-teal-600/20 active:scale-95 transition-all"
+              className="min-h-[44px] flex items-center gap-2 px-5 py-2.5 rounded-2xl bg-teal-600 hover:bg-teal-500 text-white font-bold text-xs shadow-lg shadow-teal-600/20 active:scale-95 transition-all"
             >
-              <Plus size={16} /> {canEditDatabase ? 'Tambah Komisariat' : 'Ajukan Komisariat'}
+              <Plus size={16} /> {canManageMasterPk ? 'Tambah Komisariat' : 'Ajukan Komisariat'}
             </button>
           )}
         </div>
@@ -1149,17 +1577,17 @@ export const DataMasterPK: React.FC = () => {
       {/* Compact SK Status Summary Strip */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
         {[
-          { label: 'Total Lembaga PK', count: pkStatusSummary.total, statusKey: 'Semua', tone: 'text-teal-600 dark:text-teal-400 border-teal-500/25 bg-teal-500/5' },
-          { label: 'SK Aktif', count: pkStatusSummary.aktif, statusKey: 'Aktif', tone: 'text-emerald-600 dark:text-emerald-400 border-emerald-500/25 bg-emerald-500/5' },
-          { label: 'Vakum', count: pkStatusSummary.vakum, statusKey: 'Vakum', tone: 'text-amber-600 dark:text-amber-400 border-amber-500/25 bg-amber-500/5' },
-          { label: 'Non Aktif', count: pkStatusSummary.nonAktif, statusKey: 'Non Aktif', tone: 'text-rose-600 dark:text-rose-400 border-rose-500/25 bg-rose-500/5' },
+          { label: 'Total Lembaga Unik', count: pkStatusSummary.total, statusKey: 'Semua', tone: 'text-teal-600 dark:text-teal-400 border-teal-500/25 bg-teal-500/5' },
+          { label: 'Aktif', count: pkStatusSummary.aktif, statusKey: 'Aktif', tone: 'text-emerald-600 dark:text-emerald-400 border-emerald-500/25 bg-emerald-500/5' },
+          { label: 'Masa Tenggang (<60h)', count: pkStatusSummary.masaTenggang, statusKey: 'Masa Tenggang', tone: 'text-amber-600 dark:text-amber-400 border-amber-500/25 bg-amber-500/5' },
+          { label: 'Perlu Revitalisasi', count: pkStatusSummary.perluRevitalisasi, statusKey: 'Perlu Revitalisasi', tone: 'text-rose-600 dark:text-rose-400 border-rose-500/25 bg-rose-500/5' },
         ].map((card) => (
           <button
             key={card.statusKey}
             type="button"
             onClick={() => setSelectedStatus(card.statusKey)}
             className={cn(
-              'text-left px-4 py-3 rounded-2xl border transition-all cursor-pointer',
+              'min-h-[68px] text-left px-4 py-3 rounded-2xl border transition-all cursor-pointer',
               selectedStatus === card.statusKey
                 ? 'ring-2 ring-teal-500/60 ' + card.tone
                 : 'bg-[var(--bg-card)] border-[var(--border-main)] hover:border-teal-500/40'
@@ -1173,41 +1601,107 @@ export const DataMasterPK: React.FC = () => {
         ))}
       </div>
 
-      {/* Search and Filters */}
-      <div className="bg-[var(--bg-card)] p-4 rounded-3xl border border-[var(--border-main)] shadow-sm flex flex-col md:flex-row items-center justify-between gap-4">
-        <div className="relative w-full md:w-96">
-          <Search size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" />
-          <input
-            type="text"
-            placeholder="Cari nama lembaga, nama ketua, atau pengurus..."
-            value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-            className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-2xl pl-10 pr-4 py-2.5 text-xs text-[var(--text-main)] placeholder-[var(--text-muted)] focus:outline-none focus:ring-2 focus:ring-teal-500/50"
-          />
+      {/* Radar Revitalisasi Banner */}
+      {(pkStatusSummary.perluRevitalisasi > 0 || pkStatusSummary.masaTenggang > 0) && (
+        <div className="rounded-3xl border border-rose-500/30 bg-rose-500/5 px-4 py-3.5 flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div className="w-9 h-9 rounded-xl bg-rose-500/15 border border-rose-500/25 text-rose-500 flex items-center justify-center shrink-0 mt-0.5">
+              <AlertTriangle size={18} />
+            </div>
+            <div>
+              <p className="text-xs font-black text-[var(--text-main)]">
+                Radar Revitalisasi Komisariat &amp; Prioritas Koorzon / CORE PK
+              </p>
+              <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
+                <strong>{pkStatusSummary.perluRevitalisasi}</strong> PK berstatus <strong>Perlu Revitalisasi</strong> (masa khidmat habis) dan <strong>{pkStatusSummary.masaTenggang}</strong> PK dalam <strong>Masa Tenggang</strong> (&lt;60 hari).
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {pkStatusSummary.perluRevitalisasi > 0 && (
+              <button
+                type="button"
+                onClick={() => setSelectedStatus('Perlu Revitalisasi')}
+                className="min-h-[44px] px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold transition-colors"
+              >
+                Lihat Perlu Revitalisasi ({pkStatusSummary.perluRevitalisasi})
+              </button>
+            )}
+            {pkStatusSummary.masaTenggang > 0 && (
+              <button
+                type="button"
+                onClick={() => setSelectedStatus('Masa Tenggang')}
+                className="min-h-[44px] px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold transition-colors"
+              >
+                Masa Tenggang ({pkStatusSummary.masaTenggang})
+              </button>
+            )}
+          </div>
         </div>
+      )}
 
-        <div className="flex items-center gap-2 w-full md:w-auto overflow-x-auto pb-1 md:pb-0 scrollbar-none">
-          <select
-            value={selectedZona}
-            onChange={(e) => setSelectedZona(e.target.value)}
-            className="bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-xs font-bold text-[var(--text-main)] focus:outline-none"
-          >
-            <option value="Semua">Semua Zona</option>
-            {IPNU_ZONES.map(z => (
-              <option key={z.zona} value={z.zona}>{z.zona}</option>
-            ))}
-          </select>
+      {/* Search and Quick Filters */}
+      <div className="bg-[var(--bg-card)] p-4 rounded-3xl border border-[var(--border-main)] shadow-sm space-y-3">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="relative w-full lg:w-80">
+            <Search size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" />
+            <input
+              type="text"
+              placeholder="Cari nama lembaga, ketua, PAC, atau pengurus..."
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              className="w-full min-h-[44px] bg-[var(--bg-app)] border border-[var(--border-main)] rounded-2xl pl-10 pr-4 py-2 text-xs text-[var(--text-main)] placeholder-[var(--text-muted)] focus:outline-none focus:ring-2 focus:ring-teal-500/50"
+            />
+          </div>
 
-          <select
-            value={selectedStatus}
-            onChange={(e) => setSelectedStatus(e.target.value)}
-            className="bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-xs font-bold text-[var(--text-main)] focus:outline-none"
-          >
-            <option value="Semua">Semua Status</option>
-            <option value="Aktif">Aktif</option>
-            <option value="Vakum">Vakum</option>
-            <option value="Non Aktif">Non Aktif</option>
-          </select>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 w-full lg:w-auto">
+            <select
+              value={selectedZona}
+              onChange={(e) => setSelectedZona(e.target.value)}
+              aria-label="Filter Zona"
+              className="min-h-[44px] bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-xs font-bold text-[var(--text-main)] focus:outline-none"
+            >
+              <option value="Semua">Semua Zona (1-7)</option>
+              {ALL_MASTER_PK_ZONAS.map((z) => (
+                <option key={z} value={z}>{z}</option>
+              ))}
+            </select>
+
+            <select
+              value={selectedKecamatan}
+              onChange={(e) => setSelectedKecamatan(e.target.value)}
+              aria-label="Filter Kecamatan atau PAC"
+              className="min-h-[44px] bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-xs font-bold text-[var(--text-main)] focus:outline-none"
+            >
+              <option value="Semua">Semua Kecamatan/PAC</option>
+              {kecamatanFilterOptions.map((k) => (
+                <option key={k} value={k}>Kec. {k}</option>
+              ))}
+            </select>
+
+            <select
+              value={selectedStatus}
+              onChange={(e) => setSelectedStatus(e.target.value)}
+              aria-label="Filter Status Kepengurusan"
+              className="min-h-[44px] bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-xs font-bold text-[var(--text-main)] focus:outline-none"
+            >
+              <option value="Semua">Semua Status</option>
+              <option value="Aktif">Aktif</option>
+              <option value="Masa Tenggang">Masa Tenggang</option>
+              <option value="Perlu Revitalisasi">Perlu Revitalisasi</option>
+            </select>
+
+            <select
+              value={selectedKelengkapan}
+              onChange={(e) => setSelectedKelengkapan(e.target.value)}
+              aria-label="Filter Kelengkapan Arsip SK"
+              className="min-h-[44px] bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-xs font-bold text-[var(--text-main)] focus:outline-none"
+            >
+              <option value="Semua">Semua Arsip SK</option>
+              <option value="SK Lengkap">SK Lengkap</option>
+              <option value="Arsip Susunan Pengurus">Arsip Susunan Pengurus</option>
+            </select>
+          </div>
         </div>
       </div>
 
@@ -1236,7 +1730,7 @@ export const DataMasterPK: React.FC = () => {
               type="button"
               disabled={isReconcilingWorkspaces}
               onClick={handleSyncUnlinkedPkWorkspaces}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+              className="min-h-[44px] inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
             >
               <RefreshCw size={14} className={isReconcilingWorkspaces ? 'animate-spin' : ''} />
               <span>
@@ -1249,184 +1743,194 @@ export const DataMasterPK: React.FC = () => {
         </div>
       )}
 
-      {/* PK Table — Focused cleanly on Nama Lembaga, Nama Ketua, Struktur Kepengurusan & Status SK */}
-      <div className="bg-[var(--bg-card)] rounded-3xl border border-[var(--border-main)] shadow-lg overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse">
-            <thead>
-              <tr className="border-b border-[var(--border-main)] bg-[var(--bg-app)]/50 text-[11px] uppercase tracking-wider text-[var(--text-muted)] font-black">
-                <th className="py-4 px-5">Nama Lembaga</th>
-                <th className="py-4 px-5">Nama Ketua</th>
-                <th className="py-4 px-5">Struktur Kepengurusan</th>
-                <th className="py-4 px-5">Status SK</th>
-                <th className="py-4 px-5 text-right">Aksi</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[var(--border-main)] text-xs">
-              {loading ? (
-                <tr>
-                  <td colSpan={5} className="py-12 text-center text-[var(--text-muted)]">
-                    <div className="w-8 h-8 border-3 border-teal-500 border-t-transparent rounded-full animate-spin mx-auto mb-2" />
-                    Memuat data Master PK...
-                  </td>
-                </tr>
-              ) : filteredPks.length === 0 ? (
-                <tr>
-                  <td colSpan={5} className="py-12 text-center text-[var(--text-muted)]">
-                    Tidak ada data pimpinan komisariat yang ditemukan.
-                  </td>
-                </tr>
-              ) : (
-                filteredPks.map((p) => {
-                  const struktur = getEffectiveStruktur(p);
-                  const effectiveStatus = resolveEffectivePkStatus(p);
-                  const bphPreview = struktur
-                    .filter((s) => !/ketua$/i.test(s.jabatan) && (s.kategori === 'Badan Pengurus Harian' || /sekretaris|bendahara|wakil/i.test(s.jabatan)))
-                    .slice(0, 2);
-                  const linkedWs = matchPkToWorkspace(p, pkWorkspaces);
-                  const canEnterWs =
-                    Boolean(linkedWs) &&
-                    (canEditDatabase ||
-                      availableWorkspaces.some((opt) => opt.workspace.id === linkedWs?.id));
+      {/* Compact Card Grid — 1 Card per Unique PK Institution (Anti-Duplikasi Antar-Periode) */}
+      <div className="space-y-4">
+        {loading ? (
+          <div className="bg-[var(--bg-card)] rounded-3xl border border-[var(--border-main)] py-16 text-center text-xs text-[var(--text-muted)]">
+            <div className="w-8 h-8 border-3 border-teal-500 border-t-transparent rounded-full animate-spin mx-auto mb-2" />
+            Memuat data Master PK...
+          </div>
+        ) : filteredPks.length === 0 ? (
+          <div className="bg-[var(--bg-card)] rounded-3xl border border-[var(--border-main)] py-16 text-center text-xs text-[var(--text-muted)]">
+            Tidak ada data pimpinan komisariat yang sesuai filter.
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+            {filteredPks.map((p) => {
+              const struktur = getEffectiveStruktur(p);
+              const statusAktif = resolveEffectivePkStatusAktif(p);
+              const arsipStatus: KelengkapanArsipSk =
+                p.statusArsipTerakhir ||
+                (p.fileSpUrl || (p.nomorSpTerakhir && p.nomorSpTerakhir !== '-')
+                  ? 'SK Lengkap'
+                  : 'Arsip Susunan Pengurus');
+              const linkedWs = matchPkToWorkspace(p, pkWorkspaces);
+              const canEnterWs =
+                Boolean(linkedWs) &&
+                (canEditDatabase ||
+                  availableWorkspaces.some((opt) => opt.workspace.id === linkedWs?.id));
 
-                  return (
-                  <tr key={p.id} className="hover:bg-[var(--bg-app)]/40 transition-colors group">
-                    <td className="py-4 px-5">
-                      <div className="flex items-start gap-3">
-                        <div className="w-9 h-9 rounded-xl bg-teal-500/10 border border-teal-500/20 flex items-center justify-center shrink-0 mt-0.5">
-                          <Building2 size={17} className="text-teal-500 dark:text-teal-400" />
-                        </div>
-                        <div className="min-w-0">
-                          <button
-                            type="button"
-                            onClick={() => setSelectedStrukturPk(p)}
-                            className="text-left font-bold text-[var(--text-main)] text-sm group-hover:text-teal-500 dark:group-hover:text-teal-400 transition-colors cursor-pointer"
-                          >
-                            {p.namaPK}
-                          </button>
-                          <div className="flex flex-wrap items-center gap-1.5 mt-1 text-[10px] text-[var(--text-muted)]">
-                            <span className="font-bold px-1.5 py-0.5 rounded bg-teal-500/10 text-teal-600 dark:text-teal-400 border border-teal-500/20">
-                              {p.organisasi}
-                            </span>
-                            {p.kecamatan && <span>Kec. {p.kecamatan}</span>}
-                            {p.masaKhidmat && <span>· Masa Khidmat {p.masaKhidmat}</span>}
-                          </div>
-                        </div>
+              return (
+                <div
+                  key={p.id}
+                  className={cn(
+                    'bg-[var(--bg-card)] rounded-3xl border p-4 sm:p-5 shadow-md flex flex-col justify-between gap-3.5 transition-all hover:border-teal-500/40',
+                    statusAktif === 'Perlu Revitalisasi'
+                      ? 'border-rose-500/30'
+                      : statusAktif === 'Masa Tenggang'
+                        ? 'border-amber-500/30'
+                        : 'border-[var(--border-main)]'
+                  )}
+                >
+                  <div className="space-y-2.5">
+                    {/* Top badges */}
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="px-2 py-0.5 rounded-md bg-teal-500/10 text-teal-600 dark:text-teal-400 border border-teal-500/20 text-[10px] font-black uppercase">
+                          {p.organisasi}
+                        </span>
+                        <span className="px-2 py-0.5 rounded-md bg-[var(--bg-app)] text-[var(--text-muted)] border border-[var(--border-main)] text-[10px] font-bold">
+                          {p.jenisLembaga || inferJenisLembaga(p.namaPk || p.namaPK)}
+                        </span>
+                        <span className="px-2 py-0.5 rounded-md bg-[var(--bg-app)] text-[var(--text-main)] border border-[var(--border-main)] text-[10px] font-bold">
+                          {p.zona}
+                        </span>
                       </div>
-                    </td>
 
-                    <td className="py-4 px-5">
-                      <div className="flex items-center gap-2">
-                        <UserCheck size={14} className="text-teal-500 shrink-0" />
-                        <span className="font-bold text-[var(--text-main)] text-xs sm:text-sm">
+                      <span
+                        className={cn(
+                          'px-2.5 py-0.5 rounded-lg text-[10px] font-black uppercase border',
+                          statusAktif === 'Aktif'
+                            ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/25'
+                            : statusAktif === 'Masa Tenggang'
+                              ? 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/25'
+                              : 'bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-500/25'
+                        )}
+                      >
+                        {statusAktif}
+                      </span>
+                    </div>
+
+                    {/* Title & PAC/Kecamatan */}
+                    <div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedDetailPreviewOnly(false);
+                          setSelectedStrukturPk(p);
+                        }}
+                        className="text-left font-black text-sm sm:text-base text-[var(--text-main)] hover:text-teal-500 dark:hover:text-teal-400 transition-colors line-clamp-2 cursor-pointer"
+                      >
+                        {p.namaPk || p.namaPK}
+                      </button>
+                      <p className="text-[11px] text-[var(--text-muted)] mt-1 flex items-center gap-1.5 flex-wrap">
+                        <MapPin size={11} className="text-teal-500 shrink-0" />
+                        <span>{p.kecamatan ? `Kec. ${p.kecamatan}` : 'Kab. Cirebon'}</span>
+                        {p.pacInduk && <span>· {p.pacInduk}</span>}
+                      </p>
+                    </div>
+
+                    {/* Ketua & Latest Period */}
+                    <div className="p-3 rounded-2xl bg-[var(--bg-app)] border border-[var(--border-main)] space-y-1.5 text-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] text-[var(--text-muted)] flex items-center gap-1">
+                          <UserCheck size={12} className="text-teal-500" /> Ketua
+                        </span>
+                        <span className="font-bold text-[var(--text-main)] truncate max-w-[65%] text-right">
                           {p.namaKetua || '-'}
                         </span>
                       </div>
-                    </td>
-
-                    <td className="py-4 px-5">
-                      <div className="space-y-1.5">
-                        {bphPreview.length > 0 ? (
-                          <div className="space-y-0.5 text-[11px] text-[var(--text-muted)]">
-                            {bphPreview.map((item, idx) => (
-                              <p key={idx} className="truncate max-w-[260px]">
-                                <span className="font-semibold text-[var(--text-main)]">{item.jabatan}:</span> {item.nama}
-                              </p>
-                            ))}
-                          </div>
-                        ) : (
-                          <p className="text-[11px] text-[var(--text-muted)]">
-                            {struktur.length > 0 ? `${struktur.length} jabatan tercatat` : 'Struktur belum diisi'}
-                          </p>
-                        )}
-                        <div className="flex flex-wrap items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => setSelectedStrukturPk(p)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-teal-500/10 hover:bg-teal-500/20 text-teal-600 dark:text-teal-400 border border-teal-500/25 text-[10px] font-bold transition-colors cursor-pointer"
-                          >
-                            <Network size={11} />
-                            <span>Baca Struktur ({struktur.length})</span>
-                          </button>
-                          {linkedWs && canEnterWs && (
-                            <Link
-                              to={`/ruang-kerja?workspaceId=${encodeURIComponent(linkedWs.id)}&tab=profil`}
-                              className="text-[10px] text-emerald-600 dark:text-emerald-400 hover:underline font-bold flex items-center gap-1"
-                            >
-                              <FolderKanban size={11} /> Ruang Kerja
-                            </Link>
-                          )}
-                        </div>
-                      </div>
-                    </td>
-
-                    <td className="py-4 px-5">
-                      <div className="flex flex-col gap-1">
-                        <span className={cn(
-                          "w-fit px-2.5 py-0.5 rounded-md text-[10px] font-bold uppercase",
-                          effectiveStatus === 'Aktif' ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20" :
-                          effectiveStatus === 'Non Aktif' ? "bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/20" :
-                          "bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20"
-                        )}>
-                          {effectiveStatus}
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] text-[var(--text-muted)] flex items-center gap-1">
+                          <Calendar size={12} className="text-teal-500" /> Periode Terkini
                         </span>
-                        {(p.tgl_mulai_sk || p.tgl_berakhir_sk) && (
-                          <p className="text-[10px] font-mono text-[var(--text-muted)] tabular-nums">
-                            {p.tgl_mulai_sk || '?'} s.d. {p.tgl_berakhir_sk || '?'}
-                          </p>
-                        )}
-                        {p.nomor_sk && (
-                          <p className="text-[10px] font-mono text-[var(--text-muted)] truncate max-w-[180px]" title={p.nomor_sk}>
-                            {p.nomor_sk}
-                          </p>
-                        )}
+                        <span className="font-mono font-bold text-[var(--text-main)] text-[11px]">
+                          {p.periodeTerakhir || p.masaKhidmat || '-'}
+                        </span>
                       </div>
-                    </td>
+                      <div className="flex items-center justify-between gap-2 pt-1 border-t border-[var(--border-main)]">
+                        <span
+                          className={cn(
+                            'inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold border',
+                            arsipStatus === 'SK Lengkap'
+                              ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20'
+                              : 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20'
+                          )}
+                        >
+                          {arsipStatus === 'SK Lengkap' ? <FileCheck2 size={11} /> : <FileText size={11} />}
+                          {arsipStatus}
+                        </span>
+                        <span className="text-[10px] font-bold text-[var(--text-muted)]">
+                          {p.periodesCount && p.periodesCount > 1
+                            ? `${p.periodesCount} Periode`
+                            : `${struktur.length} Pengurus`}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
 
-                    <td className="py-4 px-5 text-right">
-                      <div className="flex items-center justify-end gap-1.5">
+                  {/* Card Action Bar */}
+                  <div className="flex items-center justify-between gap-2 pt-2 border-t border-[var(--border-main)]">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedDetailPreviewOnly(false);
+                        setSelectedStrukturPk(p);
+                      }}
+                      className="flex-1 min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-2xl bg-teal-600/15 hover:bg-teal-600 hover:text-white text-teal-600 dark:text-teal-400 border border-teal-500/25 text-xs font-bold transition-all cursor-pointer"
+                    >
+                      <Network size={14} />
+                      <span>Detail &amp; Struktur</span>
+                    </button>
+
+                    <div className="flex items-center gap-1.5">
+                      {linkedWs && canEnterWs && (
+                        <Link
+                          to={`/ruang-kerja?workspaceId=${encodeURIComponent(linkedWs.id)}&tab=profil`}
+                          className="min-w-[44px] min-h-[44px] rounded-2xl bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 flex items-center justify-center transition-colors"
+                          title="Buka Ruang Kerja PK"
+                        >
+                          <FolderKanban size={15} />
+                        </Link>
+                      )}
+                      {canOpenPKForm && (
                         <button
                           type="button"
-                          onClick={() => setSelectedStrukturPk(p)}
-                          className="p-2 rounded-xl bg-[var(--bg-app)] hover:bg-teal-500/20 text-teal-600 dark:text-teal-400 transition-colors cursor-pointer"
-                          title="Baca Struktur Kepengurusan"
+                          onClick={() => handleOpenEdit(p)}
+                          className="min-w-[44px] min-h-[44px] rounded-2xl bg-[var(--bg-app)] hover:bg-blue-500/20 text-blue-500 dark:text-blue-400 flex items-center justify-center transition-colors cursor-pointer"
+                          title={canEditDatabase ? 'Edit' : 'Ajukan Pembaruan'}
                         >
-                          <Eye size={15} />
+                          <Edit2 size={15} />
                         </button>
-                        {canOpenPKForm && (
-                          <button
-                            onClick={() => handleOpenEdit(p)}
-                            className="p-2 rounded-xl bg-[var(--bg-app)] hover:bg-blue-500/20 text-blue-500 dark:text-blue-400 transition-colors cursor-pointer"
-                            title={canEditDatabase ? 'Edit' : 'Ajukan Pembaruan ke Moderasi'}
-                          >
-                            <Edit2 size={15} />
-                          </button>
-                        )}
-                        {canEditDatabase && (
-                          <button
-                            onClick={() => setDeleteConfirmId(p.id)}
-                            className="p-2 rounded-xl bg-[var(--bg-app)] hover:bg-rose-500/20 text-rose-500 dark:text-rose-400 transition-colors cursor-pointer"
-                            title="Hapus"
-                          >
-                            <Trash2 size={15} />
-                          </button>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                );})
-              )}
-            </tbody>
-          </table>
+                      )}
+                      {canEditDatabase && (
+                        <button
+                          type="button"
+                          onClick={() => setDeleteConfirmId(p.id)}
+                          className="min-w-[44px] min-h-[44px] rounded-2xl bg-[var(--bg-app)] hover:bg-rose-500/20 text-rose-500 dark:text-rose-400 flex items-center justify-center transition-colors cursor-pointer"
+                          title="Hapus"
+                        >
+                          <Trash2 size={15} />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        <div className="bg-[var(--bg-card)] rounded-3xl border border-[var(--border-main)] shadow-sm overflow-hidden">
+          <PaginationFooter
+            loadedCount={pks.length}
+            totalCount={totalCount}
+            hasMore={hasMore}
+            loadingMore={loadingMore}
+            onLoadMore={() => void loadPksPage(false)}
+            entityLabel="komisariat"
+          />
         </div>
-        <PaginationFooter
-          loadedCount={pks.length}
-          totalCount={totalCount}
-          hasMore={hasMore}
-          loadingMore={loadingMore}
-          onLoadMore={() => void loadPksPage(false)}
-          entityLabel="komisariat"
-        />
       </div>
 
       {/* Add / Edit PK Modal */}
@@ -1833,170 +2337,17 @@ export const DataMasterPK: React.FC = () => {
         )}
       </AnimatePresence>
 
-      {/* Struktur Kepengurusan Reader Modal */}
-      <AnimatePresence>
-        {selectedStrukturPk && (() => {
-          const strukturList = getEffectiveStruktur(selectedStrukturPk);
-          const effectiveStatus = resolveEffectivePkStatus(selectedStrukturPk);
-          const groups: { title: string; items: PkStrukturItem[] }[] = [
-            {
-              title: 'Pelindung & Dewan Pembina',
-              items: strukturList.filter((s) => (s.kategori || '').includes('Pelindung')),
-            },
-            {
-              title: 'Badan Pengurus Harian (BPH)',
-              items: strukturList.filter(
-                (s) => !s.kategori || s.kategori === 'Badan Pengurus Harian'
-              ),
-            },
-            {
-              title: 'Departemen-Departemen',
-              items: strukturList.filter((s) => s.kategori === 'Departemen'),
-            },
-            {
-              title: 'Lembaga-Lembaga',
-              items: strukturList.filter((s) => s.kategori === 'Lembaga'),
-            },
-          ].filter((g) => g.items.length > 0);
-
-          return (
-            <div className="fixed inset-0 bg-black/80 backdrop-blur-sm flex items-center justify-center z-50 p-3 sm:p-4">
-              <motion.div
-                initial={{ opacity: 0, scale: 0.96 }}
-                animate={{ opacity: 1, scale: 1 }}
-                exit={{ opacity: 0, scale: 0.96 }}
-                className="bg-[var(--bg-card)] border border-[var(--border-main)] rounded-2xl w-full max-w-2xl overflow-hidden shadow-2xl p-4 sm:p-5 space-y-4 max-h-[90dvh] flex flex-col"
-              >
-                <div className="flex items-start justify-between gap-3 pb-3 border-b border-[var(--border-main)] shrink-0">
-                  <div className="space-y-1 min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="px-2 py-0.5 rounded bg-teal-500/10 text-teal-600 dark:text-teal-400 border border-teal-500/20 text-[10px] font-black">
-                        {selectedStrukturPk.organisasi}
-                      </span>
-                      <span
-                        className={cn(
-                          'px-2 py-0.5 rounded text-[10px] font-bold uppercase border',
-                          effectiveStatus === 'Aktif'
-                            ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20'
-                            : effectiveStatus === 'Vakum'
-                              ? 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20'
-                              : 'bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-500/20'
-                        )}
-                      >
-                        {effectiveStatus}
-                      </span>
-                      {selectedStrukturPk.masaKhidmat && (
-                        <span className="text-[11px] font-mono text-[var(--text-muted)]">
-                          Masa Khidmat {selectedStrukturPk.masaKhidmat}
-                        </span>
-                      )}
-                    </div>
-                    <h3 className="text-lg font-black text-[var(--text-main)] leading-snug">
-                      {selectedStrukturPk.namaPK}
-                    </h3>
-                    <p className="text-xs text-[var(--text-muted)]">
-                      {selectedStrukturPk.kecamatan ? `Kec. ${selectedStrukturPk.kecamatan} · ` : ''}
-                      {selectedStrukturPk.nomor_sk ? `SK: ${selectedStrukturPk.nomor_sk}` : 'Susunan Pengurus Komisariat'}
-                      {(selectedStrukturPk.tgl_mulai_sk || selectedStrukturPk.tgl_berakhir_sk) &&
-                        ` (${selectedStrukturPk.tgl_mulai_sk || '?'} s.d. ${selectedStrukturPk.tgl_berakhir_sk || '?'})`}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setSelectedStrukturPk(null)}
-                    className="p-1.5 rounded-xl text-[var(--text-muted)] hover:text-[var(--text-main)] hover:bg-[var(--bg-app)]"
-                  >
-                    <X size={18} />
-                  </button>
-                </div>
-
-                {/* Highlight Nama Ketua */}
-                <div className="px-4 py-3 rounded-2xl bg-teal-500/10 border border-teal-500/25 flex flex-wrap items-center justify-between gap-2 shrink-0">
-                  <div className="flex items-center gap-2.5">
-                    <UserCheck size={18} className="text-teal-500 shrink-0" />
-                    <div>
-                      <p className="text-[10px] font-bold uppercase tracking-wider text-teal-600 dark:text-teal-400">
-                        Ketua Komisariat
-                      </p>
-                      <p className="text-sm font-black text-[var(--text-main)]">
-                        {selectedStrukturPk.namaKetua || '-'}
-                      </p>
-                    </div>
-                  </div>
-                  {selectedStrukturPk.driveFileUrl && (
-                    <a
-                      href={selectedStrukturPk.driveFileUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] text-[11px] font-bold text-teal-600 dark:text-teal-400 hover:bg-[var(--bg-app)]"
-                    >
-                      <ExternalLink size={12} /> Buka File SK (Drive)
-                    </a>
-                  )}
-                </div>
-
-                {/* Full Struktur Kepengurusan */}
-                <div className="overflow-y-auto space-y-3 pr-1 flex-1">
-                  {groups.length === 0 ? (
-                    <div className="py-10 text-center text-xs text-[var(--text-muted)]">
-                      Struktur kepengurusan belum tercatat pada lembaga ini.
-                    </div>
-                  ) : (
-                    groups.map((grp) => (
-                      <div
-                        key={grp.title}
-                        className="rounded-2xl border border-[var(--border-main)] bg-[var(--bg-app)] p-3.5 space-y-2"
-                      >
-                        <p className="text-[11px] font-black uppercase tracking-wider text-teal-600 dark:text-teal-400">
-                          {grp.title}
-                        </p>
-                        <div className="divide-y divide-[var(--border-main)]">
-                          {grp.items.map((item, idx) => (
-                            <div
-                              key={idx}
-                              className="py-1.5 flex flex-col sm:flex-row sm:items-center justify-between gap-1 text-xs"
-                            >
-                              <span className="font-semibold text-[var(--text-muted)] sm:w-1/2">
-                                {item.jabatan}
-                              </span>
-                              <span className="font-bold text-[var(--text-main)] sm:w-1/2 sm:text-right">
-                                {item.nama}
-                              </span>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    ))
-                  )}
-                </div>
-
-                <div className="flex justify-end gap-2 pt-2 border-t border-[var(--border-main)] shrink-0">
-                  {canOpenPKForm && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const target = selectedStrukturPk;
-                        setSelectedStrukturPk(null);
-                        handleOpenEdit(target);
-                      }}
-                      className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold"
-                    >
-                      Edit Struktur
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => setSelectedStrukturPk(null)}
-                    className="px-4 py-2 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-xs font-bold text-[var(--text-main)]"
-                  >
-                    Tutup
-                  </button>
-                </div>
-              </motion.div>
-            </div>
-          );
-        })()}
-      </AnimatePresence>
+      {/* Master PK Detail & Period Switcher Modal */}
+      <MasterPkDetailModal
+        pk={selectedStrukturPk}
+        onClose={() => {
+          setSelectedStrukturPk(null);
+          setSelectedDetailPreviewOnly(false);
+        }}
+        canEdit={canOpenPKForm}
+        onEdit={handleOpenEdit}
+        isPreviewOnly={selectedDetailPreviewOnly}
+      />
 
       {/* Google Drive SK Reader & Importer Modal */}
       <AnimatePresence>
@@ -2012,10 +2363,10 @@ export const DataMasterPK: React.FC = () => {
                 <div>
                   <h3 className="text-base font-black text-[var(--text-main)] flex items-center gap-2">
                     <FileText size={18} className="text-teal-500" />
-                    Pembaca SK Komisariat Google Drive
+                    Sinkronisasi Drive SK Komisariat &amp; Arsip Pengurus
                   </h3>
                   <p className="text-xs text-[var(--text-muted)] mt-1">
-                    Hanya mengambil berkas SK yang memiliki data <strong>Struktur Kepengurusan</strong> (dokumen Surat Pengesahan saja tanpa struktur tidak dimasukkan), beserta <strong>Nama Lembaga</strong>, <strong>Nama Ketua</strong>, dan status keaktifan (Aktif / Vakum / Non Aktif).
+                    Mendukung <strong>SK Lengkap</strong> (dengan Nomor SP) maupun file <strong>Arsip Susunan Pengurus</strong> (tanpa halaman SP / dari folder <em>SK Komisariat - Susunan Kepengurusan</em>) dan otomatis menyatukan riwayat periode ke lembaga induk yang sama.
                   </p>
                 </div>
                 <button
@@ -2039,12 +2390,12 @@ export const DataMasterPK: React.FC = () => {
                   type="button"
                   disabled={isDriveScanning}
                   onClick={() => void handleScanDriveFolder(true)}
-                  className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-xs font-bold whitespace-nowrap disabled:opacity-50"
+                  className="min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-xs font-bold whitespace-nowrap disabled:opacity-50"
                 >
                   {isDriveScanning ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
                   <span>{isDriveScanning ? 'Membaca SK...' : 'Pindai Ulang Drive'}</span>
                 </button>
-                <label className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-xs font-bold text-[var(--text-main)] hover:bg-teal-500/10 cursor-pointer whitespace-nowrap">
+                <label className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-xs font-bold text-[var(--text-main)] hover:bg-teal-500/10 cursor-pointer whitespace-nowrap">
                   {isParsingUpload ? <Loader2 size={14} className="animate-spin" /> : <Upload size={14} className="text-teal-500" />}
                   <span>Unggah 1 File SK</span>
                   <input
@@ -2064,25 +2415,25 @@ export const DataMasterPK: React.FC = () => {
               {scannedFolderMeta && (
                 <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-teal-500/5 border border-teal-500/20 text-[11px] shrink-0">
                   <span className="font-bold text-[var(--text-main)]">
-                    Folder: {scannedFolderMeta.folderName} · {scannedDriveRecords.length} SK dengan struktur kepengurusan
+                    Folder: {scannedFolderMeta.folderName} · {scannedDriveRecords.length} berkas berkepengurusan terbaca
                     {scannedFolderMeta.skippedWithoutStrukturCount > 0 && (
                       <span className="font-normal text-[var(--text-muted)]">
                         {' '}
-                        (dari {scannedFolderMeta.totalFilesScanned} file, {scannedFolderMeta.skippedWithoutStrukturCount} Surat Pengesahan / tanpa struktur dilewati)
+                        (dari {scannedFolderMeta.totalFilesScanned} file, {scannedFolderMeta.skippedWithoutStrukturCount} tanpa daftar struktur dilewati)
                       </span>
                     )}
                   </span>
-                  <div className="flex items-center gap-2 font-mono">
+                  <div className="flex flex-wrap items-center gap-2 font-mono">
                     <span className="text-emerald-600 dark:text-emerald-400">
-                      Aktif: {scannedDriveRecords.filter((r) => r.status === 'Aktif').length}
+                      Aktif: {scannedDriveRecords.filter((r) => (r.statusAktif || 'Aktif') === 'Aktif').length}
                     </span>
                     <span>·</span>
                     <span className="text-amber-600 dark:text-amber-400">
-                      Vakum: {scannedDriveRecords.filter((r) => r.status === 'Vakum').length}
+                      Masa Tenggang: {scannedDriveRecords.filter((r) => r.statusAktif === 'Masa Tenggang').length}
                     </span>
                     <span>·</span>
                     <span className="text-rose-600 dark:text-rose-400">
-                      Non Aktif: {scannedDriveRecords.filter((r) => r.status === 'Non Aktif').length}
+                      Perlu Revitalisasi: {scannedDriveRecords.filter((r) => r.statusAktif === 'Perlu Revitalisasi').length}
                     </span>
                   </div>
                 </div>
@@ -2092,8 +2443,8 @@ export const DataMasterPK: React.FC = () => {
                 {isDriveScanning ? (
                   <div className="py-16 text-center text-xs text-[var(--text-muted)] space-y-2">
                     <Loader2 size={28} className="animate-spin text-teal-500 mx-auto" />
-                    <p className="font-bold text-[var(--text-main)]">Membaca dokumen SK Komisariat dari Google Drive...</p>
-                    <p>Mengekstrak Nama Lembaga, Ketua, dan Struktur Kepengurusan.</p>
+                    <p className="font-bold text-[var(--text-main)]">Membaca dokumen SK Komisariat &amp; Susunan Pengurus dari Google Drive...</p>
+                    <p>Mengekstrak Nama Lembaga, Periode Masa Khidmat, Nomor SP (bila ada), dan Struktur Kepengurusan.</p>
                   </div>
                 ) : scannedDriveRecords.length === 0 ? (
                   <div className="py-12 text-center text-xs text-[var(--text-muted)]">
@@ -2103,82 +2454,121 @@ export const DataMasterPK: React.FC = () => {
                   <table className="w-full text-left border-collapse text-xs">
                     <thead className="sticky top-0 bg-[var(--bg-app)] border-b border-[var(--border-main)] text-[10px] uppercase tracking-wider text-[var(--text-muted)] font-black">
                       <tr>
-                        <th className="py-2.5 px-3.5">Nama Lembaga</th>
-                        <th className="py-2.5 px-3.5">Nama Ketua</th>
+                        <th className="py-2.5 px-3.5">Nama Lembaga &amp; Periode</th>
+                        <th className="py-2.5 px-3.5">Kelengkapan Arsip</th>
                         <th className="py-2.5 px-3.5">Struktur Kepengurusan</th>
-                        <th className="py-2.5 px-3.5">Status SK</th>
+                        <th className="py-2.5 px-3.5">Status Masa Khidmat</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[var(--border-main)]">
-                      {scannedDriveRecords.map((rec, idx) => (
-                        <tr key={idx} className="hover:bg-[var(--bg-app)]/40">
-                          <td className="py-2.5 px-3.5">
-                            <p className="font-bold text-[var(--text-main)]">{rec.namaPK}</p>
-                            <p className="text-[10px] text-[var(--text-muted)]">
-                              {rec.organisasi} · {rec.kecamatan || 'Kab. Cirebon'}
-                            </p>
-                          </td>
-                          <td className="py-2.5 px-3.5 font-bold text-[var(--text-main)]">
-                            {rec.namaKetua || '-'}
-                          </td>
-                          <td className="py-2.5 px-3.5">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setSelectedStrukturPk({
-                                  id: rec.driveFileId || `preview-${idx}`,
-                                  pkId: '',
-                                  namaPK: rec.namaPK,
-                                  alamat: '',
-                                  zona: rec.zona,
-                                  koorzon: rec.koorzon,
-                                  status: rec.status,
-                                  organisasi: rec.organisasi,
-                                  kecamatan: rec.kecamatan,
-                                  namaKetua: rec.namaKetua,
-                                  namaSekretaris: rec.namaSekretaris,
-                                  namaPembina: rec.namaPembina,
-                                  strukturKepengurusan: rec.strukturKepengurusan,
-                                  nomor_sk: rec.nomor_sk,
-                                  masaKhidmat: rec.masaKhidmat,
-                                  tgl_mulai_sk: rec.tgl_mulai_sk,
-                                  tgl_berakhir_sk: rec.tgl_berakhir_sk,
-                                  driveFileUrl: rec.driveFileUrl,
-                                  noHp: '',
-                                  emailKomisariat: '',
-                                  tanggalBerdiri: rec.tgl_mulai_sk,
-                                  jumlahAnggota: 0,
-                                  statusVisitasi: 'Unvisited',
-                                  priority: 'Medium',
-                                  taskType: 'Regular Visit',
-                                })
-                              }
-                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-teal-500/10 text-teal-600 dark:text-teal-400 border border-teal-500/25 text-[10px] font-bold hover:bg-teal-500/20"
-                            >
-                              <Network size={11} /> Lihat ({rec.strukturKepengurusan.length} Pengurus)
-                            </button>
-                          </td>
-                          <td className="py-2.5 px-3.5">
-                            <span
-                              className={cn(
-                                'px-2 py-0.5 rounded text-[10px] font-bold uppercase',
-                                rec.status === 'Aktif'
-                                  ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
-                                  : rec.status === 'Vakum'
-                                    ? 'bg-amber-500/10 text-amber-600 dark:text-amber-400'
-                                    : 'bg-rose-500/10 text-rose-600 dark:text-rose-400'
-                              )}
-                            >
-                              {rec.status}
-                            </span>
-                            {rec.tgl_berakhir_sk && (
-                              <p className="text-[10px] font-mono text-[var(--text-muted)] mt-0.5">
-                                s.d. {rec.tgl_berakhir_sk}
+                      {scannedDriveRecords.map((rec, idx) => {
+                        const statusAktifLabel: MasterPkStatusAktif =
+                          rec.statusAktif ||
+                          computeMasterPkStatusAktif(rec.tgl_berakhir_sk, rec.masaKhidmat);
+                        const kelengkapanLabel: KelengkapanArsipSk =
+                          rec.kelengkapanArsip ||
+                          (rec.fileSpUrl || (rec.nomor_sk && rec.nomor_sk !== '-')
+                            ? 'SK Lengkap'
+                            : 'Arsip Susunan Pengurus');
+
+                        return (
+                          <tr key={idx} className="hover:bg-[var(--bg-app)]/40">
+                            <td className="py-2.5 px-3.5">
+                              <p className="font-bold text-[var(--text-main)]">{rec.namaPK}</p>
+                              <p className="text-[10px] text-[var(--text-muted)]">
+                                {rec.organisasi} · {rec.kecamatan || 'Kab. Cirebon'} · {rec.masaKhidmat || '-'}
                               </p>
-                            )}
-                          </td>
-                        </tr>
-                      ))}
+                              <p className="text-[10px] text-[var(--text-muted)] font-semibold">
+                                Ketua: {rec.namaKetua || '-'}
+                              </p>
+                            </td>
+                            <td className="py-2.5 px-3.5">
+                              <span
+                                className={cn(
+                                  'inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold border',
+                                  kelengkapanLabel === 'SK Lengkap'
+                                    ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20'
+                                    : 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20'
+                                )}
+                              >
+                                {kelengkapanLabel}
+                              </span>
+                              <p className="text-[10px] font-mono text-[var(--text-muted)] mt-0.5">
+                                SP: {rec.nomor_sk || '-'}
+                              </p>
+                            </td>
+                            <td className="py-2.5 px-3.5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSelectedDetailPreviewOnly(true);
+                                  setSelectedStrukturPk({
+                                    id: `preview-${rec.driveFileId || idx}`,
+                                    pkId: '',
+                                    namaPk: rec.namaPK,
+                                    namaPK: rec.namaPK,
+                                    jenisLembaga: rec.jenisLembaga || inferJenisLembaga(rec.namaPK),
+                                    pacInduk: rec.pacInduk ?? formatPacInduk(rec.kecamatan, rec.organisasi),
+                                    periodeTerakhir: rec.masaKhidmat,
+                                    nomorSpTerakhir: rec.nomor_sk || '-',
+                                    tanggalMulaiTerakhir: rec.tgl_mulai_sk || '',
+                                    tanggalBerakhirTerakhir: rec.tgl_berakhir_sk || '',
+                                    statusAktif: statusAktifLabel,
+                                    statusArsipTerakhir: kelengkapanLabel,
+                                    alamat: '',
+                                    zona: rec.zona,
+                                    koorzon: rec.koorzon,
+                                    status: rec.status,
+                                    organisasi: rec.organisasi,
+                                    kecamatan: rec.kecamatan,
+                                    namaKetua: rec.namaKetua,
+                                    namaSekretaris: rec.namaSekretaris,
+                                    namaPembina: rec.namaPembina,
+                                    strukturKepengurusan: rec.strukturKepengurusan,
+                                    struktur: rec.struktur || flatStrukturToGrouped(rec.strukturKepengurusan),
+                                    nomor_sk: rec.nomor_sk,
+                                    masaKhidmat: rec.masaKhidmat,
+                                    tgl_mulai_sk: rec.tgl_mulai_sk,
+                                    tgl_berakhir_sk: rec.tgl_berakhir_sk,
+                                    driveFileUrl: rec.driveFileUrl,
+                                    fileSpUrl: rec.fileSpUrl || '',
+                                    fileLampiranUrl: rec.fileLampiranUrl || rec.driveFileUrl,
+                                    noHp: '',
+                                    emailKomisariat: '',
+                                    tanggalBerdiri: rec.tgl_mulai_sk,
+                                    jumlahAnggota: 0,
+                                    statusVisitasi: 'Unvisited',
+                                    priority: 'Medium',
+                                    taskType: 'Regular Visit',
+                                  });
+                                }}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-teal-500/10 text-teal-600 dark:text-teal-400 border border-teal-500/25 text-[10px] font-bold hover:bg-teal-500/20"
+                              >
+                                <Network size={11} /> Lihat ({rec.strukturKepengurusan.length} Pengurus)
+                              </button>
+                            </td>
+                            <td className="py-2.5 px-3.5">
+                              <span
+                                className={cn(
+                                  'px-2 py-0.5 rounded text-[10px] font-bold uppercase',
+                                  statusAktifLabel === 'Aktif'
+                                    ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
+                                    : statusAktifLabel === 'Masa Tenggang'
+                                      ? 'bg-amber-500/10 text-amber-600 dark:text-amber-400'
+                                      : 'bg-rose-500/10 text-rose-600 dark:text-rose-400'
+                                )}
+                              >
+                                {statusAktifLabel}
+                              </span>
+                              {rec.tgl_berakhir_sk && (
+                                <p className="text-[10px] font-mono text-[var(--text-muted)] mt-0.5">
+                                  s.d. {rec.tgl_berakhir_sk}
+                                </p>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 )}
@@ -2188,7 +2578,7 @@ export const DataMasterPK: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setIsDriveModalOpen(false)}
-                  className="px-4 py-2 rounded-xl bg-[var(--bg-app)] text-xs font-bold text-[var(--text-muted)]"
+                  className="min-h-[44px] px-4 py-2 rounded-xl bg-[var(--bg-app)] text-xs font-bold text-[var(--text-muted)]"
                 >
                   Tutup
                 </button>
@@ -2196,7 +2586,7 @@ export const DataMasterPK: React.FC = () => {
                   type="button"
                   disabled={isDriveScanning || isDriveSaving || scannedDriveRecords.length === 0}
                   onClick={handleSaveScannedDriveRecords}
-                  className="inline-flex items-center gap-2 px-5 py-2 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-xs font-bold shadow-lg shadow-teal-600/20 disabled:opacity-50"
+                  className="min-h-[44px] inline-flex items-center gap-2 px-5 py-2 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-xs font-bold shadow-lg shadow-teal-600/20 disabled:opacity-50"
                 >
                   {isDriveSaving ? <Loader2 size={14} className="animate-spin" /> : <CheckCircle2 size={14} />}
                   <span>
@@ -2232,8 +2622,9 @@ export const DataMasterPK: React.FC = () => {
                   </div>
                 </div>
                 <button 
+                  type="button"
                   onClick={() => setIsSyncModalOpen(false)}
-                  className="p-1.5 rounded-xl text-zinc-400 hover:text-white hover:bg-zinc-800 transition-colors"
+                  className="p-1.5 rounded-xl text-[var(--text-muted)] hover:text-[var(--text-main)] hover:bg-[var(--bg-app)] transition-colors"
                 >
                   <X size={18} />
                 </button>
@@ -2289,7 +2680,7 @@ export const DataMasterPK: React.FC = () => {
 
               {/* Activity Details List */}
               {syncReport.details.length > 0 && (
-                <div className="space-y-1 max-h-32 overflow-y-auto custom-scrollbar p-2.5 bg-zinc-950/40 rounded-xl border border-zinc-800 text-[11px] text-zinc-400">
+                <div className="space-y-1 max-h-32 overflow-y-auto custom-scrollbar p-2.5 bg-[var(--bg-app)] rounded-xl border border-[var(--border-main)] text-[11px] text-[var(--text-muted)]">
                   {syncReport.details.map((d, i) => (
                     <div key={i} className="flex items-start gap-1.5">
                       <span className="text-emerald-500 font-bold">•</span>
@@ -2317,10 +2708,204 @@ export const DataMasterPK: React.FC = () => {
       <ConfirmDialog
         isOpen={!!deleteConfirmId}
         title="Hapus Komisariat"
-        message="Yakin ingin menghapus data komisariat ini dari master data?"
+        message="Yakin ingin menghapus data komisariat beserta seluruh riwayat periode SK-nya?"
         onConfirm={handleDelete}
         onCancel={() => setDeleteConfirmId(null)}
       />
+
+      {/* Merge Duplicate Master PK Confirmation */}
+      <ConfirmDialog
+        isOpen={isMergeConfirmOpen}
+        title="Gabungkan Duplikat Master PK"
+        message="Proses ini akan menyatukan lembaga komisariat yang memiliki nama sama ke satu dokumen induk unik di master_pk, memindahkan seluruh riwayat periodenya ke subkoleksi periodes, dan memigrasi sisa arsip dari koleksi lama."
+        confirmLabel="Gabungkan Sekarang"
+        isDestructive={false}
+        onConfirm={handleMergeDuplicateMasterPks}
+        onCancel={() => setIsMergeConfirmOpen(false)}
+      />
+
+      {/* Cleanup Pengesahan-Only & Vakum Modal */}
+      <AnimatePresence>
+        {isCleanupModalOpen && (
+          <div className="fixed inset-0 bg-black/80 backdrop-blur-sm flex items-center justify-center z-50 p-3 sm:p-4">
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.95 }}
+              className="bg-[var(--bg-card)] border border-[var(--border-main)] rounded-2xl w-full max-w-2xl overflow-hidden shadow-2xl p-4 sm:p-5 space-y-4 max-h-[90dvh] flex flex-col"
+            >
+              <div className="flex items-start justify-between gap-3 pb-3 border-b border-[var(--border-main)] shrink-0">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-9 h-9 rounded-xl bg-rose-500/10 border border-rose-500/20 flex items-center justify-center text-rose-500 shrink-0">
+                    <Trash2 size={18} />
+                  </div>
+                  <div>
+                    <h3 className="text-base font-black text-[var(--text-main)]">
+                      Bersihkan Data Pengesahan &amp; Komisariat Vakum
+                    </h3>
+                    <p className="text-[11px] text-[var(--text-muted)]">
+                      Menghapus data yang hanya berisi Surat Pengesahan (tanpa susunan pengurus) serta komisariat yang vakum.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsCleanupModalOpen(false)}
+                  className="p-1.5 rounded-xl text-[var(--text-muted)] hover:text-[var(--text-main)] hover:bg-[var(--bg-app)]"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+
+              {isLoadingCleanupPreview ? (
+                <div className="py-12 text-center space-y-2 text-xs text-[var(--text-muted)]">
+                  <Loader2 size={24} className="animate-spin text-teal-500 mx-auto" />
+                  <p className="font-semibold text-[var(--text-main)]">Memindai seluruh koleksi Master PK &amp; Pimpinan...</p>
+                </div>
+              ) : cleanupPreview ? (
+                <div className="space-y-3.5 overflow-y-auto pr-1 flex-1">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                    <div className="p-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)]">
+                      <p className="text-[10px] font-bold uppercase text-[var(--text-muted)]">Lembaga Hanya SP</p>
+                      <p className="text-lg font-black text-amber-500 mt-0.5">
+                        {cleanupPreview.pengesahanOnlyParentsCount + cleanupPreview.legacyPengesahanCount}
+                      </p>
+                    </div>
+                    <div className="p-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)]">
+                      <p className="text-[10px] font-bold uppercase text-[var(--text-muted)]">Periode Hanya SP</p>
+                      <p className="text-lg font-black text-amber-500 mt-0.5">
+                        {cleanupPreview.pengesahanOnlyPeriodesCount}
+                      </p>
+                    </div>
+                    <div className="p-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)]">
+                      <p className="text-[10px] font-bold uppercase text-[var(--text-muted)]">PK Vakum</p>
+                      <p className="text-lg font-black text-rose-500 mt-0.5">
+                        {cleanupPreview.vakumMasterPkCount}
+                      </p>
+                    </div>
+                    <div className="p-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)]">
+                      <p className="text-[10px] font-bold uppercase text-[var(--text-muted)]">Pimpinan PK Vakum</p>
+                      <p className="text-lg font-black text-rose-500 mt-0.5">
+                        {cleanupPreview.vakumPimpinanCount}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="space-y-2 p-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-xs">
+                    <label className="flex items-center gap-2.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={cleanupIncludePengesahan}
+                        onChange={(e) => {
+                          const v = e.target.checked;
+                          setCleanupIncludePengesahan(v);
+                          void refreshCleanupPreview({ includePengesahanOnly: v });
+                        }}
+                        className="rounded border-[var(--border-main)] text-teal-600 focus:ring-teal-500"
+                      />
+                      <span className="font-semibold text-[var(--text-main)]">
+                        Hapus data yang hanya menyertakan Surat Pengesahan (tanpa daftar kepengurusan)
+                      </span>
+                    </label>
+                    <label className="flex items-center gap-2.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={cleanupIncludeVakum}
+                        onChange={(e) => {
+                          const v = e.target.checked;
+                          setCleanupIncludeVakum(v);
+                          void refreshCleanupPreview({ includeVakum: v });
+                        }}
+                        className="rounded border-[var(--border-main)] text-teal-600 focus:ring-teal-500"
+                      />
+                      <span className="font-semibold text-[var(--text-main)]">
+                        Hapus data komisariat berstatus Vakum / Masa Tenggang
+                      </span>
+                    </label>
+                    <label className="flex items-center gap-2.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={cleanupIncludeRevitalisasi}
+                        onChange={(e) => {
+                          const v = e.target.checked;
+                          setCleanupIncludeRevitalisasi(v);
+                          void refreshCleanupPreview({ includeNonAktifRevitalisasi: v });
+                        }}
+                        className="rounded border-[var(--border-main)] text-teal-600 focus:ring-teal-500"
+                      />
+                      <span className="font-semibold text-[var(--text-main)]">
+                        Sertakan komisariat Non-Aktif / Perlu Revitalisasi (SK kedaluwarsa: {cleanupPreview.revitalisasiCount} lembaga)
+                      </span>
+                    </label>
+                  </div>
+
+                  {cleanupPreview.samples.length > 0 ? (
+                    <div className="border border-[var(--border-main)] rounded-xl overflow-hidden">
+                      <div className="px-3 py-2 bg-[var(--bg-app)] border-b border-[var(--border-main)] text-[10px] font-black uppercase tracking-wider text-[var(--text-muted)]">
+                        Pratinjau Data yang Akan Dihapus ({cleanupPreview.samples.length} item ditampilkan)
+                      </div>
+                      <div className="max-h-56 overflow-y-auto divide-y divide-[var(--border-main)] text-xs">
+                        {cleanupPreview.samples.map((item, idx) => (
+                          <div key={`${item.collection}-${item.id}-${idx}`} className="px-3 py-2 flex items-center justify-between gap-2">
+                            <div className="min-w-0">
+                              <p className="font-bold text-[var(--text-main)] truncate">{item.nama}</p>
+                              <p className="text-[10px] text-[var(--text-muted)]">
+                                {item.organisasi} · Koleksi {item.collection} · {item.reason}
+                              </p>
+                            </div>
+                            <span
+                              className={cn(
+                                'px-2 py-0.5 rounded text-[10px] font-bold shrink-0',
+                                item.category === 'pengesahan_only'
+                                  ? 'bg-amber-500/10 text-amber-500'
+                                  : 'bg-rose-500/10 text-rose-500'
+                              )}
+                            >
+                              {item.category === 'pengesahan_only'
+                                ? 'Hanya SP'
+                                : item.category === 'vakum'
+                                  ? 'Vakum'
+                                  : 'Non-Aktif'}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="p-6 text-center rounded-xl border border-dashed border-[var(--border-main)] text-xs text-[var(--text-muted)]">
+                      Tidak ditemukan data hanya-pengesahan atau komisariat vakum sesuai filter yang dipilih.
+                    </div>
+                  )}
+                </div>
+              ) : null}
+
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-[var(--border-main)] shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setIsCleanupModalOpen(false)}
+                  className="min-h-[44px] px-4 py-2 rounded-xl bg-[var(--bg-app)] text-xs font-bold text-[var(--text-muted)]"
+                >
+                  Batal
+                </button>
+                <button
+                  type="button"
+                  disabled={
+                    isLoadingCleanupPreview ||
+                    isExecutingCleanup ||
+                    !cleanupPreview ||
+                    cleanupPreview.samples.length === 0
+                  }
+                  onClick={() => void handleExecuteCleanup()}
+                  className="min-h-[44px] inline-flex items-center gap-2 px-5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold shadow-lg shadow-rose-600/20 disabled:opacity-50"
+                >
+                  {isExecutingCleanup ? <Loader2 size={14} className="animate-spin" /> : <Trash2 size={14} />}
+                  <span>{isExecutingCleanup ? 'Menghapus...' : 'Hapus Data Terpilih'}</span>
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
     </div>
   );
 };

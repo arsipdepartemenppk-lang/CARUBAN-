@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { useParams, useSearchParams, Link } from 'react-router-dom';
-import { doc, getDoc, addDoc, collection, getDocs, query, where } from 'firebase/firestore';
+import { doc, getDoc, addDoc, collection, getDocs, query, where, orderBy, limit, Query, DocumentData } from 'firebase/firestore';
 import { db } from '../firebase';
 import { useFirebase } from '../components/FirebaseProvider';
 import {
@@ -186,23 +186,47 @@ export default function PublicAttendance() {
 
   // Cross-device server duplicate guard when user is logged in
   useEffect(() => {
-    if (!agendaId || (!user?.uid && !userData?.nomorIndukAnggota && !userData?.nia)) return;
+    const myUid = user?.uid;
+    const myMemberKey = userData?.memberId || myUid;
+    const myNia = String(userData?.nomorIndukAnggota || userData?.nia || '').trim().toUpperCase();
+    if (!agendaId || (!myMemberKey && !myNia)) return;
     let cancelled = false;
     (async () => {
       try {
-        const snap = await getDocs(
-          query(collection(db, 'attendances'), where('meetingId', '==', agendaId))
-        );
-        const myUid = user?.uid;
-        const myNia = String(userData?.nomorIndukAnggota || userData?.nia || '').trim().toUpperCase();
-        const existingDoc = snap.docs.find((d) => {
-          const data = d.data();
-          if (myUid && data.memberId && data.memberId === myUid) return true;
-          if (myNia && data.memberNia && String(data.memberNia).trim().toUpperCase() === myNia) {
-            return true;
-          }
-          return false;
-        });
+        const candidateQueries: Query<DocumentData>[] = [];
+        if (myMemberKey) {
+          candidateQueries.push(
+            query(
+              collection(db, 'attendances'),
+              where('memberId', '==', myMemberKey),
+              orderBy('scannedAt', 'desc'),
+              limit(30)
+            )
+          );
+        }
+        if (myUid && myUid !== myMemberKey) {
+          candidateQueries.push(
+            query(
+              collection(db, 'attendances'),
+              where('userId', '==', myUid),
+              orderBy('scannedAt', 'desc'),
+              limit(30)
+            )
+          );
+        }
+        const snaps = await Promise.all(candidateQueries.map((q) => getDocs(q)));
+        const existingDoc = snaps
+          .flatMap((s) => s.docs)
+          .find((d) => {
+            const data = d.data();
+            if (data.meetingId !== agendaId) return false;
+            if (myUid && (data.userId === myUid || data.memberId === myUid)) return true;
+            if (myMemberKey && data.memberId === myMemberKey) return true;
+            if (myNia && data.memberNia && String(data.memberNia).trim().toUpperCase() === myNia) {
+              return true;
+            }
+            return false;
+          });
         if (!cancelled && existingDoc) {
           setSuccessId(existingDoc.id);
           updateLockState((prev) =>
@@ -221,7 +245,7 @@ export default function PublicAttendance() {
     return () => {
       cancelled = true;
     };
-  }, [agendaId, user?.uid, userData?.nomorIndukAnggota, userData?.nia]);
+  }, [agendaId, user?.uid, userData?.memberId, userData?.nomorIndukAnggota, userData?.nia]);
 
   const dynamicVerification = useMemo(() => {
     return verifyDynamicAgendaToken(agendaId || '', dynToken, dynSlot, dynInterval, nowMs);
@@ -608,6 +632,7 @@ export default function PublicAttendance() {
       const record = stripUndefined({
         meetingId: agendaId,
         meetingTitle: agenda?.title || 'Agenda Publik',
+        ...(user?.uid ? { userId: user.uid } : {}),
         memberId: userData?.memberId || user?.uid,
         memberName: formData.name.trim(),
         memberNia: detectedKTA?.nia || 'GUEST',

@@ -800,17 +800,6 @@ export default function Login() {
                 className="relative z-10"
               />
             </motion.div>
-            <h1 className="mt-1.5 text-base sm:text-lg font-extrabold tracking-tight text-slate-900 dark:text-zinc-50">
-              Portal Manajemen Organisasi Digital
-            </h1>
-            <div className="mt-2.5 w-full rounded-2xl border border-white/60 dark:border-white/15 bg-white/70 dark:bg-zinc-950/60 backdrop-blur-md px-4 py-3 shadow-sm">
-              <p className="text-xs leading-relaxed text-slate-700 dark:text-zinc-300">
-                Sistem informasi resmi <strong className="font-semibold text-slate-900 dark:text-zinc-100">PC IPNU–IPPNU Kabupaten Cirebon</strong> untuk pengelolaan database kader &amp; NIA, Ruang Kerja SK, persuratan &amp; TOR/RAB, agenda presensi QR, visitasi zona, hingga akreditasi CORE PK.
-              </p>
-              <p className="mt-1.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
-                Kader &amp; NIA · Ruang Kerja SK · Persuratan &amp; TOR · Agenda QR · CORE
-              </p>
-            </div>
           </div>
         </div>
 

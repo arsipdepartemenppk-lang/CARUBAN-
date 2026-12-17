@@ -217,15 +217,16 @@ export const SkPublisherPanel: React.FC<SkPublisherPanelProps> = ({
     };
 
     const unsubPk = onSnapshot(
-      query(collection(db, 'pks'), limit(500)),
+      query(collection(db, 'master_pk'), limit(500)),
       (snap) => {
         pkItems.length = 0;
         snap.docs.forEach((d) => {
           const data = d.data() || {};
-          if (!data.namaPK) return;
+          const nama = data.namaPk || data.namaPK || '';
+          if (!nama) return;
           pkItems.push({
             master_pk_id: d.id,
-            nama: String(data.namaPK),
+            nama: String(nama),
             banom: data.organisasi,
             tingkatan: 'PK',
             zona: data.zona,

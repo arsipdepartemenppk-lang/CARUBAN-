@@ -202,7 +202,7 @@ export const Beranda: React.FC = () => {
               ? query(collection(db, 'members'))
               : query(collection(db, 'members'), where('userId', '==', user.uid))
           ),
-          safeGetCountFromServer(query(collection(db, 'pks'))),
+          safeGetCountFromServer(query(collection(db, 'master_pk'))),
           isPKOrAbove(role)
             ? safeGetCountFromServer(query(collection(db, 'visitasis')))
             : Promise.resolve(null),

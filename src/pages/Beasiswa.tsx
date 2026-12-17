@@ -1,8 +1,11 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import {
-  collection, onSnapshot, query, orderBy, addDoc, deleteDoc, doc, updateDoc, where, limit
+  collection, onSnapshot, query, orderBy, addDoc, deleteDoc, doc, updateDoc, where, limit,
+  QueryDocumentSnapshot, DocumentData
 } from 'firebase/firestore';
 import { db } from '../firebase';
+import { fetchFirestorePage, safeGetCountFromServer, DEFAULT_PAGE_SIZE } from '../utils/firestorePagination';
+import { PaginationFooter } from '../components/PaginationFooter';
 import { useFirebase } from '../components/FirebaseProvider';
 import { useTheme } from '../components/ThemeProvider';
 import {
@@ -58,6 +61,10 @@ const Beasiswa: React.FC = () => {
   const [activeTab, setActiveTab] = useState<'programs' | 'roster'>('programs');
   const [data, setData] = useState<BeasiswaItem[]>([]);
   const [pendaftar, setPendaftar] = useState<BeasiswaPendaftarItem[]>([]);
+  const [lastPendaftarDoc, setLastPendaftarDoc] = useState<QueryDocumentSnapshot<DocumentData> | null>(null);
+  const [hasMorePendaftar, setHasMorePendaftar] = useState(false);
+  const [loadingMorePendaftar, setLoadingMorePendaftar] = useState(false);
+  const [totalPendaftarCount, setTotalPendaftarCount] = useState<number | null>(null);
 
   // Program add/edit modal state
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -97,7 +104,7 @@ const Beasiswa: React.FC = () => {
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   useEffect(() => {
-    const q = query(collection(db, 'beasiswa'), orderBy('createdAt', 'desc'), limit(200));
+    const q = query(collection(db, 'beasiswa'), orderBy('createdAt', 'desc'), limit(50));
     const unsub = onSnapshot(q, (s) => {
       setData(s.docs.map(d => ({ id: d.id, ...d.data() } as BeasiswaItem)));
     }, (error) => {
@@ -106,25 +113,59 @@ const Beasiswa: React.FC = () => {
     return () => unsub();
   }, []);
 
+  const loadPendaftarPage = useCallback(async (reset = false) => {
+    if (!user?.uid) {
+      setPendaftar([]);
+      return;
+    }
+    if (!reset && (!lastPendaftarDoc || loadingMorePendaftar)) return;
+    if (!reset) setLoadingMorePendaftar(true);
+
+    try {
+      const canViewAllPendaftar = isPCOrAbove(role);
+      const baseQuery = canViewAllPendaftar
+        ? query(collection(db, 'beasiswa_pendaftar'), orderBy('createdAt', 'desc'))
+        : query(collection(db, 'beasiswa_pendaftar'), where('createdBy', '==', user.uid), orderBy('createdAt', 'desc'));
+
+      const [page, total] = await Promise.all([
+        fetchFirestorePage<BeasiswaPendaftarItem>(
+          baseQuery,
+          (d) => ({ id: d.id, ...d.data() } as BeasiswaPendaftarItem),
+          {
+            pageSize: DEFAULT_PAGE_SIZE,
+            cursor: reset ? null : lastPendaftarDoc,
+          }
+        ),
+        reset ? safeGetCountFromServer(baseQuery) : Promise.resolve(null),
+      ]);
+
+      setPendaftar((prev) => {
+        if (reset) return page.items;
+        const seen = new Set(prev.map((item) => item.id));
+        const merged = [...prev];
+        for (const item of page.items) {
+          if (!seen.has(item.id)) merged.push(item);
+        }
+        return merged;
+      });
+      setLastPendaftarDoc(page.lastDoc);
+      setHasMorePendaftar(page.hasMore);
+      if (reset && total !== null) {
+        setTotalPendaftarCount(total);
+      }
+    } catch (error) {
+      console.warn('Beasiswa pendaftar fetch notice:', error);
+    } finally {
+      setLoadingMorePendaftar(false);
+    }
+  }, [user?.uid, role, lastPendaftarDoc, loadingMorePendaftar]);
+
   useEffect(() => {
     if (!user?.uid) {
       setPendaftar([]);
       return;
     }
-
-    const canViewAllPendaftar = isPCOrAbove(role);
-    const q = canViewAllPendaftar
-      ? query(collection(db, 'beasiswa_pendaftar'), orderBy('createdAt', 'desc'), limit(300))
-      : query(collection(db, 'beasiswa_pendaftar'), where('createdBy', '==', user.uid), limit(50));
-
-    const unsub = onSnapshot(q, (s) => {
-      const rows = s.docs.map(d => ({ id: d.id, ...d.data() } as BeasiswaPendaftarItem));
-      rows.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
-      setPendaftar(rows);
-    }, (error) => {
-      console.warn('Beasiswa pendaftar snapshot sync notice:', error);
-    });
-    return () => unsub();
+    void loadPendaftarPage(true);
   }, [user?.uid, role]);
 
   const resolvedProgramJenis =
@@ -273,6 +314,7 @@ const Beasiswa: React.FC = () => {
       if (user?.uid) payload.createdBy = user.uid;
 
       await addDoc(collection(db, 'beasiswa_pendaftar'), payload);
+      await loadPendaftarPage(true);
       showToast(`${payload.namaLengkap} tercatat pada ${resolvedJenis} (${payload.kampus})`, 'success');
       setIsRegisterModalOpen(false);
       setFilterJenis(resolvedJenis);
@@ -292,6 +334,7 @@ const Beasiswa: React.FC = () => {
     }
     try {
       await updateDoc(doc(db, 'beasiswa_pendaftar', id), { status: newStatus });
+      setPendaftar((prev) => prev.map((item) => (item.id === id ? { ...item, status: newStatus } : item)));
       showToast(`Status diperbarui menjadi ${newStatus}`, 'success');
     } catch (error: any) {
       showToast('Gagal memperbarui status: ' + (error?.message || ''), 'error');
@@ -307,6 +350,7 @@ const Beasiswa: React.FC = () => {
     }
     try {
       await deleteDoc(doc(db, 'beasiswa_pendaftar', deletePendaftarId));
+      await loadPendaftarPage(true);
       showToast('Data pendaftar dihapus', 'success');
     } catch (error: any) {
       showToast('Gagal menghapus pendaftar: ' + (error?.message || ''), 'error');
@@ -1040,6 +1084,19 @@ const Beasiswa: React.FC = () => {
                   </tbody>
                 </table>
               </div>
+            </div>
+          )}
+
+          {pendaftar.length > 0 && (
+            <div className="rounded-3xl overflow-hidden border border-[var(--border-main)] bg-[var(--bg-card)] shadow-sm">
+              <PaginationFooter
+                loadedCount={pendaftar.length}
+                totalCount={totalPendaftarCount}
+                hasMore={hasMorePendaftar}
+                loadingMore={loadingMorePendaftar}
+                onLoadMore={() => void loadPendaftarPage(false)}
+                entityLabel="pendaftar beasiswa"
+              />
             </div>
           )}
         </div>

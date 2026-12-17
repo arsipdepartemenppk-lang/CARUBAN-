@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Plus, Trash2, Edit2, X, Save } from 'lucide-react';
-import { collection, addDoc, getDocs, deleteDoc, doc, updateDoc } from 'firebase/firestore';
+import { collection, addDoc, getDocs, deleteDoc, doc, updateDoc, query, orderBy, limit } from 'firebase/firestore';
 import { db } from '../firebase';
 import { useFirebase } from '../components/FirebaseProvider';
 import { useToast } from '../components/Toast';
@@ -58,7 +58,9 @@ export const LetterTemplates: React.FC = () => {
   useEffect(() => {
     const fetchTemplates = async () => {
       try {
-        const snapshot = await getDocs(collection(db, 'letterTemplates'));
+        const snapshot = await getDocs(
+          query(collection(db, 'letterTemplates'), orderBy('name', 'asc'), limit(200))
+        );
         setTemplates(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Template)));
       } catch (err) {
         console.warn('Error fetching letter templates:', err);

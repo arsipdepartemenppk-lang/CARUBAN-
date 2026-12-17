@@ -1,6 +1,5 @@
 import CryptoJS from 'crypto-js';
 import {
-  addDoc,
   collection,
   deleteField,
   doc,
@@ -11,6 +10,7 @@ import {
   setDoc,
   updateDoc,
   where,
+  writeBatch,
 } from 'firebase/firestore';
 import { db } from '../firebase';
 import { decryptData, encryptData, maskEmail } from './securityEncryption';
@@ -60,7 +60,11 @@ export function decryptMemberRecord<T extends Record<string, any>>(raw: T | null
   if (!raw._isEncrypted) return base as T & { id: string };
   MEMBER_PII_FIELDS.forEach((field) => {
     if (raw[field]) {
-      base[field] = decryptData(raw[field]);
+      try {
+        base[field] = decryptData(raw[field]);
+      } catch {
+        // Keep raw value if already plaintext or decryption fails
+      }
     }
   });
   return base as T & { id: string };
@@ -230,8 +234,8 @@ export async function linkUserAndMember(options: {
     userPatch.role = 'Anggota';
   }
 
-  // Update users/{uid} first so Firestore rules get(/users/uid).data.memberId check passes
-  await setDoc(doc(db, 'users', uid), userPatch, { merge: true });
+  const batch = writeBatch(db);
+  batch.set(doc(db, 'users', uid), userPatch, { merge: true });
 
   const emailHash = computeEmailHash(userEmail || userData?.email || memberData?.email);
   const memberPatch: Record<string, any> = {
@@ -244,8 +248,10 @@ export async function linkUserAndMember(options: {
   }
 
   if (isAdminActor || !existingOwner) {
-    await updateDoc(doc(db, 'members', memberDocId), memberPatch);
+    batch.update(doc(db, 'members', memberDocId), memberPatch);
   }
+
+  await batch.commit();
 
   return { ok: true };
 }
@@ -464,12 +470,13 @@ export async function createMemberFromUser(options: {
     updatedBy: adminUid || 'admin',
   });
 
-  const docRef = await addDoc(collection(db, 'members'), encryptedPayload);
-
-  await setDoc(
+  const memberRef = doc(collection(db, 'members'));
+  const batch = writeBatch(db);
+  batch.set(memberRef, encryptedPayload);
+  batch.set(
     doc(db, 'users', targetUser.id),
     {
-      memberId: docRef.id,
+      memberId: memberRef.id,
       nomorIndukAnggota: generatedNia,
       banom: organisasi,
       ...(['PC', 'PAC', 'PK', 'PR'].includes(statusPimpinan) ? { tingkatanPimpinan: statusPimpinan } : {}),
@@ -481,8 +488,9 @@ export async function createMemberFromUser(options: {
     },
     { merge: true }
   );
+  await batch.commit();
 
-  return { memberId: docRef.id, nia: generatedNia };
+  return { memberId: memberRef.id, nia: generatedNia };
 }
 
 export async function unlinkUserAndMember(options: {

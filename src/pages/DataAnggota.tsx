@@ -15,6 +15,7 @@ import {
   doc,
   where,
   getDocs,
+  limit,
   documentId,
   QueryDocumentSnapshot,
   DocumentData,
@@ -63,6 +64,7 @@ import {
 import { useWorkspace } from '../components/workspace/WorkspaceProvider';
 import { proposePendingUpdate } from '../services/workspaceService';
 import { FilePreviewModal } from '../components/FilePreviewModal';
+import type { RiwayatJabatanKader } from '../utils/memberHistorySync';
 
 export interface MemberKaderisasiEntry {
   diikuti?: boolean;
@@ -91,6 +93,7 @@ export interface Member {
   waktuKaderisasi?: string;
   tempatKaderisasi?: string;
   riwayatKaderisasi?: Record<string, MemberKaderisasiEntry>;
+  riwayatJabatan?: RiwayatJabatanKader[];
   kelasTingkat: string;
   tanggalLahir: string;
   minatBakat?: string[];
@@ -206,13 +209,23 @@ export const DataAnggota: React.FC = () => {
     setIsActivityLoading(true);
     try {
       const snapById = await getDocs(
-        query(collection(db, 'attendances'), where('memberId', '==', memberId))
+        query(
+          collection(db, 'attendances'),
+          where('memberId', '==', memberId),
+          orderBy('scannedAt', 'desc'),
+          limit(100)
+        )
       );
       let docs: any[] = snapById.docs.map(d => ({ id: d.id, ...d.data() }));
 
       if (docs.length === 0 && memberNia) {
         const snapByNia = await getDocs(
-          query(collection(db, 'attendances'), where('memberNia', '==', memberNia))
+          query(
+            collection(db, 'attendances'),
+            where('memberNia', '==', memberNia),
+            orderBy('scannedAt', 'desc'),
+            limit(100)
+          )
         );
         docs = snapByNia.docs.map(d => ({ id: d.id, ...d.data() }));
       }
@@ -1260,6 +1273,29 @@ export const DataAnggota: React.FC = () => {
                       )}
                     </div>
 
+                    {Array.isArray(selectedMember.riwayatJabatan) &&
+                      selectedMember.riwayatJabatan.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setActiveDetailTab('aktivitas')}
+                          className="w-full text-left px-3.5 py-2.5 rounded-xl border border-teal-500/30 bg-teal-500/10 hover:bg-teal-500/15 transition-colors flex items-center justify-between gap-2"
+                        >
+                          <div className="min-w-0">
+                            <p className="text-[10px] font-black uppercase tracking-wider text-teal-400">
+                              Jejak Jabatan Lintas Periode ({selectedMember.riwayatJabatan.length})
+                            </p>
+                            <p className="text-xs font-bold text-[var(--text-main)] truncate mt-0.5">
+                              {selectedMember.riwayatJabatan[0].tingkatan} ·{' '}
+                              {selectedMember.riwayatJabatan[0].jabatan} —{' '}
+                              {selectedMember.riwayatJabatan[0].namaLembaga}
+                            </p>
+                          </div>
+                          <span className="text-[10px] font-bold text-teal-400 shrink-0">
+                            Lihat Riwayat →
+                          </span>
+                        </button>
+                      )}
+
                     <div className="grid grid-cols-2 gap-2.5">
                       <button
                         onClick={() => setIsQRModalOpen(true)}
@@ -1319,6 +1355,67 @@ export const DataAnggota: React.FC = () => {
                           </div>
                         )}
                       </div>
+                    </div>
+
+                    {/* Jejak Histori Kader Lintas Periode (PK -> PAC -> PC) */}
+                    <div className="space-y-3">
+                      <div className="flex items-center justify-between">
+                        <h4 className="text-[10px] font-black text-teal-400 uppercase tracking-widest ml-1">
+                          Jejak Jabatan Lintas Periode (PK → PAC → PC)
+                        </h4>
+                        <span className="text-[10px] font-mono text-[var(--text-muted)]">
+                          {(selectedMember.riwayatJabatan || []).length} Catatan
+                        </span>
+                      </div>
+                      {(selectedMember.riwayatJabatan || []).length === 0 ? (
+                        <div className="text-center py-6 bg-zinc-900/30 rounded-2xl border border-zinc-800/50 px-4">
+                          <p className="text-[10px] font-bold text-zinc-500 uppercase tracking-widest">
+                            Belum ada riwayat jabatan struktural dari SK/Master PK
+                          </p>
+                        </div>
+                      ) : (
+                        <div className="space-y-2.5 max-h-60 overflow-y-auto pr-1 custom-scrollbar">
+                          {(selectedMember.riwayatJabatan || []).map((hist, idx) => (
+                            <div
+                              key={hist.id || idx}
+                              className="p-3 rounded-2xl bg-[var(--bg-app)] border border-[var(--border-main)] space-y-1"
+                            >
+                              <div className="flex items-center justify-between gap-2 flex-wrap">
+                                <div className="flex items-center gap-1.5">
+                                  <span
+                                    className={cn(
+                                      'px-2 py-0.5 rounded text-[9px] font-black uppercase border',
+                                      hist.tingkatan === 'PC'
+                                        ? 'bg-rose-500/10 text-rose-400 border-rose-500/25'
+                                        : hist.tingkatan === 'PAC'
+                                          ? 'bg-amber-500/10 text-amber-400 border-amber-500/25'
+                                          : 'bg-teal-500/10 text-teal-400 border-teal-500/25'
+                                    )}
+                                  >
+                                    {hist.tingkatan} · {hist.organisasi}
+                                  </span>
+                                  {hist.kelengkapanArsip && (
+                                    <span className="text-[9px] font-bold text-[var(--text-muted)]">
+                                      ({hist.kelengkapanArsip})
+                                    </span>
+                                  )}
+                                </div>
+                                <span className="text-[10px] font-mono font-bold text-teal-400">
+                                  {hist.masaKhidmat || '-'}
+                                </span>
+                              </div>
+                              <p className="text-xs font-black text-[var(--text-main)]">
+                                {hist.jabatan}
+                                {hist.bidang ? ` — ${hist.bidang}` : ''}
+                              </p>
+                              <p className="text-[11px] text-[var(--text-muted)]">
+                                {hist.namaLembaga}
+                                {hist.nomorSp && hist.nomorSp !== '-' ? ` · SP: ${hist.nomorSp}` : ''}
+                              </p>
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   </div>
                 )}

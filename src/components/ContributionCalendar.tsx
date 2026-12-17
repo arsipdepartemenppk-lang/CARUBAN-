@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { collection, query, where, getDocs } from 'firebase/firestore';
+import { collection, query, where, getDocs, limit, orderBy } from 'firebase/firestore';
 import { db } from '../firebase';
 import { format, subDays, eachDayOfInterval } from 'date-fns';
 import { motion } from 'framer-motion';
@@ -25,41 +25,97 @@ export const ContributionCalendar: React.FC<ContributionCalendarProps> = ({ user
       }
 
       setLoading(true);
-      const sources = [
-        { name: 'attendances', dateField: 'scannedAt', allowed: true },
-        { name: 'activity_logs', dateField: 'timestamp', allowed: true },
-        { name: 'visitasis', dateField: 'tanggalVisitasi', allowed: isPKOrAbove(role) },
-        { name: 'activities', dateField: 'createdAt', allowed: true }
-      ].filter(s => s.allowed);
-      const activityMap: { [key: string]: number } = {};
-      
       const now = new Date();
       const sixtyDaysAgo = subDays(now, 60);
+      const sixtyDaysAgoIso = sixtyDaysAgo.toISOString();
+      const activityMap: { [key: string]: number } = {};
+      const seenDocKeys = new Set<string>();
 
-      for (const src of sources) {
-        try {
-          // Query by userId without orderBy to avoid requiring custom composite indexes
-          const q = query(
-            collection(db, src.name),
-            where('userId', '==', userId)
-          );
-          const snapshot = await getDocs(q);
-          snapshot.forEach(docSnap => {
-            const data = docSnap.data();
-            const rawDate = data[src.dateField] || data.scannedAt || data.createdAt || data.timestamp || data.tanggalVisitasi;
-            if (!rawDate) return;
-            
-            const date = toJSDate(rawDate);
-            if (!isNaN(date.getTime()) && date >= sixtyDaysAgo) {
-              const dateStr = format(date, 'yyyy-MM-dd');
-              activityMap[dateStr] = (activityMap[dateStr] || 0) + 1;
-            }
-          });
-        } catch (error) {
-          // Non-fatal warning if an optional collection is unindexed or empty
-          console.warn(`Optional activity query skipped for ${src.name}:`, error);
-        }
+      const recordSnapshot = (colName: string, docs: any[], dateField: string) => {
+        docs.forEach((docSnap) => {
+          const uniqueKey = `${colName}:${docSnap.id}`;
+          if (seenDocKeys.has(uniqueKey)) return;
+          seenDocKeys.add(uniqueKey);
+
+          const data = docSnap.data();
+          const rawDate = data[dateField] || data.scannedAt || data.createdAt || data.timestamp || data.tanggalVisitasi;
+          if (!rawDate) return;
+
+          const date = toJSDate(rawDate);
+          if (!isNaN(date.getTime()) && date >= sixtyDaysAgo) {
+            const dateStr = format(date, 'yyyy-MM-dd');
+            activityMap[dateStr] = (activityMap[dateStr] || 0) + 1;
+          }
+        });
+      };
+
+      const queries: Array<{ name: string; dateField: string; q: ReturnType<typeof query> }> = [
+        {
+          name: 'activity_logs',
+          dateField: 'timestamp',
+          q: query(
+            collection(db, 'activity_logs'),
+            where('userId', '==', userId),
+            where('timestamp', '>=', sixtyDaysAgoIso),
+            orderBy('timestamp', 'desc'),
+            limit(200)
+          ),
+        },
+        {
+          name: 'attendances',
+          dateField: 'scannedAt',
+          q: query(
+            collection(db, 'attendances'),
+            where('memberId', '==', userId),
+            orderBy('scannedAt', 'desc'),
+            limit(150)
+          ),
+        },
+        {
+          name: 'attendances',
+          dateField: 'scannedAt',
+          q: query(
+            collection(db, 'attendances'),
+            where('userId', '==', userId),
+            orderBy('scannedAt', 'desc'),
+            limit(150)
+          ),
+        },
+        {
+          name: 'activities',
+          dateField: 'createdAt',
+          q: query(
+            collection(db, 'activities'),
+            where('userId', '==', userId),
+            orderBy('createdAt', 'desc'),
+            limit(150)
+          ),
+        },
+      ];
+
+      if (isPKOrAbove(role)) {
+        queries.push({
+          name: 'visitasis',
+          dateField: 'tanggalVisitasi',
+          q: query(
+            collection(db, 'visitasis'),
+            where('userId', '==', userId),
+            orderBy('tanggalVisitasi', 'desc'),
+            limit(150)
+          ),
+        });
       }
+
+      await Promise.all(
+        queries.map(async (src) => {
+          try {
+            const snapshot = await getDocs(src.q);
+            recordSnapshot(src.name, snapshot.docs, src.dateField);
+          } catch (error) {
+            console.warn(`Optional activity query skipped for ${src.name}:`, error);
+          }
+        })
+      );
 
       const activityList = Object.entries(activityMap).map(([date, count]) => ({ date, count }));
       setActivities(activityList);

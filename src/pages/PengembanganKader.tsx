@@ -25,6 +25,7 @@ import {
 import {
   collection,
   onSnapshot,
+  orderBy,
   query,
   where,
   getDocs,
@@ -258,27 +259,27 @@ const PengembanganKader: React.FC = () => {
   const [isSaving, setIsSaving] = useState(false);
   const [isExportingBatch, setIsExportingBatch] = useState(false);
 
-  // Subscriptions
+  // Subscriptions & reference loads
   useEffect(() => {
     if (!user) return;
+    let cancelled = false;
 
     const qMembers = isPKOrAbove(role)
-      ? query(collection(db, 'members'), limit(500))
+      ? query(collection(db, 'members'), limit(350))
       : query(collection(db, 'members'), where('userId', '==', user.uid), limit(5));
-    const unsubMembers = onSnapshot(
-      qMembers,
-      (snap) => {
+    getDocs(qMembers)
+      .then((snap) => {
+        if (cancelled) return;
         const list = snap.docs
           .map((d) => decryptMemberRecord(d.id, d.data()))
           .sort((a, b) => a.namaLengkap.localeCompare(b.namaLengkap));
         setMembers(list);
         setLoading(false);
-      },
-      (err) => {
-        console.warn('Members sync notice:', err);
-        setLoading(false);
-      }
-    );
+      })
+      .catch((err) => {
+        console.warn('Members load notice:', err);
+        if (!cancelled) setLoading(false);
+      });
 
     const qKaderisasi = isPKOrAbove(role)
       ? query(collection(db, 'kaderisasi'), limit(500))
@@ -343,33 +344,32 @@ const PengembanganKader: React.FC = () => {
       }
     );
 
-    const unsubAgendas = onSnapshot(
-      query(collection(db, 'agendas'), limit(500)),
-      (snap) => {
-        const list = snap.docs
-          .map((d) => ({ id: d.id, ...d.data() }))
-          .filter((a: any) => (a.category || '').toLowerCase() === 'kaderisasi');
-        setKaderisasiAgendas(list);
-      },
-      (err) => console.warn('Agendas sync notice:', err)
-    );
+    getDocs(
+      query(
+        collection(db, 'agendas'),
+        where('category', '==', 'Kaderisasi'),
+        orderBy('date', 'asc'),
+        limit(100)
+      )
+    )
+      .then((snap) => {
+        if (cancelled) return;
+        setKaderisasiAgendas(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
+      })
+      .catch((err) => console.warn('Agendas load notice:', err));
 
     const qAttendances = isPROrAbove(role)
-      ? query(collection(db, 'attendances'), limit(500))
-      : query(collection(db, 'attendances'), where('scannedBy', '==', user.uid), limit(50));
-    const unsubAttendances = onSnapshot(
-      qAttendances,
-      (snap) => {
-        setAttendances(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
-      },
-      (err) => console.warn('Attendances sync notice:', err)
-    );
+      ? query(collection(db, 'attendances'), orderBy('scannedAt', 'desc'), limit(250))
+      : query(collection(db, 'attendances'), where('userId', '==', user.uid), limit(50));
+    getDocs(qAttendances)
+      .then((snap) => {
+        if (!cancelled) setAttendances(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
+      })
+      .catch((err) => console.warn('Attendances load notice:', err));
 
     return () => {
-      unsubMembers();
+      cancelled = true;
       unsubKaderisasi();
-      unsubAgendas();
-      unsubAttendances();
     };
   }, [user, role]);
 
@@ -859,7 +859,7 @@ const PengembanganKader: React.FC = () => {
     setIsExportingBatch(true);
     try {
       const kaderisasiSnap = await getDocs(
-        query(collection(db, 'kaderisasi'), where('statusKelulusan', '==', 'Lulus'))
+        query(collection(db, 'kaderisasi'), where('statusKelulusan', '==', 'Lulus'), limit(500))
       );
 
       const graduatesFromKaderisasi: DiklatPeserta[] = kaderisasiSnap.docs.map((d) => {
@@ -890,7 +890,7 @@ const PengembanganKader: React.FC = () => {
       );
 
       const membersSnap = await getDocs(
-        query(collection(db, 'members'), where('statusKelulusan', '==', 'Lulus'))
+        query(collection(db, 'members'), where('statusKelulusan', '==', 'Lulus'), limit(500))
       );
 
       const graduatesFromMembers: DiklatPeserta[] = membersSnap.docs

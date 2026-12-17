@@ -83,9 +83,16 @@ export const MemberForm: React.FC<MemberFormProps> = ({
   const [showLocationPicker, setShowLocationPicker] = useState(false);
 
   useEffect(() => {
-    const q = query(collection(db, 'pks'), orderBy('namaPK', 'asc'), limit(500));
+    const q = query(collection(db, 'master_pk'), orderBy('namaPk', 'asc'), limit(500));
     const unsub = onSnapshot(q, (snapshot) => {
-      const data = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+      const data = snapshot.docs.map((docSnap) => {
+        const raw = docSnap.data();
+        return {
+          id: docSnap.id,
+          ...raw,
+          namaPK: raw.namaPk || raw.namaPK || '',
+        };
+      });
       setAvailablePKs(data);
     }, (err) => {
       console.warn('Notice loading PKs for member form:', err);

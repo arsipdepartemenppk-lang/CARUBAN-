@@ -118,12 +118,21 @@ export const WorkspaceCoreCockpit: React.FC<WorkspaceCoreCockpitProps> = ({
     if (!isAuthorizedCockpit) return;
     const useWorkspaceScopedQuery = !isPKOrAbove(role);
     const unsubPks = onSnapshot(
-      query(collection(db, 'pks'), limit(500)),
+      query(collection(db, 'master_pk'), limit(500)),
       (snap) => {
-        setPks(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
+        setPks(
+          snap.docs.map((d) => {
+            const raw = d.data();
+            return {
+              id: d.id,
+              ...raw,
+              namaPK: raw.namaPk || raw.namaPK || '',
+            };
+          })
+        );
       },
       (err) => {
-        console.warn('WorkspaceCoreCockpit pks sync notice:', err?.message || err);
+        console.warn('WorkspaceCoreCockpit master_pk sync notice:', err?.message || err);
       }
     );
     const unsubPim = onSnapshot(
@@ -348,17 +357,17 @@ export const WorkspaceCoreCockpit: React.FC<WorkspaceCoreCockpitProps> = ({
       await proposePendingUpdate({
         workspace,
         roleWorkspace: capability.roleWorkspace || 'BPH_BIDANG',
-        target_collection: 'pks',
+        target_collection: 'master_pk',
         target_doc_id: proposeTargetPk.id,
         action_type: 'update',
         old_data: {
-          namaPK: proposeTargetPk.namaPK,
+          namaPk: proposeTargetPk.namaPk || proposeTargetPk.namaPK,
           alamat: proposeTargetPk.alamat,
           kecamatan: proposeTargetPk.kecamatan,
           jumlahAnggota: proposeTargetPk.jumlahAnggota || 0,
         },
         new_data: {
-          namaPK: proposeForm.namaPK.trim(),
+          namaPk: proposeForm.namaPK.trim(),
           alamat: proposeForm.alamat.trim(),
           kecamatan: proposeForm.kecamatan.trim(),
           jumlahAnggota: Number(proposeForm.jumlahAnggota) || 0,
@@ -384,8 +393,8 @@ export const WorkspaceCoreCockpit: React.FC<WorkspaceCoreCockpitProps> = ({
     if (!user?.uid || !directEditPk) return;
     setSavingDirectPk(true);
     try {
-      await updateDoc(doc(db, 'pks', directEditPk.id), {
-        namaPK: directPkForm.namaPK.trim(),
+      await updateDoc(doc(db, 'master_pk', directEditPk.id), {
+        namaPk: directPkForm.namaPK.trim(),
         alamat: directPkForm.alamat.trim(),
         kecamatan: directPkForm.kecamatan.trim(),
         jumlahAnggota: Number(directPkForm.jumlahAnggota) || 0,
@@ -402,7 +411,7 @@ export const WorkspaceCoreCockpit: React.FC<WorkspaceCoreCockpitProps> = ({
         },
         roleWorkspace: capability.roleWorkspace || 'DEVELOPER',
         action: 'PK_DIRECT_UPDATED',
-        targetCollection: 'pks',
+        targetCollection: 'master_pk',
         targetId: directEditPk.id,
         summary: `Memperbarui langsung Master PK "${directPkForm.namaPK.trim()}".`,
       });

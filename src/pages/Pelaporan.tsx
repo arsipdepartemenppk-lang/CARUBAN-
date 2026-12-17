@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useFirebase } from '../components/FirebaseProvider';
 import { useTheme } from '../components/ThemeProvider';
-import { collection, limit, onSnapshot, query } from 'firebase/firestore';
+import { collection, getDocs, limit, orderBy, query } from 'firebase/firestore';
 import { db as fallbackDb } from '../firebase';
 import { 
   BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell,
@@ -27,6 +27,7 @@ import { analyzeReportReminders, type VisitReminderItem } from '../utils/reportR
 import { sendVisitasiNotification, sendAdminNotification } from '../utils/adminNotificationService';
 import { isPKOrAbove } from '../utils/rbac';
 import { safeGetCountFromServer } from '../utils/firestorePagination';
+import { mapMasterPkDoc } from '../services/pkService';
 
 const Pelaporan: React.FC = () => {
   const { showToast } = useToast();
@@ -45,7 +46,7 @@ const Pelaporan: React.FC = () => {
     { name: 'S. Keluar', count: 0, color: '#f43f5e', icon: FileText, coll: 'suratKeluar' },
     { name: 'Visitasi', count: 0, color: '#f59e0b', icon: Compass, coll: 'visitasis' },
     { name: 'Pimpinan', count: 0, color: '#8b5cf6', icon: Users, coll: 'pimpinan' },
-    { name: 'Master PK', count: 0, color: '#0ea5e9', icon: Database, coll: 'pks' },
+    { name: 'Master PK', count: 0, color: '#0ea5e9', icon: Database, coll: 'master_pk' },
   ]);
   const [pks, setPks] = useState<any[]>([]);
   const [visitasis, setVisitasis] = useState<any[]>([]);
@@ -66,58 +67,51 @@ const Pelaporan: React.FC = () => {
     if (!activeDb || !user || !isPKOrAbove(role)) return;
     let isCancelled = false;
 
-    const loadStatCounts = async () => {
-      const [membersCount, suratMasukCount, suratKeluarCount, pimpinanCount] = await Promise.all([
-        safeGetCountFromServer(query(collection(activeDb, 'members'))),
-        safeGetCountFromServer(query(collection(activeDb, 'suratMasuk'))),
-        safeGetCountFromServer(query(collection(activeDb, 'suratKeluar'))),
-        safeGetCountFromServer(query(collection(activeDb, 'pimpinan'))),
-      ]);
-      if (isCancelled) return;
-      setStats((prev) =>
-        prev.map((s) => {
-          if (s.coll === 'members') return { ...s, count: membersCount ?? s.count };
-          if (s.coll === 'suratMasuk') return { ...s, count: suratMasukCount ?? s.count };
-          if (s.coll === 'suratKeluar') return { ...s, count: suratKeluarCount ?? s.count };
-          if (s.coll === 'pimpinan') return { ...s, count: pimpinanCount ?? s.count };
-          return s;
-        })
-      );
+    const loadDashboardData = async () => {
+      try {
+        const [
+          membersCount,
+          suratMasukCount,
+          suratKeluarCount,
+          pimpinanCount,
+          pksCount,
+          visitasisCount,
+          pksSnap,
+          visitasisSnap,
+        ] = await Promise.all([
+          safeGetCountFromServer(query(collection(activeDb, 'members'))),
+          safeGetCountFromServer(query(collection(activeDb, 'suratMasuk'))),
+          safeGetCountFromServer(query(collection(activeDb, 'suratKeluar'))),
+          safeGetCountFromServer(query(collection(activeDb, 'pimpinan'))),
+          safeGetCountFromServer(query(collection(activeDb, 'master_pk'))),
+          safeGetCountFromServer(query(collection(activeDb, 'visitasis'))),
+          getDocs(query(collection(activeDb, 'master_pk'), limit(350))),
+          getDocs(query(collection(activeDb, 'visitasis'), orderBy('tanggalVisitasi', 'desc'), limit(350))),
+        ]);
+        if (isCancelled) return;
+        const pksList = pksSnap.docs.map((doc) => mapMasterPkDoc(doc.id, doc.data()));
+        const visitasisList = visitasisSnap.docs.map((doc) => ({ id: doc.id, ...doc.data() }));
+        setPks(pksList);
+        setVisitasis(visitasisList);
+        setStats((prev) =>
+          prev.map((s) => {
+            if (s.coll === 'members') return { ...s, count: membersCount ?? s.count };
+            if (s.coll === 'suratMasuk') return { ...s, count: suratMasukCount ?? s.count };
+            if (s.coll === 'suratKeluar') return { ...s, count: suratKeluarCount ?? s.count };
+            if (s.coll === 'pimpinan') return { ...s, count: pimpinanCount ?? s.count };
+            if (s.coll === 'master_pk') return { ...s, count: pksCount ?? pksList.length };
+            if (s.coll === 'visitasis') return { ...s, count: visitasisCount ?? visitasisList.length };
+            return s;
+          })
+        );
+      } catch (error) {
+        console.warn('Pelaporan data fetch notice:', error);
+      }
     };
-    void loadStatCounts();
-
-    const unsubPks = onSnapshot(
-      query(collection(activeDb, 'pks'), limit(500)),
-      (snapshot) => {
-        const list = snapshot.docs.map((doc) => ({ id: doc.id, ...doc.data() }));
-        setPks(list);
-        setStats((prev) =>
-          prev.map((s) => (s.coll === 'pks' ? { ...s, count: list.length } : s))
-        );
-      },
-      (error) => {
-        console.warn('Pelaporan pks sync notice:', error);
-      }
-    );
-
-    const unsubVisitasis = onSnapshot(
-      query(collection(activeDb, 'visitasis'), limit(500)),
-      (snapshot) => {
-        const list = snapshot.docs.map((doc) => ({ id: doc.id, ...doc.data() }));
-        setVisitasis(list);
-        setStats((prev) =>
-          prev.map((s) => (s.coll === 'visitasis' ? { ...s, count: list.length } : s))
-        );
-      },
-      (error) => {
-        console.warn('Pelaporan visitasis sync notice:', error);
-      }
-    );
+    void loadDashboardData();
 
     return () => {
       isCancelled = true;
-      unsubPks();
-      unsubVisitasis();
     };
   }, [db, user, role]);
 

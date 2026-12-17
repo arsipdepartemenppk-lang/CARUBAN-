@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { collection, doc, limit, onSnapshot, orderBy, query, setDoc, updateDoc, where } from 'firebase/firestore';
+import { collection, doc, getDocs, limit, orderBy, query, setDoc, updateDoc, where } from 'firebase/firestore';
 import { db } from '../firebase';
 import {
   Map as MapIcon,
@@ -46,6 +46,7 @@ import MapComponent, { type MapFocusAction, useMapLibre } from '../components/Ma
 import MapClusterLayer, { type ClusterMapItem } from '../components/MapClusterLayer';
 import MapRouteOverlay from '../components/MapRouteOverlay';
 import MapPicker from '../components/MapPicker';
+import { mapMasterPkDoc } from '../services/pkService';
 import {
   extractKecamatanFromText,
   geocodeAddress,
@@ -128,7 +129,7 @@ export interface KepengurusanLocation extends ClusterMapItem {
   tahapPembinaan?: string;
   schoolJenjang?: string;
   isApproximateCoords?: boolean;
-  firestoreCol?: 'pks' | 'pimpinan' | 'members';
+  firestoreCol?: 'master_pk' | 'pimpinan' | 'members';
   firestoreId?: string;
   linkedPkDocId?: string;
   asalSekolah?: string;
@@ -405,112 +406,103 @@ const Maps: React.FC = () => {
     };
   }, [isMapFullscreen, selectedItem]);
 
+  const [mapReloadTick, setMapReloadTick] = useState(0);
+
   useEffect(() => {
     if (!user) return;
+    let cancelled = false;
 
-    const qPks = query(collection(db, 'pks'), limit(500));
-    const unsubPks = onSnapshot(
-      qPks,
-      (s) => {
-        setPkDocs(s.docs.map((d) => ({ id: d.id, ...d.data() })));
-      },
-      (error) => {
-        console.warn('Snapshot error for pks:', error);
-      }
-    );
-
-    const qCabangConfig = query(collection(db, 'cabang_zone_config'));
-    const unsubCabangConfig = onSnapshot(
-      qCabangConfig,
-      (s) => {
-        const next: Record<CabangOrganisasi, CabangZoneConfigDoc | null> = {
-          IPNU: null,
-          IPPNU: null,
-        };
-        s.docs.forEach((d) => {
-          if (d.id === 'IPNU' || d.id === 'IPPNU') {
-            next[d.id] = d.data() as CabangZoneConfigDoc;
-          }
-        });
-        setCabangConfigs(next);
-      },
-      (error) => {
-        console.warn('Snapshot notice for cabang_zone_config:', error);
-      }
-    );
-
-    let unsubPimpinan: (() => void) | null = null;
-    if (isPKOrAbove(role)) {
-      const qPimpinan = query(collection(db, 'pimpinan'), limit(500));
-      unsubPimpinan = onSnapshot(
-        qPimpinan,
-        (s) => {
-          const parsed = s.docs.map((d) => {
-            const raw = d.data();
-            const item: any = { id: d.id, ...raw };
-            if (raw._isEncrypted) {
-              ['namaKetua', 'noHp', 'email', 'alamatDomisili', 'namaLembaga'].forEach((f) => {
-                if (raw[f]) {
-                  try {
-                    item[f] = decryptData(raw[f]);
-                  } catch {
-                    // keep raw if decryption unavailable
-                  }
-                }
-              });
+    const loadMapCollections = async () => {
+      const tasks: Array<Promise<void>> = [
+        getDocs(query(collection(db, 'master_pk'), limit(500)))
+          .then((s) => {
+            if (!cancelled) {
+              setPkDocs(
+                s.docs.map((d) => ({
+                  ...mapMasterPkDoc(d.id, d.data()),
+                  id: d.id,
+                }))
+              );
             }
-            return item;
-          });
-          setPimpinanDocs(parsed);
-        },
-        (error) => {
-          console.warn('Snapshot notice for pimpinan:', error);
-        }
-      );
-    }
+          })
+          .catch((error) => console.warn('Load error for master_pk:', error)),
+        getDocs(query(collection(db, 'cabang_zone_config'), limit(10)))
+          .then((s) => {
+            if (cancelled) return;
+            const next: Record<CabangOrganisasi, CabangZoneConfigDoc | null> = {
+              IPNU: null,
+              IPPNU: null,
+            };
+            s.docs.forEach((d) => {
+              if (d.id === 'IPNU' || d.id === 'IPPNU') {
+                next[d.id] = d.data() as CabangZoneConfigDoc;
+              }
+            });
+            setCabangConfigs(next);
+          })
+          .catch((error) => console.warn('Load notice for cabang_zone_config:', error)),
+      ];
 
-    let unsubCoreEvals: (() => void) | null = null;
-    if (isPKOrAbove(role)) {
-      const qCore = query(collection(db, 'core_evaluations'), orderBy('createdAt', 'desc'), limit(500));
-      unsubCoreEvals = onSnapshot(
-        qCore,
-        (s) => {
-          setCoreEvalDocs(
-            s.docs
-              .map((d) => ({ id: d.id, ...d.data() } as CoreEvaluationRecord))
-              .filter((ev) => !['PR', 'PAC', 'PC'].includes((ev.entityType || '').toUpperCase()))
-          );
-        },
-        (error) => {
-          console.warn('Snapshot notice for core_evaluations:', error);
-        }
-      );
-    }
-
-    const qMembers = isPKOrAbove(role)
-      ? query(collection(db, 'members'), limit(500))
-      : query(collection(db, 'members'), where('userId', '==', user.uid), limit(5));
-    const unsubMembers = onSnapshot(
-      qMembers,
-      (s) => {
-        const parsedMembers = s.docs
-          .map((d) => decryptMemberRecord(d.data(), d.id))
-          .filter(Boolean);
-        setMemberDocs(parsedMembers);
-      },
-      (error) => {
-        console.warn('Snapshot notice for members:', error);
+      if (isPKOrAbove(role)) {
+        tasks.push(
+          getDocs(query(collection(db, 'pimpinan'), limit(350)))
+            .then((s) => {
+              if (cancelled) return;
+              const parsed = s.docs.map((d) => {
+                const raw = d.data();
+                const item: any = { id: d.id, ...raw };
+                if (raw._isEncrypted) {
+                  ['namaKetua', 'noHp', 'email', 'alamatDomisili', 'namaLembaga'].forEach((f) => {
+                    if (raw[f]) {
+                      try {
+                        item[f] = decryptData(raw[f]);
+                      } catch {
+                        // keep raw if decryption unavailable
+                      }
+                    }
+                  });
+                }
+                return item;
+              });
+              setPimpinanDocs(parsed);
+            })
+            .catch((error) => console.warn('Load notice for pimpinan:', error)),
+          getDocs(query(collection(db, 'core_evaluations'), orderBy('createdAt', 'desc'), limit(250)))
+            .then((s) => {
+              if (cancelled) return;
+              setCoreEvalDocs(
+                s.docs
+                  .map((d) => ({ id: d.id, ...d.data() } as CoreEvaluationRecord))
+                  .filter((ev) => !['PR', 'PAC', 'PC'].includes((ev.entityType || '').toUpperCase()))
+              );
+            })
+            .catch((error) => console.warn('Load notice for core_evaluations:', error))
+        );
       }
-    );
 
-    return () => {
-      unsubPks();
-      unsubCabangConfig();
-      unsubMembers();
-      if (unsubPimpinan) unsubPimpinan();
-      if (unsubCoreEvals) unsubCoreEvals();
+      const qMembers = isPKOrAbove(role)
+        ? query(collection(db, 'members'), limit(350))
+        : query(collection(db, 'members'), where('userId', '==', user.uid), limit(5));
+      tasks.push(
+        getDocs(qMembers)
+          .then((s) => {
+            if (cancelled) return;
+            const parsedMembers = s.docs
+              .map((d) => decryptMemberRecord(d.data(), d.id))
+              .filter(Boolean);
+            setMemberDocs(parsedMembers);
+          })
+          .catch((error) => console.warn('Load notice for members:', error))
+      );
+
+      await Promise.allSettled(tasks);
     };
-  }, [user, role]);
+
+    void loadMapCollections();
+    return () => {
+      cancelled = true;
+    };
+  }, [user, role, mapReloadTick]);
 
   useEffect(() => {
     setVisibleLimit(PAGE_SIZE);
@@ -853,6 +845,7 @@ const Maps: React.FC = () => {
           : `Konfigurasi alamat, koordinat, & Koorzon PC ${editCabang} berhasil disimpan`,
         'success'
       );
+      setMapReloadTick((t) => t + 1);
       setIsEditConfigOpen(false);
     } catch (error: any) {
       console.error('Failed saving cabang_zone_config:', error);
@@ -884,13 +877,13 @@ const Maps: React.FC = () => {
       });
 
       if (selectedItem.firestoreCol === 'pimpinan' && selectedItem.linkedPkDocId) {
-        await updateDoc(doc(db, 'pks', selectedItem.linkedPkDocId), {
+        await updateDoc(doc(db, 'master_pk', selectedItem.linkedPkDocId), {
           lat: nextLat,
           lng: nextLng,
           updatedAt: nowIso,
           updatedBy: user?.uid || 'system',
         }).catch(() => {});
-      } else if (selectedItem.firestoreCol === 'pks') {
+      } else if (selectedItem.firestoreCol === 'master_pk') {
         const linkedPim = pimpinanDocs.find(
           (p) => p.pkDocId === selectedItem.firestoreId || (p.jenis === 'PK' && p.namaLembaga === selectedItem.nama)
         );
@@ -904,6 +897,7 @@ const Maps: React.FC = () => {
         }
       }
 
+      setMapReloadTick((t) => t + 1);
       setSelectedItem((prev) =>
         prev
           ? {
@@ -1358,7 +1352,7 @@ const Maps: React.FC = () => {
               noHp: matchedPim?.noHp || matchedPkDoc?.noHp,
               logoUrl: matchedPim?.logoUrl || matchedPkDoc?.logoUrl,
               source: 'firestore',
-              firestoreCol: matchedPkDoc ? 'pks' : 'pimpinan',
+              firestoreCol: matchedPkDoc ? 'master_pk' : 'pimpinan',
               firestoreId: matchedPkDoc ? matchedPkDoc.id : matchedPim?.id,
               linkedPkDocId: matchedPkDoc?.id || matchedPim?.pkDocId,
               schoolJenjang: s.jenjang,
@@ -1440,7 +1434,7 @@ const Maps: React.FC = () => {
             noHp: p.noHp,
             logoUrl: p.logoUrl,
             source: 'firestore',
-            firestoreCol: linkedPk ? 'pks' : 'pimpinan',
+            firestoreCol: linkedPk ? 'master_pk' : 'pimpinan',
             firestoreId: linkedPk ? linkedPk.id : p.id,
             linkedPkDocId: linkedPk?.id || p.pkDocId,
             ...akreditasiInfo,
@@ -1496,7 +1490,7 @@ const Maps: React.FC = () => {
             noHp: pk.noHp,
             logoUrl: pk.logoUrl,
             source: 'firestore',
-            firestoreCol: 'pks',
+            firestoreCol: 'master_pk',
             firestoreId: pk.id,
             ...akreditasiInfo,
           });

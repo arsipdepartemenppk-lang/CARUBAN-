@@ -9,7 +9,8 @@ import { Link, useNavigate } from 'react-router-dom';
 import { Html5Qrcode, Html5QrcodeSupportedFormats } from 'html5-qrcode';
 import { collection, limit, onSnapshot, query, where, addDoc, orderBy, getDocs, deleteDoc, doc } from 'firebase/firestore';
 import { db } from '../firebase';
-import { commitBatchedWrites } from '../utils/firestoreBatch';
+import { commitBatchedWrites, makeDocRef } from '../utils/firestoreBatch';
+import { safeGetCountFromServer } from '../utils/firestorePagination';
 import { useFirebase } from '../components/FirebaseProvider';
 import { useToast } from '../components/Toast';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -39,6 +40,7 @@ import {
 import { getAgendaScheduleStatus, isAgendaExpired } from '../utils/agendaScheduleUtils';
 import {
   isAdminOrDeveloper,
+  isPROrAbove,
   canCreateAgenda,
   getAllowedOrgTiers,
   getDefaultOrgTier,
@@ -82,6 +84,7 @@ export interface AttendanceRecord {
   id?: string;
   meetingId: string;
   meetingTitle: string;
+  userId?: string;
   memberId?: string;
   memberName: string;
   memberNia: string;
@@ -121,7 +124,6 @@ export const AttendanceSystem: React.FC = () => {
   const [selectedMeetingTitle, setSelectedMeetingTitle] = useState<string>('');
   const [orphanAttendanceCount, setOrphanAttendanceCount] = useState(0);
   const [isCleaningOrphans, setIsCleaningOrphans] = useState(false);
-  const hasAutoCleanedRef = useRef(false);
   const [isNewMeetingModal, setIsNewMeetingModal] = useState(false);
   const [newMeetingTitle, setNewMeetingTitle] = useState('');
   const [newMeetingType, setNewMeetingType] = useState('Rapat');
@@ -392,7 +394,9 @@ export const AttendanceSystem: React.FC = () => {
     if (!user || !isAdminOrPC || !agendasSyncedFromServer || isCleaningOrphans) return;
     setIsCleaningOrphans(true);
     try {
-      const attSnap = await getDocs(query(collection(db, 'attendances'), limit(1000)));
+      const attSnap = await getDocs(
+        query(collection(db, 'attendances'), orderBy('scannedAt', 'asc'), limit(250))
+      );
       const orphanDocs = attSnap.docs.filter((d) => {
         const data = d.data() as any;
         const mId = data?.meetingId;
@@ -428,12 +432,6 @@ export const AttendanceSystem: React.FC = () => {
     }
   };
 
-  useEffect(() => {
-    if (!user || !isAdminOrPC || !agendasSyncedFromServer || !navigator.onLine || hasAutoCleanedRef.current) return;
-    hasAutoCleanedRef.current = true;
-    cleanOrphanAttendances(true);
-  }, [user, isAdminOrPC, agendasSyncedFromServer, validAgendaIds]);
-
   const selectedAgendaSchedule = useMemo(
     () => (currentAgenda ? getAgendaScheduleStatus(currentAgenda, new Date(clockNowMs)) : null),
     [currentAgenda, clockNowMs]
@@ -452,15 +450,25 @@ export const AttendanceSystem: React.FC = () => {
       return;
     }
     setLoadingAttendees(true);
-    // Query by meetingId only to avoid composite-index requirement, then sort client-side
-    const q = query(
-      collection(db, 'attendances'),
-      where('meetingId', '==', selectedMeetingId)
-    );
+    const isOfficer = isPROrAbove(role);
+    const q = isOfficer
+      ? query(
+          collection(db, 'attendances'),
+          where('meetingId', '==', selectedMeetingId),
+          orderBy('scannedAt', 'desc'),
+          limit(200)
+        )
+      : query(
+          collection(db, 'attendances'),
+          where('userId', '==', user.uid),
+          orderBy('scannedAt', 'desc'),
+          limit(50)
+        );
 
     const unsub = onSnapshot(q, (snapshot) => {
       const data = snapshot.docs
         .map(d => ({ id: d.id, ...d.data() } as AttendanceRecord))
+        .filter((a) => isOfficer || a.meetingId === selectedMeetingId)
         .sort((a, b) => toJSDate(b.scannedAt).getTime() - toJSDate(a.scannedAt).getTime());
       setAttendees(data);
       setLoadingAttendees(false);
@@ -469,7 +477,7 @@ export const AttendanceSystem: React.FC = () => {
       const myUid = user?.uid;
       const myNia = String(userData?.nomorIndukAnggota || userData?.nia || '').trim().toUpperCase();
       const matched = data.find((a) => {
-        if (myUid && a.memberId && a.memberId === myUid) return true;
+        if (myUid && (a.userId === myUid || a.memberId === myUid)) return true;
         if (
           myNia &&
           myNia !== 'GUEST' &&
@@ -494,7 +502,7 @@ export const AttendanceSystem: React.FC = () => {
     });
 
     return () => unsub();
-  }, [selectedMeetingId, user, validAgendaIds, userData?.nomorIndukAnggota, userData?.nia]);
+  }, [selectedMeetingId, user, role, validAgendaIds, userData?.nomorIndukAnggota, userData?.nia]);
 
   // Sync Queue Logic (drop stale offline items targeting deleted/default agendas)
   useEffect(() => {
@@ -550,63 +558,115 @@ export const AttendanceSystem: React.FC = () => {
   const handleSyncAll = async () => {
     if (pendingSync.length === 0) return;
     showToast('Memulai sinkronisasi massal...', 'info');
-    let successCount = 0;
+    const staleItems: any[] = [];
+    const validItems: any[] = [];
+
     for (const item of pendingSync) {
       const mId = item.data?.meetingId;
       if (!mId || mId === 'default-meeting' || (meetingsLoaded && !validAgendaIds.has(mId))) {
+        staleItems.push(item);
+      } else {
+        validItems.push(item);
+      }
+    }
+
+    for (const stale of staleItems) {
+      if (stale.id !== undefined) {
+        await syncQueue.removeFromQueue(stale.id);
+      }
+    }
+
+    if (validItems.length === 0) {
+      showToast('Antrean presensi kadaluarsa telah dibersihkan', 'info');
+      return;
+    }
+
+    try {
+      const committed = await commitBatchedWrites(
+        db,
+        validItems.map((item) => ({
+          type: 'set' as const,
+          ref: makeDocRef(db, 'attendances'),
+          data: stripUndefined({
+            ...item.data,
+            userId: item.data?.userId || user?.uid || undefined,
+          }),
+        }))
+      );
+      for (const item of validItems) {
         if (item.id !== undefined) {
           await syncQueue.removeFromQueue(item.id);
         }
-        continue;
       }
-      try {
-        await addDoc(collection(db, 'attendances'), stripUndefined(item.data));
-        await syncQueue.removeFromQueue(item.id);
-        successCount++;
-      } catch (e) {
-        console.error('Sync failed for item', item.id);
-      }
+      showToast(`${committed} data berhasil disinkronisasi`, 'success');
+    } catch (e) {
+      console.error('Batch sync failed:', e);
+      showToast('Gagal sinkronisasi massal. Coba lagi nanti.', 'error');
     }
-    showToast(`${successCount} data berhasil disinkronisasi`, 'success');
   };
 
-  // Participation Trends Data (strictly filtered to agendas currently present in Menu Agenda)
+  // Participation Trends Data (bounded aggregation instead of 1000-doc real-time listener)
   useEffect(() => {
-    if (activeTab === 'analytics') {
-      if (!user || !meetingsLoaded) return;
-      if (meetings.length === 0) {
-        setAllMeetingsData([]);
-      }
-      const q = query(collection(db, 'attendances'), orderBy('scannedAt', 'asc'), limit(1000));
-      const unsub = onSnapshot(
-        q,
-        (snapshot) => {
-          const records = snapshot.docs.map(d => d.data());
+    if (activeTab !== 'analytics') return;
+    if (!user || !meetingsLoaded) return;
+    if (meetings.length === 0) {
+      setAllMeetingsData([]);
+      return;
+    }
+
+    let cancelled = false;
+    const loadAnalytics = async () => {
+      try {
+        if (isPROrAbove(role)) {
+          const visibleMeetings = meetings.slice(0, 20);
+          const counts = await Promise.all(
+            visibleMeetings.map(async (m) => {
+              const c = await safeGetCountFromServer(
+                query(collection(db, 'attendances'), where('meetingId', '==', m.id))
+              );
+              return {
+                name: validAgendaTitleMap.get(m.id) || m.title || 'Agenda Tanpa Judul',
+                participants: c ?? 0,
+              };
+            })
+          );
+          if (!cancelled) {
+            setOrphanAttendanceCount(0);
+            setAllMeetingsData(counts.filter((entry) => entry.participants > 0));
+          }
+        } else {
+          const snap = await getDocs(
+            query(
+              collection(db, 'attendances'),
+              where('userId', '==', user.uid),
+              orderBy('scannedAt', 'desc'),
+              limit(100)
+            )
+          );
           const meetingParticipation: Record<string, number> = {};
-          let orphans = 0;
-          records.forEach((r: any) => {
-            if (!r.meetingId || r.meetingId === 'default-meeting' || !validAgendaIds.has(r.meetingId)) {
-              orphans += 1;
-              return;
-            }
+          snap.docs.forEach((d) => {
+            const r = d.data() as any;
+            if (!r.meetingId || !validAgendaIds.has(r.meetingId)) return;
             const title = validAgendaTitleMap.get(r.meetingId) || r.meetingTitle || 'Agenda Tanpa Judul';
             meetingParticipation[title] = (meetingParticipation[title] || 0) + 1;
           });
-
-          setOrphanAttendanceCount(orphans);
-          const trendData = Object.entries(meetingParticipation).map(([name, count]) => ({
-            name,
-            participants: count
-          }));
-          setAllMeetingsData(trendData);
-        },
-        (err) => {
-          console.warn('Attendance analytics sync notice:', err);
+          if (!cancelled) {
+            setOrphanAttendanceCount(0);
+            setAllMeetingsData(
+              Object.entries(meetingParticipation).map(([name, participants]) => ({ name, participants }))
+            );
+          }
         }
-      );
-      return () => unsub();
-    }
-  }, [activeTab, user, meetingsLoaded, meetings.length, validAgendaIds, validAgendaTitleMap]);
+      } catch (err) {
+        console.warn('Attendance analytics fetch notice:', err);
+      }
+    };
+
+    void loadAnalytics();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab, user, role, meetingsLoaded, meetings, validAgendaIds, validAgendaTitleMap]);
 
   const handleCreateMeeting = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1120,6 +1180,7 @@ export const AttendanceSystem: React.FC = () => {
     const record: AttendanceRecord = stripUndefined({
       meetingId: selectedMeetingId,
       meetingTitle: selectedMeetingTitle,
+      userId: user?.uid || undefined,
       memberId: userData?.memberId || user?.uid,
       memberName: currentUserName,
       memberNia: currentUserNia,
@@ -1427,6 +1488,7 @@ export const AttendanceSystem: React.FC = () => {
       const selfRecord: AttendanceRecord = stripUndefined({
         meetingId: selectedMeetingId,
         meetingTitle: selectedMeetingTitle,
+        userId: user?.uid || undefined,
         memberId: userData?.memberId || user?.uid,
         memberName: currentUserName,
         memberNia: currentUserNia,
@@ -1498,7 +1560,7 @@ export const AttendanceSystem: React.FC = () => {
 
     let memberData: any = null;
     try {
-      const q = query(collection(db, 'members'), where('nomorIndukAnggota', '==', parsedNia));
+      const q = query(collection(db, 'members'), where('nomorIndukAnggota', '==', parsedNia), limit(1));
       const snap = await getDocs(q);
       if (!snap.empty) {
         const rawData = snap.docs[0].data();
@@ -1560,6 +1622,7 @@ export const AttendanceSystem: React.FC = () => {
     const record: AttendanceRecord = stripUndefined({
       meetingId: selectedMeetingId,
       meetingTitle: selectedMeetingTitle,
+      userId: user?.uid || undefined,
       memberId: memberData?.id || userData?.memberId || user?.uid || undefined,
       memberName: finalName,
       memberNia: finalNia,
@@ -1662,6 +1725,7 @@ export const AttendanceSystem: React.FC = () => {
     const record: AttendanceRecord = stripUndefined({
       meetingId: selectedMeetingId,
       meetingTitle: selectedMeetingTitle,
+      userId: user?.uid || undefined,
       memberId: user?.uid || undefined,
       memberName: guestData.name,
       memberNia: 'GUEST',

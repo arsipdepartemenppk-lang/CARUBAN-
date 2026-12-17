@@ -90,8 +90,8 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     };
 
     const qActive = isGlobalAdmin
-      ? query(collection(db, 'workspaces'))
-      : query(collection(db, 'workspaces'), where('status_sk', '==', 'active'));
+      ? query(collection(db, 'workspaces'), limit(200))
+      : query(collection(db, 'workspaces'), where('status_sk', '==', 'active'), limit(200));
 
     const unsubActive = onSnapshot(
       qActive,
@@ -109,7 +109,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     );
 
     const unsubOwn = onSnapshot(
-      query(collection(db, 'workspaces'), where('created_by', '==', user.uid)),
+      query(collection(db, 'workspaces'), where('created_by', '==', user.uid), limit(100)),
       (snap) => {
         ownMap.clear();
         snap.docs.forEach((d) => {
@@ -121,7 +121,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     );
 
     const unsubUidMembers = onSnapshot(
-      query(collection(db, 'workspace_members'), where('uid', '==', user.uid)),
+      query(collection(db, 'workspace_members'), where('uid', '==', user.uid), limit(100)),
       (snap) => {
         setMembershipsByUid(
           snap.docs.map((d) => ({ id: d.id, ...d.data() } as WorkspaceMember))

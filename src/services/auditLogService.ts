@@ -87,7 +87,7 @@ export function subscribeLetterAuditLogs(
   
   let q;
   if (letterNumber) {
-    q = query(colRef, where('letterNumber', '==', letterNumber));
+    q = query(colRef, where('letterNumber', '==', letterNumber), orderBy('timestamp', 'desc'), limit(50));
   } else {
     q = query(colRef, orderBy('timestamp', 'desc'), limit(100));
   }

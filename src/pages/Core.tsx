@@ -5,6 +5,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDocs,
   limit,
   onSnapshot,
   orderBy,
@@ -53,7 +54,7 @@ import {
   isPKOrAbove,
   isPROrAbove,
 } from '../utils/rbac';
-import { MasterPK } from '../services/pkService';
+import { MasterPK, pkService } from '../services/pkService';
 import { Visitasi } from './DataVisitasi';
 import { sendCoreNotification } from '../utils/adminNotificationService';
 import { useWorkspace } from '../components/workspace/WorkspaceProvider';
@@ -210,187 +211,164 @@ const CoreModule: React.FC = () => {
 
   useEffect(() => {
     if (!user) return;
-    let loadedCount = 0;
-    const markDone = () => {
-      loadedCount += 1;
-      if (loadedCount >= 2) setLoading(false);
-    };
-
+    let cancelled = false;
     const useWorkspaceScopedQuery =
       !isPKOrAbove(role) && capability.isWorkspaceMode && Boolean(activeWorkspace?.id);
 
     const qEval = useWorkspaceScopedQuery && activeWorkspace
-      ? query(collection(db, 'core_evaluations'), where('workspace_id', '==', activeWorkspace.id), limit(500))
-      : query(collection(db, 'core_evaluations'), orderBy('createdAt', 'desc'), limit(500));
+      ? query(collection(db, 'core_evaluations'), where('workspace_id', '==', activeWorkspace.id), limit(200))
+      : query(collection(db, 'core_evaluations'), orderBy('createdAt', 'desc'), limit(200));
     const unsubEval = onSnapshot(
       qEval,
       (snapshot) => {
         const rows = snapshot.docs.map((d) => ({ id: d.id, ...d.data() } as CoreEvaluationRecord));
         rows.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
         setEvaluations(rows);
-        markDone();
+        setLoading(false);
       },
       (error) => {
         console.warn('Core evaluations sync notice:', error);
-        markDone();
+        setLoading(false);
       }
-    );
-
-    const unsubPks = onSnapshot(
-      query(collection(db, 'pks'), orderBy('namaPK', 'asc'), limit(500)),
-      (snapshot) => {
-        setPks(snapshot.docs.map((d) => ({ id: d.id, ...d.data() } as MasterPK)));
-        markDone();
-      },
-      (error) => {
-        console.warn('Master PK sync notice:', error);
-        markDone();
-      }
-    );
-
-    const qVisitasi = useWorkspaceScopedQuery && activeWorkspace
-      ? query(collection(db, 'visitasis'), where('workspace_id', '==', activeWorkspace.id), limit(500))
-      : query(collection(db, 'visitasis'), orderBy('tanggalVisitasi', 'desc'), limit(500));
-    const unsubVisitasi = onSnapshot(
-      qVisitasi,
-      (snapshot) => {
-        const rows = snapshot.docs.map((d) => ({ id: d.id, ...d.data() } as Visitasi));
-        rows.sort((a, b) => String(b.tanggalVisitasi || '').localeCompare(String(a.tanggalVisitasi || '')));
-        setVisitasis(rows);
-      },
-      (error) => console.warn('Visitasi sync notice:', error)
-    );
-
-    const qMembers = isPKOrAbove(role)
-      ? query(collection(db, 'members'), limit(500))
-      : query(collection(db, 'members'), where('userId', '==', user.uid), limit(5));
-    const unsubMembers = onSnapshot(
-      qMembers,
-      (snapshot) => {
-        setMembers(snapshot.docs.map((d) => ({ id: d.id, ...d.data() })));
-      },
-      (error) => console.warn('Members sync notice:', error)
     );
 
     const isSekretarisPcUser =
       isAdmin ||
       (role === 'PC' &&
         (userData?.isPcSekretaris === true || isPcSekretarisJabatan(userData?.jabatan)));
-    const qWorkspaces = isSekretarisPcUser
-      ? query(collection(db, 'workspaces'), limit(500))
-      : query(collection(db, 'workspaces'), where('status_sk', '==', 'active'), limit(500));
-    const unsubWorkspaces = onSnapshot(
-      qWorkspaces,
-      (snapshot) => {
-        setWorkspaces(snapshot.docs.map((d) => ({ id: d.id, ...d.data() } as Workspace)));
-      },
-      (error) => console.warn('Workspaces sync notice:', error)
-    );
-
     const canReadLettersBroad = isPROrAbove(role);
-    let unsubSuratKeluar = () => {};
-    let unsubSuratMasuk = () => {};
-    if (canReadLettersBroad) {
-      unsubSuratKeluar = onSnapshot(
-        query(collection(db, 'suratKeluar'), limit(500)),
-        (snapshot) => setSuratKeluar(snapshot.docs.map((d) => ({ id: d.id, ...d.data() }))),
-        (error) => console.warn('Surat keluar sync notice:', error)
-      );
-      unsubSuratMasuk = onSnapshot(
-        query(collection(db, 'suratMasuk'), limit(500)),
-        (snapshot) => setSuratMasuk(snapshot.docs.map((d) => ({ id: d.id, ...d.data() }))),
-        (error) => console.warn('Surat masuk sync notice:', error)
-      );
-    } else if (capability.isWorkspaceMode && activeWorkspace?.id) {
-      unsubSuratKeluar = onSnapshot(
-        query(collection(db, 'suratKeluar'), where('workspace_id', '==', activeWorkspace.id), limit(500)),
-        (snapshot) => setSuratKeluar(snapshot.docs.map((d) => ({ id: d.id, ...d.data() }))),
-        (error) => console.warn('Surat keluar sync notice:', error)
-      );
-      unsubSuratMasuk = onSnapshot(
-        query(collection(db, 'suratMasuk'), where('workspace_id', '==', activeWorkspace.id), limit(500)),
-        (snapshot) => setSuratMasuk(snapshot.docs.map((d) => ({ id: d.id, ...d.data() }))),
-        (error) => console.warn('Surat masuk sync notice:', error)
-      );
-    } else {
-      setSuratKeluar([]);
-      setSuratMasuk([]);
-    }
 
-    const unsubAgendas = onSnapshot(
-      query(collection(db, 'agendas'), limit(500)),
-      (snapshot) => setAgendas(snapshot.docs.map((d) => ({ id: d.id, ...d.data() }))),
-      (error) => console.warn('Agendas sync notice:', error)
-    );
+    const loadReferenceData = async () => {
+      try {
+        const qPks = query(collection(db, 'master_pk'), orderBy('namaPk', 'asc'), limit(300));
+        const qVisitasi = useWorkspaceScopedQuery && activeWorkspace
+          ? query(collection(db, 'visitasis'), where('workspace_id', '==', activeWorkspace.id), limit(300))
+          : query(collection(db, 'visitasis'), orderBy('tanggalVisitasi', 'desc'), limit(300));
+        const qMembers = isPKOrAbove(role)
+          ? query(collection(db, 'members'), limit(300))
+          : query(collection(db, 'members'), where('userId', '==', user.uid), limit(5));
+        const qWorkspaces = isSekretarisPcUser
+          ? query(collection(db, 'workspaces'), limit(200))
+          : query(collection(db, 'workspaces'), where('status_sk', '==', 'active'), limit(200));
+        const qAgendas = query(collection(db, 'agendas'), orderBy('date', 'desc'), limit(250));
+        const qAttendances = isPROrAbove(role)
+          ? query(collection(db, 'attendances'), orderBy('scannedAt', 'desc'), limit(300))
+          : query(collection(db, 'attendances'), where('userId', '==', user.uid), limit(50));
 
-    const qAttendances = isPROrAbove(role)
-      ? query(collection(db, 'attendances'), limit(500))
-      : query(collection(db, 'attendances'), where('scannedBy', '==', user.uid), limit(50));
-    const unsubAttendances = onSnapshot(
-      qAttendances,
-      (snapshot) => setAttendances(snapshot.docs.map((d) => ({ id: d.id, ...d.data() }))),
-      (error) => console.warn('Attendances sync notice:', error)
-    );
+        const [
+          pksRes,
+          visRes,
+          memRes,
+          wsRes,
+          agRes,
+          attRes,
+        ] = await Promise.allSettled([
+          getDocs(qPks),
+          getDocs(qVisitasi),
+          getDocs(qMembers),
+          getDocs(qWorkspaces),
+          getDocs(qAgendas),
+          getDocs(qAttendances),
+        ]);
 
-    let unsubPrograms = () => {};
-    let unsubNotulensi = () => {};
-    if (isAdmin) {
-      unsubPrograms = onSnapshot(
-        query(collection(db, 'workspace_programs'), limit(500)),
-        (snapshot) => setPrograms(snapshot.docs.map((d) => ({ id: d.id, ...d.data() } as WorkspaceProgram))),
-        (error) => console.warn('Workspace programs sync notice:', error)
-      );
-      unsubNotulensi = onSnapshot(
-        query(collection(db, 'workspace_notulensi'), limit(500)),
-        (snapshot) => setNotulensi(snapshot.docs.map((d) => ({ id: d.id, ...d.data() } as WorkspaceNotulensi))),
-        (error) => console.warn('Workspace notulensi sync notice:', error)
-      );
-    } else if (capability.isWorkspaceMode && activeWorkspace?.id) {
-      unsubPrograms = onSnapshot(
-        query(collection(db, 'workspace_programs'), where('workspace_id', '==', activeWorkspace.id), limit(500)),
-        (snapshot) => setPrograms(snapshot.docs.map((d) => ({ id: d.id, ...d.data() } as WorkspaceProgram))),
-        (error) => console.warn('Workspace programs sync notice:', error)
-      );
-      unsubNotulensi = onSnapshot(
-        query(collection(db, 'workspace_notulensi'), where('workspace_id', '==', activeWorkspace.id), limit(500)),
-        (snapshot) => setNotulensi(snapshot.docs.map((d) => ({ id: d.id, ...d.data() } as WorkspaceNotulensi))),
-        (error) => console.warn('Workspace notulensi sync notice:', error)
-      );
-    } else {
-      setPrograms([]);
-      setNotulensi([]);
-    }
+        if (cancelled) return;
+        if (pksRes.status === 'fulfilled') {
+          setPks(pksRes.value.docs.map((d) => pkService.mapDoc(d.id, d.data())));
+        }
+        if (visRes.status === 'fulfilled') {
+          const rows = visRes.value.docs.map((d) => ({ id: d.id, ...d.data() } as Visitasi));
+          rows.sort((a, b) => String(b.tanggalVisitasi || '').localeCompare(String(a.tanggalVisitasi || '')));
+          setVisitasis(rows);
+        }
+        if (memRes.status === 'fulfilled') {
+          setMembers(memRes.value.docs.map((d) => ({ id: d.id, ...d.data() })));
+        }
+        if (wsRes.status === 'fulfilled') {
+          setWorkspaces(wsRes.value.docs.map((d) => ({ id: d.id, ...d.data() } as Workspace)));
+        }
+        if (agRes.status === 'fulfilled') {
+          setAgendas(agRes.value.docs.map((d) => ({ id: d.id, ...d.data() })));
+        }
+        if (attRes.status === 'fulfilled') {
+          setAttendances(attRes.value.docs.map((d) => ({ id: d.id, ...d.data() })));
+        }
 
-    let unsubKas = () => {};
-    if (isPCOrAbove(role)) {
-      unsubKas = onSnapshot(
-        query(collection(db, 'kas_transaksi'), limit(500)),
-        (snapshot) => setKasTransaksi(snapshot.docs.map((d) => ({ id: d.id, ...d.data() }))),
-        (error) => console.warn('Kas sync notice:', error)
-      );
-    } else if (capability.isWorkspaceMode && activeWorkspace?.id) {
-      unsubKas = onSnapshot(
-        query(collection(db, 'kas_transaksi'), where('workspace_id', '==', activeWorkspace.id), limit(500)),
-        (snapshot) => setKasTransaksi(snapshot.docs.map((d) => ({ id: d.id, ...d.data() }))),
-        (error) => console.warn('Kas sync notice:', error)
-      );
-    } else {
-      setKasTransaksi([]);
-    }
+        // Letters, workspace telemetry, and cash ledger loaded on demand once per mount/scope
+        const secondaryTasks: Array<Promise<void>> = [];
+
+        if (canReadLettersBroad) {
+          secondaryTasks.push(
+            getDocs(query(collection(db, 'suratKeluar'), limit(300)))
+              .then((s) => !cancelled && setSuratKeluar(s.docs.map((d) => ({ id: d.id, ...d.data() }))))
+              .catch(() => {}),
+            getDocs(query(collection(db, 'suratMasuk'), limit(300)))
+              .then((s) => !cancelled && setSuratMasuk(s.docs.map((d) => ({ id: d.id, ...d.data() }))))
+              .catch(() => {})
+          );
+        } else if (capability.isWorkspaceMode && activeWorkspace?.id) {
+          secondaryTasks.push(
+            getDocs(query(collection(db, 'suratKeluar'), where('workspace_id', '==', activeWorkspace.id), limit(250)))
+              .then((s) => !cancelled && setSuratKeluar(s.docs.map((d) => ({ id: d.id, ...d.data() }))))
+              .catch(() => {}),
+            getDocs(query(collection(db, 'suratMasuk'), where('workspace_id', '==', activeWorkspace.id), limit(250)))
+              .then((s) => !cancelled && setSuratMasuk(s.docs.map((d) => ({ id: d.id, ...d.data() }))))
+              .catch(() => {})
+          );
+        } else {
+          setSuratKeluar([]);
+          setSuratMasuk([]);
+        }
+
+        if (isAdmin) {
+          secondaryTasks.push(
+            getDocs(query(collection(db, 'workspace_programs'), limit(250)))
+              .then((s) => !cancelled && setPrograms(s.docs.map((d) => ({ id: d.id, ...d.data() } as WorkspaceProgram))))
+              .catch(() => {}),
+            getDocs(query(collection(db, 'workspace_notulensi'), limit(200)))
+              .then((s) => !cancelled && setNotulensi(s.docs.map((d) => ({ id: d.id, ...d.data() } as WorkspaceNotulensi))))
+              .catch(() => {})
+          );
+        } else if (capability.isWorkspaceMode && activeWorkspace?.id) {
+          secondaryTasks.push(
+            getDocs(query(collection(db, 'workspace_programs'), where('workspace_id', '==', activeWorkspace.id), limit(250)))
+              .then((s) => !cancelled && setPrograms(s.docs.map((d) => ({ id: d.id, ...d.data() } as WorkspaceProgram))))
+              .catch(() => {}),
+            getDocs(query(collection(db, 'workspace_notulensi'), where('workspace_id', '==', activeWorkspace.id), limit(200)))
+              .then((s) => !cancelled && setNotulensi(s.docs.map((d) => ({ id: d.id, ...d.data() } as WorkspaceNotulensi))))
+              .catch(() => {})
+          );
+        } else {
+          setPrograms([]);
+          setNotulensi([]);
+        }
+
+        if (isPCOrAbove(role)) {
+          secondaryTasks.push(
+            getDocs(query(collection(db, 'kas_transaksi'), limit(300)))
+              .then((s) => !cancelled && setKasTransaksi(s.docs.map((d) => ({ id: d.id, ...d.data() }))))
+              .catch(() => {})
+          );
+        } else if (capability.isWorkspaceMode && activeWorkspace?.id) {
+          secondaryTasks.push(
+            getDocs(query(collection(db, 'kas_transaksi'), where('workspace_id', '==', activeWorkspace.id), limit(300)))
+              .then((s) => !cancelled && setKasTransaksi(s.docs.map((d) => ({ id: d.id, ...d.data() }))))
+              .catch(() => {})
+          );
+        } else {
+          setKasTransaksi([]);
+        }
+
+        await Promise.allSettled(secondaryTasks);
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    };
+
+    void loadReferenceData();
 
     return () => {
+      cancelled = true;
       unsubEval();
-      unsubPks();
-      unsubVisitasi();
-      unsubMembers();
-      unsubWorkspaces();
-      unsubSuratKeluar();
-      unsubSuratMasuk();
-      unsubAgendas();
-      unsubAttendances();
-      unsubPrograms();
-      unsubNotulensi();
-      unsubKas();
     };
   }, [
     user,
@@ -467,7 +445,10 @@ const CoreModule: React.FC = () => {
 
       const stage: PKCoachingStage =
         activeEval?.tahapPembinaan ||
-        (pk.status === 'Vakum' || pk.status === 'Non Aktif'
+        (pk.statusAktif === 'Perlu Revitalisasi' ||
+        pk.statusAktif === 'Masa Tenggang' ||
+        pk.status === 'Vakum' ||
+        pk.status === 'Non Aktif'
           ? 'Perintis / Vakum'
           : activeEval
           ? calculateCoreScoreAndGrade(activeEval.scores).recommendedStage
@@ -706,7 +687,10 @@ const CoreModule: React.FC = () => {
       koorzon: chosen.koorzon || 'Koorzon 1',
       kecamatan: chosen.kecamatan || '',
       tahapPembinaan:
-        chosen.status === 'Vakum' || chosen.status === 'Non Aktif'
+        chosen.statusAktif === 'Perlu Revitalisasi' ||
+        chosen.statusAktif === 'Masa Tenggang' ||
+        chosen.status === 'Vakum' ||
+        chosen.status === 'Non Aktif'
           ? 'Perintis / Vakum'
           : prev.tahapPembinaan,
     }));
@@ -906,13 +890,13 @@ const CoreModule: React.FC = () => {
       // Sync verified CORE rating back to Master PK when Admin/Dev updates a linked PK
       if (isAdmin && formData.pkDocId && isVerifiedCoreStatus(effectiveStatus)) {
         const ratingOutOfFive = Math.round((finalScore / 20) * 10) / 10;
-        await updateDoc(doc(db, 'pks', formData.pkDocId), {
+        await updateDoc(doc(db, 'master_pk', formData.pkDocId), {
           excellentRating: ratingOutOfFive,
           coreScore: finalScore,
           coreGrade: grade,
           updatedAt: nowIso,
           updatedBy: user?.uid || '',
-        }).catch((syncErr) => console.warn('Sync CORE score to pks skipped:', syncErr));
+        }).catch((syncErr) => console.warn('Sync CORE score to master_pk skipped:', syncErr));
       }
 
       if (
@@ -981,7 +965,7 @@ const CoreModule: React.FC = () => {
       });
       if (isAdmin && ev.pkDocId) {
         const ratingOutOfFive = Math.round(((ev.finalScore || 0) / 20) * 10) / 10;
-        await updateDoc(doc(db, 'pks', ev.pkDocId), {
+        await updateDoc(doc(db, 'master_pk', ev.pkDocId), {
           excellentRating: ratingOutOfFive,
           coreScore: ev.finalScore,
           coreGrade: ev.grade,

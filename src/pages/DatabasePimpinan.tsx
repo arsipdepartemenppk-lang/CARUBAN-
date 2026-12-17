@@ -43,6 +43,11 @@ import {
 import { useWorkspace } from '../components/workspace/WorkspaceProvider';
 import { proposePendingUpdate } from '../services/workspaceService';
 import { computeDefaultMasaKhidmatPeriod } from '../utils/pedomanIpnuIppnu';
+import {
+  formatPacInduk,
+  inferJenisLembaga,
+  sanitizeMasterPkParentPayload,
+} from '../utils/masterPkUtils';
 
 interface Pimpinan {
   id: string;
@@ -437,23 +442,36 @@ const DatabasePimpinan: React.FC = () => {
         const batch = writeBatch(db);
         const nowIso = new Date().toISOString();
 
+        const mappedStatusAktif =
+          formData.statusPimpinan === 'Aktif'
+            ? 'Aktif'
+            : formData.statusPimpinan === 'Vakum'
+              ? 'Masa Tenggang'
+              : 'Perlu Revitalisasi';
+
         if (formData.jenis === 'PK' && existingItem?.pkDocId) {
-          batch.update(doc(db, 'pks', existingItem.pkDocId), {
-            namaPK: formData.namaLembaga,
-            alamat: formData.alamatDomisili || '',
-            zona: formData.zona || 'Zona 1',
-            koorzon: formData.koorzon || '',
-            status: formData.statusPimpinan || 'Aktif',
-            organisasi: formData.organisasi || 'IPNU',
-            kecamatan: formData.kecamatan || '',
-            namaKetua: formData.namaKetua || '',
-            noHp: formData.noHp || '',
-            emailKomisariat: formData.email || '',
-            lat: resolvedCoords.lat,
-            lng: resolvedCoords.lng,
-            updatedAt: nowIso,
-            updatedBy: user?.uid || 'system',
-          });
+          batch.update(
+            doc(db, 'master_pk', existingItem.pkDocId),
+            sanitizeMasterPkParentPayload({
+              namaPk: formData.namaLembaga,
+              jenisLembaga: inferJenisLembaga(formData.namaLembaga),
+              pacInduk: formatPacInduk(formData.kecamatan, formData.organisasi),
+              alamat: formData.alamatDomisili || '',
+              zona: formData.zona || 'Zona 1',
+              koorzon: formData.koorzon || 'Koorzon 1',
+              statusAktif: mappedStatusAktif,
+              status_sk: mappedStatusAktif === 'Perlu Revitalisasi' ? 'expired' : 'active',
+              organisasi: formData.organisasi || 'IPNU',
+              kecamatan: formData.kecamatan || '',
+              namaKetua: formData.namaKetua || '',
+              noHp: formData.noHp || '',
+              emailKomisariat: formData.email || '',
+              lat: resolvedCoords.lat,
+              lng: resolvedCoords.lng,
+              updatedAt: nowIso,
+              updatedBy: user?.uid || 'system',
+            })
+          );
         }
 
         ['namaKetua', 'noHp', 'email', 'alamatDomisili', 'namaLembaga'].forEach(f => {
@@ -475,36 +493,58 @@ const DatabasePimpinan: React.FC = () => {
       } else {
         const batch = writeBatch(db);
         const nowIso = new Date().toISOString();
+        const mappedStatusAktif =
+          formData.statusPimpinan === 'Aktif'
+            ? 'Aktif'
+            : formData.statusPimpinan === 'Vakum'
+              ? 'Masa Tenggang'
+              : 'Perlu Revitalisasi';
 
-        // If adding PK, also ensure it exists in Master PK (pks)
-        if (formData.jenis === 'PK') {
+        // If adding PK (non-Vakum), also ensure it exists in Master PK (master_pk)
+        if (formData.jenis === 'PK' && formData.statusPimpinan !== 'Vakum') {
           const cleanNama = formData.namaLembaga.replace(/\s+/g, '').toUpperCase().slice(0, 10);
           const cleanZona = (formData.zona || 'ZONA1').replace(/\s+/g, '').toUpperCase();
           const generatedPkId = `${cleanNama}_${cleanZona}_${Math.floor(100 + Math.random() * 900)}`;
 
-          const pkRef = makeDocRef(db, 'pks');
-          batch.set(pkRef, {
-            pkId: generatedPkId,
-            namaPK: formData.namaLembaga,
-            alamat: formData.alamatDomisili || '',
-            zona: formData.zona || 'Zona 1',
-            koorzon: formData.koorzon || '',
-            status: formData.statusPimpinan || 'Aktif',
-            organisasi: formData.organisasi || 'IPNU',
-            kecamatan: formData.kecamatan || '',
-            namaKetua: formData.namaKetua || '',
-            noHp: formData.noHp || '',
-            emailKomisariat: formData.email || '',
-            tanggalBerdiri: '2024-01-01',
-            jumlahAnggota: 0,
-            statusVisitasi: 'Unvisited',
-            priority: 'Medium',
-            taskType: 'Regular Visit',
-            lat: resolvedCoords.lat,
-            lng: resolvedCoords.lng,
-            createdAt: nowIso,
-            createdBy: user?.uid
-          });
+          const pkRef = makeDocRef(db, 'master_pk');
+          batch.set(
+            pkRef,
+            sanitizeMasterPkParentPayload({
+              pkId: generatedPkId,
+              namaPk: formData.namaLembaga,
+              jenisLembaga: inferJenisLembaga(formData.namaLembaga),
+              kecamatan: formData.kecamatan || '',
+              pacInduk: formatPacInduk(formData.kecamatan, formData.organisasi),
+              zona: formData.zona || 'Zona 1',
+              koorzon: formData.koorzon || 'Koorzon 1',
+              periodeTerakhir: formData.masaKhidmat || computeDefaultMasaKhidmatPeriod('PK'),
+              nomorSpTerakhir: '-',
+              tanggalMulaiTerakhir: '',
+              tanggalBerakhirTerakhir: '',
+              statusAktif: mappedStatusAktif,
+              statusArsipTerakhir: 'Arsip Susunan Pengurus',
+              status_sk: mappedStatusAktif === 'Perlu Revitalisasi' ? 'expired' : 'active',
+              organisasi: formData.organisasi || 'IPNU',
+              alamat: formData.alamatDomisili || '',
+              namaKetua: formData.namaKetua || '',
+              namaSekretaris: '',
+              namaPembina: '',
+              noHp: formData.noHp || '',
+              emailKomisariat: formData.email || '',
+              tanggalBerdiri: '2024-01-01',
+              jumlahAnggota: 0,
+              statusVisitasi: 'Unvisited',
+              priority: 'Medium',
+              taskType: 'Regular Visit',
+              periodesCount: 0,
+              lat: resolvedCoords.lat,
+              lng: resolvedCoords.lng,
+              createdAt: nowIso,
+              createdBy: user?.uid || 'system',
+              updatedAt: nowIso,
+              updatedBy: user?.uid || 'system',
+            })
+          );
 
           pData.pkDocId = pkRef.id;
           pData.pkId = generatedPkId;
@@ -556,7 +596,7 @@ const DatabasePimpinan: React.FC = () => {
       const batch = writeBatch(db);
       batch.delete(doc(db, 'pimpinan', id));
       if (pimpinanToDelete?.jenis === 'PK' && pimpinanToDelete.pkDocId) {
-        batch.delete(doc(db, 'pks', pimpinanToDelete.pkDocId));
+        batch.delete(doc(db, 'master_pk', pimpinanToDelete.pkDocId));
       }
       await batch.commit();
       await logActivity(user?.uid, user?.email, 'DELETE_PIMPINAN', 'Pimpinan', id, { namaLembaga: pimpinanToDelete?.namaLembaga });

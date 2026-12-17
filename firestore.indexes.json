@@ -185,6 +185,38 @@
       ]
     },
     {
+      "collectionGroup": "master_pk",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "zona", "order": "ASCENDING" },
+        { "fieldPath": "namaPk", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "master_pk",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "statusAktif", "order": "ASCENDING" },
+        { "fieldPath": "namaPk", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "master_pk",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "statusArsipTerakhir", "order": "ASCENDING" },
+        { "fieldPath": "namaPk", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "master_pk",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "kecamatan", "order": "ASCENDING" },
+        { "fieldPath": "namaPk", "order": "ASCENDING" }
+      ]
+    },
+    {
       "collectionGroup": "pks",
       "queryScope": "COLLECTION",
       "fields": [
@@ -198,6 +230,46 @@
       "fields": [
         { "fieldPath": "status", "order": "ASCENDING" },
         { "fieldPath": "namaPK", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "attendances",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "memberNia", "order": "ASCENDING" },
+        { "fieldPath": "scannedAt", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "attendances",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "userId", "order": "ASCENDING" },
+        { "fieldPath": "scannedAt", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "agendas",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "category", "order": "ASCENDING" },
+        { "fieldPath": "date", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "visitasis",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "userId", "order": "ASCENDING" },
+        { "fieldPath": "tanggalVisitasi", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "activities",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "userId", "order": "ASCENDING" },
+        { "fieldPath": "createdAt", "order": "DESCENDING" }
       ]
     }
   ],

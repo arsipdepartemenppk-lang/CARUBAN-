@@ -53,7 +53,7 @@ import {
   evaluatePkCompleteness,
   matchWorkspaceToPk,
 } from '../../utils/pkWorkspaceSync';
-import type { MasterPK } from '../../services/pkService';
+import { mapMasterPkDoc, type MasterPK } from '../../services/pkService';
 import type {
   Workspace,
   WorkspaceBanom,
@@ -145,10 +145,10 @@ export const WorkspaceProfileLegality: React.FC<WorkspaceProfileLegalityProps> =
     }
     let cancelled = false;
     setLoadingMasterPk(true);
-    getDocs(query(collection(db, 'pks'), limit(400)))
+    getDocs(query(collection(db, 'master_pk'), limit(400)))
       .then((snap) => {
         if (cancelled) return;
-        const list = snap.docs.map((d) => ({ id: d.id, ...d.data() } as MasterPK));
+        const list = snap.docs.map((d) => mapMasterPkDoc(d.id, d.data()));
         setMatchedMasterPk(matchWorkspaceToPk(workspace, list));
       })
       .catch((err) => {

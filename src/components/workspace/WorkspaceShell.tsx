@@ -18,12 +18,12 @@ import {
   Users,
   Wallet,
 } from 'lucide-react';
-import { collection, doc, getDoc, limit, onSnapshot, query, where } from 'firebase/firestore';
+import { collection, doc, getDoc, getDocs, limit, onSnapshot, query, where } from 'firebase/firestore';
 import { db } from '../../firebase';
 import { cn } from '../../lib/utils';
 import { useFirebase } from '../FirebaseProvider';
 import { useWorkspace } from './WorkspaceProvider';
-import { isAdminOrDeveloper } from '../../utils/rbac';
+import { isAdminOrDeveloper, isPKOrAbove } from '../../utils/rbac';
 import { decryptMemberRecord } from '../../utils/memberUserSync';
 import { getWorkspaceRoleLabel } from '../../services/workspaceService';
 import {
@@ -213,7 +213,7 @@ export const WorkspaceShell: React.FC = () => {
   useEffect(() => {
     if (!requestedCreatePkId || !canPublishSk || !user?.uid) return;
     let cancelled = false;
-    getDoc(doc(db, 'pks', requestedCreatePkId))
+    getDoc(doc(db, 'master_pk', requestedCreatePkId))
       .then((snap) => {
         if (cancelled || !snap.exists()) return;
         const pkData = snap.data() as any;
@@ -221,7 +221,7 @@ export const WorkspaceShell: React.FC = () => {
           master_pk_id: snap.id,
           banom: pkData.organisasi === 'IPPNU' ? 'IPPNU' : 'IPNU',
           tingkatan: 'PK',
-          nama_lembaga: pkData.namaPK || '',
+          nama_lembaga: pkData.namaPk || pkData.namaPK || '',
           zona_koorzon: pkData.zona || 'Zona 1',
           alamat: pkData.alamat || '',
           lat: typeof pkData.lat === 'number' ? pkData.lat : undefined,
@@ -241,24 +241,29 @@ export const WorkspaceShell: React.FC = () => {
     };
   }, [requestedCreatePkId, canPublishSk, user?.uid, searchParams, setSearchParams]);
 
-  // Subscribe to decrypted members once for NIA auto-lookup & full identity directory
+  // Load decrypted members once (PK+ officers only; regular users read their own doc) for NIA lookup
   useEffect(() => {
     if (!user?.uid) return;
-    const unsub = onSnapshot(
-      query(collection(db, 'members'), limit(500)),
-      (snap) => {
+    let cancelled = false;
+    const qMembers = isPKOrAbove(role)
+      ? query(collection(db, 'members'), limit(350))
+      : query(collection(db, 'members'), where('userId', '==', user.uid), limit(5));
+    getDocs(qMembers)
+      .then((snap) => {
+        if (cancelled) return;
         const list = snap.docs
           .map((d) => decryptMemberRecord(d.data(), d.id) as Member | null)
           .filter((m): m is Member => Boolean(m))
           .sort((a, b) => (a.namaLengkap || '').localeCompare(b.namaLengkap || ''));
         setFullMembers(list);
-      },
-      (err) => {
-        console.warn('WorkspaceShell members sync notice:', err?.message || err);
-      }
-    );
-    return () => unsub();
-  }, [user?.uid]);
+      })
+      .catch((err) => {
+        console.warn('WorkspaceShell members load notice:', err?.message || err);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.uid, role]);
 
   const decryptedMembers = useMemo<LookupMemberCandidate[]>(
     () =>
@@ -363,16 +368,6 @@ export const WorkspaceShell: React.FC = () => {
       }
     );
 
-    const unsubAtt = onSnapshot(
-      query(collection(db, 'attendances'), limit(500)),
-      (snap) => {
-        setAttendances(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
-      },
-      (err) => {
-        console.warn('WorkspaceShell attendances notice:', err?.message || err);
-      }
-    );
-
     const unsubNotulensi = onSnapshot(
       query(collection(db, 'workspace_notulensi'), where('workspace_id', '==', wsId), limit(200)),
       (snap) => {
@@ -393,10 +388,41 @@ export const WorkspaceShell: React.FC = () => {
       unsubLettersOut();
       unsubLettersIn();
       unsubKas();
-      unsubAtt();
       unsubNotulensi();
     };
   }, [activeWorkspace?.id]);
+
+  // Scope attendance lookups strictly to the active workspace's agenda IDs
+  useEffect(() => {
+    if (!activeWorkspace?.id || agendas.length === 0) {
+      setAttendances([]);
+      return;
+    }
+    let cancelled = false;
+    const agendaIds = agendas.map((a) => a.id).filter(Boolean).slice(0, 30);
+    const chunks: string[][] = [];
+    for (let i = 0; i < agendaIds.length; i += 10) {
+      chunks.push(agendaIds.slice(i, i + 10));
+    }
+
+    Promise.all(
+      chunks.map((chunk) =>
+        getDocs(query(collection(db, 'attendances'), where('meetingId', 'in', chunk), limit(250)))
+      )
+    )
+      .then((snaps) => {
+        if (cancelled) return;
+        const rows = snaps.flatMap((s) => s.docs.map((d) => ({ id: d.id, ...d.data() })));
+        setAttendances(rows);
+      })
+      .catch((err) => {
+        console.warn('WorkspaceShell attendances load notice:', err?.message || err);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeWorkspace?.id, agendas]);
 
   const activeMemberCount = useMemo(
     () =>

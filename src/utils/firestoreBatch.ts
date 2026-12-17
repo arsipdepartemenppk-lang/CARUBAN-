@@ -27,6 +27,30 @@ export type BatchedWriteOp =
 // Keep margin under Firestore's hard 500 operations/batch limit.
 const MAX_OPS_PER_BATCH = 450;
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+export function stripUndefinedDeep<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value
+      .filter((item) => item !== undefined)
+      .map((item) => stripUndefinedDeep(item)) as unknown as T;
+  }
+  if (isPlainObject(value)) {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value)) {
+      if (v !== undefined) {
+        out[k] = stripUndefinedDeep(v);
+      }
+    }
+    return out as T;
+  }
+  return value;
+}
+
 export async function commitBatchedWrites(
   db: Firestore,
   ops: BatchedWriteOp[]
@@ -40,13 +64,14 @@ export async function commitBatchedWrites(
 
     for (const op of chunk) {
       if (op.type === 'set') {
+        const cleanData = stripUndefinedDeep(op.data);
         if (op.options) {
-          batch.set(op.ref, op.data, op.options);
+          batch.set(op.ref, cleanData, op.options);
         } else {
-          batch.set(op.ref, op.data);
+          batch.set(op.ref, cleanData);
         }
       } else if (op.type === 'update') {
-        batch.update(op.ref, op.data);
+        batch.update(op.ref, stripUndefinedDeep(op.data));
       } else {
         batch.delete(op.ref);
       }

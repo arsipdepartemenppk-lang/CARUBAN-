@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { Link } from 'react-router-dom';
-import { collection, onSnapshot, query, limit } from 'firebase/firestore';
+import { collection, getDocs, query, limit } from 'firebase/firestore';
 import { db } from '../firebase';
 import {
   Trophy,
@@ -22,6 +22,7 @@ import {
   isVerifiedCoreStatus,
   PK_JENJANG_OPTIONS,
 } from '../constants/coreRules';
+import { mapMasterPkDoc } from '../services/pkService';
 
 interface PK {
   id: string;
@@ -78,61 +79,64 @@ const Leaderboard: React.FC = () => {
   const [filterOrganisasi, setFilterOrganisasi] = useState<string>('Semua');
 
   useEffect(() => {
-    const qPks = query(collection(db, 'pks'), limit(500));
-    const unsubPks = onSnapshot(
-      qPks,
-      (snapshot) => {
-        setPks(snapshot.docs.map((doc) => ({ id: doc.id, ...doc.data() } as PK)));
-        setLoading(false);
-      },
-      (err) => {
-        console.warn('Leaderboard pks sync notice:', err);
-        setLoading(false);
-      }
-    );
+    let cancelled = false;
+    const loadLeaderboard = async () => {
+      try {
+        const pksTask = getDocs(query(collection(db, 'master_pk'), limit(500)))
+          .then((snapshot) => {
+            if (!cancelled) {
+              setPks(
+                snapshot.docs.map((d) => {
+                  const raw = d.data();
+                  const mapped = mapMasterPkDoc(d.id, raw);
+                  return {
+                    ...mapped,
+                    excellentRating: raw.excellentRating,
+                    coreScore: raw.coreScore,
+                    coreGrade: raw.coreGrade,
+                  } as PK;
+                })
+              );
+            }
+          })
+          .catch((err) => console.warn('Leaderboard master_pk load notice:', err));
 
-    let unsubEval = () => {};
-    if (canViewCoreEvaluations) {
-      const qEval = query(collection(db, 'core_evaluations'), limit(500));
-      unsubEval = onSnapshot(
-        qEval,
-        (snapshot) => {
-          const list = snapshot.docs
-            .map((d) => ({ id: d.id, ...d.data() } as CoreEvaluationRecord))
-            .filter((ev) => !['PR', 'PAC', 'PC'].includes((ev.entityType || '').toUpperCase()));
-          setEvaluations(list);
-        },
-        (err) => {
-          console.warn('Leaderboard core_evaluations sync notice:', err);
+        const evalTask = canViewCoreEvaluations
+          ? getDocs(query(collection(db, 'core_evaluations'), limit(300)))
+              .then((snapshot) => {
+                if (cancelled) return;
+                const list = snapshot.docs
+                  .map((d) => ({ id: d.id, ...d.data() } as CoreEvaluationRecord))
+                  .filter((ev) => !['PR', 'PAC', 'PC'].includes((ev.entityType || '').toUpperCase()));
+                setEvaluations(list);
+              })
+              .catch((err) => console.warn('Leaderboard core_evaluations load notice:', err))
+          : Promise.resolve().then(() => !cancelled && setEvaluations([]));
+
+        let usersTask: Promise<void>;
+        if (canViewAllUsers) {
+          usersTask = getDocs(query(collection(db, 'users'), limit(300)))
+            .then((snapshot) => {
+              if (!cancelled) {
+                setUsers(snapshot.docs.map((doc) => ({ id: doc.id, ...doc.data() })));
+              }
+            })
+            .catch((err) => console.warn('Leaderboard users load notice:', err));
+        } else {
+          setUsers([]);
+          if (viewType === 'user') setViewType('pk');
+          usersTask = Promise.resolve();
         }
-      );
-    } else {
-      setEvaluations([]);
-    }
 
-    let unsubUsers = () => {};
-    if (canViewAllUsers) {
-      const qUsers = query(collection(db, 'users'), limit(500));
-      unsubUsers = onSnapshot(
-        qUsers,
-        (snapshot) => {
-          setUsers(snapshot.docs.map((doc) => ({ id: doc.id, ...doc.data() })));
-        },
-        (err) => {
-          console.warn('Leaderboard users sync notice:', err);
-        }
-      );
-    } else {
-      setUsers([]);
-      if (viewType === 'user') {
-        setViewType('pk');
+        await Promise.allSettled([pksTask, evalTask, usersTask]);
+      } finally {
+        if (!cancelled) setLoading(false);
       }
-    }
+    };
 
+    void loadLeaderboard();
     return () => {
-      unsubPks();
-      unsubEval();
-      unsubUsers();
+      cancelled = true;
     };
   }, [canViewAllUsers, canViewCoreEvaluations]);
 

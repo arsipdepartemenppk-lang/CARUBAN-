@@ -17,15 +17,23 @@ service cloud.firestore {
       return id is string && id.size() > 0 && id.size() <= 160 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
-    // Strict Permanent Admin & Developer Whitelist (2 fixed accounts)
+    // Strict Permanent Admin & Developer Whitelist (2 fixed accounts: UID, verified email, or password auth)
     function isSystemAdmin() {
-      return isSignedIn() &&
-        'email' in request.auth.token &&
-        request.auth.token.email is string &&
-        request.auth.token.email.lower() in [
-          "arsipdepartemenppk@gmail.com",
-          "syifaudina15@gmail.com"
-        ];
+      return isSignedIn() && (
+        request.auth.uid == 'PsKdFasIZwTqmTp1IAVk0pS9LBO2' ||
+        (
+          'email' in request.auth.token &&
+          request.auth.token.email is string &&
+          (
+            ('email_verified' in request.auth.token && request.auth.token.email_verified == true) ||
+            ('firebase' in request.auth.token && request.auth.token.firebase.sign_in_provider == 'password')
+          ) &&
+          request.auth.token.email.lower() in [
+            "arsipdepartemenppk@gmail.com",
+            "syifaudina15@gmail.com"
+          ]
+        )
+      );
     }
 
     function hasUserDoc() {
@@ -211,6 +219,39 @@ service cloud.firestore {
              ];
     }
 
+    function isValidUserSelfCreate(userId, data) {
+      return data.keys().hasAll(['uid', 'createdAt']) &&
+             data.keys().hasOnly([
+               'uid', 'email', 'displayName', 'nama', 'photoURL', 'role',
+               'poinSkill', 'createdAt', 'lastLogin', 'notificationPreferences',
+               'notificationSettings', 'phoneNumber', 'banom', 'tingkatanPimpinan',
+               'asalPimpinan', 'statusPimpinan', 'namaSekolah', 'nomorIndukAnggota',
+               'memberId', 'linkedAt', 'isPermanentAdminDeveloper', 'isAdminSpecial',
+               'permissions'
+             ]) &&
+             data.uid == userId &&
+             data.createdAt is string && data.createdAt.size() <= 64 &&
+             (!('email' in data) || data.email == null || (data.email is string && data.email.size() <= 200)) &&
+             (!('displayName' in data) || data.displayName == null || (data.displayName is string && data.displayName.size() <= 200)) &&
+             (!('nama' in data) || data.nama == null || (data.nama is string && data.nama.size() <= 200)) &&
+             (!('photoURL' in data) || data.photoURL == null || (data.photoURL is string && data.photoURL.size() <= 2000)) &&
+             (!('phoneNumber' in data) || (data.phoneNumber is string && data.phoneNumber.size() <= 40)) &&
+             (!('namaSekolah' in data) || (data.namaSekolah is string && data.namaSekolah.size() <= 200)) &&
+             (!('statusPimpinan' in data) || (data.statusPimpinan is string && data.statusPimpinan.size() <= 120)) &&
+             (!('nomorIndukAnggota' in data) || (data.nomorIndukAnggota is string && data.nomorIndukAnggota.size() <= 80)) &&
+             (!('memberId' in data) || (data.memberId is string && data.memberId.size() <= 160)) &&
+             (!('poinSkill' in data) || (data.poinSkill is number && data.poinSkill >= 0 && data.poinSkill <= 100)) &&
+             (
+               isSystemAdmin() ||
+               (
+                 (!('role' in data) || data.role in ['user', 'Anggota']) &&
+                 !('isPermanentAdminDeveloper' in data) &&
+                 !('isAdminSpecial' in data) &&
+                 !('permissions' in data)
+               )
+             );
+    }
+
     // User Profiles: Strict Anti-Privilege Escalation; users only read & update their own profile (Admin/Sekretaris PC for RBAC management)
     match /users/{userId} {
       allow get: if isSignedIn() && (request.auth.uid == userId || isAdmin() || isSekretarisPC());
@@ -218,13 +259,11 @@ service cloud.firestore {
 
       // Prevent Self-Assigned Role: Users cannot assign themselves admin/developer/PC on creation
       allow create: if isSignedIn() && isValidId(userId) && request.auth.uid == userId &&
-        isValidUserOrgProfile(request.resource.data) && (
-        isSystemAdmin() ||
-        (!('role' in request.resource.data) || request.resource.data.role == 'user' || request.resource.data.role == 'Anggota')
-      );
+        isValidUserOrgProfile(request.resource.data) &&
+        isValidUserSelfCreate(userId, request.resource.data);
 
       // Prevent Role/Permission & Org-Origin Tampering on Update, and protect permanent Admin & Developer accounts
-      allow update: if isSignedIn() && (
+      allow update: if isSignedIn() && isValidId(userId) && (
         (
           isAdmin() &&
           (
@@ -246,6 +285,10 @@ service cloud.firestore {
            'banom', 'tingkatanPimpinan', 'asalPimpinan', 'linkedAt'
          ]) &&
          (!('role' in request.resource.data) || request.resource.data.role == resource.data.role) &&
+         (!('uid' in request.resource.data) || request.resource.data.uid == userId) &&
+         (!('poinSkill' in request.resource.data.diff(resource.data).affectedKeys()) || (request.resource.data.poinSkill is number && request.resource.data.poinSkill >= 0 && request.resource.data.poinSkill <= 10000)) &&
+         (!('displayName' in request.resource.data) || request.resource.data.displayName == null || (request.resource.data.displayName is string && request.resource.data.displayName.size() <= 200)) &&
+         (!('photoURL' in request.resource.data) || request.resource.data.photoURL == null || (request.resource.data.photoURL is string && request.resource.data.photoURL.size() <= 2000)) &&
          (!('memberId' in request.resource.data) || (request.resource.data.memberId is string && request.resource.data.memberId.size() <= 160)) &&
          (!('nomorIndukAnggota' in request.resource.data) || (request.resource.data.nomorIndukAnggota is string && request.resource.data.nomorIndukAnggota.size() <= 80)) &&
          isImmutableOnceSet('banom') &&
@@ -260,20 +303,25 @@ service cloud.firestore {
       allow delete: if isAdmin() && !isProtectedPermanentAdminDoc(resource.data);
 
       match /kader_logs/{logId} {
-        allow read, write: if isSignedIn() && request.auth.uid == userId;
+        allow read: if isSignedIn() && request.auth.uid == userId;
+        allow write: if isSignedIn() && isValidId(logId) && request.auth.uid == userId &&
+                        request.resource.data.size() <= 20;
       }
       match /prompt_library/{promptId} {
-        allow read, write: if isSignedIn() && request.auth.uid == userId;
+        allow read: if isSignedIn() && request.auth.uid == userId;
+        allow write: if isSignedIn() && isValidId(promptId) && request.auth.uid == userId &&
+                        request.resource.data.size() <= 20;
       }
       match /e2ee_keys/{keyId} {
-        allow read: if isSignedIn();
-        allow write: if isSignedIn() && request.auth.uid == userId;
+        allow read: if isSignedIn() && request.auth.uid == userId;
+        allow write: if isSignedIn() && isValidId(keyId) && request.auth.uid == userId &&
+                        request.resource.data.size() <= 15;
       }
       match /favorites/{favoriteId} {
         allow read: if isSignedIn() && request.auth.uid == userId;
         allow create, update: if isSignedIn() &&
+                                 isValidId(favoriteId) &&
                                  request.auth.uid == userId &&
-                                 favoriteId.size() <= 160 &&
                                  request.resource.data.keys().hasAll(['itemId', 'type', 'title', 'route', 'createdAt']) &&
                                  request.resource.data.keys().hasOnly(['itemId', 'type', 'title', 'subtitle', 'route', 'fileUrl', 'fileName', 'fileType', 'createdAt']) &&
                                  request.resource.data.itemId is string &&
@@ -299,16 +347,30 @@ service cloud.firestore {
     // Status & Presence (Users only read/write their own session status; Admins can inspect)
     match /user_status/{userId} {
       allow read: if isSignedIn() && (request.auth.uid == userId || isAdmin());
-      allow write: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+      allow write: if isSignedIn() &&
+                      isValidId(userId) &&
+                      request.auth.uid == userId &&
+                      request.resource.data.keys().hasOnly(['isOnline', 'lastSeen', 'email', 'displayName']) &&
+                      (!('isOnline' in request.resource.data) || request.resource.data.isOnline is bool) &&
+                      (!('lastSeen' in request.resource.data) || (request.resource.data.lastSeen is string && request.resource.data.lastSeen.size() <= 64)) &&
+                      (!('email' in request.resource.data) || request.resource.data.email == null || (request.resource.data.email is string && request.resource.data.email.size() <= 200)) &&
+                      (!('displayName' in request.resource.data) || request.resource.data.displayName == null || (request.resource.data.displayName is string && request.resource.data.displayName.size() <= 200));
     }
     match /presence/{userId} {
       allow read: if isSignedIn() && (request.auth.uid == userId || isAdmin());
-      allow write: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+      allow write: if isSignedIn() && isValidId(userId) && request.auth.uid == userId &&
+                      request.resource.data.size() <= 15;
     }
     match /typing/{id} {
       allow read: if isSignedIn() && (isAdmin() || resource.data.uid == request.auth.uid);
-      allow create: if isSignedIn() && isValidId(id) && request.resource.data.uid == request.auth.uid;
-      allow update, delete: if isSignedIn() && resource.data.uid == request.auth.uid;
+      allow create: if isSignedIn() && isValidId(id) &&
+                       request.resource.data.uid == request.auth.uid &&
+                       request.resource.data.size() <= 15;
+      allow update: if isSignedIn() && isValidId(id) &&
+                       resource.data.uid == request.auth.uid &&
+                       request.resource.data.uid == resource.data.uid &&
+                       request.resource.data.size() <= 15;
+      allow delete: if isSignedIn() && resource.data.uid == request.auth.uid;
     }
 
     function isValidMemberSelfClaim(memberId) {
@@ -346,6 +408,18 @@ service cloud.firestore {
              (!('updatedBy' in request.resource.data) || request.resource.data.updatedBy == request.auth.uid);
     }
 
+    function isValidMemberHistorySync(memberId) {
+      return isValidId(memberId) &&
+             isSekretarisPC() &&
+             request.resource.data.diff(resource.data).affectedKeys().hasOnly(['riwayatJabatan', 'updatedAt']) &&
+             (!('riwayatJabatan' in request.resource.data) || (
+               request.resource.data.riwayatJabatan is list &&
+               request.resource.data.riwayatJabatan.size() <= 50 &&
+               (request.resource.data.riwayatJabatan.size() == 0 || request.resource.data.riwayatJabatan[0] is map)
+             )) &&
+             (!('updatedAt' in request.resource.data) || (request.resource.data.updatedAt is string && request.resource.data.updatedAt.size() <= 64));
+    }
+
     // Data Anggota & Kader: PK+ organizational officers & Admins read directory; regular users ONLY read/claim/sync their own linked record
     match /members/{memberId} {
       allow get: if isPK() || (
@@ -365,7 +439,8 @@ service cloud.firestore {
       allow update: if isSignedIn() && (
         isAdmin() ||
         isValidMemberSelfClaim(memberId) ||
-        isValidMemberSelfProfileSync(memberId)
+        isValidMemberSelfProfileSync(memberId) ||
+        isValidMemberHistorySync(memberId)
       );
     }
 
@@ -404,7 +479,295 @@ service cloud.firestore {
              getWorkspaceData(data.workspace_id).tingkatan == 'PK';
     }
 
-    // Master PK: Read for signed-in users; Admin/Developer full write; Sekretaris PC may create/update PK linked to a valid PK workspace
+    function isValidMasterPkFieldTypes(data) {
+      return (!('namaPk' in data) || (data.namaPk is string && data.namaPk.size() > 0 && data.namaPk.size() <= 200)) &&
+             (!('organisasi' in data) || data.organisasi in ['IPNU', 'IPPNU']) &&
+             (!('zona' in data) || (data.zona is string && data.zona.size() > 0 && data.zona.size() <= 80)) &&
+             (!('statusAktif' in data) || data.statusAktif in ['Aktif', 'Masa Tenggang', 'Perlu Revitalisasi']) &&
+             (!('statusArsipTerakhir' in data) || data.statusArsipTerakhir in ['SK Lengkap', 'Arsip Susunan Pengurus']) &&
+             (!('jenisLembaga' in data) || data.jenisLembaga == null || data.jenisLembaga == '' || data.jenisLembaga in ['Sekolah', 'Madrasah', 'Pondok Pesantren', 'Perguruan Tinggi']) &&
+             (!('pkId' in data) || data.pkId == null || (data.pkId is string && data.pkId.size() <= 160)) &&
+             (!('kecamatan' in data) || data.kecamatan == null || (data.kecamatan is string && data.kecamatan.size() <= 120)) &&
+             (!('pacInduk' in data) || data.pacInduk == null || (data.pacInduk is string && data.pacInduk.size() <= 160)) &&
+             (!('koorzon' in data) || data.koorzon == null || (data.koorzon is string && data.koorzon.size() <= 120)) &&
+             (!('periodeTerakhir' in data) || data.periodeTerakhir == null || (data.periodeTerakhir is string && data.periodeTerakhir.size() <= 40)) &&
+             (!('nomorSpTerakhir' in data) || data.nomorSpTerakhir == null || (data.nomorSpTerakhir is string && data.nomorSpTerakhir.size() <= 160)) &&
+             (!('tanggalMulaiTerakhir' in data) || data.tanggalMulaiTerakhir == null || (data.tanggalMulaiTerakhir is string && data.tanggalMulaiTerakhir.size() <= 40)) &&
+             (!('tanggalBerakhirTerakhir' in data) || data.tanggalBerakhirTerakhir == null || (data.tanggalBerakhirTerakhir is string && data.tanggalBerakhirTerakhir.size() <= 40)) &&
+             (!('status_sk' in data) || data.status_sk == null || (data.status_sk is string && data.status_sk.size() <= 40)) &&
+             (!('alamat' in data) || data.alamat == null || (data.alamat is string && data.alamat.size() <= 500)) &&
+             (!('namaKetua' in data) || data.namaKetua == null || (data.namaKetua is string && data.namaKetua.size() <= 200)) &&
+             (!('namaSekretaris' in data) || data.namaSekretaris == null || (data.namaSekretaris is string && data.namaSekretaris.size() <= 200)) &&
+             (!('namaPembina' in data) || data.namaPembina == null || (data.namaPembina is string && data.namaPembina.size() <= 500)) &&
+             (!('namaPK' in data) || data.namaPK == null || (data.namaPK is string && data.namaPK.size() <= 200)) &&
+             (!('idPK' in data) || data.idPK == null || (data.idPK is string && data.idPK.size() <= 160)) &&
+             (!('status' in data) || data.status == null || (data.status is string && data.status.size() <= 40)) &&
+             (!('struktur' in data) || data.struktur == null || isValidMasterPkStrukturMap(data.struktur)) &&
+             (!('strukturKepengurusan' in data) || data.strukturKepengurusan == null || (data.strukturKepengurusan is list && data.strukturKepengurusan.size() <= 150)) &&
+             (!('noHp' in data) || data.noHp == null || (data.noHp is string && data.noHp.size() <= 60)) &&
+             (!('emailKomisariat' in data) || data.emailKomisariat == null || (data.emailKomisariat is string && data.emailKomisariat.size() <= 200)) &&
+             (!('tanggalBerdiri' in data) || data.tanggalBerdiri == null || (data.tanggalBerdiri is string && data.tanggalBerdiri.size() <= 40)) &&
+             (!('jumlahAnggota' in data) || data.jumlahAnggota == null || (data.jumlahAnggota is number && data.jumlahAnggota >= 0)) &&
+             (!('jumlahKunjungan' in data) || data.jumlahKunjungan == null || (data.jumlahKunjungan is number && data.jumlahKunjungan >= 0)) &&
+             (!('statusVisitasi' in data) || data.statusVisitasi == null || data.statusVisitasi in ['Visitasi', 'Unvisited']) &&
+             (!('priority' in data) || data.priority == null || data.priority in ['High', 'Medium', 'Low']) &&
+             (!('taskType' in data) || data.taskType == null || data.taskType in ['Regular Visit', 'Special Task']) &&
+             (!('excellentRating' in data) || data.excellentRating == null || (data.excellentRating is number && data.excellentRating >= 0 && data.excellentRating <= 5)) &&
+             (!('coreScore' in data) || data.coreScore == null || (data.coreScore is number && data.coreScore >= 0 && data.coreScore <= 100)) &&
+             (!('coreGrade' in data) || data.coreGrade == null || data.coreGrade in ['A', 'B', 'C', 'D']) &&
+             (!('lat' in data) || data.lat == null || (data.lat is number && data.lat >= -90 && data.lat <= 90)) &&
+             (!('lng' in data) || data.lng == null || (data.lng is number && data.lng >= -180 && data.lng <= 180)) &&
+             (!('logoUrl' in data) || data.logoUrl == null || (data.logoUrl is string && data.logoUrl.size() <= 1000)) &&
+             (!('workspace_id' in data) || data.workspace_id == null || (data.workspace_id is string && data.workspace_id.size() <= 160)) &&
+             (!('driveFileId' in data) || data.driveFileId == null || (data.driveFileId is string && data.driveFileId.size() <= 160)) &&
+             (!('driveFileName' in data) || data.driveFileName == null || (data.driveFileName is string && data.driveFileName.size() <= 260)) &&
+             (!('driveFileUrl' in data) || data.driveFileUrl == null || (data.driveFileUrl is string && data.driveFileUrl.size() <= 1000)) &&
+             (!('fileSpUrl' in data) || data.fileSpUrl == null || (data.fileSpUrl is string && data.fileSpUrl.size() <= 1000)) &&
+             (!('fileLampiranUrl' in data) || data.fileLampiranUrl == null || (data.fileLampiranUrl is string && data.fileLampiranUrl.size() <= 1000)) &&
+             (!('periodesCount' in data) || data.periodesCount == null || (data.periodesCount is number && data.periodesCount >= 0 && data.periodesCount <= 200)) &&
+             (!('nomor_sk' in data) || data.nomor_sk == null || (data.nomor_sk is string && data.nomor_sk.size() <= 160)) &&
+             (!('tgl_mulai_sk' in data) || data.tgl_mulai_sk == null || (data.tgl_mulai_sk is string && data.tgl_mulai_sk.size() <= 40)) &&
+             (!('tgl_berakhir_sk' in data) || data.tgl_berakhir_sk == null || (data.tgl_berakhir_sk is string && data.tgl_berakhir_sk.size() <= 40)) &&
+             (!('masaKhidmat' in data) || data.masaKhidmat == null || (data.masaKhidmat is string && data.masaKhidmat.size() <= 40)) &&
+             (!('lastSyncedAt' in data) || data.lastSyncedAt == null || data.lastSyncedAt is timestamp || (data.lastSyncedAt is string && data.lastSyncedAt.size() <= 64)) &&
+             (!('createdAt' in data) || data.createdAt == null || data.createdAt is timestamp || (data.createdAt is string && data.createdAt.size() <= 64)) &&
+             (!('createdBy' in data) || data.createdBy == null || (data.createdBy is string && data.createdBy.size() <= 160)) &&
+             (!('updatedAt' in data) || data.updatedAt == null || data.updatedAt is timestamp || (data.updatedAt is string && data.updatedAt.size() <= 64)) &&
+             (!('updatedBy' in data) || data.updatedBy == null || (data.updatedBy is string && data.updatedBy.size() <= 160));
+    }
+
+    function isValidMasterPkParentCreate(data) {
+      return data.keys().hasAll(['namaPk', 'organisasi', 'zona', 'statusAktif', 'statusArsipTerakhir']) &&
+             data.keys().hasOnly([
+               'pkId', 'namaPk', 'namaPK', 'idPK', 'status', 'struktur', 'strukturKepengurusan',
+               'jenisLembaga', 'kecamatan', 'pacInduk', 'zona', 'koorzon', 'organisasi',
+               'periodeTerakhir', 'nomorSpTerakhir', 'tanggalMulaiTerakhir', 'tanggalBerakhirTerakhir',
+               'statusAktif', 'statusArsipTerakhir', 'status_sk', 'alamat',
+               'namaKetua', 'namaSekretaris', 'namaPembina', 'noHp', 'emailKomisariat', 'tanggalBerdiri',
+               'jumlahAnggota', 'jumlahKunjungan', 'statusVisitasi', 'priority', 'taskType',
+               'excellentRating', 'coreScore', 'coreGrade', 'lat', 'lng', 'logoUrl', 'workspace_id',
+               'driveFileId', 'driveFileName', 'driveFileUrl', 'fileSpUrl', 'fileLampiranUrl', 'periodesCount',
+               'nomor_sk', 'tgl_mulai_sk', 'tgl_berakhir_sk', 'masaKhidmat',
+               'lastSyncedAt', 'createdAt', 'createdBy', 'updatedAt', 'updatedBy'
+             ]) &&
+             isValidMasterPkFieldTypes(data);
+    }
+
+    function isValidMasterPkStrukturMap(s) {
+      return s is map &&
+             s.keys().hasOnly(['pelindung', 'dewanPembina', 'bph', 'departemen', 'lembaga']) &&
+             (!('pelindung' in s) || (s.pelindung is list && s.pelindung.size() <= 50)) &&
+             (!('dewanPembina' in s) || (s.dewanPembina is list && s.dewanPembina.size() <= 50)) &&
+             (!('bph' in s) || (s.bph is list && s.bph.size() <= 60)) &&
+             (!('departemen' in s) || (s.departemen is list && s.departemen.size() <= 30)) &&
+             (!('lembaga' in s) || (s.lembaga is list && s.lembaga.size() <= 30));
+    }
+
+    function isValidMasterPkPeriodeFieldTypes(data) {
+      return (!('masaKhidmat' in data) || (data.masaKhidmat is string && data.masaKhidmat.size() <= 40)) &&
+             (!('nomorSp' in data) || (data.nomorSp is string && data.nomorSp.size() > 0 && data.nomorSp.size() <= 160)) &&
+             (!('isPeriodeTerbaru' in data) || data.isPeriodeTerbaru is bool) &&
+             (!('kelengkapanArsip' in data) || data.kelengkapanArsip in ['SK Lengkap', 'Arsip Susunan Pengurus']) &&
+             (!('struktur' in data) || isValidMasterPkStrukturMap(data.struktur)) &&
+             (!('tanggalDitetapkan' in data) || data.tanggalDitetapkan == null || (data.tanggalDitetapkan is string && data.tanggalDitetapkan.size() <= 40)) &&
+             (!('tanggalBerakhir' in data) || data.tanggalBerakhir == null || (data.tanggalBerakhir is string && data.tanggalBerakhir.size() <= 40)) &&
+             (!('fileSpUrl' in data) || data.fileSpUrl == null || (data.fileSpUrl is string && data.fileSpUrl.size() <= 1000)) &&
+             (!('fileLampiranUrl' in data) || data.fileLampiranUrl == null || (data.fileLampiranUrl is string && data.fileLampiranUrl.size() <= 1000)) &&
+             (!('fileName' in data) || data.fileName == null || (data.fileName is string && data.fileName.size() <= 260)) &&
+             (!('driveFileId' in data) || data.driveFileId == null || (data.driveFileId is string && data.driveFileId.size() <= 160)) &&
+             (!('organisasi' in data) || data.organisasi in ['IPNU', 'IPPNU']) &&
+             (!('namaKetua' in data) || data.namaKetua == null || (data.namaKetua is string && data.namaKetua.size() <= 200)) &&
+             (!('namaSekretaris' in data) || data.namaSekretaris == null || (data.namaSekretaris is string && data.namaSekretaris.size() <= 200)) &&
+             (!('namaPembina' in data) || data.namaPembina == null || (data.namaPembina is string && data.namaPembina.size() <= 500)) &&
+             (!('createdAt' in data) || data.createdAt == null || data.createdAt is timestamp || (data.createdAt is string && data.createdAt.size() <= 64)) &&
+             (!('createdBy' in data) || data.createdBy == null || (data.createdBy is string && data.createdBy.size() <= 160)) &&
+             (!('updatedAt' in data) || data.updatedAt == null || data.updatedAt is timestamp || (data.updatedAt is string && data.updatedAt.size() <= 64)) &&
+             (!('updatedBy' in data) || data.updatedBy == null || (data.updatedBy is string && data.updatedBy.size() <= 160));
+    }
+
+    function isValidMasterPkParentUpdate(data, existing) {
+      let changed = data.diff(existing).affectedKeys();
+      return (!('namaPk' in changed) || (data.namaPk is string && data.namaPk.size() > 0 && data.namaPk.size() <= 200)) &&
+             (!('organisasi' in changed) || data.organisasi in ['IPNU', 'IPPNU']) &&
+             (!('zona' in changed) || (data.zona is string && data.zona.size() > 0 && data.zona.size() <= 80)) &&
+             (!('statusAktif' in changed) || data.statusAktif in ['Aktif', 'Masa Tenggang', 'Perlu Revitalisasi']) &&
+             (!('statusArsipTerakhir' in changed) || data.statusArsipTerakhir in ['SK Lengkap', 'Arsip Susunan Pengurus']) &&
+             (!('jenisLembaga' in changed) || data.jenisLembaga == null || data.jenisLembaga == '' || data.jenisLembaga in ['Sekolah', 'Madrasah', 'Pondok Pesantren', 'Perguruan Tinggi']) &&
+             (!('pkId' in changed) || data.pkId == null || (data.pkId is string && data.pkId.size() <= 160)) &&
+             (!('kecamatan' in changed) || data.kecamatan == null || (data.kecamatan is string && data.kecamatan.size() <= 120)) &&
+             (!('pacInduk' in changed) || data.pacInduk == null || (data.pacInduk is string && data.pacInduk.size() <= 160)) &&
+             (!('koorzon' in changed) || data.koorzon == null || (data.koorzon is string && data.koorzon.size() <= 120)) &&
+             (!('periodeTerakhir' in changed) || data.periodeTerakhir == null || (data.periodeTerakhir is string && data.periodeTerakhir.size() <= 40)) &&
+             (!('nomorSpTerakhir' in changed) || data.nomorSpTerakhir == null || (data.nomorSpTerakhir is string && data.nomorSpTerakhir.size() <= 160)) &&
+             (!('tanggalMulaiTerakhir' in changed) || data.tanggalMulaiTerakhir == null || (data.tanggalMulaiTerakhir is string && data.tanggalMulaiTerakhir.size() <= 40)) &&
+             (!('tanggalBerakhirTerakhir' in changed) || data.tanggalBerakhirTerakhir == null || (data.tanggalBerakhirTerakhir is string && data.tanggalBerakhirTerakhir.size() <= 40)) &&
+             (!('status_sk' in changed) || data.status_sk == null || (data.status_sk is string && data.status_sk.size() <= 40)) &&
+             (!('alamat' in changed) || data.alamat == null || (data.alamat is string && data.alamat.size() <= 500)) &&
+             (!('namaKetua' in changed) || data.namaKetua == null || (data.namaKetua is string && data.namaKetua.size() <= 200)) &&
+             (!('namaSekretaris' in changed) || data.namaSekretaris == null || (data.namaSekretaris is string && data.namaSekretaris.size() <= 200)) &&
+             (!('namaPembina' in changed) || data.namaPembina == null || (data.namaPembina is string && data.namaPembina.size() <= 500)) &&
+             (!('namaPK' in changed) || data.namaPK == null || (data.namaPK is string && data.namaPK.size() <= 200)) &&
+             (!('idPK' in changed) || data.idPK == null || (data.idPK is string && data.idPK.size() <= 160)) &&
+             (!('status' in changed) || data.status == null || (data.status is string && data.status.size() <= 40)) &&
+             (!('struktur' in changed) || data.struktur == null || isValidMasterPkStrukturMap(data.struktur)) &&
+             (!('strukturKepengurusan' in changed) || data.strukturKepengurusan == null || (data.strukturKepengurusan is list && data.strukturKepengurusan.size() <= 150)) &&
+             (!('noHp' in changed) || data.noHp == null || (data.noHp is string && data.noHp.size() <= 60)) &&
+             (!('emailKomisariat' in changed) || data.emailKomisariat == null || (data.emailKomisariat is string && data.emailKomisariat.size() <= 200)) &&
+             (!('tanggalBerdiri' in changed) || data.tanggalBerdiri == null || (data.tanggalBerdiri is string && data.tanggalBerdiri.size() <= 40)) &&
+             (!('jumlahAnggota' in changed) || data.jumlahAnggota == null || (data.jumlahAnggota is number && data.jumlahAnggota >= 0)) &&
+             (!('jumlahKunjungan' in changed) || data.jumlahKunjungan == null || (data.jumlahKunjungan is number && data.jumlahKunjungan >= 0)) &&
+             (!('statusVisitasi' in changed) || data.statusVisitasi == null || data.statusVisitasi in ['Visitasi', 'Unvisited']) &&
+             (!('priority' in changed) || data.priority == null || data.priority in ['High', 'Medium', 'Low']) &&
+             (!('taskType' in changed) || data.taskType == null || data.taskType in ['Regular Visit', 'Special Task']) &&
+             (!('excellentRating' in changed) || data.excellentRating == null || (data.excellentRating is number && data.excellentRating >= 0 && data.excellentRating <= 5)) &&
+             (!('coreScore' in changed) || data.coreScore == null || (data.coreScore is number && data.coreScore >= 0 && data.coreScore <= 100)) &&
+             (!('coreGrade' in changed) || data.coreGrade == null || data.coreGrade in ['A', 'B', 'C', 'D']) &&
+             (!('lat' in changed) || data.lat == null || (data.lat is number && data.lat >= -90 && data.lat <= 90)) &&
+             (!('lng' in changed) || data.lng == null || (data.lng is number && data.lng >= -180 && data.lng <= 180)) &&
+             (!('logoUrl' in changed) || data.logoUrl == null || (data.logoUrl is string && data.logoUrl.size() <= 1000)) &&
+             (!('workspace_id' in changed) || data.workspace_id == null || (data.workspace_id is string && data.workspace_id.size() <= 160)) &&
+             (!('driveFileId' in changed) || data.driveFileId == null || (data.driveFileId is string && data.driveFileId.size() <= 160)) &&
+             (!('driveFileName' in changed) || data.driveFileName == null || (data.driveFileName is string && data.driveFileName.size() <= 260)) &&
+             (!('driveFileUrl' in changed) || data.driveFileUrl == null || (data.driveFileUrl is string && data.driveFileUrl.size() <= 1000)) &&
+             (!('fileSpUrl' in changed) || data.fileSpUrl == null || (data.fileSpUrl is string && data.fileSpUrl.size() <= 1000)) &&
+             (!('fileLampiranUrl' in changed) || data.fileLampiranUrl == null || (data.fileLampiranUrl is string && data.fileLampiranUrl.size() <= 1000)) &&
+             (!('periodesCount' in changed) || data.periodesCount == null || (data.periodesCount is number && data.periodesCount >= 0 && data.periodesCount <= 200)) &&
+             (!('nomor_sk' in changed) || data.nomor_sk == null || (data.nomor_sk is string && data.nomor_sk.size() <= 160)) &&
+             (!('tgl_mulai_sk' in changed) || data.tgl_mulai_sk == null || (data.tgl_mulai_sk is string && data.tgl_mulai_sk.size() <= 40)) &&
+             (!('tgl_berakhir_sk' in changed) || data.tgl_berakhir_sk == null || (data.tgl_berakhir_sk is string && data.tgl_berakhir_sk.size() <= 40)) &&
+             (!('masaKhidmat' in changed) || data.masaKhidmat == null || (data.masaKhidmat is string && data.masaKhidmat.size() <= 40)) &&
+             (!('lastSyncedAt' in changed) || data.lastSyncedAt == null || data.lastSyncedAt is timestamp || (data.lastSyncedAt is string && data.lastSyncedAt.size() <= 64)) &&
+             (!('createdAt' in changed) || data.createdAt == null || data.createdAt is timestamp || (data.createdAt is string && data.createdAt.size() <= 64)) &&
+             (!('createdBy' in changed) || data.createdBy == null || (data.createdBy is string && data.createdBy.size() <= 160)) &&
+             (!('updatedAt' in changed) || data.updatedAt == null || data.updatedAt is timestamp || (data.updatedAt is string && data.updatedAt.size() <= 64)) &&
+             (!('updatedBy' in changed) || data.updatedBy == null || (data.updatedBy is string && data.updatedBy.size() <= 160));
+    }
+
+    function isValidMasterPkPeriodeCreate(data) {
+      return data.keys().hasAll(['masaKhidmat', 'nomorSp', 'isPeriodeTerbaru', 'kelengkapanArsip', 'struktur']) &&
+             data.keys().hasOnly([
+               'masaKhidmat', 'nomorSp', 'tanggalDitetapkan', 'tanggalBerakhir',
+               'isPeriodeTerbaru', 'kelengkapanArsip', 'fileSpUrl', 'fileLampiranUrl',
+               'fileName', 'driveFileId', 'organisasi', 'namaKetua', 'namaSekretaris',
+               'namaPembina', 'struktur', 'createdAt', 'createdBy', 'updatedAt', 'updatedBy'
+             ]) &&
+             isValidMasterPkPeriodeFieldTypes(data);
+    }
+
+    function isValidMasterPkPeriodeUpdate(data, existing) {
+      let changed = data.diff(existing).affectedKeys();
+      return (!('masaKhidmat' in changed) || (data.masaKhidmat is string && data.masaKhidmat.size() <= 40)) &&
+             (!('nomorSp' in changed) || (data.nomorSp is string && data.nomorSp.size() > 0 && data.nomorSp.size() <= 160)) &&
+             (!('isPeriodeTerbaru' in changed) || data.isPeriodeTerbaru is bool) &&
+             (!('kelengkapanArsip' in changed) || data.kelengkapanArsip in ['SK Lengkap', 'Arsip Susunan Pengurus']) &&
+             (!('struktur' in changed) || isValidMasterPkStrukturMap(data.struktur)) &&
+             (!('tanggalDitetapkan' in changed) || data.tanggalDitetapkan == null || (data.tanggalDitetapkan is string && data.tanggalDitetapkan.size() <= 40)) &&
+             (!('tanggalBerakhir' in changed) || data.tanggalBerakhir == null || (data.tanggalBerakhir is string && data.tanggalBerakhir.size() <= 40)) &&
+             (!('fileSpUrl' in changed) || data.fileSpUrl == null || (data.fileSpUrl is string && data.fileSpUrl.size() <= 1000)) &&
+             (!('fileLampiranUrl' in changed) || data.fileLampiranUrl == null || (data.fileLampiranUrl is string && data.fileLampiranUrl.size() <= 1000)) &&
+             (!('fileName' in changed) || data.fileName == null || (data.fileName is string && data.fileName.size() <= 260)) &&
+             (!('driveFileId' in changed) || data.driveFileId == null || (data.driveFileId is string && data.driveFileId.size() <= 160)) &&
+             (!('organisasi' in changed) || data.organisasi in ['IPNU', 'IPPNU']) &&
+             (!('namaKetua' in changed) || data.namaKetua == null || (data.namaKetua is string && data.namaKetua.size() <= 200)) &&
+             (!('namaSekretaris' in changed) || data.namaSekretaris == null || (data.namaSekretaris is string && data.namaSekretaris.size() <= 200)) &&
+             (!('namaPembina' in changed) || data.namaPembina == null || (data.namaPembina is string && data.namaPembina.size() <= 500)) &&
+             (!('updatedAt' in changed) || data.updatedAt == null || data.updatedAt is timestamp || (data.updatedAt is string && data.updatedAt.size() <= 64)) &&
+             (!('updatedBy' in changed) || data.updatedBy == null || (data.updatedBy is string && data.updatedBy.size() <= 160));
+    }
+
+    // Master PK (Induk Lembaga Unik + Subkoleksi Riwayat Periode SK)
+    match /master_pk/{pkId} {
+      allow read: if isSignedIn();
+      allow create: if isValidId(pkId) &&
+                       isValidMasterPkParentCreate(request.resource.data) && (
+        isAdmin() || (
+          isSekretarisPC() &&
+          (!('createdBy' in request.resource.data) || request.resource.data.createdBy == request.auth.uid) &&
+          (!('updatedBy' in request.resource.data) || request.resource.data.updatedBy == request.auth.uid)
+        )
+      );
+      allow update: if isValidMasterPkParentUpdate(request.resource.data, resource.data) && (
+        (
+          isAdmin() &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'pkId', 'namaPk', 'namaPK', 'idPK', 'status', 'struktur', 'strukturKepengurusan',
+            'jenisLembaga', 'kecamatan', 'pacInduk', 'zona', 'koorzon', 'organisasi',
+            'periodeTerakhir', 'nomorSpTerakhir', 'tanggalMulaiTerakhir', 'tanggalBerakhirTerakhir',
+            'statusAktif', 'statusArsipTerakhir', 'status_sk', 'alamat',
+            'namaKetua', 'namaSekretaris', 'namaPembina', 'noHp', 'emailKomisariat', 'tanggalBerdiri',
+            'jumlahAnggota', 'jumlahKunjungan', 'statusVisitasi', 'priority', 'taskType',
+            'excellentRating', 'coreScore', 'coreGrade', 'lat', 'lng', 'logoUrl', 'workspace_id',
+            'driveFileId', 'driveFileName', 'driveFileUrl', 'fileSpUrl', 'fileLampiranUrl', 'periodesCount',
+            'nomor_sk', 'tgl_mulai_sk', 'tgl_berakhir_sk', 'masaKhidmat',
+            'lastSyncedAt', 'createdAt', 'createdBy', 'updatedAt', 'updatedBy'
+          ])
+        ) || (
+          isValidId(pkId) &&
+          isSekretarisPC() &&
+          (!('updatedBy' in request.resource.data) || request.resource.data.updatedBy == request.auth.uid) &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'pkId', 'namaPk', 'namaPK', 'idPK', 'status', 'struktur', 'strukturKepengurusan',
+            'jenisLembaga', 'kecamatan', 'pacInduk', 'zona', 'koorzon', 'organisasi',
+            'periodeTerakhir', 'nomorSpTerakhir', 'tanggalMulaiTerakhir', 'tanggalBerakhirTerakhir',
+            'statusAktif', 'statusArsipTerakhir', 'status_sk', 'alamat',
+            'namaKetua', 'namaSekretaris', 'namaPembina', 'noHp', 'emailKomisariat', 'tanggalBerdiri',
+            'jumlahAnggota', 'lat', 'lng', 'workspace_id',
+            'driveFileId', 'driveFileName', 'driveFileUrl', 'fileSpUrl', 'fileLampiranUrl',
+            'nomor_sk', 'tgl_mulai_sk', 'tgl_berakhir_sk', 'masaKhidmat',
+            'periodesCount', 'lastSyncedAt', 'updatedAt', 'updatedBy'
+          ])
+        ) || (
+          isValidId(pkId) &&
+          isPC() &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'excellentRating', 'coreScore', 'coreGrade', 'updatedAt', 'updatedBy'
+          ])
+        )
+      );
+      allow delete: if isAdmin();
+
+      match /periodes/{periodeId} {
+        allow read: if isSignedIn() && exists(/databases/$(database)/documents/master_pk/$(pkId));
+        allow create: if isValidId(pkId) &&
+                         isValidId(periodeId) &&
+                         isValidMasterPkPeriodeCreate(request.resource.data) &&
+                         (
+                           exists(/databases/$(database)/documents/master_pk/$(pkId)) ||
+                           existsAfter(/databases/$(database)/documents/master_pk/$(pkId))
+                         ) && (
+          isAdmin() || (
+            isSekretarisPC() &&
+            (!('createdBy' in request.resource.data) || request.resource.data.createdBy == request.auth.uid) &&
+            (!('updatedBy' in request.resource.data) || request.resource.data.updatedBy == request.auth.uid)
+          )
+        );
+        allow update: if isValidMasterPkPeriodeUpdate(request.resource.data, resource.data) &&
+                         request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                           'masaKhidmat', 'nomorSp', 'tanggalDitetapkan', 'tanggalBerakhir',
+                           'isPeriodeTerbaru', 'kelengkapanArsip', 'fileSpUrl', 'fileLampiranUrl',
+                           'fileName', 'driveFileId', 'organisasi', 'namaKetua', 'namaSekretaris',
+                           'namaPembina', 'struktur', 'updatedAt', 'updatedBy'
+                         ]) &&
+                         exists(/databases/$(database)/documents/master_pk/$(pkId)) && (
+          isAdmin() || (
+            isValidId(pkId) &&
+            isValidId(periodeId) &&
+            isSekretarisPC() &&
+            (!('updatedBy' in request.resource.data) || request.resource.data.updatedBy == request.auth.uid) &&
+            (!('createdBy' in resource.data) || request.resource.data.createdBy == resource.data.createdBy)
+          )
+        );
+        allow delete: if exists(/databases/$(database)/documents/master_pk/$(pkId)) && (
+          isAdmin() || (
+            isValidId(pkId) &&
+            isValidId(periodeId) &&
+            isSekretarisPC()
+          )
+        );
+      }
+    }
+
+    // Legacy Master PK collection (dipertahankan untuk migrasi arsip lama via Admin)
     match /pks/{pkId} {
       allow read: if isSignedIn();
       allow create: if isAdmin() || (
@@ -448,19 +811,56 @@ service cloud.firestore {
       allow write: if isAdmin();
     }
 
+    function isValidVisitasiData(data) {
+      return data.keys().hasAll(['targetLembaga', 'zona', 'tanggalVisitasi', 'status']) &&
+             data.keys().hasOnly([
+               'targetLembaga', 'zona', 'tanggalVisitasi', 'waktu', 'status', 'timVisitasi',
+               'catatanKaderisasi', 'catatanAdministrasi', 'rekomendasi', 'contactPhone',
+               'dokumentasiUrl', 'idPK', 'skor', 'skorAdministrasi', 'skorKaderisasi',
+               'skorKeuangan', 'skorInovasi', 'workspace_id', 'userId', 'createdBy',
+               'createdAt', 'updatedAt', 'syncedAt'
+             ]) &&
+             data.targetLembaga is string && data.targetLembaga.size() > 0 && data.targetLembaga.size() <= 240 &&
+             data.zona is string && data.zona.size() > 0 && data.zona.size() <= 80 &&
+             data.tanggalVisitasi is string && data.tanggalVisitasi.size() <= 40 &&
+             data.status in ['Terjadwal', 'Selesai', 'Tertunda'] &&
+             (!('waktu' in data) || (data.waktu is string && data.waktu.size() <= 40)) &&
+             (!('timVisitasi' in data) || (data.timVisitasi is list && data.timVisitasi.size() <= 30)) &&
+             (!('catatanKaderisasi' in data) || (data.catatanKaderisasi is string && data.catatanKaderisasi.size() <= 4000)) &&
+             (!('catatanAdministrasi' in data) || (data.catatanAdministrasi is string && data.catatanAdministrasi.size() <= 4000)) &&
+             (!('rekomendasi' in data) || (data.rekomendasi is string && data.rekomendasi.size() <= 4000)) &&
+             (!('contactPhone' in data) || (data.contactPhone is string && data.contactPhone.size() <= 40)) &&
+             (!('dokumentasiUrl' in data) || (data.dokumentasiUrl is string && data.dokumentasiUrl.size() <= 1500)) &&
+             (!('idPK' in data) || (data.idPK is string && data.idPK.size() <= 160)) &&
+             (!('workspace_id' in data) || (data.workspace_id is string && isValidId(data.workspace_id))) &&
+             (!('userId' in data) || (data.userId is string && data.userId.size() <= 160)) &&
+             (!('createdBy' in data) || (data.createdBy is string && data.createdBy.size() <= 160)) &&
+             (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 64)) &&
+             (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64)) &&
+             (!('syncedAt' in data) || (data.syncedAt is string && data.syncedAt.size() <= 64));
+    }
+
     // Visitasi & Supervisi: Read for PK+, write for Admin or active Workspace Koorzon
     match /visitasis/{visitasiId} {
       allow read: if isPK() || (isSignedIn() && 'workspace_id' in resource.data && isWorkspaceActiveMember(resource.data.workspace_id));
-      allow create: if isAdmin() || (
-        isSignedIn() &&
-        'workspace_id' in request.resource.data &&
-        isWorkspaceKoorzon(request.resource.data.workspace_id)
+      allow create: if isValidId(visitasiId) && isValidVisitasiData(request.resource.data) && (
+        isAdmin() || (
+          isSignedIn() &&
+          'workspace_id' in request.resource.data &&
+          isWorkspaceKoorzon(request.resource.data.workspace_id) &&
+          (!('createdBy' in request.resource.data) || request.resource.data.createdBy == request.auth.uid) &&
+          (!('userId' in request.resource.data) || request.resource.data.userId == request.auth.uid)
+        )
       );
-      allow update: if isAdmin() || (
-        isSignedIn() &&
-        'workspace_id' in request.resource.data &&
-        isWorkspaceKoorzon(request.resource.data.workspace_id) &&
-        (!('workspace_id' in resource.data) || request.resource.data.workspace_id == resource.data.workspace_id)
+      allow update: if isValidId(visitasiId) && isValidVisitasiData(request.resource.data) && (
+        isAdmin() || (
+          isSignedIn() &&
+          'workspace_id' in request.resource.data &&
+          isWorkspaceKoorzon(request.resource.data.workspace_id) &&
+          (!('workspace_id' in resource.data) || request.resource.data.workspace_id == resource.data.workspace_id) &&
+          (!('createdBy' in resource.data) || request.resource.data.createdBy == resource.data.createdBy) &&
+          (!('createdAt' in resource.data) || request.resource.data.createdAt == resource.data.createdAt)
+        )
       );
       allow delete: if isAdmin();
     }
@@ -473,34 +873,101 @@ service cloud.firestore {
       allow write: if isAdmin();
     }
 
+    function isValidSuratMasukData(data) {
+      return data.keys().hasAll(['nomorSurat', 'asalSurat', 'perihal', 'status']) &&
+             data.keys().hasOnly([
+               'nomorSurat', 'tanggalSurat', 'tanggalTerima', 'asalSurat', 'perihal',
+               'disposisi', 'status', 'fileUrl', 'fileName', 'fileType',
+               'emailPengirim', 'noHpPengirim', 'alasanCatatan',
+               'workspace_id', 'tingkatan', 'banom', 'createdBy', 'createdAt', 'updatedAt'
+             ]) &&
+             data.nomorSurat is string && data.nomorSurat.size() > 0 && data.nomorSurat.size() <= 160 &&
+             data.asalSurat is string && data.asalSurat.size() > 0 && data.asalSurat.size() <= 240 &&
+             data.perihal is string && data.perihal.size() <= 500 &&
+             data.status in ['Diterima', 'Ditolak', 'Revisi', 'Diproses', 'Diarsipkan'] &&
+             (!('tanggalSurat' in data) || (data.tanggalSurat is string && data.tanggalSurat.size() <= 40)) &&
+             (!('tanggalTerima' in data) || (data.tanggalTerima is string && data.tanggalTerima.size() <= 40)) &&
+             (!('disposisi' in data) || (data.disposisi is string && data.disposisi.size() <= 240)) &&
+             (!('fileUrl' in data) || (data.fileUrl is string && data.fileUrl.size() <= 2000)) &&
+             (!('fileName' in data) || (data.fileName is string && data.fileName.size() <= 260)) &&
+             (!('fileType' in data) || (data.fileType is string && data.fileType.size() <= 120)) &&
+             (!('emailPengirim' in data) || (data.emailPengirim is string && data.emailPengirim.size() <= 200)) &&
+             (!('noHpPengirim' in data) || (data.noHpPengirim is string && data.noHpPengirim.size() <= 40)) &&
+             (!('alasanCatatan' in data) || (data.alasanCatatan is string && data.alasanCatatan.size() <= 2000)) &&
+             (!('workspace_id' in data) || (data.workspace_id is string && isValidId(data.workspace_id))) &&
+             (!('tingkatan' in data) || (data.tingkatan is string && data.tingkatan.size() <= 40)) &&
+             (!('banom' in data) || (data.banom is string && data.banom.size() <= 40)) &&
+             (!('createdBy' in data) || (data.createdBy is string && data.createdBy.size() <= 160)) &&
+             (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 64)) &&
+             (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
+    }
+
+    function isValidSuratKeluarData(data) {
+      return data.keys().hasAll(['nomorSurat', 'tujuanSurat', 'perihal', 'status']) &&
+             data.keys().hasOnly([
+               'nomorSurat', 'tanggalKirim', 'tujuanSurat', 'perihal', 'penandatangan',
+               'status', 'fileUrl', 'fileName', 'fileType',
+               'workspace_id', 'tingkatan', 'banom', 'createdBy', 'createdAt', 'updatedAt'
+             ]) &&
+             data.nomorSurat is string && data.nomorSurat.size() > 0 && data.nomorSurat.size() <= 160 &&
+             data.tujuanSurat is string && data.tujuanSurat.size() > 0 && data.tujuanSurat.size() <= 240 &&
+             data.perihal is string && data.perihal.size() <= 500 &&
+             data.status in ['Terkirim', 'Konfirmasi', 'Diarsipkan'] &&
+             (!('tanggalKirim' in data) || (data.tanggalKirim is string && data.tanggalKirim.size() <= 40)) &&
+             (!('penandatangan' in data) || (data.penandatangan is string && data.penandatangan.size() <= 240)) &&
+             (!('fileUrl' in data) || (data.fileUrl is string && data.fileUrl.size() <= 2000)) &&
+             (!('fileName' in data) || (data.fileName is string && data.fileName.size() <= 260)) &&
+             (!('fileType' in data) || (data.fileType is string && data.fileType.size() <= 120)) &&
+             (!('workspace_id' in data) || (data.workspace_id is string && isValidId(data.workspace_id))) &&
+             (!('tingkatan' in data) || (data.tingkatan is string && data.tingkatan.size() <= 40)) &&
+             (!('banom' in data) || (data.banom is string && data.banom.size() <= 40)) &&
+             (!('createdBy' in data) || (data.createdBy is string && data.createdBy.size() <= 160)) &&
+             (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 64)) &&
+             (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
+    }
+
     // Documents & Correspondence: Read for PR+ or Workspace Member; Write for Admin or Workspace Wakil Admin / Ketua
     match /suratMasuk/{suratId} {
       allow read: if isPR() || (isSignedIn() && 'workspace_id' in resource.data && isWorkspaceActiveMember(resource.data.workspace_id));
-      allow create: if isAdmin() || (
-        isSignedIn() &&
-        'workspace_id' in request.resource.data &&
-        isWorkspaceRole(request.resource.data.workspace_id, ['WAKIL_ADMIN', 'VALIDATOR_KETUA'])
+      allow create: if isValidId(suratId) && isValidSuratMasukData(request.resource.data) && (
+        isAdmin() || (
+          isSignedIn() &&
+          'workspace_id' in request.resource.data &&
+          isWorkspaceRole(request.resource.data.workspace_id, ['WAKIL_ADMIN', 'VALIDATOR_KETUA']) &&
+          (!('createdBy' in request.resource.data) || request.resource.data.createdBy == request.auth.uid)
+        )
       );
-      allow update: if isAdmin() || (
-        isSignedIn() &&
-        'workspace_id' in request.resource.data &&
-        isWorkspaceRole(request.resource.data.workspace_id, ['WAKIL_ADMIN', 'VALIDATOR_KETUA']) &&
-        (!('workspace_id' in resource.data) || request.resource.data.workspace_id == resource.data.workspace_id)
+      allow update: if isValidId(suratId) && isValidSuratMasukData(request.resource.data) && (
+        isAdmin() || (
+          isSignedIn() &&
+          'workspace_id' in request.resource.data &&
+          isWorkspaceRole(request.resource.data.workspace_id, ['WAKIL_ADMIN', 'VALIDATOR_KETUA']) &&
+          (!('workspace_id' in resource.data) || request.resource.data.workspace_id == resource.data.workspace_id) &&
+          (!('createdBy' in resource.data) || request.resource.data.createdBy == resource.data.createdBy) &&
+          (!('createdAt' in resource.data) || request.resource.data.createdAt == resource.data.createdAt)
+        )
       );
       allow delete: if isAdmin();
     }
     match /suratKeluar/{suratId} {
       allow read: if isPR() || (isSignedIn() && 'workspace_id' in resource.data && isWorkspaceActiveMember(resource.data.workspace_id));
-      allow create: if isAdmin() || (
-        isSignedIn() &&
-        'workspace_id' in request.resource.data &&
-        isWorkspaceRole(request.resource.data.workspace_id, ['WAKIL_ADMIN', 'VALIDATOR_KETUA'])
+      allow create: if isValidId(suratId) && isValidSuratKeluarData(request.resource.data) && (
+        isAdmin() || (
+          isSignedIn() &&
+          'workspace_id' in request.resource.data &&
+          isWorkspaceRole(request.resource.data.workspace_id, ['WAKIL_ADMIN', 'VALIDATOR_KETUA']) &&
+          (!('createdBy' in request.resource.data) || request.resource.data.createdBy == request.auth.uid)
+        )
       );
-      allow update: if isAdmin() || (
-        isSignedIn() &&
-        'workspace_id' in request.resource.data &&
-        isWorkspaceRole(request.resource.data.workspace_id, ['WAKIL_ADMIN', 'VALIDATOR_KETUA']) &&
-        (!('workspace_id' in resource.data) || request.resource.data.workspace_id == resource.data.workspace_id)
+      allow update: if isValidId(suratId) && isValidSuratKeluarData(request.resource.data) && (
+        isAdmin() || (
+          isSignedIn() &&
+          'workspace_id' in request.resource.data &&
+          isWorkspaceRole(request.resource.data.workspace_id, ['WAKIL_ADMIN', 'VALIDATOR_KETUA']) &&
+          (!('workspace_id' in resource.data) || request.resource.data.workspace_id == resource.data.workspace_id) &&
+          (!('createdBy' in resource.data) || request.resource.data.createdBy == resource.data.createdBy) &&
+          (!('createdAt' in resource.data) || request.resource.data.createdAt == resource.data.createdAt)
+        )
       );
       allow delete: if isAdmin();
     }
@@ -529,13 +996,44 @@ service cloud.firestore {
       allow write: if isAdmin();
     }
 
+    function isValidKasTransaksiData(data) {
+      return data.keys().hasAll(['workspace_id', 'tanggal', 'jenis', 'uraian', 'nominal', 'bidang', 'createdBy', 'createdAt']) &&
+             data.keys().hasOnly([
+               'workspace_id', 'tanggal', 'jenis', 'uraian', 'nominal', 'bidang',
+               'createdBy', 'createdByName', 'createdAt', 'updatedAt', 'updatedBy'
+             ]) &&
+             isValidId(data.workspace_id) &&
+             data.tanggal is string && data.tanggal.size() <= 40 &&
+             data.jenis in ['masuk', 'keluar'] &&
+             data.uraian is string && data.uraian.size() > 0 && data.uraian.size() <= 500 &&
+             data.nominal is number && data.nominal > 0 &&
+             data.bidang is string && data.bidang.size() > 0 && data.bidang.size() <= 160 &&
+             data.createdBy is string && data.createdBy.size() > 0 && data.createdBy.size() <= 160 &&
+             data.createdAt is string && data.createdAt.size() <= 64 &&
+             (!('createdByName' in data) || (data.createdByName is string && data.createdByName.size() <= 200)) &&
+             (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64)) &&
+             (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 160));
+    }
+
     // Financial Ledgers: Strict tier read, Admin or active Workspace Bendahara/Ketua/Wakil Admin
     match /kas_transaksi/{id} {
       allow read: if isPC() || (isSignedIn() && 'workspace_id' in resource.data && isWorkspaceActiveMember(resource.data.workspace_id));
-      allow create, update: if isAdmin() || (
-        isSignedIn() &&
-        'workspace_id' in request.resource.data &&
-        isWorkspaceRole(request.resource.data.workspace_id, ['BENDAHARA', 'VALIDATOR_KETUA', 'WAKIL_ADMIN'])
+      allow create: if isValidId(id) && isValidKasTransaksiData(request.resource.data) && (
+        isAdmin() || (
+          isSignedIn() &&
+          isWorkspaceRole(request.resource.data.workspace_id, ['BENDAHARA', 'VALIDATOR_KETUA', 'WAKIL_ADMIN']) &&
+          request.resource.data.createdBy == request.auth.uid
+        )
+      );
+      allow update: if isValidId(id) && isValidKasTransaksiData(request.resource.data) && (
+        isAdmin() || (
+          isSignedIn() &&
+          isWorkspaceRole(request.resource.data.workspace_id, ['BENDAHARA', 'VALIDATOR_KETUA', 'WAKIL_ADMIN']) &&
+          request.resource.data.workspace_id == resource.data.workspace_id &&
+          request.resource.data.createdBy == resource.data.createdBy &&
+          request.resource.data.createdAt == resource.data.createdAt &&
+          (!('updatedBy' in request.resource.data) || request.resource.data.updatedBy == request.auth.uid)
+        )
       );
       allow delete: if isAdmin();
     }
@@ -547,8 +1045,8 @@ service cloud.firestore {
     function isValidAttendanceCreate() {
       return request.resource.data.keys().hasAll(['meetingId', 'memberName', 'status', 'scannedAt']) &&
              request.resource.data.keys().hasOnly([
-               'meetingId', 'meetingTitle', 'memberId', 'memberName', 'memberNia',
-               'memberSekolah', 'memberPimpinan', 'isGuest', 'guestOrigin',
+               'meetingId', 'meetingTitle', 'userId', 'memberId', 'memberName', 'memberNia',
+               'memberSekolah', 'memberPimpinan', 'isGuest', 'guestOrigin', 'guestPhone',
                'status', 'scannedAt', 'createdAt', 'scannedBy', 'checkInMethod',
                'qrTokenSlot', 'attendeeCoords', 'distanceMeters',
                'verifiedByFace', 'faceConfidence', 'facePhotoUrl'
@@ -561,6 +1059,7 @@ service cloud.firestore {
              request.resource.data.status in ['Hadir', 'Terlambat', 'Izin'] &&
              request.resource.data.scannedAt is string &&
              request.resource.data.scannedAt.size() <= 64 &&
+             (!('userId' in request.resource.data) || (isSignedIn() && request.resource.data.userId is string && request.resource.data.userId == request.auth.uid && request.resource.data.userId.size() <= 160)) &&
              (!('meetingTitle' in request.resource.data) || (request.resource.data.meetingTitle is string && request.resource.data.meetingTitle.size() <= 240)) &&
              (!('memberId' in request.resource.data) || (request.resource.data.memberId is string && request.resource.data.memberId.size() <= 160)) &&
              (!('memberNia' in request.resource.data) || (request.resource.data.memberNia is string && request.resource.data.memberNia.size() <= 80)) &&
@@ -568,6 +1067,7 @@ service cloud.firestore {
              (!('memberPimpinan' in request.resource.data) || (request.resource.data.memberPimpinan is string && request.resource.data.memberPimpinan.size() <= 160)) &&
              (!('isGuest' in request.resource.data) || request.resource.data.isGuest is bool) &&
              (!('guestOrigin' in request.resource.data) || (request.resource.data.guestOrigin is string && request.resource.data.guestOrigin.size() <= 200)) &&
+             (!('guestPhone' in request.resource.data) || (request.resource.data.guestPhone is string && request.resource.data.guestPhone.size() <= 40)) &&
              (!('createdAt' in request.resource.data) || (request.resource.data.createdAt is string && request.resource.data.createdAt.size() <= 64)) &&
              (!('scannedBy' in request.resource.data) || (request.resource.data.scannedBy is string && request.resource.data.scannedBy.size() <= 160)) &&
              (!('checkInMethod' in request.resource.data) || (request.resource.data.checkInMethod is string && request.resource.data.checkInMethod.size() <= 80)) &&
@@ -673,7 +1173,13 @@ service cloud.firestore {
       allow delete: if isAdmin();
     }
     match /attendances/{id} {
-      allow get: if isValidId(id); // Public single-doc lookup for EventSummary verification
+      allow get: if isPR() || (
+        isSignedIn() && (
+          ('userId' in resource.data && resource.data.userId == request.auth.uid) ||
+          ('memberId' in resource.data && resource.data.memberId == request.auth.uid) ||
+          ('scannedBy' in resource.data && resource.data.scannedBy == request.auth.uid)
+        )
+      );
       allow list: if isPR() || (
         isSignedIn() && (
           ('userId' in resource.data && resource.data.userId == request.auth.uid) ||
@@ -699,11 +1205,13 @@ service cloud.firestore {
     // High-Security Encrypted Audit Trail (AES-256 + HMAC-SHA256)
     match /security_audit_logs/{id} {
       allow read: if isAdmin();
-      allow create: if isSignedIn() || (
-        request.resource.data.cipherPayload is string &&
-        request.resource.data.integrityHash is string &&
-        request.resource.data.isEncrypted == true &&
-        request.resource.data.action in ['FAILED_LOGIN_ATTEMPT', 'BRUTE_FORCE_ATTACK_DETECTED', 'LOGIN_BLOCKED']
+      allow create: if isValidId(id) && request.resource.data.size() <= 20 && (
+        isSignedIn() || (
+          request.resource.data.cipherPayload is string &&
+          request.resource.data.integrityHash is string &&
+          request.resource.data.isEncrypted == true &&
+          request.resource.data.action in ['FAILED_LOGIN_ATTEMPT', 'BRUTE_FORCE_ATTACK_DETECTED', 'LOGIN_BLOCKED']
+        )
       );
       allow update, delete: if false; // strictly immutable audit trail
     }
@@ -812,7 +1320,7 @@ service cloud.firestore {
              (!('asalPimpinan' in request.resource.data) || (request.resource.data.asalPimpinan is string && request.resource.data.asalPimpinan.size() <= 160)) &&
              (!('noHp' in request.resource.data) || (request.resource.data.noHp is string && request.resource.data.noHp.size() <= 40)) &&
              (!('sumberLink' in request.resource.data) || (request.resource.data.sumberLink is string && request.resource.data.sumberLink.size() <= 300)) &&
-             (!('createdBy' in request.resource.data) || (request.resource.data.createdBy is string && request.resource.data.createdBy.size() <= 128)) &&
+             (!('createdBy' in request.resource.data) || (isSignedIn() && request.resource.data.createdBy == request.auth.uid && request.resource.data.createdBy.size() <= 128)) &&
              request.resource.data.size() <= 20;
     }
 
@@ -822,9 +1330,54 @@ service cloud.firestore {
       allow write: if isAdmin();
     }
     match /beasiswa_pendaftar/{id} {
-      allow read: if isPC() || (isSignedIn() && resource.data.createdBy == request.auth.uid);
+      allow read: if isPC() || (isSignedIn() && 'createdBy' in resource.data && resource.data.createdBy == request.auth.uid);
       allow create: if isValidId(id) && isValidBeasiswaPendaftarCreate();
       allow update, delete: if isAdmin();
+    }
+
+    function isValidInternalPostCreate(data) {
+      return data.keys().hasAll(['authorUid', 'authorName', 'status', 'createdAt']) &&
+             data.keys().hasOnly([
+               'authorUid', 'authorName', 'authorPhoto', 'isVerified', 'content',
+               'mediaUrl', 'mediaType', 'category', 'likes', 'favorites', 'comments',
+               'upvotes', 'downvotes', 'status', 'scheduledAt', 'createdAt', 'updatedAt'
+             ]) &&
+             data.authorUid == request.auth.uid &&
+             data.authorName is string && data.authorName.size() <= 200 &&
+             (!('authorPhoto' in data) || (data.authorPhoto is string && data.authorPhoto.size() <= 2000)) &&
+             (!('isVerified' in data) || data.isVerified is bool) &&
+             (!('content' in data) || (data.content is string && data.content.size() <= 10000)) &&
+             (!('mediaUrl' in data) || (data.mediaUrl is string && data.mediaUrl.size() <= 2000)) &&
+             (!('mediaType' in data) || data.mediaType in ['image', 'video']) &&
+             (!('category' in data) || (data.category is string && data.category.size() <= 80)) &&
+             (!('likes' in data) || (data.likes is list && data.likes.size() <= 2000)) &&
+             (!('favorites' in data) || (data.favorites is list && data.favorites.size() <= 2000)) &&
+             (!('comments' in data) || (data.comments is list && data.comments.size() <= 2000)) &&
+             (!('upvotes' in data) || (data.upvotes is list && data.upvotes.size() <= 2000)) &&
+             (!('downvotes' in data) || (data.downvotes is list && data.downvotes.size() <= 2000)) &&
+             data.status in ['published', 'scheduled'] &&
+             (!('scheduledAt' in data) || data.scheduledAt == null || (data.scheduledAt is string && data.scheduledAt.size() <= 64)) &&
+             (data.createdAt is timestamp || (data.createdAt is string && data.createdAt.size() <= 64)) &&
+             (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
+    }
+
+    function isValidStoryData(data) {
+      return data.keys().hasAll(['authorUid', 'authorName', 'mediaUrl', 'mediaType', 'status', 'createdAt']) &&
+             data.keys().hasOnly([
+               'authorUid', 'authorName', 'authorPhoto', 'authorRole',
+               'mediaUrl', 'mediaType', 'music', 'status', 'scheduledAt',
+               'createdAt', 'expiresAt'
+             ]) &&
+             data.authorName is string && data.authorName.size() <= 200 &&
+             (!('authorPhoto' in data) || (data.authorPhoto is string && data.authorPhoto.size() <= 2000)) &&
+             (!('authorRole' in data) || (data.authorRole is string && data.authorRole.size() <= 80)) &&
+             data.mediaUrl is string && data.mediaUrl.size() > 0 && data.mediaUrl.size() <= 2000 &&
+             data.mediaType in ['image', 'video'] &&
+             (!('music' in data) || data.music is map) &&
+             data.status in ['published', 'scheduled'] &&
+             (!('scheduledAt' in data) || data.scheduledAt == null || (data.scheduledAt is string && data.scheduledAt.size() <= 64)) &&
+             (data.createdAt is timestamp || (data.createdAt is string && data.createdAt.size() <= 64)) &&
+             (!('expiresAt' in data) || (data.expiresAt is string && data.expiresAt.size() <= 64));
     }
 
     // Social, Community, & Communication
@@ -836,26 +1389,44 @@ service cloud.firestore {
           resource.data.status == 'published'
         )
       );
-      allow create: if isSignedIn() && isValidId(id) && request.resource.data.authorUid == request.auth.uid;
-      allow update: if isSignedIn() && (
+      allow create: if isSignedIn() && isValidId(id) && isValidInternalPostCreate(request.resource.data);
+      allow update: if isSignedIn() && isValidId(id) && (
         isAdmin() ||
-        (resource.data.authorUid == request.auth.uid && request.resource.data.authorUid == resource.data.authorUid) ||
+        (
+          resource.data.authorUid == request.auth.uid &&
+          request.resource.data.authorUid == resource.data.authorUid &&
+          (!('createdAt' in resource.data) || request.resource.data.createdAt == resource.data.createdAt) &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'content', 'category', 'mediaUrl', 'mediaType', 'status', 'scheduledAt', 'updatedAt'
+          ]) &&
+          (!('content' in request.resource.data) || (request.resource.data.content is string && request.resource.data.content.size() <= 10000)) &&
+          (!('category' in request.resource.data) || (request.resource.data.category is string && request.resource.data.category.size() <= 80)) &&
+          (!('updatedAt' in request.resource.data) || (request.resource.data.updatedAt is string && request.resource.data.updatedAt.size() <= 64))
+        ) ||
         (
           (!('status' in resource.data) || resource.data.status == 'published') &&
           request.resource.data.diff(resource.data).affectedKeys().hasOnly(['likes', 'comments', 'favorites', 'upvotes', 'downvotes']) &&
           (!('likes' in request.resource.data) || (request.resource.data.likes is list && request.resource.data.likes.size() <= 2000)) &&
           (!('comments' in request.resource.data) || (request.resource.data.comments is list && request.resource.data.comments.size() <= 2000)) &&
-          (!('favorites' in request.resource.data) || (request.resource.data.favorites is list && request.resource.data.favorites.size() <= 2000))
+          (!('favorites' in request.resource.data) || (request.resource.data.favorites is list && request.resource.data.favorites.size() <= 2000)) &&
+          (!('upvotes' in request.resource.data) || (request.resource.data.upvotes is list && request.resource.data.upvotes.size() <= 2000)) &&
+          (!('downvotes' in request.resource.data) || (request.resource.data.downvotes is list && request.resource.data.downvotes.size() <= 2000))
         )
       );
       allow delete: if isAdmin() || (isSignedIn() && resource.data.authorUid == request.auth.uid);
     }
     match /stories/{id} {
       allow read: if isSignedIn();
-      allow create: if isSignedIn() && isValidId(id) && request.resource.data.authorUid == request.auth.uid;
+      allow create: if isSignedIn() && isValidId(id) &&
+                       request.resource.data.authorUid == request.auth.uid &&
+                       isValidStoryData(request.resource.data);
       allow update: if isSignedIn() && isValidId(id) && (
         isAdmin() ||
-        (resource.data.authorUid == request.auth.uid && request.resource.data.authorUid == resource.data.authorUid)
+        (
+          resource.data.authorUid == request.auth.uid &&
+          request.resource.data.authorUid == resource.data.authorUid &&
+          isValidStoryData(request.resource.data)
+        )
       );
       allow delete: if isAdmin() || (isSignedIn() && resource.data.authorUid == request.auth.uid);
     }
@@ -903,7 +1474,18 @@ service cloud.firestore {
           ('participants' in resource.data && resource.data.participants is list && request.auth.uid in resource.data.participants)
         )
       );
-      allow create: if isSignedIn() && isValidId(id) && request.resource.data.senderId == request.auth.uid;
+      allow create: if isSignedIn() &&
+                       isValidId(id) &&
+                       request.resource.data.keys().hasAll(['senderId', 'createdAt']) &&
+                       request.resource.data.keys().hasOnly(['senderId', 'receiverId', 'participants', 'text', 'message', 'mediaUrl', 'createdAt', 'isEncrypted']) &&
+                       request.resource.data.senderId == request.auth.uid &&
+                       (!('receiverId' in request.resource.data) || (request.resource.data.receiverId is string && request.resource.data.receiverId.size() <= 160)) &&
+                       (!('participants' in request.resource.data) || (request.resource.data.participants is list && request.resource.data.participants.size() <= 50)) &&
+                       (!('text' in request.resource.data) || (request.resource.data.text is string && request.resource.data.text.size() <= 4000)) &&
+                       (!('message' in request.resource.data) || (request.resource.data.message is string && request.resource.data.message.size() <= 4000)) &&
+                       (!('mediaUrl' in request.resource.data) || (request.resource.data.mediaUrl is string && request.resource.data.mediaUrl.size() <= 2000)) &&
+                       (request.resource.data.createdAt is timestamp || (request.resource.data.createdAt is string && request.resource.data.createdAt.size() <= 64)) &&
+                       (!('isEncrypted' in request.resource.data) || request.resource.data.isEncrypted is bool);
       allow update: if false;
       allow delete: if isAdmin() || (isSignedIn() && resource.data.senderId == request.auth.uid);
     }
@@ -914,7 +1496,16 @@ service cloud.firestore {
           ('followingId' in resource.data && resource.data.followingId == request.auth.uid)
         )
       );
-      allow create: if isSignedIn() && isValidId(id) && request.resource.data.followerId == request.auth.uid;
+      allow create: if isSignedIn() &&
+                       isValidId(id) &&
+                       request.resource.data.keys().hasAll(['followerId', 'followingId', 'createdAt']) &&
+                       request.resource.data.keys().hasOnly(['followerId', 'followingId', 'createdAt']) &&
+                       request.resource.data.followerId == request.auth.uid &&
+                       request.resource.data.followingId is string &&
+                       request.resource.data.followingId.size() > 0 &&
+                       request.resource.data.followingId.size() <= 160 &&
+                       request.resource.data.followingId != request.auth.uid &&
+                       (request.resource.data.createdAt is timestamp || (request.resource.data.createdAt is string && request.resource.data.createdAt.size() <= 64));
       allow update: if false;
       allow delete: if isSignedIn() && resource.data.followerId == request.auth.uid;
     }
@@ -967,9 +1558,33 @@ service cloud.firestore {
       );
       allow update: if canAccessNotificationDoc() &&
                        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read', 'readBy', 'dismissedBy']) &&
-                       (!('read' in request.resource.data.diff(resource.data).affectedKeys()) || request.resource.data.read is bool) &&
-                       (!('readBy' in request.resource.data.diff(resource.data).affectedKeys()) || (request.resource.data.readBy is list && request.resource.data.readBy.size() <= 500)) &&
-                       (!('dismissedBy' in request.resource.data.diff(resource.data).affectedKeys()) || (request.resource.data.dismissedBy is list && request.resource.data.dismissedBy.size() <= 500));
+                       (
+                         !('read' in request.resource.data.diff(resource.data).affectedKeys()) ||
+                         (
+                           request.resource.data.read is bool &&
+                           (
+                             isAdmin() ||
+                             ('targetUserId' in resource.data && resource.data.targetUserId == request.auth.uid) ||
+                             ('userId' in resource.data && resource.data.userId == request.auth.uid && (!('targetRole' in resource.data) || resource.data.targetRole != 'all'))
+                           )
+                         )
+                       ) &&
+                       (
+                         !('readBy' in request.resource.data.diff(resource.data).affectedKeys()) ||
+                         (
+                           request.resource.data.readBy is list &&
+                           request.resource.data.readBy.size() <= 500 &&
+                           (!('readBy' in resource.data) || !(resource.data.readBy is list) || request.resource.data.readBy.size() >= resource.data.readBy.size())
+                         )
+                       ) &&
+                       (
+                         !('dismissedBy' in request.resource.data.diff(resource.data).affectedKeys()) ||
+                         (
+                           request.resource.data.dismissedBy is list &&
+                           request.resource.data.dismissedBy.size() <= 500 &&
+                           (!('dismissedBy' in resource.data) || !(resource.data.dismissedBy is list) || request.resource.data.dismissedBy.size() >= resource.data.dismissedBy.size())
+                         )
+                       );
       allow delete: if isAdmin();
     }
     match /global_notifications/{id} {
@@ -980,6 +1595,7 @@ service cloud.firestore {
       allow read, delete: if isAdmin();
       allow update: if false;
       allow create: if isSignedIn() &&
+                       isValidId(bugId) &&
                        request.resource.data.keys().hasAll(['message', 'url', 'severity', 'timestamp']) &&
                        request.resource.data.keys().hasOnly(['message', 'stack', 'componentStack', 'url', 'userAgent', 'timestamp', 'userId', 'userEmail', 'severity', 'context']) &&
                        request.resource.data.message is string &&
@@ -1039,7 +1655,7 @@ service cloud.firestore {
              (!('sk_file_url' in data) || (data.sk_file_url is string && data.sk_file_url.size() <= 1000)) &&
              (!('sk_file_name' in data) || (data.sk_file_name is string && data.sk_file_name.size() <= 260)) &&
              (!('sk_susunan_ringkas' in data) || (data.sk_susunan_ringkas is list && data.sk_susunan_ringkas.size() <= 250)) &&
-             (!('master_pk_id' in data) || (data.master_pk_id is string && data.master_pk_id.size() <= 160));
+             (!('master_pk_id' in data) || data.master_pk_id == null || (data.master_pk_id is string && data.master_pk_id.size() <= 160));
     }
 
     match /workspaces/{workspaceId} {
@@ -1158,7 +1774,7 @@ service cloud.firestore {
     function isValidPendingUpdateCreate(data) {
       return data.keys().hasAll(['workspace_id', 'target_collection', 'target_doc_id', 'old_data', 'new_data', 'proposed_by', 'status', 'created_at']) &&
              isValidId(data.workspace_id) &&
-             data.target_collection in ['members', 'pks', 'pimpinan', 'workspaces'] &&
+             data.target_collection in ['members', 'master_pk', 'pks', 'pimpinan', 'workspaces'] &&
              data.target_doc_id is string && data.target_doc_id.size() > 0 && data.target_doc_id.size() <= 160 &&
              data.old_data is map &&
              data.new_data is map &&
@@ -1177,7 +1793,7 @@ service cloud.firestore {
       allow create: if isValidId(updateId) && isValidPendingUpdateCreate(request.resource.data) && (
         isAdmin() ||
         isWorkspaceWakilAdminInWindow(request.resource.data.workspace_id) ||
-        (isWorkspaceKoorzon(request.resource.data.workspace_id) && request.resource.data.target_collection in ['pks', 'pimpinan'])
+        (isWorkspaceKoorzon(request.resource.data.workspace_id) && request.resource.data.target_collection in ['master_pk', 'pks', 'pimpinan'])
       );
       allow update, delete: if isAdmin();
     }

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { 
   Calendar as CalendarIcon, Plus, Search, MapPin, Clock, 
   Trash2, Edit2, Users, CheckCircle, X, Share2, QrCode, 
@@ -7,8 +7,11 @@ import {
   ShieldCheck, MessageCircle, Link2, Lock, FileSpreadsheet
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
-import { collection, limit, onSnapshot, query, orderBy, addDoc, updateDoc, deleteDoc, deleteField, doc, where, getDocs } from 'firebase/firestore';
+import { collection, limit, onSnapshot, query, orderBy, addDoc, updateDoc, deleteDoc, deleteField, doc, where, getDocs, QueryDocumentSnapshot, DocumentData } from 'firebase/firestore';
 import { db, auth } from '../firebase';
+import { fetchFirestorePage, safeGetCountFromServer, DEFAULT_PAGE_SIZE } from '../utils/firestorePagination';
+import { commitBatchedWrites, makeDocRef } from '../utils/firestoreBatch';
+import { PaginationFooter } from '../components/PaginationFooter';
 import { useFirebase } from '../components/FirebaseProvider';
 import { safeLocalStorage } from '../utils/safeStorage';
 import { useToast } from '../components/Toast';
@@ -147,6 +150,10 @@ export const Agenda: React.FC = () => {
         : ['PR'];
   const [agendas, setAgendas] = useState<AgendaItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [lastAgendaDoc, setLastAgendaDoc] = useState<QueryDocumentSnapshot<DocumentData> | null>(null);
+  const [hasMoreAgendas, setHasMoreAgendas] = useState(false);
+  const [loadingMoreAgendas, setLoadingMoreAgendas] = useState(false);
+  const [totalAgendaCount, setTotalAgendaCount] = useState<number | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('Semua');
   const [reminders, setReminders] = useState<string[]>(() => {
@@ -361,19 +368,55 @@ export const Agenda: React.FC = () => {
     }
   }, [role, defaultTier, canEditDatabase, capability.isWorkspaceMode, workspaceTier, activeWorkspace]);
 
-  useEffect(() => {
+  const loadAgendasPage = useCallback(async (reset = false) => {
     if (!user) return;
-    const q = query(collection(db, 'agendas'), orderBy('date', 'asc'), limit(500));
-    const unsub = onSnapshot(q, (snapshot) => {
-      const data = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as AgendaItem));
-      setAgendas(data);
-      setLoading(false);
-    }, (err) => {
+    if (reset) {
+      setLoading(true);
+    } else {
+      if (!lastAgendaDoc || loadingMoreAgendas) return;
+      setLoadingMoreAgendas(true);
+    }
+
+    try {
+      const baseQuery = query(collection(db, 'agendas'), orderBy('date', 'asc'));
+      const [page, total] = await Promise.all([
+        fetchFirestorePage<AgendaItem>(
+          baseQuery,
+          (d) => ({ id: d.id, ...d.data() } as AgendaItem),
+          {
+            pageSize: DEFAULT_PAGE_SIZE,
+            cursor: reset ? null : lastAgendaDoc,
+          }
+        ),
+        reset ? safeGetCountFromServer(baseQuery) : Promise.resolve(null),
+      ]);
+
+      setAgendas((prev) => {
+        if (reset) return page.items;
+        const seen = new Set(prev.map((item) => item.id));
+        const merged = [...prev];
+        for (const item of page.items) {
+          if (!seen.has(item.id)) merged.push(item);
+        }
+        return merged;
+      });
+      setLastAgendaDoc(page.lastDoc);
+      setHasMoreAgendas(page.hasMore);
+      if (reset && total !== null) {
+        setTotalAgendaCount(total);
+      }
+    } catch (err) {
       console.error('Error fetching agendas:', err);
       showToast('Gagal memuat agenda', 'error');
+    } finally {
       setLoading(false);
-    });
-    return () => unsub();
+      setLoadingMoreAgendas(false);
+    }
+  }, [user, lastAgendaDoc, loadingMoreAgendas, showToast]);
+
+  useEffect(() => {
+    if (!user) return;
+    void loadAgendasPage(true);
   }, [user]);
 
   useEffect(() => {
@@ -568,6 +611,7 @@ export const Agenda: React.FC = () => {
       }
       setIsModalOpen(false);
       setEditingId(null);
+      await loadAgendasPage(true);
     } catch (err: any) {
       const msg = extractFriendlyFirestoreMessage(err, editingId ? OperationType.UPDATE : OperationType.CREATE, opPath);
       showToast('Gagal menyimpan: ' + msg, 'error');
@@ -587,10 +631,13 @@ export const Agenda: React.FC = () => {
       // Bersihkan juga log presensi yatim yang terhubung ke agenda yang dihapus
       try {
         const orphanAttSnap = await getDocs(
-          query(collection(db, 'attendances'), where('meetingId', '==', targetId))
+          query(collection(db, 'attendances'), where('meetingId', '==', targetId), limit(200))
         );
         if (!orphanAttSnap.empty) {
-          await Promise.all(orphanAttSnap.docs.map((d) => deleteDoc(d.ref)));
+          await commitBatchedWrites(
+            db,
+            orphanAttSnap.docs.map((d) => ({ type: 'delete' as const, ref: d.ref }))
+          );
         }
       } catch (cleanupErr) {
         console.warn('Agenda attendance cleanup notice:', cleanupErr);
@@ -601,6 +648,7 @@ export const Agenda: React.FC = () => {
       }
       showToast('Agenda dan data presensi terkait berhasil dihapus', 'success');
       setDeleteConfirmId(null);
+      await loadAgendasPage(true);
     } catch (err: any) {
       const msg = extractFriendlyFirestoreMessage(err, OperationType.DELETE, `agendas/${targetId}`);
       showToast('Gagal menghapus agenda: ' + msg, 'error');
@@ -997,48 +1045,53 @@ export const Agenda: React.FC = () => {
 
     setIsSavingAISchedule(true);
     try {
-      let savedCount = 0;
-      let firstAgendaId = '';
-      for (const item of aiGeneratedSchedule.items) {
+      const nowIso = new Date().toISOString();
+      const batchOps = aiGeneratedSchedule.items.map((item) => {
         const safeDate = item.date || aiForm.tanggalMulai || new Date().toISOString().slice(0, 10);
         const startT = normalizeHHMM(item.startTime, '08:00');
         const endT = normalizeHHMM(item.endTime, '10:00');
-        const docRef = await addDoc(collection(db, 'agendas'), {
-          title: item.title.trim() || 'Sesi Kegiatan',
-          category: item.category || 'Kaderisasi',
-          tingkat: aiForm.tingkat,
-          ...(capability.isWorkspaceMode && activeWorkspace
-            ? {
-                workspace_id: activeWorkspace.id,
-                unit_bidang: capability.unitBidang || 'Pengurus Harian',
-              }
-            : {}),
-          date: safeDate,
-          startTime: startT,
-          endTime: endT,
-          time: `${startT} - ${endT}`,
-          location: item.location || aiForm.lokasi,
-          ...(isValidLatLng(aiForm.lokasiLat, aiForm.lokasiLng)
-            ? {
-                latitude: Number(Number(aiForm.lokasiLat).toFixed(6)),
-                longitude: Number(Number(aiForm.lokasiLng).toFixed(6)),
-              }
-            : {}),
-          radiusMeters: clampRadiusMeters(aiForm.radiusMeters, 100),
-          enforceLocation: Boolean(aiForm.enforceLocation),
-          enforceTime: Boolean(aiForm.enforceTime),
-          description: item.description || '',
-          organizer: capability.isWorkspaceMode && activeWorkspace
-            ? activeWorkspace.nama_lembaga
-            : (item.organizer || `${aiForm.tingkat} ${aiForm.organisasi} ${aiForm.wilayah}`),
-          targetParticipants: item.targetParticipants || aiForm.targetPeserta,
-          status: 'Akan Datang',
-          createdAt: new Date().toISOString(),
-          createdBy: user?.uid || 'ai-system'
-        });
-        if (!firstAgendaId) firstAgendaId = docRef.id;
-        savedCount++;
-      }
+        const ref = makeDocRef(db, 'agendas');
+        return {
+          type: 'set' as const,
+          ref,
+          data: {
+            title: item.title.trim() || 'Sesi Kegiatan',
+            category: item.category || 'Kaderisasi',
+            tingkat: aiForm.tingkat,
+            ...(capability.isWorkspaceMode && activeWorkspace
+              ? {
+                  workspace_id: activeWorkspace.id,
+                  unit_bidang: capability.unitBidang || 'Pengurus Harian',
+                }
+              : {}),
+            date: safeDate,
+            startTime: startT,
+            endTime: endT,
+            time: `${startT} - ${endT}`,
+            location: item.location || aiForm.lokasi,
+            ...(isValidLatLng(aiForm.lokasiLat, aiForm.lokasiLng)
+              ? {
+                  latitude: Number(Number(aiForm.lokasiLat).toFixed(6)),
+                  longitude: Number(Number(aiForm.lokasiLng).toFixed(6)),
+                }
+              : {}),
+            radiusMeters: clampRadiusMeters(aiForm.radiusMeters, 100),
+            enforceLocation: Boolean(aiForm.enforceLocation),
+            enforceTime: Boolean(aiForm.enforceTime),
+            description: item.description || '',
+            organizer: capability.isWorkspaceMode && activeWorkspace
+              ? activeWorkspace.nama_lembaga
+              : (item.organizer || `${aiForm.tingkat} ${aiForm.organisasi} ${aiForm.wilayah}`),
+            targetParticipants: item.targetParticipants || aiForm.targetPeserta,
+            status: 'Akan Datang',
+            createdAt: nowIso,
+            createdBy: user?.uid || 'ai-system',
+          },
+        };
+      });
+
+      const savedCount = await commitBatchedWrites(db, batchOps);
+      const firstAgendaId = batchOps[0]?.ref.id || '';
 
       if (savedCount > 0) {
         await broadcastAgendaNotification({
@@ -1068,6 +1121,7 @@ export const Agenda: React.FC = () => {
         }
       }
 
+      await loadAgendasPage(true);
       showToast(`Sukses! ${savedCount} sesi agenda tersimpan & notifikasi dikirim ke semua pengguna`, 'success');
       setIsAIModalOpen(false);
       setAiGeneratedSchedule(null);
@@ -1505,6 +1559,19 @@ export const Agenda: React.FC = () => {
           })
         )}
       </div>
+
+      {!loading && agendas.length > 0 && (
+        <div className="rounded-3xl overflow-hidden border border-[var(--border-main)] bg-[var(--bg-card)] shadow-sm">
+          <PaginationFooter
+            loadedCount={agendas.length}
+            totalCount={totalAgendaCount}
+            hasMore={hasMoreAgendas}
+            loadingMore={loadingMoreAgendas}
+            onLoadMore={() => void loadAgendasPage(false)}
+            entityLabel="agenda"
+          />
+        </div>
+      )}
 
       {/* Modal Add / Edit */}
       <AnimatePresence>

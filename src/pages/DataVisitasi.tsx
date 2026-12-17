@@ -1,11 +1,14 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { 
   Compass, Plus, Search, Calendar, MapPin, CheckCircle, Clock, 
   AlertCircle, Trash2, Edit2, Camera, Download, X, Eye, FileText,
-  ExternalLink, Share2, Check
+  ExternalLink, Share2, Check, Building2, AlertTriangle
 } from 'lucide-react';
-import { collection, limit, onSnapshot, query, orderBy, addDoc, updateDoc, deleteDoc, doc, where } from 'firebase/firestore';
+import { collection, query, orderBy, addDoc, updateDoc, deleteDoc, doc, where, getDocs, limit, QueryDocumentSnapshot, DocumentData } from 'firebase/firestore';
 import { db } from '../firebase';
+import { fetchFirestorePage, safeGetCountFromServer, DEFAULT_PAGE_SIZE } from '../utils/firestorePagination';
+import { commitBatchedWrites, makeDocRef } from '../utils/firestoreBatch';
+import { PaginationFooter } from '../components/PaginationFooter';
 import { useFirebase } from '../components/FirebaseProvider';
 import { useToast } from '../components/Toast';
 import { ConfirmDialog } from '../components/ConfirmDialog';
@@ -21,6 +24,7 @@ import { ReadOnlyBanner } from '../components/ReadOnlyBanner';
 import { authFetch } from '../utils/authFetch';
 import { sendVisitasiNotification } from '../utils/adminNotificationService';
 import { useWorkspace } from '../components/workspace/WorkspaceProvider';
+import { MasterPK, pkService } from '../services/pkService';
 
 export interface Visitasi {
   id: string;
@@ -110,6 +114,10 @@ export const DataVisitasi: React.FC = () => {
   const canEditVisitasi = canEditDatabase || (capability.isWorkspaceMode && capability.isKoorzon);
   const [visitasis, setVisitasis] = useState<Visitasi[]>([]);
   const [loading, setLoading] = useState(true);
+  const [lastVisitasiDoc, setLastVisitasiDoc] = useState<QueryDocumentSnapshot<DocumentData> | null>(null);
+  const [hasMoreVisitasis, setHasMoreVisitasis] = useState(false);
+  const [loadingMoreVisitasis, setLoadingMoreVisitasis] = useState(false);
+  const [totalVisitasiCount, setTotalVisitasiCount] = useState<number | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedStatus, setSelectedStatus] = useState<string>('Semua');
 
@@ -123,6 +131,7 @@ export const DataVisitasi: React.FC = () => {
     targetLembaga: string;
     waUrl: string;
   } | null>(null);
+  const [revitalisasiPks, setRevitalisasiPks] = useState<MasterPK[]>([]);
 
   const [formData, setFormData] = useState<{
     targetLembaga: string;
@@ -150,28 +159,72 @@ export const DataVisitasi: React.FC = () => {
     dokumentasiUrl: ''
   });
 
-  useEffect(() => {
-    if (!user) return;
+  const buildVisitasiQuery = useCallback(() => {
     const useWorkspaceScopedQuery =
       !isPKOrAbove(role) && capability.isWorkspaceMode && Boolean(activeWorkspace?.id);
-    const q = useWorkspaceScopedQuery && activeWorkspace
-      ? query(collection(db, 'visitasis'), where('workspace_id', '==', activeWorkspace.id), limit(500))
-      : query(collection(db, 'visitasis'), orderBy('tanggalVisitasi', 'desc'), limit(500));
-    const unsub = onSnapshot(q, (snapshot) => {
-      const data = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Visitasi));
-      data.sort((a, b) => String(b.tanggalVisitasi || '').localeCompare(String(a.tanggalVisitasi || '')));
-      setVisitasis(data);
-      setLoading(false);
-    }, (err) => {
+    return useWorkspaceScopedQuery && activeWorkspace
+      ? query(
+          collection(db, 'visitasis'),
+          where('workspace_id', '==', activeWorkspace.id),
+          orderBy('tanggalVisitasi', 'desc')
+        )
+      : query(collection(db, 'visitasis'), orderBy('tanggalVisitasi', 'desc'));
+  }, [role, capability.isWorkspaceMode, activeWorkspace]);
+
+  const loadVisitasisPage = useCallback(async (reset = false) => {
+    if (!user) return;
+    if (reset) {
+      setLoading(true);
+    } else {
+      if (!lastVisitasiDoc || loadingMoreVisitasis) return;
+      setLoadingMoreVisitasis(true);
+    }
+
+    try {
+      const baseQuery = buildVisitasiQuery();
+      const [page, total] = await Promise.all([
+        fetchFirestorePage<Visitasi>(
+          baseQuery,
+          (d) => ({ id: d.id, ...d.data() } as Visitasi),
+          {
+            pageSize: DEFAULT_PAGE_SIZE,
+            cursor: reset ? null : lastVisitasiDoc,
+          }
+        ),
+        reset ? safeGetCountFromServer(baseQuery) : Promise.resolve(null),
+      ]);
+
+      setVisitasis((prev) => {
+        if (reset) return page.items;
+        const seen = new Set(prev.map((item) => item.id));
+        const merged = [...prev];
+        for (const item of page.items) {
+          if (!seen.has(item.id)) merged.push(item);
+        }
+        return merged;
+      });
+      setLastVisitasiDoc(page.lastDoc);
+      setHasMoreVisitasis(page.hasMore);
+      if (reset && total !== null) {
+        setTotalVisitasiCount(total);
+      }
+    } catch (err) {
       console.error('Error fetching visitasis:', err);
       showToast('Gagal memuat data visitasi', 'error');
+    } finally {
       setLoading(false);
-    });
+      setLoadingMoreVisitasis(false);
+    }
+  }, [user, buildVisitasiQuery, lastVisitasiDoc, loadingMoreVisitasis, showToast]);
+
+  useEffect(() => {
+    if (!user) return;
+    void loadVisitasisPage(true);
 
     const handleOnline = () => {
       setIsOffline(false);
       if (canEditVisitasi) {
-        processSyncQueue();
+        void processSyncQueue();
       }
     };
     const handleOffline = () => setIsOffline(true);
@@ -180,14 +233,53 @@ export const DataVisitasi: React.FC = () => {
     window.addEventListener('offline', handleOffline);
 
     // Initial queue check
-    updatePendingCount();
+    void updatePendingCount();
 
     return () => {
-      unsub();
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
     };
   }, [user, role, canEditVisitasi, capability.isWorkspaceMode, activeWorkspace?.id]);
+
+  useEffect(() => {
+    if (!user || !isPKOrAbove(role)) return;
+    let cancelled = false;
+    getDocs(
+      query(
+        collection(db, 'master_pk'),
+        where('statusAktif', 'in', ['Perlu Revitalisasi', 'Masa Tenggang']),
+        limit(100)
+      )
+    )
+      .then((snap) => {
+        if (cancelled) return;
+        const mapped = snap.docs.map((d) => pkService.mapDoc(d.id, d.data()));
+        mapped.sort((a, b) => {
+          const rank = (s: string) => (s === 'Perlu Revitalisasi' ? 0 : 1);
+          const diff = rank(a.statusAktif) - rank(b.statusAktif);
+          return diff !== 0 ? diff : a.namaPk.localeCompare(b.namaPk);
+        });
+        setRevitalisasiPks(mapped);
+      })
+      .catch((err) => console.warn('Radar revitalisasi PK notice:', err));
+    return () => {
+      cancelled = true;
+    };
+  }, [user, role]);
+
+  const priorityKoorzonPks = useMemo(() => {
+    return revitalisasiPks.filter((pk) => {
+      if (
+        !canEditDatabase &&
+        capability.isWorkspaceMode &&
+        capability.isKoorzon &&
+        capability.assignedZona
+      ) {
+        return pk.zona.toLowerCase() === capability.assignedZona.toLowerCase();
+      }
+      return true;
+    });
+  }, [revitalisasiPks, canEditDatabase, capability.isWorkspaceMode, capability.isKoorzon, capability.assignedZona]);
 
   const updatePendingCount = async () => {
     try {
@@ -205,23 +297,34 @@ export const DataVisitasi: React.FC = () => {
     if (visitasiQueue.length === 0) return;
 
     showToast(`Sinkronisasi ${visitasiQueue.length} data tertunda...`, 'info');
-    
-    for (const item of visitasiQueue) {
-      try {
-        await addDoc(collection(db, 'visitasis'), {
-          ...item.data,
-          ...(capability.isWorkspaceMode && activeWorkspace ? { workspace_id: activeWorkspace.id } : {}),
-          createdAt: new Date(item.timestamp).toISOString(),
-          syncedAt: new Date().toISOString()
-        });
-        await syncQueue.removeFromQueue(item.id!);
-      } catch (err) {
-        console.error('Sync error:', err);
+    try {
+      const syncedAt = new Date().toISOString();
+      await commitBatchedWrites(
+        db,
+        visitasiQueue.map((item) => ({
+          type: 'set' as const,
+          ref: makeDocRef(db, 'visitasis'),
+          data: {
+            ...item.data,
+            ...(capability.isWorkspaceMode && activeWorkspace ? { workspace_id: activeWorkspace.id } : {}),
+            createdAt: new Date(item.timestamp).toISOString(),
+            syncedAt,
+          },
+        }))
+      );
+      for (const item of visitasiQueue) {
+        if (item.id !== undefined) {
+          await syncQueue.removeFromQueue(item.id);
+        }
       }
+      await loadVisitasisPage(true);
+      showToast('Sinkronisasi visitasi selesai', 'success');
+    } catch (err) {
+      console.error('Sync error:', err);
+      showToast('Sebagian data visitasi gagal disinkronkan', 'error');
+    } finally {
+      await updatePendingCount();
     }
-    
-    updatePendingCount();
-    showToast('Sinkronisasi visitasi selesai', 'success');
   };
 
   const handleSave = async (e: React.FormEvent) => {
@@ -350,6 +453,7 @@ export const DataVisitasi: React.FC = () => {
 
       setIsModalOpen(false);
       setEditingId(null);
+      await loadVisitasisPage(true);
     } catch (err: any) {
       showToast('Gagal menyimpan: ' + err.message, 'error');
     }
@@ -366,6 +470,7 @@ export const DataVisitasi: React.FC = () => {
       await deleteDoc(doc(db, 'visitasis', deleteConfirmId));
       showToast('Visitasi dihapus', 'success');
       setDeleteConfirmId(null);
+      await loadVisitasisPage(true);
     } catch (err: any) {
       showToast('Gagal menghapus: ' + err.message, 'error');
     }
@@ -535,6 +640,99 @@ export const DataVisitasi: React.FC = () => {
         <ReadOnlyBanner role={role} moduleName="Data Visitasi & Supervisi" />
       ) : null}
 
+      {/* Radar Revitalisasi & Prioritas Kunjungan Koorzon */}
+      {priorityKoorzonPks.length > 0 && (
+        <div className="bg-[var(--bg-card)] border border-rose-500/30 rounded-3xl p-4 sm:p-5 space-y-3 shadow-sm">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <div className="w-9 h-9 rounded-xl bg-rose-500/10 border border-rose-500/25 text-rose-500 flex items-center justify-center shrink-0">
+                <AlertTriangle size={18} />
+              </div>
+              <div>
+                <h2 className="text-sm font-black text-[var(--text-main)]">
+                  Radar Prioritas Visitasi &amp; Revitalisasi PK ({priorityKoorzonPks.length})
+                </h2>
+                <p className="text-[11px] text-[var(--text-muted)]">
+                  Komisariat berstatus <strong>Perlu Revitalisasi</strong> atau <strong>Masa Tenggang</strong> (&lt;60 hari habis masa khidmat) untuk agenda Koorzon &amp; CORE PK.
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 text-[10px] font-bold">
+              <span className="px-2.5 py-1 rounded-lg bg-rose-500/10 text-rose-500 border border-rose-500/25">
+                {priorityKoorzonPks.filter((p) => p.statusAktif === 'Perlu Revitalisasi').length} Perlu Revitalisasi
+              </span>
+              <span className="px-2.5 py-1 rounded-lg bg-amber-500/10 text-amber-500 border border-amber-500/25">
+                {priorityKoorzonPks.filter((p) => p.statusAktif === 'Masa Tenggang').length} Masa Tenggang
+              </span>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5 max-h-60 overflow-y-auto pr-1">
+            {priorityKoorzonPks.slice(0, 12).map((pk) => {
+              const isCritical = pk.statusAktif === 'Perlu Revitalisasi';
+              return (
+                <div
+                  key={pk.id}
+                  className={cn(
+                    'p-3 rounded-2xl border bg-[var(--bg-app)] flex items-start justify-between gap-2.5',
+                    isCritical ? 'border-rose-500/30' : 'border-amber-500/30'
+                  )}
+                >
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span
+                        className={cn(
+                          'px-2 py-0.5 rounded text-[9px] font-black uppercase border',
+                          isCritical
+                            ? 'bg-rose-500/10 text-rose-500 border-rose-500/25'
+                            : 'bg-amber-500/10 text-amber-500 border-amber-500/25'
+                        )}
+                      >
+                        {pk.statusAktif}
+                      </span>
+                      <span className="text-[10px] font-bold text-[var(--text-muted)]">
+                        {pk.zona} · {pk.kecamatan || '-'}
+                      </span>
+                    </div>
+                    <p className="text-xs font-bold text-[var(--text-main)] truncate" title={pk.namaPk}>
+                      {pk.namaPk}
+                    </p>
+                    <p className="text-[10px] text-[var(--text-muted)] truncate">
+                      Periode: {pk.periodeTerakhir || '-'} {pk.tanggalBerakhirTerakhir ? `(s.d. ${pk.tanggalBerakhirTerakhir})` : ''}
+                    </p>
+                  </div>
+                  {canEditVisitasi && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingId(null);
+                        setFormData({
+                          targetLembaga: pk.namaPk,
+                          zona: pk.zona || capability.assignedZona || 'Zona 1',
+                          tanggalVisitasi: new Date().toISOString().slice(0, 10),
+                          waktu: '09:00',
+                          status: 'Terjadwal',
+                          timVisitasi: 'Koorzon, Departemen Organisasi, Departemen Kaderisasi',
+                          catatanKaderisasi: '',
+                          catatanAdministrasi: '',
+                          rekomendasi: `Prioritas ${pk.statusAktif} (${pk.periodeTerakhir || 'SK belum diperpanjang'}) — Pendampingan Raker/RAK & Pengajuan SK baru.`,
+                          contactPhone: pk.noHp || '',
+                          dokumentasiUrl: '',
+                        });
+                        setIsModalOpen(true);
+                      }}
+                      className="shrink-0 min-h-[36px] px-2.5 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-[10px] font-bold transition-all active:scale-95"
+                    >
+                      Jadwalkan
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {/* Search and Filters */}
       <div className="bg-[var(--bg-card)] p-4 rounded-3xl border border-[var(--border-main)] shadow-sm flex flex-col md:flex-row items-center justify-between gap-4">
         <div className="relative w-full md:w-96">
@@ -675,6 +873,19 @@ export const DataVisitasi: React.FC = () => {
           ))
         )}
       </div>
+
+      {!loading && visitasis.length > 0 && (
+        <div className="rounded-3xl overflow-hidden border border-[var(--border-main)] bg-[var(--bg-card)] shadow-sm">
+          <PaginationFooter
+            loadedCount={visitasis.length}
+            totalCount={totalVisitasiCount}
+            hasMore={hasMoreVisitasis}
+            loadingMore={loadingMoreVisitasis}
+            onLoadMore={() => void loadVisitasisPage(false)}
+            entityLabel="data visitasi"
+          />
+        </div>
+      )}
 
       {/* Modal Add / Edit */}
       <AnimatePresence>
