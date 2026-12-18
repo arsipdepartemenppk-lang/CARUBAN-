@@ -7,6 +7,8 @@ export interface UploadedFileResult {
   fileName: string;
   fileType: string;
   fileSize: number;
+  persistent?: boolean;
+  storageMode?: string;
 }
 
 const MAX_TRANSIENT_RETRIES = 2;
@@ -37,7 +39,14 @@ export function parseUploadJsonResponse(
   contentType?: string | null
 ): {
   ok: true;
-  data: { url: string; filename?: string; mimeType?: string; size?: number };
+  data: {
+    url: string;
+    filename?: string;
+    mimeType?: string;
+    size?: number;
+    persistent?: boolean;
+    storageMode?: string;
+  };
 } | {
   ok: false;
   retryable: boolean;
@@ -204,6 +213,8 @@ export async function uploadDocumentFile(
           fileName: parsed.data.filename || originalName,
           fileType: parsed.data.mimeType || originalType,
           fileSize: parsed.data.size || fileToUpload.size,
+          persistent: parsed.data.persistent,
+          storageMode: parsed.data.storageMode,
         };
       }
 

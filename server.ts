@@ -7,6 +7,7 @@ import { v4 as uuidv4 } from 'uuid';
 import cors from 'cors';
 import fs from 'fs';
 import crypto from 'crypto';
+import nodemailer from 'nodemailer';
 import { initializeApp, getApps, applicationDefault } from 'firebase-admin/app';
 import { getFirestore, Timestamp } from 'firebase-admin/firestore';
 import { calendar as googleCalendar, auth as googleAuth } from 'googleapis/build/src/apis/calendar/index.js';
@@ -24,6 +25,10 @@ import {
   verifyWebhookSecretHeader,
 } from './src/utils/webhookSecurity';
 import { isFirebaseIamPermissionError } from './src/utils/firebaseServerErrors';
+import {
+  buildPublicVerificationSlug,
+  parseFirestoreRestDocument,
+} from './src/utils/publicVerification';
 import { injectShareMetaTags, resolveShareOrigin } from './src/utils/shareMetaTags';
 import {
   buildGeocodeCandidates,
@@ -42,7 +47,12 @@ import {
 } from './src/utils/geocodeHelpers';
 
 // Configure Cloudinary
-if (process.env.CLOUDINARY_CLOUD_NAME) {
+const hasCloudinaryConfig = Boolean(
+  process.env.CLOUDINARY_CLOUD_NAME &&
+  process.env.CLOUDINARY_API_KEY &&
+  process.env.CLOUDINARY_API_SECRET
+);
+if (hasCloudinaryConfig) {
   cloudinary.config({
     cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
     api_key: process.env.CLOUDINARY_API_KEY,
@@ -93,14 +103,17 @@ const { requireAuth, requireAdmin } = createAuthMiddleware({
   getFirestore: () => firestore,
 });
 
-// Ensure uploads directory exists
-const uploadsDir = path.join('/tmp', 'uploads');
+// Ensure media & database directory exists (supports persistent disk via MEDIA_STORAGE_DIR)
+const rawMediaStorageDir = (process.env.MEDIA_STORAGE_DIR || '').trim();
+const hasPersistentMediaDir = Boolean(rawMediaStorageDir);
+const mediaStorageDir = path.resolve(rawMediaStorageDir || '/tmp');
+const uploadsDir = path.join(mediaStorageDir, 'uploads');
 if (!fs.existsSync(uploadsDir)) {
   fs.mkdirSync(uploadsDir, { recursive: true });
 }
 
-// Initialize SQLite Database (media blobs & WAF stats persistence)
-const db = new sqlite3.Database('/tmp/database.sqlite');
+// Initialize SQLite Database (media blobs, WAF stats & OAuth token fallback persistence)
+const db = new sqlite3.Database(path.join(mediaStorageDir, 'database.sqlite'));
 db.configure('busyTimeout', 5000);
 
 db.serialize(() => {
@@ -121,13 +134,101 @@ db.serialize(() => {
       value INTEGER
     )
   `);
+
+  db.run(`
+    CREATE TABLE IF NOT EXISTS google_oauth_tokens (
+      uid TEXT PRIMARY KEY,
+      tokens_json TEXT NOT NULL,
+      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
 });
 
-const oauth2Client = new googleAuth.OAuth2(
-  process.env.GOOGLE_CLIENT_ID,
-  process.env.GOOGLE_CLIENT_SECRET,
-  `${process.env.APP_URL}/auth/google/callback`
-);
+const isGoogleCalendarConfigured = () =>
+  Boolean(
+    (process.env.GOOGLE_CLIENT_ID || '').trim() &&
+    (process.env.GOOGLE_CLIENT_SECRET || '').trim() &&
+    (process.env.APP_URL || '').trim()
+  );
+
+const createGoogleOAuthClient = (withRedirect = true) =>
+  new googleAuth.OAuth2(
+    (process.env.GOOGLE_CLIENT_ID || '').trim(),
+    (process.env.GOOGLE_CLIENT_SECRET || '').trim(),
+    withRedirect ? `${(process.env.APP_URL || '').trim().replace(/\/+$/, '')}/auth/google/callback` : undefined
+  );
+
+const escapeHtml = (raw: unknown): string =>
+  String(raw ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+
+const resolveSmtpConfig = () => {
+  const user = (process.env.SMTP_USER || '').trim();
+  const pass = (process.env.SMTP_PASS || '').trim();
+  const explicitHost = (process.env.SMTP_HOST || '').trim();
+  const host = explicitHost || (user.toLowerCase().endsWith('@gmail.com') ? 'smtp.gmail.com' : '');
+  const portRaw = Number(process.env.SMTP_PORT || 587);
+  const port = Number.isFinite(portRaw) && portRaw > 0 ? portRaw : 587;
+  const secure = process.env.SMTP_SECURE === 'true' || port === 465;
+  const from = (process.env.SMTP_FROM || user || 'noreply@carubancore.org').trim();
+  return {
+    host,
+    port,
+    secure,
+    user,
+    pass,
+    from,
+    configured: Boolean(host && user && pass),
+  };
+};
+
+const fetchPublicFirestoreDoc = async (
+  collectionName: 'public_verifications' | 'workspaces',
+  docId: string
+): Promise<{ status: 'ok'; data: Record<string, any> } | { status: 'not_found' } | { status: 'unavailable' }> => {
+  if (!docId || docId.length > 128 || !/^[a-zA-Z0-9_-]+$/.test(docId)) {
+    return { status: 'not_found' };
+  }
+  const projectId = String(firebaseConfig?.projectId || '').trim();
+  const apiKey = String(firebaseConfig?.apiKey || '').trim();
+  const databaseId = String(firebaseConfig?.firestoreDatabaseId || '(default)').trim();
+  if (!projectId || !apiKey) {
+    return { status: 'unavailable' };
+  }
+
+  try {
+    const endpoint = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      projectId
+    )}/databases/${encodeURIComponent(databaseId)}/documents/${collectionName}/${encodeURIComponent(
+      docId
+    )}?key=${encodeURIComponent(apiKey)}`;
+
+    const response = await fetch(endpoint, {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      signal: AbortSignal.timeout(5000),
+    });
+
+    if (response.status === 404) {
+      return { status: 'not_found' };
+    }
+    if (!response.ok) {
+      return { status: 'unavailable' };
+    }
+    const json = await response.json();
+    const parsed = parseFirestoreRestDocument(json);
+    if (!parsed) {
+      return { status: 'not_found' };
+    }
+    return { status: 'ok', data: parsed };
+  } catch {
+    return { status: 'unavailable' };
+  }
+};
 
 process.on('unhandledRejection', (reason) => {
   console.error('Unhandled promise rejection in server:', reason);
@@ -258,55 +359,116 @@ async function startServer() {
     }
   });
 
-  // --- Public Letter QR Verification Endpoint ---
+  // --- Admin External Integrations & Storage Diagnostics ---
+  app.get('/api/system/integrations-status', requireAdmin, (_req, res) => {
+    const smtp = resolveSmtpConfig();
+    const geminiKey = (process.env.GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEY || '').trim();
+    const geminiConfigured = Boolean(geminiKey && geminiKey !== 'MY_GEMINI_API_KEY');
+    const whatsappGatewayConfigured = Boolean(
+      (process.env.WHATSAPP_API_URL || '').trim() &&
+      (process.env.WHATSAPP_API_TOKEN || '').trim()
+    );
+    const whatsappProvider = (process.env.WHATSAPP_PROVIDER || 'generic').trim().toLowerCase();
+
+    res.json({
+      geminiConfigured,
+      smtpConfigured: smtp.configured,
+      whatsappGatewayConfigured,
+      whatsappProvider,
+      cloudinaryConfigured: hasCloudinaryConfig,
+      googleCalendarOAuthConfigured: isGoogleCalendarConfigured(),
+      googleMapsKeyConfigured: Boolean((process.env.VITE_GOOGLE_MAPS_API_KEY || '').trim()),
+      mediaStorageMode: hasCloudinaryConfig
+        ? 'cloudinary'
+        : hasPersistentMediaDir
+          ? 'persistent_disk'
+          : 'ephemeral_tmp',
+      publicVerifyRestReady: Boolean(firebaseConfig?.projectId && firebaseConfig?.apiKey),
+    });
+  });
+
+  // --- Public Letter QR Verification Endpoint (REST single-doc primary + Admin SDK fallback) ---
   app.get('/api/surat/verify/:id', async (req, res) => {
     try {
       const rawId = String(req.params.id || '').trim();
       if (!rawId || rawId.length > 160) {
         return res.status(400).json({ valid: false, error: 'Identifier surat tidak valid.' });
       }
-      const dbInstance = firestore;
-      if (!dbInstance) {
-        return res.status(503).json({ valid: false, unavailable: true, error: 'Database belum siap.' });
-      }
 
       const decodedNomor = decodeURIComponent(rawId);
+      const slug = buildPublicVerificationSlug(decodedNomor);
       const slashNomor = decodedNomor.replace(/-/g, '/');
       const candidates = Array.from(new Set([decodedNomor, slashNomor]));
 
-      const checkCollection = async (
-        colName: 'suratKeluar' | 'suratMasuk' | 'agendas',
-        jenisSurat: string
-      ) => {
-        for (const nomor of candidates) {
-          const snap = await dbInstance.collection(colName).where('nomorSurat', '==', nomor).limit(1).get();
-          if (!snap.empty) {
-            const data = snap.docs[0].data() || {};
-            return {
-              valid: true,
-              source: colName,
-              jenisSurat,
-              nomorSurat: data.nomorSurat || nomor,
-              perihal: data.perihal || data.title || '-',
-              tujuan: data.tujuanSurat || data.tujuan || data.asalSurat || data.location || '-',
-              tanggal: data.tanggalKirim || data.tanggalSurat || data.tanggalTerima || data.tanggal || data.date || data.createdAt || null,
-              status: data.status || 'Tercatat',
-              penandatangan: data.penandatangan || data.organizer || 'PC IPNU-IPPNU Kabupaten Cirebon',
-            };
+      const formatVerificationResponse = (data: Record<string, any>, fallbackNomor: string, defaultJenis = 'Surat Resmi') => ({
+        valid: true,
+        source: String(data.source || 'public_verifications'),
+        jenisSurat: String(data.jenisSurat || defaultJenis),
+        nomorSurat: String(data.nomorSurat || fallbackNomor),
+        perihal: String(data.perihal || data.title || '-'),
+        tujuan: String(data.tujuan || data.tujuanSurat || data.asalSurat || data.location || '-'),
+        tanggal: data.tanggal || data.tanggalKirim || data.tanggalSurat || data.tanggalTerima || data.date || data.createdAt || null,
+        status: String(data.status || 'Tercatat'),
+        penandatangan: String(data.penandatangan || data.organizer || 'PC IPNU-IPPNU Kabupaten Cirebon'),
+      });
+
+      // 1. Firestore REST single-doc lookup on /public_verifications/{slug} (works without GCP IAM!)
+      const restResult = slug
+        ? await fetchPublicFirestoreDoc('public_verifications', slug)
+        : { status: 'not_found' as const };
+
+      if (restResult.status === 'ok') {
+        return res.json(formatVerificationResponse(restResult.data, slashNomor));
+      }
+
+      // 2. Firebase Admin SDK lookup fallback (handles legacy letters not yet mirrored)
+      const dbInstance = firestore;
+      let adminAvailable = false;
+      if (dbInstance) {
+        try {
+          if (slug) {
+            const publicSnap = await dbInstance.collection('public_verifications').doc(slug).get();
+            adminAvailable = true;
+            if (publicSnap.exists) {
+              return res.json(formatVerificationResponse(publicSnap.data() || {}, slashNomor));
+            }
+          }
+
+          const collections: Array<{ colName: 'suratKeluar' | 'suratMasuk' | 'agendas'; jenisSurat: string }> = [
+            { colName: 'suratKeluar', jenisSurat: 'Surat Keluar' },
+            { colName: 'suratMasuk', jenisSurat: 'Surat Masuk' },
+            { colName: 'agendas', jenisSurat: 'Surat / Agenda' },
+          ];
+
+          for (const { colName, jenisSurat } of collections) {
+            for (const nomor of candidates) {
+              const snap = await dbInstance.collection(colName).where('nomorSurat', '==', nomor).limit(1).get();
+              adminAvailable = true;
+              if (!snap.empty) {
+                const data = snap.docs[0].data() || {};
+                return res.json({
+                  ...formatVerificationResponse(data, nomor, jenisSurat),
+                  source: colName,
+                });
+              }
+            }
+          }
+        } catch (adminErr) {
+          if (!isFirebaseIamPermissionError(adminErr)) {
+            console.warn('Admin letter verify lookup notice:', (adminErr as Error)?.message || adminErr);
           }
         }
-        return null;
-      };
-
-      const found =
-        (await checkCollection('suratKeluar', 'Surat Keluar')) ||
-        (await checkCollection('suratMasuk', 'Surat Masuk')) ||
-        (await checkCollection('agendas', 'Surat / Agenda'));
-
-      if (found) {
-        return res.json(found);
       }
-      return res.status(404).json({ valid: false });
+
+      if (restResult.status === 'not_found' || adminAvailable) {
+        return res.status(404).json({ valid: false });
+      }
+
+      return res.status(503).json({
+        valid: false,
+        unavailable: true,
+        error: 'Layanan verifikasi publik sementara tidak dapat menjangkau database.',
+      });
     } catch (error: any) {
       console.warn('Letter verification lookup notice:', error?.message || error);
       return res.status(503).json({
@@ -324,19 +486,51 @@ async function startServer() {
       if (!workspaceId || workspaceId.length > 128 || !/^[a-zA-Z0-9_-]+$/.test(workspaceId)) {
         return res.status(400).json({ valid: false, error: 'ID ruang kerja tidak valid.' });
       }
+
       const dbInstance = firestore;
-      if (!dbInstance) {
-        return res.status(503).json({ valid: false, unavailable: true, error: 'Database belum siap.' });
+      let workspaceData: Record<string, any> | null = null;
+      let workspaceFoundId = workspaceId;
+      let adminVerifiedNotFound = false;
+
+      if (dbInstance) {
+        try {
+          const snap = await dbInstance.collection('workspaces').doc(workspaceId).get();
+          if (snap.exists) {
+            workspaceData = snap.data() || {};
+            workspaceFoundId = snap.id;
+          } else {
+            adminVerifiedNotFound = true;
+          }
+        } catch (adminErr) {
+          if (!isFirebaseIamPermissionError(adminErr)) {
+            console.warn('Admin workspace verify lookup notice:', (adminErr as Error)?.message || adminErr);
+          }
+        }
       }
 
-      const snap = await dbInstance.collection('workspaces').doc(workspaceId).get();
-      if (!snap.exists) {
+      // REST single-doc fallback on /workspaces/{workspaceId} (allows unauthenticated get in firestore.rules)
+      if (!workspaceData && !adminVerifiedNotFound) {
+        const restResult = await fetchPublicFirestoreDoc('workspaces', workspaceId);
+        if (restResult.status === 'ok') {
+          workspaceData = restResult.data;
+          workspaceFoundId = String(restResult.data.id || workspaceId);
+        } else if (restResult.status === 'not_found') {
+          return res.status(404).json({ valid: false });
+        } else {
+          return res.status(503).json({
+            valid: false,
+            unavailable: true,
+            error: 'Layanan verifikasi SK sementara tidak dapat menjangkau database.',
+          });
+        }
+      }
+
+      if (!workspaceData) {
         return res.status(404).json({ valid: false });
       }
 
-      const data = snap.data() || {};
-      const sanitizedHistory = Array.isArray(data.sk_history)
-        ? data.sk_history.slice(0, 20).map((item: any) => ({
+      const sanitizedHistory = Array.isArray(workspaceData.sk_history)
+        ? workspaceData.sk_history.slice(0, 20).map((item: any) => ({
             sk_version: Number(item?.sk_version || 1),
             nomor_sk: String(item?.nomor_sk || ''),
             tgl_mulai_sk: String(item?.tgl_mulai_sk || ''),
@@ -346,8 +540,8 @@ async function startServer() {
         : [];
 
       let skSusunanRingkas: Array<{ unit_bidang: string; jabatan: string; nama: string }> =
-        Array.isArray(data.sk_susunan_ringkas)
-          ? data.sk_susunan_ringkas
+        Array.isArray(workspaceData.sk_susunan_ringkas)
+          ? workspaceData.sk_susunan_ringkas
               .filter((r: any) => r && r.nama && r.jabatan)
               .slice(0, 250)
               .map((r: any) => ({
@@ -357,11 +551,11 @@ async function startServer() {
               }))
           : [];
 
-      if (skSusunanRingkas.length === 0) {
+      if (skSusunanRingkas.length === 0 && dbInstance) {
         try {
           const memSnap = await dbInstance
             .collection('workspace_members')
-            .where('workspace_id', '==', snap.id)
+            .where('workspace_id', '==', workspaceFoundId)
             .limit(250)
             .get();
           skSusunanRingkas = memSnap.docs
@@ -373,32 +567,34 @@ async function startServer() {
               nama: String(m.nama),
             }));
         } catch (memErr) {
-          console.warn('Workspace verify members fallback notice:', memErr);
+          if (!isFirebaseIamPermissionError(memErr)) {
+            console.warn('Workspace verify members fallback notice:', memErr);
+          }
         }
       }
 
       return res.json({
         valid: true,
         workspace: {
-          id: snap.id,
-          banom: data.banom || 'IPNU',
-          tingkatan: data.tingkatan || 'PK',
-          nama_lembaga: data.nama_lembaga || '-',
-          zona_koorzon: data.zona_koorzon || '',
-          nomor_sk: data.nomor_sk || '-',
-          tgl_mulai_sk: data.tgl_mulai_sk || '',
-          tgl_berakhir_sk: data.tgl_berakhir_sk || '',
-          status_sk: data.status_sk || 'pending',
-          sk_version: Number(data.sk_version || 1),
+          id: workspaceFoundId,
+          banom: workspaceData.banom || 'IPNU',
+          tingkatan: workspaceData.tingkatan || 'PK',
+          nama_lembaga: workspaceData.nama_lembaga || '-',
+          zona_koorzon: workspaceData.zona_koorzon || '',
+          nomor_sk: workspaceData.nomor_sk || '-',
+          tgl_mulai_sk: workspaceData.tgl_mulai_sk || '',
+          tgl_berakhir_sk: workspaceData.tgl_berakhir_sk || '',
+          status_sk: workspaceData.status_sk || 'pending',
+          sk_version: Number(workspaceData.sk_version || 1),
           sk_history: sanitizedHistory,
-          sk_file_url: String(data.sk_file_url || ''),
-          sk_file_name: String(data.sk_file_name || ''),
+          sk_file_url: String(workspaceData.sk_file_url || ''),
+          sk_file_name: String(workspaceData.sk_file_name || ''),
           sk_susunan_ringkas: skSusunanRingkas,
           koordinat_gps: {
-            alamat: data.koordinat_gps?.alamat || '',
+            alamat: workspaceData.koordinat_gps?.alamat || '',
           },
-          approved_by_name: data.approved_by_name || '',
-          approved_at: data.approved_at || '',
+          approved_by_name: workspaceData.approved_by_name || '',
+          approved_at: workspaceData.approved_at || '',
         },
       });
     } catch (error: any) {
@@ -412,6 +608,51 @@ async function startServer() {
   });
 
   // --- Google Calendar OAuth Routes ---
+  const saveGoogleTokens = async (uid: string, tokens: Record<string, any>) => {
+    await new Promise<void>((resolve, reject) => {
+      db.run(
+        'INSERT OR REPLACE INTO google_oauth_tokens (uid, tokens_json, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)',
+        [uid, JSON.stringify(tokens)],
+        (err) => (err ? reject(err) : resolve())
+      );
+    });
+
+    if (firestore) {
+      try {
+        await firestore.collection('users').doc(uid).set({ googleCalendarTokens: tokens }, { merge: true });
+      } catch (fsErr) {
+        if (!isFirebaseIamPermissionError(fsErr)) {
+          console.warn('Could not persist calendar tokens to Firestore:', fsErr);
+        }
+      }
+    }
+  };
+
+  const loadGoogleTokens = async (uid: string): Promise<Record<string, any> | null> => {
+    if (firestore) {
+      try {
+        const userDoc = await firestore.collection('users').doc(uid).get();
+        const tokens = userDoc.data()?.googleCalendarTokens;
+        if (tokens) return tokens;
+      } catch (fsErr) {
+        if (!isFirebaseIamPermissionError(fsErr)) {
+          console.warn('Firestore calendar token lookup notice:', fsErr);
+        }
+      }
+    }
+
+    return await new Promise<Record<string, any> | null>((resolve) => {
+      db.get('SELECT tokens_json FROM google_oauth_tokens WHERE uid = ?', [uid], (err, row: any) => {
+        if (err || !row?.tokens_json) return resolve(null);
+        try {
+          resolve(JSON.parse(row.tokens_json));
+        } catch {
+          resolve(null);
+        }
+      });
+    });
+  };
+
   app.get('/api/auth/google/url', requireAuth, (req, res) => {
     const uid = req.authUser?.uid;
     if (!uid) return res.status(401).json({ error: 'Unauthorized' });
@@ -421,6 +662,14 @@ async function startServer() {
       return res.status(403).json({ error: 'UID tidak sesuai dengan sesi aktif.' });
     }
 
+    if (!isGoogleCalendarConfigured()) {
+      return res.status(503).json({
+        error: 'GOOGLE_CALENDAR_UNCONFIGURED',
+        message: 'Integrasi Google Calendar belum dikonfigurasi (GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, dan APP_URL diperlukan).',
+      });
+    }
+
+    const oauth2Client = createGoogleOAuthClient(true);
     const scopes = ['https://www.googleapis.com/auth/calendar.events'];
     const url = oauth2Client.generateAuthUrl({
       access_type: 'offline',
@@ -434,17 +683,24 @@ async function startServer() {
 
   app.get('/auth/google/callback', async (req, res) => {
     const { code, state: uid } = req.query;
-    if (!code || !uid || typeof code !== 'string' || typeof uid !== 'string') {
-      return res.status(400).send('Missing code or state');
+    if (
+      !code ||
+      !uid ||
+      typeof code !== 'string' ||
+      typeof uid !== 'string' ||
+      !/^[a-zA-Z0-9_-]{1,160}$/.test(uid)
+    ) {
+      return res.status(400).send('Missing or invalid OAuth parameters');
+    }
+
+    if (!isGoogleCalendarConfigured()) {
+      return res.status(503).send('Google Calendar OAuth belum dikonfigurasi di server.');
     }
 
     try {
+      const oauth2Client = createGoogleOAuthClient(true);
       const { tokens } = await oauth2Client.getToken(code);
-      const dbInstance = firestore;
-      if (!dbInstance) throw new Error('Firestore not initialized');
-
-      const userRef = dbInstance.collection('users').doc(uid);
-      await userRef.set({ googleCalendarTokens: tokens }, { merge: true });
+      await saveGoogleTokens(uid, tokens as Record<string, any>);
 
       res.send(`
         <html>
@@ -475,24 +731,23 @@ async function startServer() {
       return res.status(403).json({ error: 'Akses ditolak atau data event tidak lengkap.' });
     }
 
+    if (!(process.env.GOOGLE_CLIENT_ID || '').trim() || !(process.env.GOOGLE_CLIENT_SECRET || '').trim()) {
+      return res.status(503).json({
+        error: 'GOOGLE_CALENDAR_UNCONFIGURED',
+        message: 'Integrasi Google Calendar belum dikonfigurasi di server.',
+      });
+    }
+
     try {
-      const dbInstance = firestore;
-      if (!dbInstance) throw new Error('Firestore not initialized');
+      const tokens = await loadGoogleTokens(uid);
+      if (!tokens) {
+        return res.status(401).json({ error: 'Akun Google Calendar belum dihubungkan oleh pengguna ini.' });
+      }
 
-      const userDoc = await dbInstance.collection('users').doc(uid).get();
-      const userData = userDoc.data();
-      const tokens = userData?.googleCalendarTokens;
-
-      if (!tokens) return res.status(401).json({ error: 'No Google tokens found' });
-
-      const auth = new googleAuth.OAuth2(
-        process.env.GOOGLE_CLIENT_ID,
-        process.env.GOOGLE_CLIENT_SECRET
-      );
-
+      const auth = createGoogleOAuthClient(false);
       auth.on('tokens', async (newTokens) => {
         const updatedTokens = { ...tokens, ...newTokens };
-        await dbInstance.collection('users').doc(uid).set({ googleCalendarTokens: updatedTokens }, { merge: true });
+        await saveGoogleTokens(uid, updatedTokens);
       });
 
       auth.setCredentials(tokens);
@@ -808,13 +1063,22 @@ async function startServer() {
       try {
         const isImage = resolvedMime.startsWith('image/');
         const isVideo = resolvedMime.startsWith('video/');
+        const isAudio = resolvedMime.startsWith('audio/');
+        const isPdf = resolvedMime === 'application/pdf' || ext === '.pdf';
 
-        if (process.env.CLOUDINARY_CLOUD_NAME && (isImage || isVideo)) {
+        if (hasCloudinaryConfig) {
           try {
-            const result = await cloudinary.uploader.upload(req.file.path, {
-              folder: 'caruban_core',
-              resource_type: 'auto',
-            });
+            const useRaw = !isImage && !isVideo && !isAudio && !isPdf;
+            const uploadOptions: Record<string, any> = {
+              folder: useRaw ? 'caruban_core_docs' : 'caruban_core',
+              resource_type: useRaw ? 'raw' : 'auto',
+            };
+            if (useRaw) {
+              const safeStem = path.basename(originalName, ext).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 60) || 'dokumen';
+              uploadOptions.public_id = `${mediaId}_${safeStem}${ext || ''}`;
+            }
+
+            const result = await cloudinary.uploader.upload(req.file.path, uploadOptions);
 
             try {
               fs.unlinkSync(req.file.path);
@@ -829,9 +1093,10 @@ async function startServer() {
               size: req.file.size,
               isCloudinary: true,
               persistent: true,
+              storageMode: 'cloudinary',
             });
           } catch (cloudinaryErr) {
-            console.error('Cloudinary upload error, falling back to local:', cloudinaryErr);
+            console.error('Cloudinary upload error, falling back to local storage:', cloudinaryErr);
           }
         }
 
@@ -851,7 +1116,8 @@ async function startServer() {
               filename: originalName,
               mimeType: resolvedMime,
               size: req.file.size,
-              persistent: false,
+              persistent: hasPersistentMediaDir,
+              storageMode: hasPersistentMediaDir ? 'persistent_disk' : 'ephemeral_tmp',
             });
           }
         );
@@ -1625,30 +1891,115 @@ Aturan:
     }
   });
 
-  // Honest email notification endpoint (reports in-app-only unless external mail transport is added)
+  // SMTP Email Notification Endpoint (Nodemailer transport with safe HTML escaping & mailto fallback)
   app.post('/api/notifications/send-email', requireAuth, async (req, res) => {
     try {
-      const { toEmail, subject, statusTag, reason, letterNumber, applicantName } = req.body || {};
+      const { toEmail, subject, statusTag, reason, letterNumber, perihal, applicantName } = req.body || {};
+      const cleanEmail = String(toEmail || '').trim().slice(0, 200);
+      if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+        return res.status(400).json({
+          error: 'Alamat email tujuan tidak valid.',
+        });
+      }
+
+      const cleanStatus = String(statusTag || 'INFORMASI').trim().slice(0, 40);
+      const cleanLetterNumber = String(letterNumber || '-').trim().slice(0, 160);
+      const cleanPerihal = String(perihal || '-').trim().slice(0, 300);
+      const cleanApplicant = String(applicantName || 'Pengaju Surat').trim().slice(0, 160);
+      const cleanReason = String(reason || 'Sesuai Pedoman Administrasi IPNU-IPPNU').trim().slice(0, 1500);
+      const cleanSubject = String(subject || `Notifikasi Peninjauan Surat: ${cleanStatus}`).trim().slice(0, 220);
+
+      const textBody = [
+        `Assalamu'alaikum Wr. Wb.,`,
+        `Yth. ${cleanApplicant},`,
+        '',
+        `Berikut pemberitahuan status peninjauan surat Anda:`,
+        `Nomor Surat : ${cleanLetterNumber}`,
+        `Perihal     : ${cleanPerihal}`,
+        `Status      : ${cleanStatus}`,
+        `Catatan     : ${cleanReason}`,
+        '',
+        'Terima kasih.',
+        'Sekretariat PC IPNU-IPPNU Kabupaten Cirebon',
+      ].join('\n');
+
+      const mailtoUrl = `mailto:${encodeURIComponent(cleanEmail)}?subject=${encodeURIComponent(
+        cleanSubject
+      )}&body=${encodeURIComponent(textBody)}`;
+
       const emailLog = {
-        to: String(toEmail || ''),
-        subject: String(subject || `Notifikasi Peninjauan Surat: ${statusTag || ''}`),
-        status: String(statusTag || ''),
-        letterNumber: String(letterNumber || '-'),
-        applicantName: String(applicantName || 'Pengaju Surat'),
-        reason: String(reason || 'Sesuai Pedoman Administrasi IPNU-IPPNU'),
+        to: cleanEmail,
+        subject: cleanSubject,
+        status: cleanStatus,
+        letterNumber: cleanLetterNumber,
+        applicantName: cleanApplicant,
+        reason: cleanReason,
         timestamp: new Date().toISOString(),
       };
 
-      res.json({
+      const smtp = resolveSmtpConfig();
+      if (smtp.configured) {
+        try {
+          const transporter = nodemailer.createTransport({
+            host: smtp.host,
+            port: smtp.port,
+            secure: smtp.secure,
+            auth: {
+              user: smtp.user,
+              pass: smtp.pass,
+            },
+            connectionTimeout: 8000,
+            greetingTimeout: 8000,
+            socketTimeout: 10000,
+          });
+
+          const htmlBody = `
+            <div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:12px;color:#0f172a;">
+              <h2 style="margin:0 0 12px;color:#0f766e;">Pemberitahuan Peninjauan Surat</h2>
+              <p style="margin:0 0 16px;">Assalamu'alaikum Wr. Wb., Yth. <strong>${escapeHtml(cleanApplicant)}</strong>,</p>
+              <table style="width:100%;border-collapse:collapse;background:#f8fafc;border-radius:8px;overflow:hidden;font-size:14px;">
+                <tr><td style="padding:8px 12px;font-weight:bold;width:140px;">Nomor Surat</td><td style="padding:8px 12px;">${escapeHtml(cleanLetterNumber)}</td></tr>
+                <tr><td style="padding:8px 12px;font-weight:bold;">Perihal</td><td style="padding:8px 12px;">${escapeHtml(cleanPerihal)}</td></tr>
+                <tr><td style="padding:8px 12px;font-weight:bold;">Status</td><td style="padding:8px 12px;"><strong>${escapeHtml(cleanStatus)}</strong></td></tr>
+                <tr><td style="padding:8px 12px;font-weight:bold;">Catatan</td><td style="padding:8px 12px;">${escapeHtml(cleanReason)}</td></tr>
+              </table>
+              <p style="margin:18px 0 0;font-size:12px;color:#475569;">Dikirim otomatis oleh Sekretariat PC IPNU-IPPNU Kabupaten Cirebon.</p>
+            </div>
+          `;
+
+          const info = await transporter.sendMail({
+            from: smtp.from,
+            to: cleanEmail,
+            subject: cleanSubject,
+            text: textBody,
+            html: htmlBody,
+          });
+
+          return res.json({
+            success: true,
+            emailSent: true,
+            mode: 'smtp',
+            messageId: info.messageId,
+            mailtoUrl,
+            message: 'Email notifikasi berhasil dikirim melalui transport SMTP.',
+            emailLog,
+          });
+        } catch (smtpErr: any) {
+          console.warn('SMTP send notice (falling back to mailto):', smtpErr?.message || smtpErr);
+        }
+      }
+
+      return res.json({
         success: true,
         emailSent: false,
-        mode: 'in_app_only',
-        message: 'Notifikasi in-app tersimpan; pengiriman email eksternal belum aktif karena transport SMTP belum dikonfigurasi.',
+        mode: 'mailto_fallback',
+        mailtoUrl,
+        message: 'Notifikasi in-app tersimpan; transport SMTP belum aktif sehingga tautan email manual (mailto) disiapkan.',
         emailLog,
       });
     } catch (err: any) {
       console.error('Send Email Notification Error:', err);
-      res.status(500).json({ error: 'Gagal memproses notifikasi surat', message: err.message });
+      res.status(500).json({ error: 'Gagal memproses notifikasi email', message: err.message });
     }
   });
 

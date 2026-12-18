@@ -629,9 +629,38 @@ export async function sendSuratMasukNewNotification(params: {
   });
 }
 
+export function buildSuratReviewMailtoUrl(params: {
+  toEmail?: string;
+  subject: string;
+  status: 'Diterima' | 'Ditolak' | 'Revisi';
+  nomorSurat: string;
+  perihal: string;
+  namaPengirim?: string;
+  alasan: string;
+}): string {
+  const email = String(params.toEmail || '').trim();
+  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return '';
+  const bodyLines = [
+    `Assalamu'alaikum Wr. Wb.,`,
+    `Yth. ${params.namaPengirim || 'Pengaju Surat'},`,
+    '',
+    `Berikut pemberitahuan peninjauan surat Anda:`,
+    `Nomor Surat : ${params.nomorSurat}`,
+    `Perihal     : ${params.perihal}`,
+    `Status      : ${params.status.toUpperCase()}`,
+    `Catatan     : ${params.alasan || '-'}`,
+    '',
+    'Terima kasih.',
+    'Sekretariat PC IPNU-IPPNU Kabupaten Cirebon',
+  ];
+  return `mailto:${encodeURIComponent(email)}?subject=${encodeURIComponent(
+    params.subject
+  )}&body=${encodeURIComponent(bodyLines.join('\n'))}`;
+}
+
 /**
  * Khusus Notifikasi Peninjauan Surat Masuk (Diterima / Ditolak / Revisi)
- * Dikirimkan ke Notifikasi In-App (spesifik pengirim), Proxy Email API, dan WhatsApp (jika nomor tersedia).
+ * Dikirimkan ke Notifikasi In-App (spesifik pengirim), SMTP / Proxy Email API, dan WhatsApp (jika nomor tersedia).
  */
 export async function sendSuratReviewNotification(params: {
   status: 'Diterima' | 'Ditolak' | 'Revisi';
@@ -646,6 +675,8 @@ export async function sendSuratReviewNotification(params: {
 }): Promise<{
   success: boolean;
   emailSent: boolean;
+  emailMode: 'smtp' | 'mailto_fallback' | 'not_applicable';
+  mailtoUrl: string;
   whatsappSent: boolean;
   whatsappMode: 'gateway' | 'wa_link_fallback' | 'invalid_number';
   waUrl: string;
@@ -715,8 +746,21 @@ export async function sendSuratReviewNotification(params: {
     type: status === 'Diterima' ? 'success' : status === 'Ditolak' ? 'error' : 'warning',
   });
 
-  // 3. Kirim Notifikasi ke Server Proxy Email API
+  // 3. Kirim Notifikasi ke Server SMTP / Proxy Email API (dengan mailto: fallback)
   let emailSent = false;
+  let mailtoUrl = buildSuratReviewMailtoUrl({
+    toEmail: emailPengirim,
+    subject: statusTitle,
+    status,
+    nomorSurat,
+    perihal,
+    namaPengirim,
+    alasan,
+  });
+  let emailMode: 'smtp' | 'mailto_fallback' | 'not_applicable' = mailtoUrl
+    ? 'mailto_fallback'
+    : 'not_applicable';
+
   if (emailPengirim && typeof navigator !== 'undefined' && navigator.onLine) {
     try {
       const res = await authFetch('/api/notifications/send-email', {
@@ -728,12 +772,17 @@ export async function sendSuratReviewNotification(params: {
           statusTag: status,
           reason: alasan,
           letterNumber: nomorSurat,
+          perihal,
           applicantName: namaPengirim || emailPengirim,
         }),
       });
       if (res.ok) {
         const data = await res.json().catch(() => ({}));
         emailSent = Boolean(data?.emailSent);
+        if (typeof data?.mailtoUrl === 'string' && data.mailtoUrl) {
+          mailtoUrl = data.mailtoUrl;
+        }
+        emailMode = emailSent ? 'smtp' : mailtoUrl ? 'mailto_fallback' : 'not_applicable';
       }
     } catch (e) {
       console.warn('Could not dispatch email notification:', e);
@@ -743,6 +792,8 @@ export async function sendSuratReviewNotification(params: {
   return {
     success: true,
     emailSent,
+    emailMode,
+    mailtoUrl,
     whatsappSent: waRes.whatsappSent,
     whatsappMode: waRes.mode,
     waUrl: waRes.waUrl,

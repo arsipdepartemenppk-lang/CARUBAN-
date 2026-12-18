@@ -971,6 +971,48 @@ service cloud.firestore {
       );
       allow delete: if isAdmin();
     }
+
+    function isValidPublicVerificationData(data, slug) {
+      return isValidId(slug) &&
+             slug.size() <= 128 &&
+             data.keys().hasAll([
+               'slug', 'source', 'jenisSurat', 'nomorSurat',
+               'perihal', 'tujuan', 'status', 'updatedAt', 'updatedBy'
+             ]) &&
+             data.keys().hasOnly([
+               'slug', 'source', 'jenisSurat', 'nomorSurat',
+               'perihal', 'tujuan', 'tanggal', 'status',
+               'penandatangan', 'sourceDocId', 'workspace_id',
+               'updatedAt', 'updatedBy'
+             ]) &&
+             data.slug is string && data.slug == slug &&
+             data.source in ['suratKeluar', 'suratMasuk', 'agendas'] &&
+             data.jenisSurat is string && data.jenisSurat.size() > 0 && data.jenisSurat.size() <= 60 &&
+             data.nomorSurat is string && data.nomorSurat.size() > 0 && data.nomorSurat.size() <= 160 &&
+             data.perihal is string && data.perihal.size() > 0 && data.perihal.size() <= 300 &&
+             data.tujuan is string && data.tujuan.size() > 0 && data.tujuan.size() <= 240 &&
+             data.status is string && data.status.size() > 0 && data.status.size() <= 60 &&
+             (!('tanggal' in data) || (data.tanggal is string && data.tanggal.size() <= 40)) &&
+             (!('penandatangan' in data) || (data.penandatangan is string && data.penandatangan.size() <= 200)) &&
+             (!('sourceDocId' in data) || (data.sourceDocId is string && data.sourceDocId.size() <= 160)) &&
+             (!('workspace_id' in data) || (data.workspace_id is string && isValidId(data.workspace_id))) &&
+             data.updatedAt is string && data.updatedAt.size() <= 64 &&
+             data.updatedBy is string && data.updatedBy == request.auth.uid;
+    }
+
+    match /public_verifications/{slug} {
+      // Single-doc public QR lookup only (strictly excludes PII; list remains restricted to prevent scraping)
+      allow get: if isValidId(slug) && slug.size() <= 128;
+      allow list: if isAdmin() || isPR();
+      allow create, update: if isSignedIn() &&
+        isValidPublicVerificationData(request.resource.data, slug) && (
+          isAdmin() ||
+          isPR() ||
+          ('workspace_id' in request.resource.data &&
+           isWorkspaceRole(request.resource.data.workspace_id, ['WAKIL_ADMIN', 'VALIDATOR_KETUA']))
+        );
+      allow delete: if isAdmin() || isPR();
+    }
     match /templates/{id} {
       allow read: if isSignedIn();
       allow create: if isAdmin() || isValidTemplateCreate() || (

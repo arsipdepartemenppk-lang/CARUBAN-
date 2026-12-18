@@ -29,6 +29,10 @@ import { useFavorites } from '../hooks/useFavorites';
 import { downloadAuthenticatedFile } from '../utils/safeDownload';
 import { downloadSuratSummaryPdf } from '../utils/letterPdfExport';
 import { buildFavoriteRoute } from '../utils/favoriteNavigation';
+import {
+  deletePublicVerificationRecord,
+  syncPublicVerificationRecord,
+} from '../utils/publicVerification';
 
 export interface SuratMasukItem {
   id: string;
@@ -88,9 +92,10 @@ export const SuratMasuk: React.FC = () => {
   const [reviewPhone, setReviewPhone] = useState('');
   const [reviewAlasan, setReviewAlasan] = useState('');
   const [isSendingReview, setIsSendingReview] = useState(false);
-  const [pendingWaReview, setPendingWaReview] = useState<{
+  const [pendingExternalReview, setPendingExternalReview] = useState<{
     nomorSurat: string;
-    waUrl: string;
+    waUrl?: string;
+    mailtoUrl?: string;
   } | null>(null);
 
   const [formData, setFormData] = useState<{
@@ -221,7 +226,23 @@ export const SuratMasuk: React.FC = () => {
         updatedAt: new Date().toISOString()
       });
 
-      // 2. Dispatch in-app, optional email, and WhatsApp notification to sender
+      if (user?.uid) {
+        void syncPublicVerificationRecord({
+          source: 'suratMasuk',
+          jenisSurat: 'Surat Masuk',
+          nomorSurat: reviewItem.nomorSurat,
+          perihal: reviewItem.perihal || '-',
+          tujuan: reviewItem.asalSurat,
+          tanggal: reviewItem.tanggalSurat || reviewItem.tanggalTerima,
+          status: reviewStatus,
+          penandatangan: reviewItem.disposisi || 'Sekretariat Cabang',
+          sourceDocId: reviewItem.id,
+          workspace_id: (reviewItem as any).workspace_id || activeWorkspace?.id,
+          updatedBy: user.uid,
+        });
+      }
+
+      // 2. Dispatch in-app, optional email (SMTP / mailto fallback), and WhatsApp notification to sender
       const targetSenderUid =
         reviewItem.createdBy && reviewItem.createdBy !== 'system'
           ? reviewItem.createdBy
@@ -240,21 +261,25 @@ export const SuratMasuk: React.FC = () => {
       });
 
       const channels: string[] = ['notifikasi aplikasi'];
-      if (result.emailSent) channels.push('email');
+      if (result.emailSent) channels.push('email SMTP');
       if (result.whatsappSent) channels.push('WhatsApp');
 
-      if (!result.whatsappSent && result.waUrl) {
-        setPendingWaReview({
+      const needsWaFallback = !result.whatsappSent && Boolean(result.waUrl);
+      const needsMailFallback = !result.emailSent && Boolean(result.mailtoUrl);
+
+      if (needsWaFallback || needsMailFallback) {
+        setPendingExternalReview({
           nomorSurat: reviewItem.nomorSurat,
-          waUrl: result.waUrl,
+          waUrl: needsWaFallback ? result.waUrl : undefined,
+          mailtoUrl: needsMailFallback ? result.mailtoUrl : undefined,
         });
       } else {
-        setPendingWaReview(null);
+        setPendingExternalReview(null);
       }
 
       showToast(
         `Status "${reviewStatus}" disimpan & dikirim via ${channels.join(' + ')}.${
-          !result.emailSent && reviewEmail ? ' (Email SMTP belum aktif)' : ''
+          needsMailFallback ? ' (Tautan email manual siap)' : ''
         }`,
         'success'
       );
@@ -288,6 +313,21 @@ export const SuratMasuk: React.FC = () => {
           ...workspaceMeta,
           updatedAt: new Date().toISOString()
         });
+        if (user?.uid) {
+          void syncPublicVerificationRecord({
+            source: 'suratMasuk',
+            jenisSurat: 'Surat Masuk',
+            nomorSurat: formData.nomorSurat,
+            perihal: formData.perihal || '-',
+            tujuan: formData.asalSurat,
+            tanggal: formData.tanggalSurat || formData.tanggalTerima,
+            status: formData.status,
+            penandatangan: formData.disposisi || 'Sekretariat Cabang',
+            sourceDocId: editingId,
+            workspace_id: activeWorkspace?.id,
+            updatedBy: user.uid,
+          });
+        }
         await recordWorkspaceAudit(
           'SURAT_MASUK_UPDATED',
           `Memperbarui surat masuk no. ${formData.nomorSurat} (${formData.perihal}).`,
@@ -302,6 +342,21 @@ export const SuratMasuk: React.FC = () => {
           createdAt: new Date().toISOString(),
           createdBy: user?.uid || 'system'
         });
+        if (user?.uid) {
+          void syncPublicVerificationRecord({
+            source: 'suratMasuk',
+            jenisSurat: 'Surat Masuk',
+            nomorSurat: formData.nomorSurat,
+            perihal: formData.perihal || '-',
+            tujuan: formData.asalSurat,
+            tanggal: formData.tanggalSurat || formData.tanggalTerima,
+            status: formData.status,
+            penandatangan: formData.disposisi || 'Sekretariat Cabang',
+            sourceDocId: added.id,
+            workspace_id: activeWorkspace?.id,
+            updatedBy: user.uid,
+          });
+        }
         await recordWorkspaceAudit(
           'SURAT_MASUK_CREATED',
           `Mencatat surat masuk baru no. ${formData.nomorSurat} dari ${formData.asalSurat}.`,
@@ -334,7 +389,11 @@ export const SuratMasuk: React.FC = () => {
     }
     if (!deleteConfirmId) return;
     try {
+      const targetItem = suratList.find((item) => item.id === deleteConfirmId);
       await deleteDoc(doc(db, 'suratMasuk', deleteConfirmId));
+      if (targetItem?.nomorSurat) {
+        void deletePublicVerificationRecord(targetItem.nomorSurat);
+      }
       showToast('Surat berhasil dihapus', 'success');
       setDeleteConfirmId(null);
       await loadSuratPage(true);
@@ -480,23 +539,33 @@ export const SuratMasuk: React.FC = () => {
         </div>
       </div>
 
-      {pendingWaReview && (
+      {pendingExternalReview && (
         <div className="bg-emerald-500/10 border border-emerald-500/30 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
           <p className="text-xs font-semibold text-emerald-400">
-            Notifikasi status surat <strong>{pendingWaReview.nomorSurat}</strong> siap diteruskan via WhatsApp pengirim.
+            Notifikasi status surat <strong>{pendingExternalReview.nomorSurat}</strong> siap diteruskan secara manual ke pengirim.
           </p>
-          <div className="flex items-center gap-2">
-            <a
-              href={pendingWaReview.waUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold"
-            >
-              Kirim via WhatsApp
-            </a>
+          <div className="flex flex-wrap items-center gap-2">
+            {pendingExternalReview.waUrl && (
+              <a
+                href={pendingExternalReview.waUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold"
+              >
+                Kirim via WhatsApp
+              </a>
+            )}
+            {pendingExternalReview.mailtoUrl && (
+              <a
+                href={pendingExternalReview.mailtoUrl}
+                className="px-3.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold inline-flex items-center gap-1.5"
+              >
+                <Mail size={13} /> Kirim via Email
+              </a>
+            )}
             <button
               type="button"
-              onClick={() => setPendingWaReview(null)}
+              onClick={() => setPendingExternalReview(null)}
               className="p-1 text-zinc-400 hover:text-white"
             >
               <X size={15} />

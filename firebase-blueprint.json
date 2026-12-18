@@ -714,6 +714,27 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["authorUid", "authorName", "status", "createdAt"]
+    },
+    "PublicVerification": {
+      "title": "PublicVerification",
+      "description": "Metadata non-PII untuk verifikasi QR publik surat resmi tanpa membuka koleksi persuratan privat",
+      "type": "object",
+      "properties": {
+        "slug": { "type": "string", "maxLength": 128 },
+        "source": { "type": "string", "enum": ["suratKeluar", "suratMasuk", "agendas"] },
+        "jenisSurat": { "type": "string", "maxLength": 60 },
+        "nomorSurat": { "type": "string", "maxLength": 160 },
+        "perihal": { "type": "string", "maxLength": 300 },
+        "tujuan": { "type": "string", "maxLength": 240 },
+        "tanggal": { "type": "string", "maxLength": 40 },
+        "status": { "type": "string", "maxLength": 60 },
+        "penandatangan": { "type": "string", "maxLength": 200 },
+        "sourceDocId": { "type": "string", "maxLength": 160 },
+        "workspace_id": { "type": "string", "maxLength": 160 },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedBy": { "type": "string", "maxLength": 160 }
+      },
+      "required": ["slug", "source", "jenisSurat", "nomorSurat", "perihal", "tujuan", "status", "updatedAt", "updatedBy"]
     }
   },
   "firestore": {
@@ -763,6 +784,7 @@
     "/audit_logs/{logId}": { "schema": "AuditLog", "description": "Rekam jejak audit aksi pribadi di dalam Ruang Kerja Pimpinan" },
     "/workspace_policies/{policyId}": { "schema": "WorkspacePolicy", "description": "Log kebijakan pimpinan per Ruang Kerja" },
     "/workspace_programs/{programId}": { "schema": "WorkspaceProgram", "description": "Program kerja end-to-end per bidang untuk kompilasi LPJ" },
-    "/workspace_notulensi/{notulensiId}": { "schema": "WorkspaceNotulensi", "description": "Notulensi rapat & diskusi pada Kesekretariatan Ruang Kerja Pimpinan" }
+    "/workspace_notulensi/{notulensiId}": { "schema": "WorkspaceNotulensi", "description": "Notulensi rapat & diskusi pada Kesekretariatan Ruang Kerja Pimpinan" },
+    "/public_verifications/{slug}": { "schema": "PublicVerification", "description": "Metadata verifikasi QR surat publik (tanpa PII)" }
   }
 }

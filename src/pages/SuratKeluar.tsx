@@ -2,8 +2,9 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { 
   Plus, Search, Download, Trash2, Edit2, 
-  Calendar, CheckCircle, X, Send, Eye, Camera, Upload, Star
+  Calendar, CheckCircle, X, Send, Eye, Camera, Upload, Star, QrCode, Copy, Check
 } from 'lucide-react';
+import QRCode from 'react-qr-code';
 import { collection, query, orderBy, where, addDoc, updateDoc, deleteDoc, doc, QueryDocumentSnapshot, DocumentData } from 'firebase/firestore';
 import { db } from '../firebase';
 import { useFirebase } from '../components/FirebaseProvider';
@@ -25,6 +26,12 @@ import { useFavorites } from '../hooks/useFavorites';
 import { downloadAuthenticatedFile } from '../utils/safeDownload';
 import { downloadSuratSummaryPdf } from '../utils/letterPdfExport';
 import { buildFavoriteRoute } from '../utils/favoriteNavigation';
+import { copyToClipboard } from '../utils/clipboardUtils';
+import {
+  buildPublicVerificationSlug,
+  deletePublicVerificationRecord,
+  syncPublicVerificationRecord,
+} from '../utils/publicVerification';
 
 export interface SuratKeluarItem {
   id: string;
@@ -63,6 +70,8 @@ export const SuratKeluar: React.FC = () => {
   const [uploading, setUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [detailSurat, setDetailSurat] = useState<SuratKeluarItem | null>(null);
+  const [qrSurat, setQrSurat] = useState<SuratKeluarItem | null>(null);
+  const [copiedQrUrl, setCopiedQrUrl] = useState(false);
   const [previewDoc, setPreviewDoc] = useState<{
     fileUrl: string;
     fileName?: string;
@@ -190,6 +199,21 @@ export const SuratKeluar: React.FC = () => {
           ...workspaceMeta,
           updatedAt: new Date().toISOString()
         });
+        if (user?.uid) {
+          void syncPublicVerificationRecord({
+            source: 'suratKeluar',
+            jenisSurat: 'Surat Keluar',
+            nomorSurat: formData.nomorSurat,
+            perihal: formData.perihal || '-',
+            tujuan: formData.tujuanSurat,
+            tanggal: formData.tanggalKirim,
+            status: formData.status,
+            penandatangan: formData.penandatangan,
+            sourceDocId: editingId,
+            workspace_id: activeWorkspace?.id,
+            updatedBy: user.uid,
+          });
+        }
         await recordWorkspaceAudit(
           'SURAT_KELUAR_UPDATED',
           `Memperbarui arsip surat keluar no. ${formData.nomorSurat} (${formData.perihal}).`,
@@ -218,6 +242,21 @@ export const SuratKeluar: React.FC = () => {
           createdAt: new Date().toISOString(),
           createdBy: user?.uid || 'system'
         });
+        if (user?.uid) {
+          void syncPublicVerificationRecord({
+            source: 'suratKeluar',
+            jenisSurat: 'Surat Keluar',
+            nomorSurat: formData.nomorSurat,
+            perihal: formData.perihal || '-',
+            tujuan: formData.tujuanSurat,
+            tanggal: formData.tanggalKirim,
+            status: formData.status,
+            penandatangan: formData.penandatangan,
+            sourceDocId: added.id,
+            workspace_id: activeWorkspace?.id,
+            updatedBy: user.uid,
+          });
+        }
         await recordWorkspaceAudit(
           'SURAT_KELUAR_CREATED',
           `Mencatat surat keluar baru no. ${formData.nomorSurat} tujuan ${formData.tujuanSurat}.`,
@@ -248,6 +287,26 @@ export const SuratKeluar: React.FC = () => {
     }
   };
 
+  const handleOpenQrModal = (s: SuratKeluarItem) => {
+    setCopiedQrUrl(false);
+    setQrSurat(s);
+    if (user?.uid) {
+      void syncPublicVerificationRecord({
+        source: 'suratKeluar',
+        jenisSurat: 'Surat Keluar',
+        nomorSurat: s.nomorSurat,
+        perihal: s.perihal || '-',
+        tujuan: s.tujuanSurat,
+        tanggal: s.tanggalKirim,
+        status: s.status,
+        penandatangan: s.penandatangan,
+        sourceDocId: s.id,
+        workspace_id: (s as any).workspace_id || activeWorkspace?.id,
+        updatedBy: user.uid,
+      });
+    }
+  };
+
   const handleDelete = async () => {
     if (!canEditDatabase) {
       showToast('Akses ditolak: Hanya Admin dan Developer yang dapat menghapus surat keluar.', 'error');
@@ -256,7 +315,11 @@ export const SuratKeluar: React.FC = () => {
     }
     if (!deleteConfirmId) return;
     try {
+      const targetItem = suratList.find((item) => item.id === deleteConfirmId);
       await deleteDoc(doc(db, 'suratKeluar', deleteConfirmId));
+      if (targetItem?.nomorSurat) {
+        void deletePublicVerificationRecord(targetItem.nomorSurat);
+      }
       showToast('Surat keluar berhasil dihapus', 'success');
       setDeleteConfirmId(null);
       await loadSuratPage(true);
@@ -621,6 +684,15 @@ export const SuratKeluar: React.FC = () => {
                             </button>
                           </>
                         )}
+                        <button
+                          type="button"
+                          onClick={() => handleOpenQrModal(s)}
+                          className="p-2 rounded-xl bg-[var(--bg-app)] border border-transparent hover:border-emerald-500/30 text-[var(--text-muted)] hover:text-emerald-400 transition-colors cursor-pointer"
+                          title="QR Verifikasi Publik Surat"
+                          aria-label="QR Verifikasi Publik Surat"
+                        >
+                          <QrCode size={14} />
+                        </button>
                         {canEditDatabase && (
                           <>
                             <button
@@ -943,6 +1015,17 @@ export const SuratKeluar: React.FC = () => {
               <button
                 type="button"
                 onClick={() => {
+                  const target = detailSurat;
+                  setDetailSurat(null);
+                  handleOpenQrModal(target);
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600/15 hover:bg-emerald-600/25 border border-emerald-500/30 text-emerald-400 text-xs font-bold cursor-pointer"
+              >
+                <QrCode size={14} /> QR Verifikasi
+              </button>
+              <button
+                type="button"
+                onClick={() => {
                   const fname = downloadSuratSummaryPdf({
                     jenis: 'Surat Keluar',
                     nomorSurat: detailSurat.nomorSurat,
@@ -962,6 +1045,69 @@ export const SuratKeluar: React.FC = () => {
                 <Download size={14} /> Unduh Lembar Arsip PDF
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {qrSurat && (
+        <div className="fixed inset-0 z-[845] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-sm rounded-2xl bg-[var(--bg-card)] border border-[var(--border-main)] p-5 space-y-4 shadow-2xl">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-black text-[var(--text-main)] flex items-center gap-2">
+                  <QrCode size={16} className="text-emerald-400" />
+                  QR Verifikasi Surat Resmi
+                </h3>
+                <p className="text-[11px] font-mono text-rose-400 mt-0.5 break-all">
+                  {qrSurat.nomorSurat}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setQrSurat(null)}
+                className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-main)]"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            {(() => {
+              const slug = buildPublicVerificationSlug(qrSurat.nomorSurat);
+              const verifyUrl = `${window.location.origin}/verify/${encodeURIComponent(slug || qrSurat.id)}`;
+              return (
+                <>
+                  <div className="bg-white p-4 rounded-2xl flex items-center justify-center mx-auto w-fit border border-zinc-200">
+                    <QRCode value={verifyUrl} size={172} />
+                  </div>
+                  <p className="text-[11px] text-[var(--text-muted)] text-center leading-relaxed">
+                    Pindai QR ini untuk memverifikasi keaslian surat secara publik tanpa perlu login.
+                  </p>
+                  <div className="flex items-center gap-2 bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl p-2">
+                    <input
+                      type="text"
+                      readOnly
+                      value={verifyUrl}
+                      className="flex-1 bg-transparent text-[10px] font-mono text-[var(--text-main)] outline-none min-w-0"
+                    />
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const ok = await copyToClipboard(verifyUrl);
+                        if (ok) {
+                          setCopiedQrUrl(true);
+                          showToast('Tautan verifikasi QR disalin', 'success');
+                          setTimeout(() => setCopiedQrUrl(false), 2000);
+                        }
+                      }}
+                      className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-bold flex items-center gap-1 shrink-0"
+                    >
+                      {copiedQrUrl ? <Check size={12} /> : <Copy size={12} />}
+                      {copiedQrUrl ? 'Disalin' : 'Salin'}
+                    </button>
+                  </div>
+                </>
+              );
+            })()}
           </div>
         </div>
       )}

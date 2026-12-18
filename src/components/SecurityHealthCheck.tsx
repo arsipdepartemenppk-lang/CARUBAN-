@@ -64,6 +64,18 @@ export const SecurityHealthCheck: React.FC<SecurityHealthCheckProps> = ({
   const [showScanDetails, setShowScanResult] = useState(false);
   const [deepAudit, setDeepAudit] = useState<any>(null);
   const [loadingDeepAudit, setLoadingDeepAudit] = useState(false);
+  const [integrationsStatus, setIntegrationsStatus] = useState<{
+    geminiConfigured: boolean;
+    smtpConfigured: boolean;
+    whatsappGatewayConfigured: boolean;
+    whatsappProvider: string;
+    cloudinaryConfigured: boolean;
+    googleCalendarOAuthConfigured: boolean;
+    googleMapsKeyConfigured: boolean;
+    mediaStorageMode: string;
+    publicVerifyRestReady: boolean;
+  } | null>(null);
+  const [loadingIntegrations, setLoadingIntegrations] = useState(false);
 
   const fetchWafStats = async () => {
     try {
@@ -74,6 +86,21 @@ export const SecurityHealthCheck: React.FC<SecurityHealthCheckProps> = ({
       }
     } catch (e) {
       console.warn('WAF stats fetch error:', e);
+    }
+  };
+
+  const fetchIntegrationsStatus = async () => {
+    setLoadingIntegrations(true);
+    try {
+      const res = await authFetch('/api/system/integrations-status');
+      if (res.ok) {
+        const data = await res.json();
+        setIntegrationsStatus(data);
+      }
+    } catch (e) {
+      console.warn('Integrations status fetch notice:', e);
+    } finally {
+      setLoadingIntegrations(false);
     }
   };
 
@@ -122,6 +149,7 @@ export const SecurityHealthCheck: React.FC<SecurityHealthCheckProps> = ({
 
   useEffect(() => {
     fetchWafStats();
+    fetchIntegrationsStatus();
     const interval = setInterval(fetchWafStats, 10000);
     return () => clearInterval(interval);
   }, []);
@@ -472,6 +500,112 @@ export const SecurityHealthCheck: React.FC<SecurityHealthCheckProps> = ({
               <span className="text-[9px] text-zinc-500 block">Middleware Enforcement</span>
             </div>
           </div>
+        </div>
+      </div>
+
+      {/* 1B. STATUS INTEGRASI EKSTERNAL & PENYIMPANAN MEDIA */}
+      <div className="bg-[var(--bg-card)] border border-[var(--border-main)] rounded-3xl p-6 shadow-lg space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[var(--border-main)] pb-4">
+          <div>
+            <h3 className="text-base md:text-lg font-black text-[var(--text-main)] flex items-center gap-2">
+              <Server size={18} className="text-emerald-400" />
+              Integrasi Eksternal &amp; Penyimpanan Media
+            </h3>
+            <p className="text-xs text-[var(--text-muted)] mt-0.5">
+              Status kesiapan layanan pihak ketiga dan persistensi unggahan berkas (tanpa mengekspos kredensial).
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={fetchIntegrationsStatus}
+            disabled={loadingIntegrations}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] hover:border-emerald-500/40 text-xs font-bold text-[var(--text-main)] self-start sm:self-auto"
+          >
+            <RefreshCw size={13} className={loadingIntegrations ? 'animate-spin' : ''} />
+            Muat Ulang Status
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+          {[
+            {
+              label: 'Verifikasi QR Publik',
+              ready: Boolean(integrationsStatus?.publicVerifyRestReady),
+              detail: integrationsStatus?.publicVerifyRestReady
+                ? 'REST + Rules Single-Doc Aktif'
+                : 'Belum Terkonfigurasi',
+            },
+            {
+              label: 'Email SMTP (Nodemailer)',
+              ready: Boolean(integrationsStatus?.smtpConfigured),
+              detail: integrationsStatus?.smtpConfigured
+                ? 'SMTP Transport Aktif'
+                : 'Mode Fallback mailto: Aktif',
+            },
+            {
+              label: 'WhatsApp Gateway',
+              ready: Boolean(integrationsStatus?.whatsappGatewayConfigured),
+              detail: integrationsStatus?.whatsappGatewayConfigured
+                ? `Gateway Aktif (${integrationsStatus.whatsappProvider})`
+                : 'Mode Fallback wa.me Aktif',
+            },
+            {
+              label: 'Penyimpanan Media',
+              ready: Boolean(
+                integrationsStatus?.cloudinaryConfigured ||
+                  integrationsStatus?.mediaStorageMode === 'persistent_disk'
+              ),
+              detail:
+                integrationsStatus?.mediaStorageMode === 'cloudinary'
+                  ? 'Cloudinary Cloud (Permanen)'
+                  : integrationsStatus?.mediaStorageMode === 'persistent_disk'
+                    ? 'Persistent Disk + SQLite'
+                    : 'SQLite /tmp (Non-Permanen)',
+            },
+            {
+              label: 'Google Calendar OAuth',
+              ready: Boolean(integrationsStatus?.googleCalendarOAuthConfigured),
+              detail: integrationsStatus?.googleCalendarOAuthConfigured
+                ? 'OAuth 2.0 Siap'
+                : 'Env OAuth Belum Diatur',
+            },
+            {
+              label: 'Gemini AI Server Proxy',
+              ready: Boolean(integrationsStatus?.geminiConfigured),
+              detail: integrationsStatus?.geminiConfigured
+                ? 'API Key Server Aktif'
+                : 'GEMINI_API_KEY Belum Diatur',
+            },
+            {
+              label: 'Google Maps Embed / Geocode',
+              ready: Boolean(integrationsStatus?.googleMapsKeyConfigured),
+              detail: integrationsStatus?.googleMapsKeyConfigured
+                ? 'Maps Key Aktif (+ OSM Proxy)'
+                : 'Menggunakan OSM Proxy Gratis',
+            },
+          ].map((item) => (
+            <div
+              key={item.label}
+              className="p-3.5 rounded-2xl bg-[var(--bg-app)] border border-[var(--border-main)] flex flex-col justify-between gap-2"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-bold text-[var(--text-main)]">{item.label}</span>
+                {item.ready ? (
+                  <CheckCircle2 size={15} className="text-emerald-400 shrink-0" />
+                ) : (
+                  <AlertTriangle size={15} className="text-amber-400 shrink-0" />
+                )}
+              </div>
+              <span
+                className={cn(
+                  'text-[11px] font-semibold',
+                  item.ready ? 'text-emerald-400' : 'text-amber-400'
+                )}
+              >
+                {item.detail}
+              </span>
+            </div>
+          ))}
         </div>
       </div>
 

@@ -28,6 +28,7 @@ import {
   type SkVerificationEvaluation,
   type VerifiedWorkspaceSkPayload,
 } from '../utils/skVerifyUtils';
+import { buildPublicVerificationSlug } from '../utils/publicVerification';
 import { LOGO_IPNU, LOGO_IPPNU } from '../utils/pdfUtils';
 import { isValidSkStructureEntry } from '../utils/skParser';
 import type { WorkspaceSkSummaryMember } from '../types/workspace';
@@ -170,30 +171,60 @@ const VerifySurat: React.FC = () => {
       setSkNotFound(false);
 
       try {
-        const res = await fetch(`/api/surat/verify/${encodeURIComponent(letterId)}`);
-        if (res.ok) {
-          const data = await res.json();
-          if (data?.valid && active) {
-            setSuratData({
-              nomorSurat: data.nomorSurat || letterId.replace(/-/g, '/'),
-              jenisSurat: data.jenisSurat,
-              perihal: data.perihal || '-',
-              tujuan: data.tujuan || '-',
-              tanggal: data.tanggal || null,
-              status: data.status,
-              penandatangan: data.penandatangan,
-            });
-            return;
+        const decoded = decodeURIComponent(letterId);
+        const slug = buildPublicVerificationSlug(decoded);
+        let apiStatus = 0;
+
+        try {
+          const res = await fetch(`/api/surat/verify/${encodeURIComponent(letterId)}`);
+          apiStatus = res.status;
+          if (res.ok) {
+            const data = await res.json();
+            if (data?.valid && active) {
+              setSuratData({
+                nomorSurat: data.nomorSurat || letterId.replace(/-/g, '/'),
+                jenisSurat: data.jenisSurat,
+                perihal: data.perihal || '-',
+                tujuan: data.tujuan || '-',
+                tanggal: data.tanggal || null,
+                status: data.status,
+                penandatangan: data.penandatangan,
+              });
+              return;
+            }
+          }
+        } catch {
+          // Network/API endpoint unavailable; continue to Firestore public_verifications single-doc fallback
+        }
+
+        // Unauthenticated single-doc lookup against /public_verifications/{slug}
+        if (slug) {
+          try {
+            const publicSnap = await getDoc(doc(db, 'public_verifications', slug));
+            if (publicSnap.exists() && active) {
+              const raw = publicSnap.data() as any;
+              setSuratData({
+                nomorSurat: raw.nomorSurat || decoded.replace(/-/g, '/'),
+                jenisSurat: raw.jenisSurat || 'Surat Resmi',
+                perihal: raw.perihal || '-',
+                tujuan: raw.tujuan || '-',
+                tanggal: raw.tanggal || null,
+                status: raw.status || 'Tercatat',
+                penandatangan: raw.penandatangan || 'PC IPNU-IPPNU Kabupaten Cirebon',
+              });
+              return;
+            }
+          } catch (fsPublicErr) {
+            console.warn('Public verification Firestore lookup notice:', fsPublicErr);
           }
         }
 
-        if (res.status === 404) {
+        if (apiStatus === 404 && !auth.currentUser) {
           if (active) setSuratData(null);
           return;
         }
 
         if (auth.currentUser) {
-          const decoded = decodeURIComponent(letterId);
           const originalNomor = decoded.replace(/-/g, '/');
           const candidates = Array.from(new Set([decoded, originalNomor]));
           const collections: Array<{
@@ -240,7 +271,7 @@ const VerifySurat: React.FC = () => {
           return;
         }
 
-        if (res.status === 503 && active) {
+        if (apiStatus === 503 && active) {
           setServiceUnavailable(true);
         }
         if (active) setSuratData(null);
