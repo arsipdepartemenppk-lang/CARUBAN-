@@ -485,16 +485,24 @@ export function buildMasterPkPatchFromWorkspace(
   }
 
   const nextStatusAktif = computeMasterPkStatusAktif(effectiveEnd, computedMk);
-  if (workspace.status_sk === 'active' && pk.statusAktif !== nextStatusAktif) {
-    patch.statusAktif = nextStatusAktif;
-    patch.status = mapStatusAktifToLegacyStatus(nextStatusAktif);
+  const nextLegacyStatus = mapStatusAktifToLegacyStatus(nextStatusAktif);
+  if (workspace.status_sk === 'active') {
+    if (pk.statusAktif !== nextStatusAktif) {
+      patch.statusAktif = nextStatusAktif;
+    }
+    if (pk.status !== nextLegacyStatus) {
+      patch.status = nextLegacyStatus;
+    }
   } else if (
     options?.overwriteStatus &&
-    (workspace.status_sk === 'expired' || workspace.status_sk === 'rejected') &&
-    pk.statusAktif !== 'Perlu Revitalisasi'
+    (workspace.status_sk === 'expired' || workspace.status_sk === 'rejected')
   ) {
-    patch.statusAktif = 'Perlu Revitalisasi';
-    patch.status = 'Non Aktif';
+    if (pk.statusAktif !== 'Perlu Revitalisasi') {
+      patch.statusAktif = 'Perlu Revitalisasi';
+    }
+    if (pk.status !== 'Non Aktif') {
+      patch.status = 'Non Aktif';
+    }
   }
 
   if (!String(pk.kecamatan || '').trim()) {

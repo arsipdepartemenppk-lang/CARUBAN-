@@ -1098,13 +1098,16 @@ async function fetchDriveFileBuffer(fileId: string, isGoogleDoc = false): Promis
   throw lastErr || new Error('Download failed');
 }
 
-export function registerSkDriveParserRoutes(app: express.Express) {
+export function registerSkDriveParserRoutes(
+  app: express.Express,
+  requireAuth: express.RequestHandler
+) {
   const upload = multer({
     storage: multer.memoryStorage(),
     limits: { fileSize: 15 * 1024 * 1024 },
   });
 
-  app.get('/api/drive-pk/scan', async (req, res) => {
+  app.get('/api/drive-pk/scan', requireAuth, async (req, res) => {
     try {
       const rawFolderId = String(req.query.folderId || '1z2m705-gE8pzaXhWwV2VU_y4n-YoWLFx').trim();
       const folderMatch = rawFolderId.match(/\/folders\/([a-zA-Z0-9_-]+)/);
@@ -1290,7 +1293,7 @@ export function registerSkDriveParserRoutes(app: express.Express) {
     }
   });
 
-  app.post('/api/drive-pk/parse-upload', upload.single('file'), async (req, res) => {
+  app.post('/api/drive-pk/parse-upload', requireAuth, upload.single('file'), async (req, res) => {
     try {
       const file = req.file;
       if (!file) {

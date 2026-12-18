@@ -50,7 +50,7 @@ export const GlobalSearch: React.FC = () => {
       const canReadMembersBroad = isPKOrAbove(role);
       const collections = [
         { id: 'members', label: 'Anggota', icon: User, route: 'anggota', allowed: Boolean(user?.uid) },
-        { id: 'pks', label: 'Master PK', icon: MapPin, route: 'master-pk', allowed: true },
+        { id: 'master_pk', label: 'Master PK', icon: MapPin, route: 'master-pk', allowed: true },
         { id: 'agendas', label: 'Agenda', icon: Calendar, route: 'agenda', allowed: true },
         { id: 'suratMasuk', label: 'Surat Masuk', icon: FileText, route: 'surat-masuk', allowed: isPROrAbove(role) },
         { id: 'suratKeluar', label: 'Surat Keluar', icon: FileText, route: 'surat-keluar', allowed: isPROrAbove(role) },
@@ -95,10 +95,10 @@ export const GlobalSearch: React.FC = () => {
             label: col.label,
             icon: col.icon,
             route: col.route,
-            title: data.namaLengkap || data.namaPK || data.title || data.judul || data.noSurat || data.perihal || data.targetLembaga || docSnap.id,
-            subtitle: data.nomorIndukAnggota || data.pkId || data.jabatan || data.asalSurat || data.location || data.tglSurat || data.lokasi || '',
+            title: data.namaLengkap || data.namaPk || data.namaPK || data.title || data.judul || data.noSurat || data.nomorSurat || data.perihal || data.targetLembaga || docSnap.id,
+            subtitle: data.nomorIndukAnggota || data.zona || data.kecamatan || data.pkId || data.jabatan || data.asalSurat || data.location || data.tglSurat || data.lokasi || '',
             date,
-            status: data.status,
+            status: data.statusAktif || data.status,
             raw: data
           });
         });
@@ -204,6 +204,9 @@ export const GlobalSearch: React.FC = () => {
                   <input type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)} className="bg-zinc-900 border border-zinc-800 rounded-xl p-2 text-xs text-zinc-400" />
                   <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} className="bg-zinc-900 border border-zinc-800 rounded-xl p-2 text-xs text-zinc-400">
                     <option value="Semua">Semua Status</option>
+                    <option value="Aktif">Aktif</option>
+                    <option value="Masa Tenggang">Masa Tenggang</option>
+                    <option value="Perlu Revitalisasi">Perlu Revitalisasi</option>
                     <option value="Diproses">Diproses</option>
                     <option value="Selesai">Selesai</option>
                     <option value="Ditolak">Ditolak</option>

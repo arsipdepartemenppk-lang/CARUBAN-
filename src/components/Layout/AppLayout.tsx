@@ -5,7 +5,7 @@ import {
   Menu, X, Calendar, Book, 
   GraduationCap, FileCheck, Database, ShieldCheck, LogOut, Settings,
   Compass, Search, Bell, Trophy, BookOpenText, BookOpen,
-  ChevronDown, QrCode, FolderKanban
+  ChevronDown, QrCode, FolderKanban, Heart
 } from 'lucide-react';
 import { useFirebase } from '../FirebaseProvider';
 import { useTheme } from '../ThemeProvider';
@@ -259,7 +259,8 @@ export default function AppLayout() {
         { name: 'Amaliah', icon: Book, path: '/amaliah' },
         { name: 'Perpustakaan Digital', icon: Search, path: '/perpustakaan' },
         { name: 'Kaderisasi', icon: GraduationCap, path: '/kaderisasi' },
-        { name: 'Beasiswa', icon: FileCheck, path: '/beasiswa' }
+        { name: 'Beasiswa', icon: FileCheck, path: '/beasiswa' },
+        { name: 'Koin Khidmat', icon: Heart, path: '/donasi' }
       ] as NavSubItem[]
     },
     { 

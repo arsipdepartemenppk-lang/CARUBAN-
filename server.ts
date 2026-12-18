@@ -2317,7 +2317,7 @@ Aturan:
 
   // Register modular library proxy routes (Google Drive public shelves + Archive.org PDF/OCR proxies)
   registerLibraryProxyRoutes(app);
-  registerSkDriveParserRoutes(app);
+  registerSkDriveParserRoutes(app, requireAuth);
 
   app.use('/api/*', (req, res) => {
     res.status(404).json({ error: `API route not found: ${req.originalUrl}` });

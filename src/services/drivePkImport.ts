@@ -1,5 +1,6 @@
 import { collection, doc, getDocs, limit, query, where } from 'firebase/firestore';
 import { db } from '../firebase';
+import { authFetch } from '../utils/authFetch';
 import { Workspace } from '../types/workspace';
 import { isValidLatLng, resolveEntityCoordinates } from '../utils/coordinateSync';
 import { BatchedWriteOp, commitBatchedWrites, makeDocRef } from '../utils/firestoreBatch';
@@ -134,7 +135,7 @@ export async function scanKomisariatFromDriveFolder(
   records: ParsedDrivePkRecord[];
 }> {
   const folderId = extractDriveFolderId(folderUrlOrId);
-  const res = await fetch(
+  const res = await authFetch(
     `/api/drive-pk/scan?folderId=${encodeURIComponent(folderId)}${refresh ? '&refresh=1' : ''}`
   );
   const payload = await res.json().catch(() => ({}));
@@ -172,7 +173,7 @@ export async function scanKomisariatFromDriveFolder(
 export async function parseUploadedSkFile(file: File): Promise<ParsedDrivePkRecord> {
   const formData = new FormData();
   formData.append('file', file);
-  const res = await fetch('/api/drive-pk/parse-upload', {
+  const res = await authFetch('/api/drive-pk/parse-upload', {
     method: 'POST',
     body: formData,
   });
