@@ -12,11 +12,6 @@ import {
   X,
   MessageSquareText,
   BookOpenCheck,
-  RefreshCw,
-  ExternalLink,
-  FolderOpen,
-  Download,
-  AlertCircle,
   Loader2,
   Star,
 } from 'lucide-react';
@@ -36,20 +31,6 @@ import {
   type BookCategory,
 } from '../data/perpustakaanData';
 const PdfBookReader = lazyWithRetry(() => import('../components/PdfBookReader'));
-import {
-  DRIVE_LIBRARY_FOLDER_URL,
-  clearDriveAccessToken,
-  connectGoogleDrive,
-  downloadDriveBookFile,
-  fetchDriveBookPayload,
-  fetchDriveLibraryBooks,
-  fetchPublicDriveLibraryBooks,
-  getDriveAccessToken,
-  getDriveReaderFormat,
-  initDriveAuth,
-  isDriveBookPdfReadable,
-  type DriveLibraryResult,
-} from '../services/googleDriveLibrary';
 
 interface ChatMessage {
   role: 'user' | 'ai';
@@ -80,7 +61,6 @@ const LOCAL_SHELVES: {
 const CATEGORY_FILTERS: readonly ('Semua' | 'Favorite' | BookCategory)[] = [
   'Semua',
   'Favorite',
-  'Koleksi Google Drive',
   'Pedoman IPNU',
   'Pedoman IPPNU',
   'Khazanah Aswaja',
@@ -95,49 +75,6 @@ const CATEGORY_FILTERS: readonly ('Semua' | 'Favorite' | BookCategory)[] = [
   'Fikih, Akhlak & Pendidikan',
   'Sains, Sastra & Literasi Umum',
 ];
-
-const GoogleSignInButton: React.FC<{
-  onClick: () => void;
-  loading?: boolean;
-  label?: string;
-}> = ({ onClick, loading = false, label = 'Sign in with Google' }) => (
-  <button
-    type="button"
-    onClick={onClick}
-    disabled={loading}
-    className="inline-flex items-center justify-center gap-3 h-10 px-4 rounded-md bg-white hover:bg-zinc-100 active:bg-zinc-200 text-[#1f1f1f] border border-[#747775]/40 text-sm font-medium shadow-sm transition-colors disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer"
-  >
-    {loading ? (
-      <Loader2 size={18} className="animate-spin text-zinc-700" />
-    ) : (
-      <svg
-        width="18"
-        height="18"
-        viewBox="0 0 48 48"
-        aria-hidden="true"
-        className="shrink-0 block"
-      >
-        <path
-          fill="#EA4335"
-          d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
-        />
-        <path
-          fill="#4285F4"
-          d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
-        />
-        <path
-          fill="#FBBC05"
-          d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
-        />
-        <path
-          fill="#34A853"
-          d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
-        />
-      </svg>
-    )}
-    <span>{loading ? 'Menghubungkan...' : label}</span>
-  </button>
-);
 
 const MessageBubble = React.memo(({ msg }: { msg: ChatMessage }) => (
   <motion.div
@@ -282,7 +219,7 @@ const BookShelfCard: React.FC<{
           {book.title}
         </h3>
         <p className="mt-1 text-[11px] text-slate-500 dark:text-zinc-400 truncate">
-          {book.sourceType === 'gdrive' && book.subtitle ? book.subtitle : book.category}
+          {book.category}
         </p>
       </button>
     </div>
@@ -435,19 +372,15 @@ const ShelfCarousel: React.FC<{
 
 type SapaanMode = 'Rekan/Rekanita' | 'Rekan' | 'Rekanita';
 
-const buildCatalogSummary = (
-  extraDriveBooks: DigitalBook[] = [],
-  totalArchiveCount = DIGITAL_BOOKS.length
-) => {
-  const coreAndCurated = [...extraDriveBooks.slice(0, 15), ...DIGITAL_BOOKS.slice(0, 30)]
+const buildCatalogSummary = (totalArchiveCount = DIGITAL_BOOKS.length) => {
+  const curated = DIGITAL_BOOKS.slice(0, 35)
     .map((b) => `- [${b.shelf}] "${b.title}" (${b.category})`)
     .join('\n');
-  return `${coreAndCurated}\n\n(Total katalog perpustakaan: ${totalArchiveCount.toLocaleString('id-ID')} koleksi buku & arsip digital.)`;
+  return `${curated}\n\n(Total katalog perpustakaan: ${totalArchiveCount.toLocaleString('id-ID')} koleksi buku & arsip digital.)`;
 };
 
 const retrieveRelevantChapters = (
   userMsg: string,
-  extraDriveBooks: DigitalBook[] = [],
   allCatalogBooks: DigitalBook[] = DIGITAL_BOOKS
 ) => {
   const normalizedQuery = userMsg.toLowerCase();
@@ -462,7 +395,7 @@ const retrieveRelevantChapters = (
     content: string;
   }[] = [];
 
-  for (const book of [...extraDriveBooks, ...allCatalogBooks]) {
+  for (const book of allCatalogBooks) {
     if (book.chapters.length === 0) {
       const quickMeta = `${book.title} ${book.author} ${book.category} ${book.description || ''}`.toLowerCase();
       let score = 0;
@@ -475,7 +408,7 @@ const retrieveRelevantChapters = (
           score,
           book,
           chapterTitle: book.shelf,
-          content: `${book.description}${book.driveWebViewLink ? ` (Tautan: ${book.driveWebViewLink})` : ''}`,
+          content: book.description,
         });
       }
       continue;
@@ -548,17 +481,7 @@ const PerpustakaanAI: React.FC = () => {
   const [public10kBooks, setPublic10kBooks] = useState<DigitalBook[]>([]);
   const [loadingPublic10k, setLoadingPublic10k] = useState(true);
   const [selectedBook, setSelectedBook] = useState<DigitalBook | null>(null);
-  const [nonPdfBook, setNonPdfBook] = useState<DigitalBook | null>(null);
-  const [downloadingNonPdf, setDownloadingNonPdf] = useState(false);
   const handledOpenBookIdRef = useRef<string | null>(null);
-
-  // Google Drive Library state (access token cached in memory only)
-  const [driveToken, setDriveToken] = useState<string | null>(() => getDriveAccessToken());
-  const [driveConnectedEmail, setDriveConnectedEmail] = useState<string | null>(null);
-  const [driveConnecting, setDriveConnecting] = useState(false);
-  const [driveLoading, setDriveLoading] = useState(false);
-  const [driveError, setDriveError] = useState<string | null>(null);
-  const [driveData, setDriveData] = useState<DriveLibraryResult | null>(null);
 
   const scrollRef = useRef<HTMLDivElement>(null);
 
@@ -567,75 +490,6 @@ const PerpustakaanAI: React.FC = () => {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }
   }, [messages]);
-
-  const DRIVE_CATALOG_CACHE_KEY = 'caruban_drive_catalog_cache_v1';
-
-  const loadPublicDriveBooks = async (forceRefresh = false) => {
-    setDriveLoading(true);
-    setDriveError(null);
-    try {
-      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-        try {
-          const cached = localStorage.getItem(DRIVE_CATALOG_CACHE_KEY);
-          if (cached) {
-            setDriveData(JSON.parse(cached));
-          }
-        } catch {
-          // Ignore
-        }
-        return;
-      }
-      const result = await fetchPublicDriveLibraryBooks(forceRefresh);
-      setDriveData(result);
-      try {
-        localStorage.setItem(DRIVE_CATALOG_CACHE_KEY, JSON.stringify(result));
-      } catch {
-        // Ignore storage quota
-      }
-    } catch (err: unknown) {
-      try {
-        const cached = localStorage.getItem(DRIVE_CATALOG_CACHE_KEY);
-        if (cached) {
-          setDriveData(JSON.parse(cached));
-          return;
-        }
-      } catch {
-        // Ignore
-      }
-      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-        return;
-      }
-      const msg = err instanceof Error ? err.message : '';
-      setDriveError(msg || 'Gagal memuat koleksi ebook dari Google Drive.');
-    } finally {
-      setDriveLoading(false);
-    }
-  };
-
-  const loadDriveBooks = async (tokenToUse: string) => {
-    setDriveLoading(true);
-    setDriveError(null);
-    try {
-      const result = await fetchDriveLibraryBooks(tokenToUse);
-      setDriveData(result);
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : '';
-      if (msg === 'DRIVE_UNAUTHORIZED') {
-        clearDriveAccessToken();
-        setDriveToken(null);
-        await loadPublicDriveBooks(true);
-      } else if (msg.startsWith('DRIVE_ACCESS_ERROR:')) {
-        const detail = msg.replace('DRIVE_ACCESS_ERROR:', '');
-        setDriveError(
-          `Akun Google ini belum memiliki akses ke folder perpustakaan (${detail}). Pastikan Anda login dengan akun yang diberi akses atau folder telah dibagikan.`
-        );
-      } else {
-        setDriveError(msg || 'Gagal memuat koleksi ebook dari Google Drive.');
-      }
-    } finally {
-      setDriveLoading(false);
-    }
-  };
 
   useEffect(() => {
     let active = true;
@@ -651,48 +505,10 @@ const PerpustakaanAI: React.FC = () => {
         if (active) setLoadingPublic10k(false);
       });
 
-    // Load public Drive library immediately on mount so full source ebooks are ready
-    loadPublicDriveBooks(false);
-
-    const unsub = initDriveAuth(
-      (user, token) => {
-        setDriveToken(token);
-        setDriveConnectedEmail(user.email);
-      },
-      () => {
-        setDriveToken(null);
-        setDriveConnectedEmail(null);
-      }
-    );
     return () => {
       active = false;
-      unsub();
     };
   }, []);
-
-  useEffect(() => {
-    if (driveToken) {
-      loadDriveBooks(driveToken);
-    }
-  }, [driveToken]);
-
-  const handleConnectDrive = async () => {
-    setDriveConnecting(true);
-    setDriveError(null);
-    try {
-      const { user, accessToken } = await connectGoogleDrive();
-      setDriveToken(accessToken);
-      setDriveConnectedEmail(user.email);
-      await loadDriveBooks(accessToken);
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Gagal menghubungkan Google Drive.';
-      if (!msg.includes('popup-closed-by-user')) {
-        setDriveError(msg);
-      }
-    } finally {
-      setDriveConnecting(false);
-    }
-  };
 
   const handleSend = async (message: string = input) => {
     if (!message.trim() || loading) return;
@@ -712,13 +528,11 @@ const PerpustakaanAI: React.FC = () => {
     setMessages((prev) => [...prev, { role: 'user', text: userMsg }, { role: 'ai', text: '' }]);
     setLoading(true);
 
-    const driveBooksList = driveData?.books || [];
     const { relevantContext, internalSources } = retrieveRelevantChapters(
       userMsg,
-      driveBooksList,
       allLocalBooks
     );
-    const catalogIndex = buildCatalogSummary(driveBooksList, allLocalBooks.length);
+    const catalogIndex = buildCatalogSummary(allLocalBooks.length);
 
     const contextStr =
       relevantContext.length > 0
@@ -960,7 +774,6 @@ ${catalogIndex}${contextStr}`;
     }
   };
 
-  const driveBooks = driveData?.books || [];
   const allLocalBooks = useMemo(
     () => [...DIGITAL_BOOKS, ...public10kBooks],
     [public10kBooks]
@@ -992,22 +805,15 @@ ${catalogIndex}${contextStr}`;
   };
 
   const handleToggleFavoriteBook = async (book: DigitalBook) => {
-    const readerFmt =
-      book.sourceType === 'gdrive'
-        ? getDriveReaderFormat(book.driveMimeType, book.driveFileName || book.title)
-        : 'pdf';
-    const resolvedFileType =
-      readerFmt === 'pdf' ? 'application/pdf' : book.driveMimeType || 'application/pdf';
-
     const added = await toggleFavorite({
       itemId: book.id,
       type: 'dokumen_perpustakaan',
       title: book.title,
       subtitle: `${book.category} · ${book.author}`,
       route: buildFavoriteRoute('/perpustakaan', book.id),
-      fileUrl: book.pdfUrl || book.driveWebViewLink || book.sourceUrl || undefined,
-      fileName: book.driveFileName || book.title,
-      fileType: resolvedFileType,
+      fileUrl: book.pdfUrl || book.sourceUrl || undefined,
+      fileName: book.title,
+      fileType: 'application/pdf',
     });
     showToast(
       added ? 'Dokumen ditambahkan ke Favorite' : 'Dokumen dihapus dari Favorite',
@@ -1021,10 +827,9 @@ ${catalogIndex}${contextStr}`;
   );
 
   const favoriteBooks = useMemo(() => {
-    const combined = [...driveBooks, ...allLocalBooks];
     const seen = new Set<string>();
     const result: DigitalBook[] = [];
-    for (const b of combined) {
+    for (const b of allLocalBooks) {
       if (seen.has(b.id)) continue;
       if (isFavorite('dokumen_perpustakaan', b.id) && matchesSearch(b)) {
         seen.add(b.id);
@@ -1032,17 +837,7 @@ ${catalogIndex}${contextStr}`;
       }
     }
     return result;
-  }, [driveBooks, allLocalBooks, isFavorite, queryLower]);
-
-  const filteredDriveShelves = (driveData?.shelves || [])
-    .map((shelf) => ({
-      ...shelf,
-      books:
-        selectedCategory === 'Semua' || selectedCategory === 'Koleksi Google Drive'
-          ? shelf.books.filter(matchesSearch)
-          : [],
-    }))
-    .filter((shelf) => shelf.books.length > 0);
+  }, [allLocalBooks, isFavorite, queryLower]);
 
   const filteredLocalBooks = useMemo(() => {
     if (selectedCategory === 'Favorite') return [];
@@ -1090,13 +885,6 @@ ${catalogIndex}${contextStr}`;
   );
 
   const handleOpenBook = (book: DigitalBook) => {
-    if (
-      book.sourceType === 'gdrive' &&
-      !isDriveBookPdfReadable(book.driveMimeType, book.driveFileName || book.title)
-    ) {
-      setNonPdfBook(book);
-      return;
-    }
     setSelectedBook(book);
   };
 
@@ -1108,8 +896,7 @@ ${catalogIndex}${contextStr}`;
     }
     if (handledOpenBookIdRef.current === openBookId) return;
 
-    const pool = [...driveBooks, ...allLocalBooks];
-    const targetBook = pool.find((b) => b.id === openBookId);
+    const targetBook = allLocalBooks.find((b) => b.id === openBookId);
     if (!targetBook) return;
 
     handledOpenBookIdRef.current = openBookId;
@@ -1119,31 +906,12 @@ ${catalogIndex}${contextStr}`;
     const nextParams = new URLSearchParams(searchParams);
     nextParams.delete('open');
     setSearchParams(nextParams, { replace: true });
-  }, [searchParams, setSearchParams, driveBooks, allLocalBooks]);
-
-  const handleDownloadNonPdf = async () => {
-    if (!nonPdfBook?.driveFileId || downloadingNonPdf) return;
-    setDownloadingNonPdf(true);
-    try {
-      await downloadDriveBookFile(
-        nonPdfBook.driveFileId,
-        nonPdfBook.driveFileName || nonPdfBook.title,
-        nonPdfBook.driveMimeType || 'application/octet-stream',
-        driveToken || getDriveAccessToken() || null
-      );
-      showToast('Berkas ebook berhasil diunduh.', 'success');
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Gagal mengunduh berkas ebook.';
-      showToast(msg, 'error');
-    } finally {
-      setDownloadingNonPdf(false);
-    }
-  };
+  }, [searchParams, setSearchParams, allLocalBooks]);
 
   const hasAnyVisibleBooks =
     selectedCategory === 'Favorite'
       ? favoriteBooks.length > 0
-      : filteredDriveShelves.length > 0 || filteredLocalBooks.length > 0;
+      : filteredLocalBooks.length > 0;
 
   return (
     <div className="text-[var(--text-main)] rounded-2xl px-1 sm:px-3 py-1">
@@ -1152,8 +920,8 @@ ${catalogIndex}${contextStr}`;
         <header className="flex flex-col items-center text-center space-y-3 pb-4">
           <div className="space-y-1.5 max-w-2xl">
             <p className="text-xs font-medium text-slate-500 dark:text-zinc-400 tracking-wide tabular-nums">
-              Caruban CORE · Perpustakaan Digital 1:1 Sumber &amp; Google Drive (
-              {(allLocalBooks.length + driveBooks.length).toLocaleString('id-ID')} Koleksi
+              Caruban CORE · Perpustakaan Digital Resmi &amp; Khazanah Literasi (
+              {allLocalBooks.length.toLocaleString('id-ID')} Koleksi
               {loadingPublic10k ? ' · Memuat arsip 10.000+ buku...' : ''})
             </p>
             <h1 className="text-2xl sm:text-3xl lg:text-4xl font-semibold tracking-tight text-slate-900 dark:text-zinc-50 text-balance">
@@ -1313,163 +1081,8 @@ ${catalogIndex}${contextStr}`;
               </section>
             ) : null}
 
-            {/* 3. Google Drive Ebook Library Connection / Status Panel */}
-            {(selectedCategory === 'Semua' || selectedCategory === 'Koleksi Google Drive') && (
-              <section className="rounded-2xl bg-white dark:bg-zinc-900/50 border border-slate-200 dark:border-white/[0.06] shadow-sm dark:shadow-none p-4 sm:p-5 space-y-4">
-                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3.5">
-                  <div className="space-y-1 min-w-0">
-                    <div className="flex items-center gap-2 text-xs text-emerald-600 dark:text-emerald-400 font-medium">
-                      <FolderOpen size={15} />
-                      <span>Sumber Pustaka Google Drive</span>
-                      {driveConnectedEmail && (
-                        <>
-                          <span aria-hidden="true" className="text-slate-400 dark:text-zinc-600">·</span>
-                          <span className="text-slate-500 dark:text-zinc-400 truncate">{driveConnectedEmail}</span>
-                        </>
-                      )}
-                    </div>
-                    <h2 className="text-lg sm:text-xl font-semibold tracking-tight text-slate-900 dark:text-zinc-50">
-                      {driveData?.folderName || 'Koleksi Buku Ebook Google Drive'}
-                    </h2>
-                    <p className="text-xs sm:text-sm text-slate-600 dark:text-zinc-400 max-w-2xl">
-                      {driveBooks.length > 0
-                        ? `Menampilkan ${driveBooks.length} buku sumber asli lengkap sesuai berkas sumber (Lembar Asli 1:1 & Mode Teks).`
-                        : 'Memuat daftar buku sumber asli dari folder Google Drive untuk dibaca langsung sesuai tampilan sumber.'}
-                    </p>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        driveToken ? loadDriveBooks(driveToken) : loadPublicDriveBooks(true)
-                      }
-                      disabled={driveLoading}
-                      className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-xs font-medium text-slate-800 dark:text-zinc-100 transition-colors disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
-                    >
-                      <RefreshCw
-                        size={14}
-                        className={driveLoading ? 'animate-spin' : ''}
-                      />
-                      <span>{driveLoading ? 'Menyinkronkan...' : 'Sinkronkan'}</span>
-                    </button>
-
-                    {driveToken ? (
-                      <button
-                        type="button"
-                        onClick={handleConnectDrive}
-                        disabled={driveConnecting}
-                        className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-white/[0.08] hover:bg-slate-100 dark:hover:bg-white/[0.05] text-xs font-medium text-slate-700 dark:text-zinc-300 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                      >
-                        <span>Ganti Akun</span>
-                      </button>
-                    ) : driveBooks.length > 0 && !driveError ? (
-                      <button
-                        type="button"
-                        onClick={handleConnectDrive}
-                        disabled={driveConnecting}
-                        className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-white/[0.08] hover:bg-slate-100 dark:hover:bg-white/[0.05] text-xs font-medium text-slate-700 dark:text-zinc-300 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                      >
-                        {driveConnecting && <Loader2 size={13} className="animate-spin" />}
-                        <span>Akses Akun Google</span>
-                      </button>
-                    ) : (
-                      <GoogleSignInButton
-                        onClick={handleConnectDrive}
-                        loading={driveConnecting}
-                      />
-                    )}
-
-                    <a
-                      href={DRIVE_LIBRARY_FOLDER_URL}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-white/[0.08] hover:bg-slate-100 dark:hover:bg-white/[0.05] text-xs font-medium text-slate-700 dark:text-zinc-300 transition-colors whitespace-nowrap shrink-0"
-                    >
-                      <ExternalLink size={14} />
-                      <span>Buka Folder Drive</span>
-                    </a>
-                  </div>
-                </div>
-
-                {/* Loading Skeleton for Google Drive Books */}
-                {driveLoading && !driveData && (
-                  <div className="flex gap-5 sm:gap-7 overflow-hidden pt-2">
-                    {[1, 2, 3, 4].map((idx) => (
-                      <div key={idx} className="w-40 sm:w-48 shrink-0 space-y-3 animate-pulse">
-                        <div className="aspect-[3/4] w-full rounded-xl bg-slate-200 dark:bg-zinc-800/80" />
-                        <div className="h-3.5 w-4/5 rounded bg-slate-200 dark:bg-zinc-800/80" />
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                {/* Error State */}
-                {driveError && (
-                  <div className="rounded-xl bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/25 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                    <div className="flex items-start gap-2.5 text-xs text-rose-800 dark:text-rose-200 leading-relaxed">
-                      <AlertCircle size={16} className="text-rose-500 dark:text-rose-400 shrink-0 mt-0.5" />
-                      <span>{driveError}</span>
-                    </div>
-                    <GoogleSignInButton
-                      onClick={handleConnectDrive}
-                      loading={driveConnecting}
-                      label="Hubungkan Google"
-                    />
-                  </div>
-                )}
-
-                {/* Empty Folder State */}
-                {!driveLoading && !driveError && driveData && driveBooks.length === 0 && (
-                  <div className="py-8 text-center space-y-3 border-t border-slate-200 dark:border-white/[0.06]">
-                    <p className="text-sm text-slate-700 dark:text-zinc-300">
-                      Belum ada file ebook (PDF, EPUB, DOCX, PPTX, TXT, atau Google Docs) di dalam folder Google Drive ini.
-                    </p>
-                    <p className="text-xs text-slate-500 dark:text-zinc-500">
-                      Unggah file buku ke folder Drive lalu tekan tombol Sinkronkan.
-                    </p>
-                  </div>
-                )}
-
-                {/* Populated Google Drive Book Shelves */}
-                {filteredDriveShelves.length > 0 && (
-                  <div className="space-y-6 pt-1">
-                    {filteredDriveShelves.map((shelf) => (
-                      <ShelfCarousel
-                        key={shelf.key}
-                        title={shelf.heading}
-                        books={shelf.books}
-                        onSelectBook={handleOpenBook}
-                        isBookStarred={(id) => isFavorite('dokumen_perpustakaan', id)}
-                        onToggleStarBook={handleToggleFavoriteBook}
-                      />
-                    ))}
-                  </div>
-                )}
-
-                {selectedCategory === 'Koleksi Google Drive' &&
-                  driveBooks.length > 0 &&
-                  filteredDriveShelves.length === 0 &&
-                  queryLower.length > 0 && (
-                    <div className="py-6 text-center space-y-3 border-t border-slate-200 dark:border-white/[0.06]">
-                      <p className="text-xs sm:text-sm text-slate-600 dark:text-zinc-400">
-                        Tidak ada buku Google Drive yang cocok dengan pencarian &ldquo;{searchDoc}&rdquo;.
-                      </p>
-                      <button
-                        type="button"
-                        onClick={() => setSearchDoc('')}
-                        className="px-3.5 py-1.5 rounded-lg text-xs font-medium text-slate-700 dark:text-zinc-200 border border-slate-200 dark:border-white/[0.08] hover:bg-slate-100 dark:hover:bg-white/[0.05] transition-colors cursor-pointer"
-                      >
-                        Reset Pencarian
-                      </button>
-                    </div>
-                  )}
-              </section>
-            )}
-
-            {/* 4. Curated Local & Archival E-Book Shelves */}
-            {selectedCategory !== 'Favorite' &&
-              selectedCategory !== 'Koleksi Google Drive' && (
+            {/* 3. Curated Local & Archival E-Book Shelves */}
+            {selectedCategory !== 'Favorite' && (
               !hasAnyVisibleBooks ? (
               <div className="py-10 text-center space-y-3">
                 <p className="text-sm text-slate-600 dark:text-zinc-400">
@@ -1720,43 +1333,9 @@ ${catalogIndex}${contextStr}`;
               setSelectedBook(null);
               handleSend(prompt);
             }}
-            loadBookPayload={
-              selectedBook.sourceType === 'gdrive' && selectedBook.driveFileId
-                ? (() => {
-                    const token = driveToken || getDriveAccessToken() || null;
-                    const fmt = getDriveReaderFormat(
-                      selectedBook.driveMimeType || '',
-                      selectedBook.driveFileName || selectedBook.title
-                    );
-                    const isGoogleNativeDoc = (selectedBook.driveMimeType || '').startsWith(
-                      'application/vnd.google-apps.'
-                    );
-                    // Let pdf.js stream public binary PDFs via Range requests instead of downloading 85+ MB upfront
-                    if (!token && fmt === 'pdf' && !isGoogleNativeDoc && selectedBook.pdfUrl) {
-                      return undefined;
-                    }
-                    return async () =>
-                      fetchDriveBookPayload(
-                        selectedBook.driveFileId!,
-                        selectedBook.driveMimeType || 'application/pdf',
-                        selectedBook.driveFileName || selectedBook.title,
-                        token
-                      );
-                  })()
-                : undefined
-            }
             onDownload={async () => {
               try {
-                if (selectedBook.sourceType === 'gdrive' && selectedBook.driveFileId) {
-                  const token = driveToken || getDriveAccessToken() || null;
-                  await downloadDriveBookFile(
-                    selectedBook.driveFileId,
-                    selectedBook.driveFileName || selectedBook.title,
-                    selectedBook.driveMimeType || 'application/pdf',
-                    token
-                  );
-                  showToast('E-book berhasil diunduh.', 'success');
-                } else if (selectedBook.pdfUrl) {
+                if (selectedBook.pdfUrl) {
                   await downloadBookPdfWithFallback(selectedBook);
                   showToast('E-book berhasil diunduh.', 'success');
                 }
@@ -1768,77 +1347,6 @@ ${catalogIndex}${contextStr}`;
             }}
           />
         </Suspense>
-      )}
-
-      {/* Clean Modal for Non-PDF Drive Ebooks (EPUB / DOCX / etc.) */}
-      {nonPdfBook && (
-        <div className="fixed inset-0 z-50 bg-black/60 dark:bg-black/75 flex items-center justify-center p-4">
-          <div className="w-full max-w-md rounded-2xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-white/[0.08] p-6 space-y-5 shadow-2xl">
-            <div className="flex items-start justify-between gap-3">
-              <div className="space-y-1 min-w-0">
-                <p className="text-xs text-emerald-600 dark:text-emerald-400 font-medium">
-                  {nonPdfBook.subtitle || 'Koleksi Ebook Google Drive'}
-                </p>
-                <h3 className="text-lg font-semibold text-slate-900 dark:text-zinc-50 leading-snug">
-                  {nonPdfBook.title}
-                </h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => setNonPdfBook(null)}
-                aria-label="Tutup detail ebook"
-                className="p-1.5 rounded-lg text-slate-400 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/[0.06] transition-colors shrink-0 cursor-pointer"
-              >
-                <X size={18} />
-              </button>
-            </div>
-
-            <p className="text-xs sm:text-sm text-slate-600 dark:text-zinc-300 leading-relaxed">
-              {nonPdfBook.description}
-            </p>
-
-            <div className="flex flex-wrap items-center gap-2.5 pt-2">
-              {nonPdfBook.driveFileId && (
-                <button
-                  type="button"
-                  onClick={handleDownloadNonPdf}
-                  disabled={downloadingNonPdf}
-                  className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-medium text-white transition-colors disabled:opacity-60 cursor-pointer"
-                >
-                  {downloadingNonPdf ? (
-                    <Loader2 size={14} className="animate-spin" />
-                  ) : (
-                    <Download size={14} />
-                  )}
-                  <span>Unduh Ebook</span>
-                </button>
-              )}
-
-              <a
-                href={nonPdfBook.driveWebViewLink || nonPdfBook.sourceUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-xs font-medium text-slate-800 dark:text-zinc-100 transition-colors"
-              >
-                <ExternalLink size={14} />
-                <span>Buka di Google Drive</span>
-              </a>
-
-              <button
-                type="button"
-                onClick={() => {
-                  const prompt = nonPdfBook.samplePrompt;
-                  setNonPdfBook(null);
-                  handleSend(prompt);
-                }}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-slate-200 dark:border-white/[0.08] hover:bg-slate-100 dark:hover:bg-white/[0.05] text-xs font-medium text-slate-700 dark:text-zinc-300 transition-colors cursor-pointer"
-              >
-                <MessageSquareText size={14} />
-                <span>Tanya AI</span>
-              </button>
-            </div>
-          </div>
-        </div>
       )}
     </div>
   );

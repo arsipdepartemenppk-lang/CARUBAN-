@@ -207,6 +207,7 @@ export const DataMasterPK: React.FC = () => {
   const [selectedKecamatan, setSelectedKecamatan] = useState<string>('Semua');
   const [selectedStatus, setSelectedStatus] = useState<string>('Semua');
   const [selectedKelengkapan, setSelectedKelengkapan] = useState<string>('Semua');
+  const [showChartAnalytics, setShowChartAnalytics] = useState(false);
 
   useEffect(() => {
     const q = searchParams.get('search');
@@ -1369,267 +1370,63 @@ export const DataMasterPK: React.FC = () => {
         <ReadOnlyBanner role={role} moduleName="Master Pimpinan Komisariat (PK)" />
       ) : null}
 
-      {/* Interactive Recharts Visualization: Distribusi Kader PR / PK / PAC */}
-      <div className="bg-[var(--bg-card)] p-6 rounded-3xl border border-[var(--border-main)] shadow-xl space-y-6">
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-[var(--border-main)] pb-4">
-          <div>
-            <p className="text-[11px] font-bold uppercase tracking-[0.16em] text-teal-600 dark:text-teal-400 mb-1">
-              Total {distributionData.total.toLocaleString('id-ID')} Kader
-            </p>
-            <h2 className="text-lg md:text-xl font-black text-[var(--text-main)] flex items-center gap-2">
-              <TrendingUp className="text-teal-400" size={20} />
-              Sebaran Anggota (PR / PK / PAC)
-            </h2>
-          </div>
-
-          {/* Interactive Chart Mode Switcher */}
-          <div className="flex items-center gap-1.5 p-1 bg-[var(--bg-app)] rounded-2xl border border-[var(--border-main)] shrink-0 self-start md:self-auto">
-            <button
-              type="button"
-              onClick={() => setChartView('bar')}
-              className={cn(
-                "flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all",
-                chartView === 'bar'
-                  ? "bg-teal-600 text-white shadow-sm"
-                  : "text-[var(--text-muted)] hover:text-[var(--text-main)]"
-              )}
-            >
-              <BarChart3 size={14} /> Batang
-            </button>
-            <button
-              type="button"
-              onClick={() => setChartView('pie')}
-              className={cn(
-                "flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all",
-                chartView === 'pie'
-                  ? "bg-teal-600 text-white shadow-sm"
-                  : "text-[var(--text-muted)] hover:text-[var(--text-main)]"
-              )}
-            >
-              <PieIcon size={14} /> Donut
-            </button>
-            <button
-              type="button"
-              onClick={() => setChartView('zona')}
-              className={cn(
-                "flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all",
-                chartView === 'zona'
-                  ? "bg-teal-600 text-white shadow-sm"
-                  : "text-[var(--text-muted)] hover:text-[var(--text-main)]"
-              )}
-            >
-              <Layers size={14} /> Sebaran Zona
-            </button>
-          </div>
-        </div>
-
-        {/* 3 Interactive KPI Metric Cards */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-          {distributionData.byTingkat.map((item) => (
-            <div
-              key={item.tingkat}
-              onMouseEnter={() => setSelectedTingkatHover(item.tingkat)}
-              onMouseLeave={() => setSelectedTingkatHover(null)}
-              className={cn(
-                "p-4 rounded-2xl border transition-all cursor-pointer",
-                selectedTingkatHover === item.tingkat
-                  ? "border-teal-500 bg-teal-500/5 scale-[1.02]"
-                  : "bg-[var(--bg-app)] border-[var(--border-main)] hover:border-zinc-700"
-              )}
-            >
-              <div className="flex items-center justify-between mb-2">
-                <span className={cn("px-2.5 py-0.5 rounded-md text-[10px] font-black border", item.badgeClass)}>
-                  {item.short}
-                </span>
-                <span className="text-xs font-mono font-bold text-zinc-400">
-                  {item.persentase}%
-                </span>
-              </div>
-              <div className="text-2xl font-black text-[var(--text-main)] tracking-tight">
-                {item.jumlah.toLocaleString('id-ID')}
-                <span className="text-xs font-normal text-[var(--text-muted)] ml-1.5">Kader</span>
-              </div>
-              <p className="text-[11px] text-[var(--text-muted)] mt-1 truncate">
-                {item.label}
-              </p>
-              {/* Progress bar */}
-              <div className="w-full bg-zinc-800 h-1.5 rounded-full overflow-hidden mt-3">
-                <div 
-                  className="h-full rounded-full transition-all duration-500" 
-                  style={{ width: `${item.persentase}%`, backgroundColor: item.color }}
-                />
-              </div>
-            </div>
-          ))}
-        </div>
-
-        {/* Interactive Chart Container */}
-        <div className="p-4 bg-[var(--bg-app)] rounded-2xl border border-[var(--border-main)]">
-          {distributionData.total === 0 ? (
-            <div className="h-64 sm:h-72 w-full flex flex-col items-center justify-center text-center p-6 bg-zinc-900/20 rounded-2xl border border-dashed border-zinc-800">
-              <div className="w-12 h-12 rounded-2xl bg-teal-500/10 border border-teal-500/20 flex items-center justify-center mb-3">
-                <BarChart3 className="text-teal-400" size={24} />
-              </div>
-              <h3 className="text-sm font-bold text-[var(--text-main)]">Belum ada data anggota terdaftar</h3>
-            </div>
-          ) : (
-            <div className="h-64 sm:h-72 w-full">
-              <ResponsiveContainer width="100%" height="100%">
-                {chartView === 'bar' ? (
-                <BarChart data={distributionData.byTingkat} margin={{ top: 15, right: 20, left: 0, bottom: 5 }}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#333" opacity={0.3} />
-                  <XAxis 
-                    dataKey="short" 
-                    tick={{ fill: '#888', fontSize: 11, fontWeight: 'bold' }} 
-                    stroke="#555" 
-                  />
-                  <YAxis 
-                    tick={{ fill: '#888', fontSize: 11 }} 
-                    stroke="#555"
-                    tickFormatter={(v) => v >= 1000 ? `${(v/1000).toFixed(1)}k` : v}
-                  />
-                  <Tooltip 
-                    contentStyle={{ 
-                      backgroundColor: '#18181b', 
-                      borderColor: '#27272a', 
-                      borderRadius: '16px', 
-                      color: '#fff', 
-                      fontSize: '12px',
-                      boxShadow: '0 10px 25px -5px rgba(0,0,0,0.5)'
-                    }}
-                    formatter={(value: any) => [`${Number(value).toLocaleString('id-ID')} Anggota`, 'Jumlah Kader']}
-                  />
-                  <Bar dataKey="jumlah" radius={[12, 12, 0, 0]} maxBarSize={70}>
-                    {distributionData.byTingkat.map((entry, index) => (
-                      <Cell key={`cell-${index}`} fill={entry.color} />
-                    ))}
-                  </Bar>
-                </BarChart>
-              ) : chartView === 'pie' ? (
-                <PieChart>
-                  <Tooltip 
-                    contentStyle={{ 
-                      backgroundColor: '#18181b', 
-                      borderColor: '#27272a', 
-                      borderRadius: '16px', 
-                      color: '#fff', 
-                      fontSize: '12px' 
-                    }}
-                    formatter={(value: any) => [`${Number(value).toLocaleString('id-ID')} Anggota`, 'Jumlah']}
-                  />
-                  <Legend 
-                    verticalAlign="bottom" 
-                    height={36} 
-                    formatter={(value) => <span className="text-xs text-zinc-300 font-bold mx-1">{value}</span>}
-                  />
-                  <Pie
-                    data={distributionData.byTingkat}
-                    dataKey="jumlah"
-                    nameKey="short"
-                    cx="50%"
-                    cy="48%"
-                    innerRadius={60}
-                    outerRadius={95}
-                    paddingAngle={5}
-                  >
-                    {distributionData.byTingkat.map((entry, index) => (
-                      <Cell key={`cell-pie-${index}`} fill={entry.color} stroke="#18181b" strokeWidth={2} />
-                    ))}
-                  </Pie>
-                </PieChart>
-              ) : (
-                <BarChart data={distributionData.byZona} margin={{ top: 15, right: 20, left: 0, bottom: 5 }}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#333" opacity={0.3} />
-                  <XAxis dataKey="zona" tick={{ fill: '#888', fontSize: 11, fontWeight: 'bold' }} stroke="#555" />
-                  <YAxis tick={{ fill: '#888', fontSize: 11 }} stroke="#555" tickFormatter={(v) => v >= 1000 ? `${(v/1000).toFixed(1)}k` : v} />
-                  <Tooltip 
-                    contentStyle={{ 
-                      backgroundColor: '#18181b', 
-                      borderColor: '#27272a', 
-                      borderRadius: '16px', 
-                      color: '#fff', 
-                      fontSize: '12px' 
-                    }}
-                  />
-                  <Legend verticalAlign="bottom" height={36} formatter={(value) => <span className="text-xs text-zinc-300 font-bold mx-1">{value}</span>} />
-                  <Bar dataKey="PR (Ranting)" stackId="a" fill="#f59e0b" />
-                  <Bar dataKey="PK (Komisariat)" stackId="a" fill="#14b8a6" />
-                  <Bar dataKey="PAC (Kecamatan)" stackId="a" fill="#3b82f6" radius={[8, 8, 0, 0]} />
-                </BarChart>
-              )}
-            </ResponsiveContainer>
-          </div>
-          )}
-          <div className="flex flex-wrap items-center justify-between text-[11px] text-[var(--text-muted)] pt-3 border-t border-[var(--border-main)] mt-2">
-            <span className="flex items-center gap-1.5">
-              <Users size={13} className="text-teal-400" />
-              Data terintegrasi real-time dengan database keanggotaan Caruban CORE
-            </span>
-            <span className="font-mono text-zinc-500">
-              * Proporsi: PR (Ranting Desa), PK (Komisariat), PAC (Anak Cabang)
-            </span>
-          </div>
-        </div>
-      </div>
-
-      {/* Compact SK Status Summary Strip */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+      {/* Compact 4-Column Hairline SK Status Summary Strip */}
+      <div className="bg-[var(--bg-card)] border border-[var(--border-main)] rounded-2xl grid grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 lg:divide-x divide-[var(--border-main)] overflow-hidden">
         {[
-          { label: 'Total Lembaga Unik', count: pkStatusSummary.total, statusKey: 'Semua', tone: 'text-teal-600 dark:text-teal-400 border-teal-500/25 bg-teal-500/5' },
-          { label: 'Aktif', count: pkStatusSummary.aktif, statusKey: 'Aktif', tone: 'text-emerald-600 dark:text-emerald-400 border-emerald-500/25 bg-emerald-500/5' },
-          { label: 'Masa Tenggang (<60h)', count: pkStatusSummary.masaTenggang, statusKey: 'Masa Tenggang', tone: 'text-amber-600 dark:text-amber-400 border-amber-500/25 bg-amber-500/5' },
-          { label: 'Perlu Revitalisasi', count: pkStatusSummary.perluRevitalisasi, statusKey: 'Perlu Revitalisasi', tone: 'text-rose-600 dark:text-rose-400 border-rose-500/25 bg-rose-500/5' },
-        ].map((card) => (
-          <button
-            key={card.statusKey}
-            type="button"
-            onClick={() => setSelectedStatus(card.statusKey)}
-            className={cn(
-              'min-h-[68px] text-left px-4 py-3 rounded-2xl border transition-all cursor-pointer',
-              selectedStatus === card.statusKey
-                ? 'ring-2 ring-teal-500/60 ' + card.tone
-                : 'bg-[var(--bg-card)] border-[var(--border-main)] hover:border-teal-500/40'
-            )}
-          >
-            <p className="text-[11px] font-bold text-[var(--text-muted)] uppercase tracking-wider">{card.label}</p>
-            <p className={cn('text-2xl font-black tabular-nums mt-0.5', selectedStatus === card.statusKey ? card.tone.split(' ')[0] : 'text-[var(--text-main)]')}>
-              {card.count}
-            </p>
-          </button>
-        ))}
+          { label: 'Total Lembaga Unik', count: pkStatusSummary.total, statusKey: 'Semua', accent: 'text-teal-600 dark:text-teal-400' },
+          { label: 'Aktif', count: pkStatusSummary.aktif, statusKey: 'Aktif', accent: 'text-emerald-600 dark:text-emerald-400' },
+          { label: 'Masa Tenggang (<60h)', count: pkStatusSummary.masaTenggang, statusKey: 'Masa Tenggang', accent: 'text-amber-600 dark:text-amber-400' },
+          { label: 'Perlu Revitalisasi', count: pkStatusSummary.perluRevitalisasi, statusKey: 'Perlu Revitalisasi', accent: 'text-rose-600 dark:text-rose-400' },
+        ].map((card) => {
+          const isSelected = selectedStatus === card.statusKey;
+          return (
+            <button
+              key={card.statusKey}
+              type="button"
+              onClick={() => setSelectedStatus(card.statusKey)}
+              className={cn(
+                'text-left px-4 py-3 transition-colors cursor-pointer',
+                isSelected ? 'bg-[var(--bg-app)]/80' : 'hover:bg-[var(--bg-app)]/40'
+              )}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-[11px] font-semibold text-[var(--text-muted)]">{card.label}</p>
+                {isSelected && <span className={cn('w-1.5 h-1.5 rounded-full bg-current', card.accent)} />}
+              </div>
+              <p className={cn('text-2xl font-black tabular-nums mt-0.5', isSelected ? card.accent : 'text-[var(--text-main)]')}>
+                {card.count}
+              </p>
+            </button>
+          );
+        })}
       </div>
 
-      {/* Radar Revitalisasi Banner */}
+      {/* Radar Revitalisasi & Unlinked SK Notices (Quiet Hairline Strips) */}
       {(pkStatusSummary.perluRevitalisasi > 0 || pkStatusSummary.masaTenggang > 0) && (
-        <div className="rounded-3xl border border-rose-500/30 bg-rose-500/5 px-4 py-3.5 flex flex-col md:flex-row md:items-center justify-between gap-3">
-          <div className="flex items-start gap-3">
-            <div className="w-9 h-9 rounded-xl bg-rose-500/15 border border-rose-500/25 text-rose-500 flex items-center justify-center shrink-0 mt-0.5">
-              <AlertTriangle size={18} />
-            </div>
-            <div>
-              <p className="text-xs font-black text-[var(--text-main)]">
-                Radar Revitalisasi Komisariat &amp; Prioritas Koorzon / CORE PK
-              </p>
-              <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
-                <strong>{pkStatusSummary.perluRevitalisasi}</strong> PK berstatus <strong>Perlu Revitalisasi</strong> (masa khidmat habis) dan <strong>{pkStatusSummary.masaTenggang}</strong> PK dalam <strong>Masa Tenggang</strong> (&lt;60 hari).
-              </p>
-            </div>
+        <div className="rounded-2xl border border-[var(--border-main)] bg-[var(--bg-card)] px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <AlertTriangle size={15} className="text-rose-500 shrink-0" />
+            <p className="text-xs text-[var(--text-muted)] truncate">
+              <strong className="text-[var(--text-main)]">Radar Revitalisasi:</strong>{' '}
+              <strong className="text-rose-500 tabular-nums">{pkStatusSummary.perluRevitalisasi}</strong> Perlu Revitalisasi ·{' '}
+              <strong className="text-amber-500 tabular-nums">{pkStatusSummary.masaTenggang}</strong> Masa Tenggang (&lt;60h)
+            </p>
           </div>
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0">
             {pkStatusSummary.perluRevitalisasi > 0 && (
               <button
                 type="button"
                 onClick={() => setSelectedStatus('Perlu Revitalisasi')}
-                className="min-h-[44px] px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold transition-colors"
+                className="h-8 px-2.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap"
               >
-                Lihat Perlu Revitalisasi ({pkStatusSummary.perluRevitalisasi})
+                Perlu Revitalisasi ({pkStatusSummary.perluRevitalisasi})
               </button>
             )}
             {pkStatusSummary.masaTenggang > 0 && (
               <button
                 type="button"
                 onClick={() => setSelectedStatus('Masa Tenggang')}
-                className="min-h-[44px] px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold transition-colors"
+                className="h-8 px-2.5 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 text-amber-600 dark:text-amber-400 text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap"
               >
                 Masa Tenggang ({pkStatusSummary.masaTenggang})
               </button>
@@ -1638,89 +1435,14 @@ export const DataMasterPK: React.FC = () => {
         </div>
       )}
 
-      {/* Search and Quick Filters */}
-      <div className="bg-[var(--bg-card)] p-4 rounded-3xl border border-[var(--border-main)] shadow-sm space-y-3">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-          <div className="relative w-full lg:w-80">
-            <Search size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" />
-            <input
-              type="text"
-              placeholder="Cari nama lembaga, ketua, PAC, atau pengurus..."
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              className="w-full min-h-[44px] bg-[var(--bg-app)] border border-[var(--border-main)] rounded-2xl pl-10 pr-4 py-2 text-xs text-[var(--text-main)] placeholder-[var(--text-muted)] focus:outline-none focus:ring-2 focus:ring-teal-500/50"
-            />
-          </div>
-
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 w-full lg:w-auto">
-            <select
-              value={selectedZona}
-              onChange={(e) => setSelectedZona(e.target.value)}
-              aria-label="Filter Zona"
-              className="min-h-[44px] bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-xs font-bold text-[var(--text-main)] focus:outline-none"
-            >
-              <option value="Semua">Semua Zona (1-7)</option>
-              {ALL_MASTER_PK_ZONAS.map((z) => (
-                <option key={z} value={z}>{z}</option>
-              ))}
-            </select>
-
-            <select
-              value={selectedKecamatan}
-              onChange={(e) => setSelectedKecamatan(e.target.value)}
-              aria-label="Filter Kecamatan atau PAC"
-              className="min-h-[44px] bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-xs font-bold text-[var(--text-main)] focus:outline-none"
-            >
-              <option value="Semua">Semua Kecamatan/PAC</option>
-              {kecamatanFilterOptions.map((k) => (
-                <option key={k} value={k}>Kec. {k}</option>
-              ))}
-            </select>
-
-            <select
-              value={selectedStatus}
-              onChange={(e) => setSelectedStatus(e.target.value)}
-              aria-label="Filter Status Kepengurusan"
-              className="min-h-[44px] bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-xs font-bold text-[var(--text-main)] focus:outline-none"
-            >
-              <option value="Semua">Semua Status</option>
-              <option value="Aktif">Aktif</option>
-              <option value="Masa Tenggang">Masa Tenggang</option>
-              <option value="Perlu Revitalisasi">Perlu Revitalisasi</option>
-            </select>
-
-            <select
-              value={selectedKelengkapan}
-              onChange={(e) => setSelectedKelengkapan(e.target.value)}
-              aria-label="Filter Kelengkapan Arsip SK"
-              className="min-h-[44px] bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-xs font-bold text-[var(--text-main)] focus:outline-none"
-            >
-              <option value="Semua">Semua Arsip SK</option>
-              <option value="SK Lengkap">SK Lengkap</option>
-              <option value="Arsip Susunan Pengurus">Arsip Susunan Pengurus</option>
-            </select>
-          </div>
-        </div>
-      </div>
-
-      {/* Unlinked PK Workspaces Integration Notice */}
       {unlinkedPkWorkspaces.length > 0 && (
-        <div className="rounded-2xl border border-teal-500/35 bg-teal-500/5 px-5 py-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
-          <div className="space-y-1">
-            <p className="text-xs font-black text-[var(--text-main)] flex items-center gap-2">
-              <FolderKanban size={15} className="text-teal-500 shrink-0" />
-              <span>
-                Terdapat {unlinkedPkWorkspaces.length} SK Komisariat dari Ruang Kerja yang belum masuk ke Master PK
-              </span>
-            </p>
-            <p className="text-[11px] text-[var(--text-muted)]">
-              {unlinkedPkWorkspaces
-                .slice(0, 4)
-                .map((ws) => `${ws.nama_lembaga} (${ws.nomor_sk})`)
-                .join(' · ')}
-              {unlinkedPkWorkspaces.length > 4
-                ? ` · +${unlinkedPkWorkspaces.length - 4} komisariat lainnya`
-                : ''}
+        <div className="rounded-2xl border border-[var(--border-main)] bg-[var(--bg-card)] px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <FolderKanban size={15} className="text-teal-500 shrink-0" />
+            <p className="text-xs text-[var(--text-muted)] truncate">
+              <strong className="text-[var(--text-main)]">{unlinkedPkWorkspaces.length} SK Komisariat Ruang Kerja</strong> belum masuk Master PK:{' '}
+              {unlinkedPkWorkspaces.slice(0, 2).map((ws) => ws.nama_lembaga).join(', ')}
+              {unlinkedPkWorkspaces.length > 2 ? ` +${unlinkedPkWorkspaces.length - 2} lainnya` : ''}
             </p>
           </div>
           {(canEditDatabase || canPublishSk) && (
@@ -1728,16 +1450,241 @@ export const DataMasterPK: React.FC = () => {
               type="button"
               disabled={isReconcilingWorkspaces}
               onClick={handleSyncUnlinkedPkWorkspaces}
-              className="min-h-[44px] inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+              className="h-8 inline-flex items-center gap-1.5 px-3 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-[11px] font-bold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
             >
-              <RefreshCw size={14} className={isReconcilingWorkspaces ? 'animate-spin' : ''} />
-              <span>
-                {isReconcilingWorkspaces
-                  ? 'Mendaftarkan...'
-                  : 'Daftarkan Semua ke Master PK'}
-              </span>
+              <RefreshCw size={12} className={isReconcilingWorkspaces ? 'animate-spin' : ''} />
+              <span>{isReconcilingWorkspaces ? 'Mendaftarkan...' : 'Daftarkan ke Master PK'}</span>
             </button>
           )}
+        </div>
+      )}
+
+      {/* Search, Quick Filters & Analytics Chart Toggle */}
+      <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-2.5">
+        <div className="relative w-full xl:w-72 shrink-0">
+          <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" />
+          <input
+            type="text"
+            placeholder="Cari nama lembaga, ketua, PAC..."
+            value={searchTerm}
+            onChange={(e) => setSearchTerm(e.target.value)}
+            className="w-full h-9 bg-[var(--bg-card)] border border-[var(--border-main)] rounded-xl pl-9 pr-3 text-xs text-[var(--text-main)] placeholder-[var(--text-muted)] focus:outline-none focus:border-teal-500"
+          />
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            value={selectedZona}
+            onChange={(e) => setSelectedZona(e.target.value)}
+            aria-label="Filter Zona"
+            className="h-9 bg-[var(--bg-card)] border border-[var(--border-main)] rounded-xl px-2.5 text-xs font-semibold text-[var(--text-main)] focus:outline-none focus:border-teal-500 cursor-pointer"
+          >
+            <option value="Semua">Semua Zona (1-7)</option>
+            {ALL_MASTER_PK_ZONAS.map((z) => (
+              <option key={z} value={z}>{z}</option>
+            ))}
+          </select>
+
+          <select
+            value={selectedKecamatan}
+            onChange={(e) => setSelectedKecamatan(e.target.value)}
+            aria-label="Filter Kecamatan atau PAC"
+            className="h-9 bg-[var(--bg-card)] border border-[var(--border-main)] rounded-xl px-2.5 text-xs font-semibold text-[var(--text-main)] focus:outline-none focus:border-teal-500 cursor-pointer"
+          >
+            <option value="Semua">Semua Kecamatan/PAC</option>
+            {kecamatanFilterOptions.map((k) => (
+              <option key={k} value={k}>Kec. {k}</option>
+            ))}
+          </select>
+
+          <select
+            value={selectedStatus}
+            onChange={(e) => setSelectedStatus(e.target.value)}
+            aria-label="Filter Status Kepengurusan"
+            className="h-9 bg-[var(--bg-card)] border border-[var(--border-main)] rounded-xl px-2.5 text-xs font-semibold text-[var(--text-main)] focus:outline-none focus:border-teal-500 cursor-pointer"
+          >
+            <option value="Semua">Semua Status</option>
+            <option value="Aktif">Aktif</option>
+            <option value="Masa Tenggang">Masa Tenggang</option>
+            <option value="Perlu Revitalisasi">Perlu Revitalisasi</option>
+          </select>
+
+          <select
+            value={selectedKelengkapan}
+            onChange={(e) => setSelectedKelengkapan(e.target.value)}
+            aria-label="Filter Kelengkapan Arsip SK"
+            className="h-9 bg-[var(--bg-card)] border border-[var(--border-main)] rounded-xl px-2.5 text-xs font-semibold text-[var(--text-main)] focus:outline-none focus:border-teal-500 cursor-pointer"
+          >
+            <option value="Semua">Semua Arsip SK</option>
+            <option value="SK Lengkap">SK Lengkap</option>
+            <option value="Arsip Susunan Pengurus">Arsip Susunan Pengurus</option>
+          </select>
+
+          <button
+            type="button"
+            onClick={() => setShowChartAnalytics((prev) => !prev)}
+            aria-expanded={showChartAnalytics}
+            className={cn(
+              'h-9 px-3 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap',
+              showChartAnalytics
+                ? 'bg-teal-500/10 border-teal-500/40 text-teal-600 dark:text-teal-400'
+                : 'bg-[var(--bg-card)] border-[var(--border-main)] text-[var(--text-muted)] hover:text-[var(--text-main)]'
+            )}
+          >
+            <BarChart3 size={14} />
+            <span>{showChartAnalytics ? 'Tutup Grafik' : 'Grafik Sebaran'}</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Collapsible Recharts Visualization: Distribusi Kader PR / PK / PAC */}
+      {showChartAnalytics && (
+        <div className="bg-[var(--bg-card)] p-5 rounded-2xl border border-[var(--border-main)] shadow-sm space-y-5">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-[var(--border-main)] pb-3.5">
+            <div>
+              <p className="text-[11px] font-semibold text-teal-600 dark:text-teal-400 tabular-nums">
+                Total {distributionData.total.toLocaleString('id-ID')} Kader
+              </p>
+              <h2 className="text-base md:text-lg font-bold text-[var(--text-main)] flex items-center gap-2">
+                <TrendingUp className="text-teal-500" size={18} />
+                Sebaran Anggota (PR / PK / PAC)
+              </h2>
+            </div>
+
+            {/* Interactive Chart Mode Switcher */}
+            <div className="flex items-center gap-1 p-1 bg-[var(--bg-app)] rounded-xl border border-[var(--border-main)] shrink-0 self-start md:self-auto">
+              <button
+                type="button"
+                onClick={() => setChartView('bar')}
+                className={cn(
+                  'flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold transition-colors cursor-pointer',
+                  chartView === 'bar'
+                    ? 'bg-teal-600 text-white'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-main)]'
+                )}
+              >
+                <BarChart3 size={13} /> Batang
+              </button>
+              <button
+                type="button"
+                onClick={() => setChartView('pie')}
+                className={cn(
+                  'flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold transition-colors cursor-pointer',
+                  chartView === 'pie'
+                    ? 'bg-teal-600 text-white'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-main)]'
+                )}
+              >
+                <PieIcon size={13} /> Donut
+              </button>
+              <button
+                type="button"
+                onClick={() => setChartView('zona')}
+                className={cn(
+                  'flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold transition-colors cursor-pointer',
+                  chartView === 'zona'
+                    ? 'bg-teal-600 text-white'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-main)]'
+                )}
+              >
+                <Layers size={13} /> Sebaran Zona
+              </button>
+            </div>
+          </div>
+
+          {/* 3-Column Hairline Breakdown Strip */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 border border-[var(--border-main)] rounded-xl divide-y sm:divide-y-0 sm:divide-x divide-[var(--border-main)] bg-[var(--bg-app)]/50">
+            {distributionData.byTingkat.map((item) => (
+              <div
+                key={item.tingkat}
+                onMouseEnter={() => setSelectedTingkatHover(item.tingkat)}
+                onMouseLeave={() => setSelectedTingkatHover(null)}
+                className={cn(
+                  'px-4 py-3 transition-colors cursor-pointer',
+                  selectedTingkatHover === item.tingkat ? 'bg-teal-500/5' : ''
+                )}
+              >
+                <div className="flex items-center justify-between mb-1">
+                  <span className="text-xs font-bold text-[var(--text-main)]">{item.short}</span>
+                  <span className="text-xs font-mono font-bold text-[var(--text-muted)] tabular-nums">
+                    {item.persentase}%
+                  </span>
+                </div>
+                <div className="text-xl font-black text-[var(--text-main)] tabular-nums">
+                  {item.jumlah.toLocaleString('id-ID')}
+                  <span className="text-xs font-normal text-[var(--text-muted)] ml-1">Kader</span>
+                </div>
+                <div className="w-full bg-[var(--border-main)] h-1 rounded-full overflow-hidden mt-2">
+                  <div
+                    className="h-full rounded-full transition-all duration-500"
+                    style={{ width: `${item.persentase}%`, backgroundColor: item.color }}
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {/* Interactive Chart Container */}
+          <div className="pt-2">
+            {distributionData.total === 0 ? (
+              <div className="h-60 w-full flex flex-col items-center justify-center text-center p-6 rounded-xl border border-dashed border-[var(--border-main)]">
+                <BarChart3 className="text-teal-400 mb-2" size={22} />
+                <h3 className="text-sm font-bold text-[var(--text-main)]">Belum ada data anggota terdaftar</h3>
+              </div>
+            ) : (
+              <div className="h-64 w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  {chartView === 'bar' ? (
+                    <BarChart data={distributionData.byTingkat} margin={{ top: 15, right: 20, left: 0, bottom: 5 }}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#333" opacity={0.2} />
+                      <XAxis dataKey="short" tick={{ fill: '#888', fontSize: 11, fontWeight: 'bold' }} stroke="#555" />
+                      <YAxis tick={{ fill: '#888', fontSize: 11 }} stroke="#555" tickFormatter={(v) => (v >= 1000 ? `${(v / 1000).toFixed(1)}k` : v)} />
+                      <Tooltip
+                        contentStyle={{ backgroundColor: '#18181b', borderColor: '#27272a', borderRadius: '12px', color: '#fff', fontSize: '12px' }}
+                        formatter={(value: any) => [`${Number(value).toLocaleString('id-ID')} Anggota`, 'Jumlah Kader']}
+                      />
+                      <Bar dataKey="jumlah" radius={[10, 10, 0, 0]} maxBarSize={64}>
+                        {distributionData.byTingkat.map((entry, index) => (
+                          <Cell key={`cell-${index}`} fill={entry.color} />
+                        ))}
+                      </Bar>
+                    </BarChart>
+                  ) : chartView === 'pie' ? (
+                    <PieChart>
+                      <Tooltip
+                        contentStyle={{ backgroundColor: '#18181b', borderColor: '#27272a', borderRadius: '12px', color: '#fff', fontSize: '12px' }}
+                        formatter={(value: any) => [`${Number(value).toLocaleString('id-ID')} Anggota`, 'Jumlah']}
+                      />
+                      <Legend verticalAlign="bottom" height={36} formatter={(value) => <span className="text-xs text-[var(--text-muted)] font-bold mx-1">{value}</span>} />
+                      <Pie data={distributionData.byTingkat} dataKey="jumlah" nameKey="short" cx="50%" cy="48%" innerRadius={58} outerRadius={90} paddingAngle={4}>
+                        {distributionData.byTingkat.map((entry, index) => (
+                          <Cell key={`cell-pie-${index}`} fill={entry.color} stroke="#18181b" strokeWidth={2} />
+                        ))}
+                      </Pie>
+                    </PieChart>
+                  ) : (
+                    <BarChart data={distributionData.byZona} margin={{ top: 15, right: 20, left: 0, bottom: 5 }}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#333" opacity={0.2} />
+                      <XAxis dataKey="zona" tick={{ fill: '#888', fontSize: 11, fontWeight: 'bold' }} stroke="#555" />
+                      <YAxis tick={{ fill: '#888', fontSize: 11 }} stroke="#555" tickFormatter={(v) => (v >= 1000 ? `${(v / 1000).toFixed(1)}k` : v)} />
+                      <Tooltip contentStyle={{ backgroundColor: '#18181b', borderColor: '#27272a', borderRadius: '12px', color: '#fff', fontSize: '12px' }} />
+                      <Legend verticalAlign="bottom" height={36} formatter={(value) => <span className="text-xs text-[var(--text-muted)] font-bold mx-1">{value}</span>} />
+                      <Bar dataKey="PR (Ranting)" stackId="a" fill="#f59e0b" />
+                      <Bar dataKey="PK (Komisariat)" stackId="a" fill="#14b8a6" />
+                      <Bar dataKey="PAC (Kecamatan)" stackId="a" fill="#3b82f6" radius={[6, 6, 0, 0]} />
+                    </BarChart>
+                  )}
+                </ResponsiveContainer>
+              </div>
+            )}
+            <div className="flex flex-wrap items-center justify-between text-[11px] text-[var(--text-muted)] pt-3 border-t border-[var(--border-main)] mt-2">
+              <span className="flex items-center gap-1.5">
+                <Users size={13} className="text-teal-500" />
+                Terintegrasi real-time dengan database keanggotaan
+              </span>
+              <span className="font-mono">PR (Ranting) · PK (Komisariat) · PAC (Kecamatan)</span>
+            </div>
+          </div>
         </div>
       )}
 

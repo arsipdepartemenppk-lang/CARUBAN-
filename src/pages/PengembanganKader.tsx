@@ -1064,7 +1064,7 @@ const PengembanganKader: React.FC = () => {
         {/* 4 Focused Sub-Menu Navigation */}
         <nav
           aria-label="Sub-menu Kaderisasi Formal"
-          className="grid grid-cols-2 lg:grid-cols-4 gap-2 p-1.5 bg-[var(--bg-card)] border border-[var(--border-main)] rounded-2xl"
+          className="flex items-center gap-6 border-b border-[var(--border-main)] overflow-x-auto no-scrollbar"
         >
           {subMenus.map((tab) => {
             const Icon = tab.icon;
@@ -1075,15 +1075,15 @@ const PengembanganKader: React.FC = () => {
                 type="button"
                 onClick={() => setActiveTab(tab.id)}
                 className={cn(
-                  'px-3.5 py-2.5 rounded-xl text-xs font-bold transition-all flex items-center justify-center lg:justify-start gap-2 whitespace-nowrap',
+                  'pb-2.5 text-xs font-bold transition-colors inline-flex items-center gap-1.5 whitespace-nowrap border-b-2 -mb-[1px] cursor-pointer shrink-0',
                   isActive
-                    ? 'bg-emerald-600 text-white shadow-sm'
-                    : 'text-[var(--text-muted)] hover:text-[var(--text-main)] hover:bg-[var(--bg-app)]'
+                    ? 'border-emerald-500 text-[var(--text-main)]'
+                    : 'border-transparent text-[var(--text-muted)] hover:text-[var(--text-main)]'
                 )}
               >
-                <Icon size={15} className="shrink-0" />
-                <span className="truncate hidden sm:inline">{tab.label}</span>
-                <span className="truncate sm:hidden">{tab.shortLabel}</span>
+                <Icon size={14} className="shrink-0" />
+                <span className="hidden sm:inline">{tab.label}</span>
+                <span className="sm:hidden">{tab.shortLabel}</span>
               </button>
             );
           })}

@@ -339,16 +339,16 @@ const Leaderboard: React.FC = () => {
         </PageHeaderToolbar>
       </div>
 
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
-        <div className="bg-[var(--bg-card)] p-1 rounded-xl border border-[var(--border-main)] inline-flex">
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-[var(--border-main)] pb-1">
+        <div className="flex items-center gap-5 overflow-x-auto no-scrollbar">
           <button
             type="button"
             onClick={() => setViewType('pk')}
             className={cn(
-              'px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap',
+              'pb-2.5 text-xs font-bold transition-colors whitespace-nowrap border-b-2 -mb-[5px] cursor-pointer',
               viewType === 'pk'
-                ? 'bg-emerald-600 text-white'
-                : 'text-[var(--text-muted)] hover:text-[var(--text-main)]'
+                ? 'border-emerald-500 text-[var(--text-main)]'
+                : 'border-transparent text-[var(--text-muted)] hover:text-[var(--text-main)]'
             )}
           >
             Komisariat (PK)
@@ -357,10 +357,10 @@ const Leaderboard: React.FC = () => {
             type="button"
             onClick={() => setViewType('zone')}
             className={cn(
-              'px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap',
+              'pb-2.5 text-xs font-bold transition-colors whitespace-nowrap border-b-2 -mb-[5px] cursor-pointer',
               viewType === 'zone'
-                ? 'bg-emerald-600 text-white'
-                : 'text-[var(--text-muted)] hover:text-[var(--text-main)]'
+                ? 'border-emerald-500 text-[var(--text-main)]'
+                : 'border-transparent text-[var(--text-muted)] hover:text-[var(--text-main)]'
             )}
           >
             Zona Koorzon
@@ -370,10 +370,10 @@ const Leaderboard: React.FC = () => {
               type="button"
               onClick={() => setViewType('user')}
               className={cn(
-                'px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap',
+                'pb-2.5 text-xs font-bold transition-colors whitespace-nowrap border-b-2 -mb-[5px] cursor-pointer',
                 viewType === 'user'
-                  ? 'bg-emerald-600 text-white'
-                  : 'text-[var(--text-muted)] hover:text-[var(--text-main)]'
+                  ? 'border-emerald-500 text-[var(--text-main)]'
+                  : 'border-transparent text-[var(--text-muted)] hover:text-[var(--text-main)]'
               )}
             >
               Poin Kader
@@ -381,48 +381,46 @@ const Leaderboard: React.FC = () => {
           )}
         </div>
 
-        <button
-          type="button"
-          onClick={() => setSortOrder((prev) => (prev === 'desc' ? 'asc' : 'desc'))}
-          className="flex items-center gap-2 px-3.5 py-2 bg-[var(--bg-card)] hover:bg-[var(--bg-app)] rounded-xl border border-[var(--border-main)] transition-colors cursor-pointer text-xs font-semibold text-[var(--text-main)]"
-        >
-          <ArrowUpDown size={15} className="text-[var(--text-muted)]" />
-          <span>{sortOrder === 'desc' ? 'Urutan: Terbaik' : 'Urutan: Prioritas Binaan'}</span>
-        </button>
-      </div>
+        <div className="flex flex-wrap items-center gap-2 pb-2 lg:pb-1">
+          {viewType === 'pk' && (
+            <>
+              <select
+                aria-label="Filter Zona"
+                value={filterZona}
+                onChange={(e) => setFilterZona(e.target.value)}
+                className="h-9 bg-[var(--bg-card)] border border-[var(--border-main)] rounded-xl px-2.5 text-xs font-semibold outline-none focus:border-emerald-500 text-[var(--text-main)] cursor-pointer"
+              >
+                {uniqueZonas.map((z) => (
+                  <option key={z} value={z}>
+                    {z === 'Semua' ? 'Semua Zona' : z}
+                  </option>
+                ))}
+              </select>
+              <select
+                aria-label="Filter Banom"
+                value={filterOrganisasi}
+                onChange={(e) => setFilterOrganisasi(e.target.value)}
+                className="h-9 bg-[var(--bg-card)] border border-[var(--border-main)] rounded-xl px-2.5 text-xs font-semibold outline-none focus:border-emerald-500 text-[var(--text-main)] cursor-pointer"
+              >
+                {uniqueOrgs.map((o) => (
+                  <option key={o} value={o}>
+                    {o === 'Semua' ? 'Semua Banom' : o}
+                  </option>
+                ))}
+              </select>
+            </>
+          )}
 
-      {viewType === 'pk' && (
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <div className="space-y-1">
-            <label className="text-xs font-medium text-[var(--text-muted)]">Filter Zona</label>
-            <select
-              value={filterZona}
-              onChange={(e) => setFilterZona(e.target.value)}
-              className="w-full bg-[var(--bg-card)] border border-[var(--border-main)] rounded-xl p-2.5 text-xs font-medium outline-none focus:border-emerald-600 text-[var(--text-main)]"
-            >
-              {uniqueZonas.map((z) => (
-                <option key={z} value={z}>
-                  {z === 'Semua' ? 'Semua Zona' : z}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div className="space-y-1">
-            <label className="text-xs font-medium text-[var(--text-muted)]">Filter Banom</label>
-            <select
-              value={filterOrganisasi}
-              onChange={(e) => setFilterOrganisasi(e.target.value)}
-              className="w-full bg-[var(--bg-card)] border border-[var(--border-main)] rounded-xl p-2.5 text-xs font-medium outline-none focus:border-emerald-600 text-[var(--text-main)]"
-            >
-              {uniqueOrgs.map((o) => (
-                <option key={o} value={o}>
-                  {o === 'Semua' ? 'Semua Banom' : o}
-                </option>
-              ))}
-            </select>
-          </div>
+          <button
+            type="button"
+            onClick={() => setSortOrder((prev) => (prev === 'desc' ? 'asc' : 'desc'))}
+            className="h-9 flex items-center gap-1.5 px-3 bg-[var(--bg-card)] hover:bg-[var(--bg-app)] rounded-xl border border-[var(--border-main)] transition-colors cursor-pointer text-xs font-semibold text-[var(--text-main)] whitespace-nowrap"
+          >
+            <ArrowUpDown size={14} className="text-[var(--text-muted)]" />
+            <span>{sortOrder === 'desc' ? 'Terbaik' : 'Prioritas Binaan'}</span>
+          </button>
         </div>
-      )}
+      </div>
 
       {loading ? (
         <div className="flex justify-center p-20">

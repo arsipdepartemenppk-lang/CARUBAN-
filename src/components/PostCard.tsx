@@ -93,7 +93,9 @@ const PostCardComponent: React.FC<PostCardProps> = ({
   const lastTap = useRef(0);
   const commentsRef = useRef<HTMLDivElement>(null);
 
-  const canManagePost = isAdmin || (Boolean(currentUser?.uid) && currentUser.uid === post.authorUid);
+  const canManagePost =
+    !post.isAnthology &&
+    (isAdmin || (Boolean(currentUser?.uid) && currentUser.uid === post.authorUid));
   const literaryMode = isLiteraryCategory(post.category);
   const threadParts = Array.isArray(post.threadParts)
     ? post.threadParts.filter((part) => typeof part === 'string' && part.trim().length > 0)
@@ -172,14 +174,14 @@ const PostCardComponent: React.FC<PostCardProps> = ({
     }
   };
 
-  const TRUNCATE_LIMIT = literaryMode ? 320 : 240;
+  const TRUNCATE_LIMIT = post.category === 'Cerpen' ? 360 : literaryMode ? 320 : 240;
   const contentText = String(post.content || '');
   const isLongContent = contentText.length > TRUNCATE_LIMIT;
   const citationCount = Math.max(0, Number(post.citationCount || 0));
   const readCount = Math.max(0, Number(post.readCount || 0));
 
   return (
-    <article className="rounded-2xl bg-[var(--bg-card)] border border-[var(--border-main)] p-4 sm:p-5 space-y-3.5 transition-colors">
+    <article className="rounded-2xl bg-[var(--bg-card)] border border-[var(--border-main)] p-5 sm:p-6 space-y-4 transition-colors">
       {/* Header */}
       <div className="flex items-start justify-between gap-3">
         <div className="flex items-center gap-3 min-w-0">
@@ -233,6 +235,14 @@ const PostCardComponent: React.FC<PostCardProps> = ({
                   <span className="font-semibold text-emerald-700 dark:text-emerald-400">
                     {post.category}
                   </span>
+                  {post.subGenre && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="text-[var(--text-main)]/80 font-medium">
+                        {post.subGenre}
+                      </span>
+                    </>
+                  )}
                   <span aria-hidden="true">·</span>
                 </>
               )}
@@ -246,7 +256,7 @@ const PostCardComponent: React.FC<PostCardProps> = ({
                   )}
                 </span>
               ) : (
-                <span>{formatTime(post.createdAt)}</span>
+                <span>{post.isAnthology ? 'Antologi Pustaka' : formatTime(post.createdAt)}</span>
               )}
               {totalParts > 1 && (
                 <>
@@ -376,16 +386,18 @@ const PostCardComponent: React.FC<PostCardProps> = ({
                         <Bookmark size={14} />{' '}
                         {isFavorite ? 'Hapus dari Pustaka' : 'Simpan ke Pustaka'}
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setShowReportConfirm(true);
-                          setShowOptions(false);
-                        }}
-                        className="w-full px-3.5 py-2.5 text-left text-xs font-semibold text-[var(--text-main)] flex items-center gap-2.5 hover:bg-[var(--bg-app)] cursor-pointer"
-                      >
-                        <Flag size={14} /> Laporkan
-                      </button>
+                      {!post.isAnthology && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowReportConfirm(true);
+                            setShowOptions(false);
+                          }}
+                          className="w-full px-3.5 py-2.5 text-left text-xs font-semibold text-[var(--text-main)] flex items-center gap-2.5 hover:bg-[var(--bg-app)] cursor-pointer"
+                        >
+                          <Flag size={14} /> Laporkan
+                        </button>
+                      )}
                     </>
                   )}
                 </motion.div>
@@ -664,17 +676,17 @@ const PostCardComponent: React.FC<PostCardProps> = ({
         )}
       </div>
 
-      {/* Action Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-[var(--border-main)]">
-        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+      {/* Action Bar (Calm Minimal Line) */}
+      <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-[var(--border-main)]">
+        <div className="flex flex-wrap items-center gap-1">
           <button
             type="button"
             onClick={onLike}
             className={cn(
-              'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap',
+              'inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap',
               isLiked
-                ? 'bg-emerald-500/12 border-emerald-500/30 text-emerald-700 dark:text-emerald-400'
-                : 'bg-[var(--bg-app)] border-[var(--border-main)] text-[var(--text-muted)] hover:text-[var(--text-main)]'
+                ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-400'
+                : 'text-[var(--text-muted)] hover:text-[var(--text-main)] hover:bg-[var(--bg-app)]'
             )}
           >
             <Heart size={15} fill={isLiked ? 'currentColor' : 'none'} />
@@ -693,11 +705,12 @@ const PostCardComponent: React.FC<PostCardProps> = ({
               }
             }}
             className={cn(
-              'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap',
+              'inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap',
               showComments
-                ? 'bg-sky-500/12 border-sky-500/30 text-sky-700 dark:text-sky-400'
-                : 'bg-[var(--bg-app)] border-[var(--border-main)] text-[var(--text-muted)] hover:text-[var(--text-main)]'
+                ? 'bg-sky-500/12 text-sky-700 dark:text-sky-400'
+                : 'text-[var(--text-muted)] hover:text-[var(--text-main)] hover:bg-[var(--bg-app)]'
             )}
+            title="Buka kolom tanggapan"
           >
             <MessageCircle size={15} />
             <span className="tabular-nums">{post.comments?.length || 0}</span>
@@ -707,13 +720,13 @@ const PostCardComponent: React.FC<PostCardProps> = ({
             <button
               type="button"
               onClick={() => onQuote(post)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--border-main)] bg-[var(--bg-app)] text-xs font-semibold text-[var(--text-muted)] hover:text-emerald-700 dark:hover:text-emerald-400 hover:border-emerald-500/40 transition-colors cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-[var(--text-muted)] hover:text-emerald-700 dark:hover:text-emerald-400 hover:bg-[var(--bg-app)] transition-colors cursor-pointer whitespace-nowrap"
               title="Kutip karya ini dan tulis tanggapan Anda"
             >
               <Quote size={14} />
               <span>Kutip</span>
               {citationCount > 0 && (
-                <span className="tabular-nums text-[11px] opacity-80">({citationCount})</span>
+                <span className="tabular-nums text-[11px] opacity-75">({citationCount})</span>
               )}
             </button>
           )}
@@ -722,10 +735,10 @@ const PostCardComponent: React.FC<PostCardProps> = ({
             type="button"
             onClick={onFavorite}
             className={cn(
-              'inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap',
+              'inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap',
               isFavorite
-                ? 'bg-amber-500/12 border-amber-500/30 text-amber-600 dark:text-amber-400'
-                : 'bg-[var(--bg-app)] border-[var(--border-main)] text-[var(--text-muted)] hover:text-amber-600'
+                ? 'bg-amber-500/12 text-amber-600 dark:text-amber-400'
+                : 'text-[var(--text-muted)] hover:text-amber-600 hover:bg-[var(--bg-app)]'
             )}
             aria-label={isFavorite ? 'Hapus dari Pustaka Tersimpan' : 'Simpan ke Pustaka'}
             title={isFavorite ? 'Tersimpan di Pustaka' : 'Simpan ke Pustaka'}
@@ -734,104 +747,111 @@ const PostCardComponent: React.FC<PostCardProps> = ({
           </button>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1">
           {onPreview && (
             <button
               type="button"
               onClick={onPreview}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--border-main)] bg-[var(--bg-app)] text-xs font-semibold text-[var(--text-muted)] hover:text-[var(--text-main)] transition-colors cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-[var(--text-muted)] hover:text-[var(--text-main)] hover:bg-[var(--bg-app)] transition-colors cursor-pointer whitespace-nowrap"
             >
               <Eye size={14} />
-              <span className="hidden sm:inline">{totalParts > 1 ? 'Baca Utas' : 'Baca'}</span>
+              <span>{totalParts > 1 ? 'Baca Utas' : post.category === 'Cerpen' ? 'Baca Cerpen' : 'Baca'}</span>
             </button>
           )}
           <button
             type="button"
             onClick={handleShare}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--border-main)] bg-[var(--bg-app)] text-xs font-semibold text-[var(--text-muted)] hover:text-[var(--text-main)] transition-colors cursor-pointer whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-[var(--text-muted)] hover:text-[var(--text-main)] hover:bg-[var(--bg-app)] transition-colors cursor-pointer whitespace-nowrap"
+            aria-label="Bagikan karya"
+            title="Bagikan karya"
           >
             <Share2 size={14} />
-            <span className="hidden sm:inline">Bagikan</span>
           </button>
         </div>
       </div>
 
-      {/* Discussion / Replies Section */}
-      <div ref={commentsRef} className="space-y-3 pt-2 border-t border-[var(--border-main)]">
-        {post.comments && post.comments.length > 0 && (
-          <div className="flex items-center justify-between text-xs">
-            <span className="font-semibold text-[var(--text-muted)] tabular-nums">
-              {post.comments.length} tanggapan pembaca
-            </span>
-            <button
-              type="button"
-              onClick={() => setShowComments((v) => !v)}
-              className="font-semibold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
-            >
-              {showComments ? 'Sembunyikan' : 'Lihat tanggapan'}
-            </button>
-          </div>
-        )}
+      {/* Collapsible Discussion / Replies Section */}
+      {(showComments || (post.comments && post.comments.length > 0)) && (
+        <div ref={commentsRef} className="space-y-3 pt-2 border-t border-[var(--border-main)]">
+          {post.comments && post.comments.length > 0 && (
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-medium text-[var(--text-muted)] tabular-nums">
+                {post.comments.length} tanggapan pembaca
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowComments((v) => !v)}
+                className="font-semibold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
+              >
+                {showComments ? 'Tutup tanggapan' : 'Lihat & tanggapi'}
+              </button>
+            </div>
+          )}
 
-        {showComments && (post.comments || []).length > 0 && (
-          <div className="space-y-2.5">
-            {(post.comments || []).map((comment: any, idx: number) => (
-              <div key={idx} className="flex items-start gap-2.5">
-                <div className="w-7 h-7 rounded-lg bg-emerald-600 text-white text-[11px] font-bold flex items-center justify-center shrink-0 overflow-hidden mt-0.5">
-                  {comment.userPhoto ? (
-                    <img
-                      src={comment.userPhoto}
-                      alt={comment.userName}
-                      className="w-full h-full object-cover"
-                      referrerPolicy="no-referrer"
-                    />
-                  ) : (
-                    comment.userName?.charAt(0).toUpperCase() || 'K'
-                  )}
+          {showComments && (
+            <>
+              {(post.comments || []).length > 0 && (
+                <div className="space-y-2.5">
+                  {(post.comments || []).map((comment: any, idx: number) => (
+                    <div key={idx} className="flex items-start gap-2.5">
+                      <div className="w-7 h-7 rounded-lg bg-emerald-600 text-white text-[11px] font-bold flex items-center justify-center shrink-0 overflow-hidden mt-0.5">
+                        {comment.userPhoto ? (
+                          <img
+                            src={comment.userPhoto}
+                            alt={comment.userName}
+                            className="w-full h-full object-cover"
+                            referrerPolicy="no-referrer"
+                          />
+                        ) : (
+                          comment.userName?.charAt(0).toUpperCase() || 'K'
+                        )}
+                      </div>
+                      <div className="flex-1 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] px-3 py-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-bold text-[var(--text-main)]">
+                            {comment.userName}
+                          </span>
+                          <span className="text-[11px] text-[var(--text-muted)]">
+                            {formatTime(comment.createdAt)}
+                          </span>
+                        </div>
+                        <p className="text-xs text-[var(--text-main)] mt-0.5 leading-relaxed">
+                          {comment.text}
+                        </p>
+                      </div>
+                    </div>
+                  ))}
                 </div>
-                <div className="flex-1 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] px-3 py-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-bold text-[var(--text-main)]">
-                      {comment.userName}
-                    </span>
-                    <span className="text-[11px] text-[var(--text-muted)]">
-                      {formatTime(comment.createdAt)}
-                    </span>
-                  </div>
-                  <p className="text-xs text-[var(--text-main)] mt-0.5 leading-relaxed">
-                    {comment.text}
-                  </p>
-                </div>
+              )}
+
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={commentText}
+                  onChange={(e) => setCommentText(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleSendComment();
+                    }
+                  }}
+                  placeholder="Tulis tanggapan atau apresiasi untuk penulis..."
+                  className="flex-1 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] px-3.5 py-2 text-xs text-[var(--text-main)] outline-none focus:border-emerald-600"
+                />
+                <button
+                  type="button"
+                  onClick={handleSendComment}
+                  disabled={!commentText.trim() || submittingComment}
+                  className="p-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white transition-colors cursor-pointer shrink-0"
+                  aria-label="Kirim tanggapan"
+                >
+                  <Send size={14} />
+                </button>
               </div>
-            ))}
-          </div>
-        )}
-
-        <div className="flex items-center gap-2">
-          <input
-            type="text"
-            value={commentText}
-            onChange={(e) => setCommentText(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') {
-                e.preventDefault();
-                handleSendComment();
-              }
-            }}
-            placeholder="Tulis tanggapan atau apresiasi untuk penulis..."
-            className="flex-1 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] px-3.5 py-2 text-xs text-[var(--text-main)] outline-none focus:border-emerald-600"
-          />
-          <button
-            type="button"
-            onClick={handleSendComment}
-            disabled={!commentText.trim() || submittingComment}
-            className="p-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white transition-colors cursor-pointer shrink-0"
-            aria-label="Kirim tanggapan"
-          >
-            <Send size={14} />
-          </button>
+            </>
+          )}
         </div>
-      </div>
+      )}
 
       <ConfirmDialog
         isOpen={showDeleteConfirm}

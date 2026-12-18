@@ -3,21 +3,16 @@ import {
   Activity,
   ArrowUpRight,
   Award,
-  BookOpen,
-  Building2,
   Calendar,
-  CheckCircle,
   ChevronRight,
   Clock,
   CloudOff,
-  Compass,
   Eye,
-  FileText,
+  Feather,
   Hash,
   Image as ImageIcon,
   Loader2,
-  MapPin,
-  Moon,
+  PenSquare,
   Plus,
   Quote,
   RefreshCw,
@@ -26,7 +21,6 @@ import {
   Star,
   Trash2,
   UserCheck,
-  Users,
   X,
 } from 'lucide-react';
 import {
@@ -54,6 +48,13 @@ import { PostCard, type PostEditPayload } from '../components/PostCard';
 import { PostPreviewModal } from '../components/PostPreviewModal';
 import { cn } from '../lib/utils';
 import { PRAYER_SCHEDULE } from '../data/sholatData';
+import {
+  isAnthologyPostId,
+  loadAnthologyState,
+  mergeAnthologyWithLocalState,
+  saveAnthologyState,
+  type AnthologyLocalState,
+} from '../data/sastraBerandaData';
 import { syncQueue } from '../services/syncQueue';
 import { formatDisplayDate } from '../utils/dateUtils';
 import { resolveFavoriteOpenRoute } from '../utils/favoriteNavigation';
@@ -68,6 +69,7 @@ import {
   computeTopAuthors,
   extractHashtags,
   filterAndSortScholarPosts,
+  getSubGenresForCategory,
   getUpcomingAgendas,
   isPostPublishedNow,
   normalizeAuthorInstitution,
@@ -87,6 +89,11 @@ interface AgendaPreviewItem {
   location?: string;
   status?: string;
 }
+
+const PRIMARY_FEED_TABS = ['Semua', 'Cerpen', 'Puisi', 'Pantun', 'Artikel', 'Esai'] as const;
+const SECONDARY_FEED_CATEGORIES = ['Resensi', 'Tanggapan', 'Kegiatan', 'Informasi', 'Tersimpan'] as const;
+
+type SidebarPanelTab = 'penulis' | 'berbintang' | 'aktivitas';
 
 export const Beranda: React.FC = () => {
   const { user, userData, role } = useFirebase();
@@ -110,6 +117,9 @@ export const Beranda: React.FC = () => {
   const [agendas, setAgendas] = useState<AgendaPreviewItem[]>([]);
   const [recentActivities, setRecentActivities] = useState<any[]>([]);
   const [posts, setPosts] = useState<InternalPostItem[]>([]);
+  const [anthologyLocalState, setAnthologyLocalState] = useState<AnthologyLocalState>(() =>
+    loadAnthologyState(null)
+  );
 
   const [nextPrayer, setNextPrayer] = useState({ name: 'Dzuhur', time: '11:52' });
   const [pendingSyncCount, setPendingSyncCount] = useState(0);
@@ -118,14 +128,16 @@ export const Beranda: React.FC = () => {
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
 
-  // Pustaka & Mimbar Pelajar composer state
+  // Collapsible composer state
   const composerRef = useRef<HTMLFormElement>(null);
   const postImageInputRef = useRef<HTMLInputElement>(null);
   const openedReadIdsRef = useRef<Set<string>>(new Set());
 
+  const [isComposerOpen, setIsComposerOpen] = useState(false);
   const [postTitle, setPostTitle] = useState('');
   const [postContent, setPostContent] = useState('');
-  const [postCategory, setPostCategory] = useState<PostCategory>('Artikel');
+  const [postCategory, setPostCategory] = useState<PostCategory>('Cerpen');
+  const [postSubGenre, setPostSubGenre] = useState<string>('');
   const [postTagsInput, setPostTagsInput] = useState('');
   const [threadParts, setThreadParts] = useState<string[]>([]);
   const [quotingPost, setQuotingPost] = useState<QuotedPostSnapshot | null>(null);
@@ -135,13 +147,32 @@ export const Beranda: React.FC = () => {
   const [postScheduledAt, setPostScheduledAt] = useState('');
   const [isPublishingPost, setIsPublishingPost] = useState(false);
 
-  // Search, sort, category, and author filter state
+  // Search, sort, category, sub-genre, and author filter state
   const [feedCategoryFilter, setFeedCategoryFilter] = useState<string>('Semua');
+  const [feedSubGenreFilter, setFeedSubGenreFilter] = useState<string>('Semua');
   const [searchQuery, setSearchQuery] = useState('');
   const [sortMode, setSortMode] = useState<PostSortMode>('terbaru');
   const [authorUidFilter, setAuthorUidFilter] = useState<string | null>(null);
   const [previewPostId, setPreviewPostId] = useState<string | null>(null);
   const [showDraftPreview, setShowDraftPreview] = useState(false);
+  const [sidebarTab, setSidebarTab] = useState<SidebarPanelTab>('penulis');
+
+  useEffect(() => {
+    setAnthologyLocalState(loadAnthologyState(user?.uid));
+  }, [user?.uid]);
+
+  useEffect(() => {
+    const subGenres = getSubGenresForCategory(postCategory);
+    if (subGenres.length > 0) {
+      setPostSubGenre((prev) => (prev && subGenres.includes(prev) ? prev : subGenres[0]));
+    } else {
+      setPostSubGenre('');
+    }
+  }, [postCategory]);
+
+  useEffect(() => {
+    setFeedSubGenreFilter('Semua');
+  }, [feedCategoryFilter]);
 
   useEffect(() => {
     if (!user) return;
@@ -303,17 +334,39 @@ export const Beranda: React.FC = () => {
     };
   }, [postMediaPreview]);
 
+  const combinedPosts = useMemo(() => {
+    const anthologyPosts = mergeAnthologyWithLocalState(anthologyLocalState);
+    const postMap = new Map<string, InternalPostItem>();
+    posts.forEach((p) => postMap.set(p.id, p));
+    anthologyPosts.forEach((item) => {
+      if (!postMap.has(item.id)) {
+        postMap.set(item.id, item);
+      }
+    });
+    return Array.from(postMap.values());
+  }, [posts, anthologyLocalState]);
+
   const visiblePosts = useMemo(
     () =>
-      filterAndSortScholarPosts(posts, {
+      filterAndSortScholarPosts(combinedPosts, {
         category: feedCategoryFilter,
+        subGenre: feedSubGenreFilter,
         search: searchQuery,
         sort: sortMode,
         authorUidFilter,
         currentUid: user?.uid,
         isAdmin,
       }),
-    [posts, feedCategoryFilter, searchQuery, sortMode, authorUidFilter, user?.uid, isAdmin]
+    [
+      combinedPosts,
+      feedCategoryFilter,
+      feedSubGenreFilter,
+      searchQuery,
+      sortMode,
+      authorUidFilter,
+      user?.uid,
+      isAdmin,
+    ]
   );
 
   const hasScheduledPosts = useMemo(
@@ -347,9 +400,20 @@ export const Beranda: React.FC = () => {
   const upcomingAgendas = useMemo(() => getUpcomingAgendas(agendas), [agendas]);
 
   const activePreviewPost = useMemo(
-    () => (previewPostId ? posts.find((p) => p.id === previewPostId) || null : null),
-    [posts, previewPostId]
+    () => (previewPostId ? combinedPosts.find((p) => p.id === previewPostId) || null : null),
+    [combinedPosts, previewPostId]
   );
+
+  const activeSubGenres = getSubGenresForCategory(feedCategoryFilter);
+  const composerSubGenres = getSubGenresForCategory(postCategory);
+
+  const openComposerWithCategory = (category: PostCategory) => {
+    setPostCategory(category);
+    setIsComposerOpen(true);
+    setTimeout(() => {
+      composerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 60);
+  };
 
   const handleManualSync = async () => {
     if (!isOnline || isSyncing) return;
@@ -419,21 +483,43 @@ export const Beranda: React.FC = () => {
       authorName: post.authorName,
       ...(post.authorInstitution ? { authorInstitution: post.authorInstitution } : {}),
       ...(post.category ? { category: post.category } : {}),
+      ...(post.subGenre ? { subGenre: post.subGenre } : {}),
       excerpt: buildExcerpt(post, 180),
     };
     setQuotingPost(snapshot);
     setPostCategory('Tanggapan');
-    composerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    setIsComposerOpen(true);
+    setTimeout(() => {
+      composerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 60);
     showToast(`Mengutip karya ${post.authorName}. Tulis tanggapan Anda.`, 'info');
   };
 
   const handleOpenPostPreview = (postId: string) => {
-    const target = posts.find((p) => p.id === postId);
+    const target = combinedPosts.find((p) => p.id === postId);
     if (!target) {
       showToast('Karya yang dirujuk tidak ditemukan di linimasa saat ini.', 'info');
       return;
     }
     setPreviewPostId(postId);
+    if (isAnthologyPostId(postId)) {
+      if (!openedReadIdsRef.current.has(postId)) {
+        openedReadIdsRef.current.add(postId);
+        setAnthologyLocalState((prev) => {
+          const next: AnthologyLocalState = {
+            ...prev,
+            readsByPost: {
+              ...prev.readsByPost,
+              [postId]: (prev.readsByPost[postId] || 0) + 1,
+            },
+          };
+          saveAnthologyState(next, user?.uid);
+          return next;
+        });
+      }
+      return;
+    }
+
     if (isPostPublishedNow(target) && !openedReadIdsRef.current.has(postId)) {
       openedReadIdsRef.current.add(postId);
       updateDoc(doc(db, 'internal_posts', postId), {
@@ -480,6 +566,10 @@ export const Beranda: React.FC = () => {
         isAdmin && showPostSchedule && postScheduledAt ? Date.parse(postScheduledAt) : NaN;
       const isScheduledFuture = Number.isFinite(schedMs) && schedMs > Date.now();
       const authorInstitution = normalizeAuthorInstitution(userData, role);
+      const validSubGenre =
+        (postCategory === 'Cerpen' || postCategory === 'Puisi') && postSubGenre
+          ? postSubGenre
+          : undefined;
 
       await addDoc(collection(db, 'internal_posts'), {
         authorUid: user.uid,
@@ -496,6 +586,7 @@ export const Beranda: React.FC = () => {
         ...(quotingPost ? { quotedPost: quotingPost } : {}),
         ...(mediaUrl ? { mediaUrl, mediaType } : {}),
         category: postCategory,
+        ...(validSubGenre ? { subGenre: validSubGenre } : {}),
         likes: [],
         favorites: [],
         comments: [],
@@ -506,7 +597,7 @@ export const Beranda: React.FC = () => {
         createdAt: new Date().toISOString(),
       });
 
-      if (quotingPost?.id && !isScheduledFuture) {
+      if (quotingPost?.id && !isScheduledFuture && !isAnthologyPostId(quotingPost.id)) {
         updateDoc(doc(db, 'internal_posts', quotingPost.id), {
           citationCount: increment(1),
         }).catch((err) => console.warn('Citation count increment notice:', err));
@@ -520,6 +611,7 @@ export const Beranda: React.FC = () => {
       clearPostMedia();
       setShowPostSchedule(false);
       setPostScheduledAt('');
+      setIsComposerOpen(false);
       showToast(
         isScheduledFuture
           ? 'Karya dijadwalkan untuk tayang otomatis.'
@@ -541,6 +633,21 @@ export const Beranda: React.FC = () => {
 
   const handleToggleLike = async (post: InternalPostItem) => {
     if (!user) return;
+    if (isAnthologyPostId(post.id)) {
+      setAnthologyLocalState((prev) => {
+        const next: AnthologyLocalState = {
+          ...prev,
+          likesByPost: {
+            ...prev.likesByPost,
+            [post.id]: toggleUidInArray(prev.likesByPost[post.id], user.uid),
+          },
+        };
+        saveAnthologyState(next, user.uid);
+        return next;
+      });
+      return;
+    }
+
     try {
       await updateDoc(doc(db, 'internal_posts', post.id), {
         likes: toggleUidInArray(post.likes, user.uid),
@@ -553,6 +660,28 @@ export const Beranda: React.FC = () => {
 
   const handleTogglePostFavorite = async (post: InternalPostItem) => {
     if (!user) return;
+    if (isAnthologyPostId(post.id)) {
+      const nextFavs = toggleUidInArray(anthologyLocalState.favoritesByPost[post.id], user.uid);
+      setAnthologyLocalState((prev) => {
+        const next: AnthologyLocalState = {
+          ...prev,
+          favoritesByPost: {
+            ...prev.favoritesByPost,
+            [post.id]: nextFavs,
+          },
+        };
+        saveAnthologyState(next, user.uid);
+        return next;
+      });
+      showToast(
+        nextFavs.includes(user.uid)
+          ? 'Karya disimpan ke Pustaka pribadi.'
+          : 'Karya dihapus dari Pustaka tersimpan.',
+        'info'
+      );
+      return;
+    }
+
     try {
       const nextFavs = toggleUidInArray(post.favorites, user.uid);
       await updateDoc(doc(db, 'internal_posts', post.id), {
@@ -580,6 +709,23 @@ export const Beranda: React.FC = () => {
       text: text.trim(),
       createdAt: new Date().toISOString(),
     };
+
+    if (isAnthologyPostId(post.id)) {
+      setAnthologyLocalState((prev) => {
+        const existing = prev.commentsByPost[post.id] || [];
+        const next: AnthologyLocalState = {
+          ...prev,
+          commentsByPost: {
+            ...prev.commentsByPost,
+            [post.id]: [...existing, nextComment],
+          },
+        };
+        saveAnthologyState(next, user.uid);
+        return next;
+      });
+      return;
+    }
+
     await updateDoc(doc(db, 'internal_posts', post.id), {
       comments: [...(post.comments || []), nextComment],
     });
@@ -650,128 +796,89 @@ export const Beranda: React.FC = () => {
 
   const totalLetters = stats.suratMasuk + stats.suratKeluar;
 
-  const statCards = [
+  const summaryMetrics = [
     {
-      title: 'Anggota Terdata',
-      count: stats.members,
-      subtitle: 'Database kader terenkripsi',
-      icon: Users,
-      accent: 'text-emerald-700 dark:text-emerald-400',
+      label: 'Anggota Terdata',
+      value: stats.members,
       link: '/anggota',
-      visible: true,
     },
     {
-      title: 'Lembaga Master PK',
-      count: stats.pks,
-      subtitle: 'Sekolah & pesantren',
-      icon: Building2,
-      accent: 'text-teal-700 dark:text-teal-400',
+      label: 'Lembaga Master PK',
+      value: stats.pks,
       link: '/master-pk',
-      visible: true,
     },
     {
-      title: 'Agenda Mendatang',
-      count: upcomingAgendas.length,
-      subtitle: upcomingAgendas[0]?.title || 'Jadwal organisasi',
-      icon: Calendar,
-      accent: 'text-sky-700 dark:text-sky-400',
+      label: 'Agenda Mendatang',
+      value: upcomingAgendas.length,
       link: '/agenda',
-      visible: true,
     },
     isPROrAbove(role)
       ? {
-          title: 'Surat Aktif',
-          count: totalLetters,
-          subtitle: `${stats.suratMasuk} masuk · ${stats.suratKeluar} keluar`,
-          icon: FileText,
-          accent: 'text-amber-700 dark:text-amber-400',
+          label: 'Surat Aktif',
+          value: totalLetters,
           link: '/surat-masuk',
-          visible: true,
         }
       : {
-          title: 'Visitasi & Zona',
-          count: stats.visitasis,
-          subtitle: 'Peta & presensi wilayah',
-          icon: Compass,
-          accent: 'text-amber-700 dark:text-amber-400',
+          label: 'Visitasi & Zona',
+          value: stats.visitasis,
           link: isPKOrAbove(role) ? '/visitasi' : '/maps',
-          visible: true,
         },
-  ].filter((c) => c.visible);
-
-  const quickActions = [
-    { label: 'Presensi QR', icon: CheckCircle, path: '/presensi', visible: true },
-    { label: 'Agenda', icon: Calendar, path: '/agenda', visible: true },
-    { label: 'Peta Zona', icon: MapPin, path: '/maps', visible: true },
-    { label: 'Template Surat', icon: FileText, path: '/templates', visible: isPROrAbove(role) },
-    { label: 'Data Visitasi', icon: Compass, path: '/visitasi', visible: isPKOrAbove(role) },
-    { label: "Al-Qur'an", icon: BookOpen, path: '/alquran', visible: true },
-    { label: 'Amaliah NU', icon: Moon, path: '/amaliah', visible: true },
-    { label: 'Perpustakaan AI', icon: BookOpen, path: '/perpustakaan', visible: true },
-    {
-      label: isAdmin ? 'Registrasi Anggota' : 'Data Anggota',
-      icon: Users,
-      path: '/anggota',
-      visible: true,
-    },
-  ].filter((a) => a.visible);
-
-  const filterCategories = [
-    'Semua',
-    ...POST_CATEGORIES,
-    'Tersimpan',
-    ...(hasScheduledPosts ? ['Terjadwal'] : []),
   ];
 
-  return (
-    <div className="text-[var(--text-main)] space-y-5">
-      {/* Compact Hero Header */}
-      <div className="relative overflow-hidden rounded-2xl bg-gradient-to-r from-emerald-950 via-teal-950 to-slate-950 border border-emerald-500/20 p-5 md:p-6 text-white">
-        <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div className="space-y-1.5 max-w-xl">
-            <p className="text-xs font-semibold text-emerald-300">
-              PC IPNU · IPPNU Kabupaten Cirebon
-            </p>
-            <h1 className="text-2xl md:text-3xl font-bold tracking-tight text-white">
-              Selamat Datang,{' '}
-              {userData?.displayName || user?.displayName || user?.email?.split('@')[0] || 'Kader'}
-            </h1>
-            <p className="text-xs text-white/75">
-              Pustaka &amp; Mimbar Pelajar — ruang literasi puisi, pantun, artikel, esai, tanggapan, dan utas kader Cirebon.
-            </p>
-          </div>
+  const isSecondaryCategorySelected =
+    SECONDARY_FEED_CATEGORIES.includes(feedCategoryFilter as any) ||
+    feedCategoryFilter === 'Terjadwal';
 
-          <div className="bg-white/5 backdrop-blur-md border border-white/10 px-4 py-3 rounded-xl md:w-60 shrink-0 space-y-1">
-            <div className="flex items-center justify-between text-xs">
-              <span className="font-semibold text-emerald-300 inline-flex items-center gap-1.5">
-                <Clock size={13} /> Sholat Berikutnya
-              </span>
-              <span className="text-white/75">Cirebon</span>
-            </div>
-            <p className="text-xl font-bold tabular-nums text-white">{nextPrayer.time} WIB</p>
-            <p className="text-xs text-white/70">Waktu {nextPrayer.name}</p>
+  return (
+    <div className="text-[var(--text-main)] space-y-6">
+      {/* Calm Editorial Greeting Header */}
+      <header className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-[var(--border-main)] pb-5">
+        <div className="space-y-1 max-w-2xl">
+          <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--text-muted)]">
+            <span className="font-semibold text-emerald-700 dark:text-emerald-400">
+              PC IPNU · IPPNU Kab. Cirebon
+            </span>
+            <span aria-hidden="true">·</span>
+            <span className="inline-flex items-center gap-1 tabular-nums">
+              <Clock size={12} />
+              Sholat {nextPrayer.name} · {nextPrayer.time} WIB
+            </span>
           </div>
+          <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-[var(--text-main)]">
+            Selamat Datang,{' '}
+            {userData?.displayName || user?.displayName || user?.email?.split('@')[0] || 'Kader'}
+          </h1>
+          <p className="text-xs sm:text-sm text-[var(--text-muted)]">
+            Pustaka &amp; Mimbar Pelajar — ruang membaca dan berbagi cerpen, puisi, pantun, serta gagasan kader.
+          </p>
         </div>
-      </div>
+
+        <button
+          type="button"
+          onClick={() => openComposerWithCategory('Cerpen')}
+          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition-colors cursor-pointer shrink-0 whitespace-nowrap self-start md:self-auto"
+        >
+          <PenSquare size={15} />
+          <span>Tulis Karya</span>
+        </button>
+      </header>
 
       {/* Offline Sync Queue Banner */}
       {pendingSyncCount > 0 && (
         <motion.div
-          initial={{ opacity: 0, y: -12 }}
+          initial={{ opacity: 0, y: -10 }}
           animate={{ opacity: 1, y: 0 }}
-          className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/25 flex flex-wrap items-center justify-between gap-3"
+          className="p-3.5 rounded-2xl bg-amber-500/10 border border-amber-500/25 flex flex-wrap items-center justify-between gap-3"
         >
           <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-xl bg-amber-500/20 flex items-center justify-center text-amber-600 dark:text-amber-400 shrink-0">
-              <CloudOff size={18} />
-            </div>
-            <div>
-              <p className="text-xs font-bold text-amber-700 dark:text-amber-400">
-                Antrean Sinkronisasi Offline
-              </p>
-              <p className="text-xs text-[var(--text-muted)] tabular-nums">
-                {pendingSyncCount} perubahan lokal siap dikirim ke server
-              </p>
+            <CloudOff size={18} className="text-amber-600 dark:text-amber-400 shrink-0" />
+            <div className="text-xs">
+              <span className="font-bold text-amber-700 dark:text-amber-400">
+                Antrean Sinkronisasi Offline:{' '}
+              </span>
+              <span className="text-[var(--text-muted)] tabular-nums">
+                {pendingSyncCount} data siap dikirim ke server
+              </span>
             </div>
           </div>
           <button
@@ -779,141 +886,177 @@ export const Beranda: React.FC = () => {
             onClick={handleManualSync}
             disabled={isSyncing || !isOnline}
             className={cn(
-              'px-4 py-2 rounded-xl text-xs font-semibold transition-colors inline-flex items-center gap-2 whitespace-nowrap cursor-pointer',
+              'px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-colors inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer',
               isOnline
                 ? 'bg-amber-600 hover:bg-amber-700 text-white'
                 : 'bg-[var(--bg-card)] text-[var(--text-muted)] cursor-not-allowed'
             )}
           >
-            <RefreshCw size={14} className={cn(isSyncing && 'animate-spin')} />
+            <RefreshCw size={13} className={cn(isSyncing && 'animate-spin')} />
             <span>{isSyncing ? 'Menyinkronkan...' : 'Sinkronkan'}</span>
           </button>
         </motion.div>
       )}
 
-      {/* Live Summary Stat Cards */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
-        {statCards.map((card) => {
-          const Icon = card.icon;
-          return (
-            <Link
-              key={card.title}
-              to={card.link}
-              className="p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-main)] hover:border-emerald-500/50 transition-colors group flex flex-col justify-between gap-2"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-[var(--text-muted)]">{card.title}</span>
-                <Icon size={16} className={card.accent} />
-              </div>
-              <div>
-                <p className="text-2xl font-bold tabular-nums text-[var(--text-main)]">
-                  {card.count}
-                </p>
-                <p className="text-[11px] text-[var(--text-muted)] truncate mt-0.5">
-                  {card.subtitle}
-                </p>
-              </div>
-            </Link>
-          );
-        })}
-      </div>
-
-      {/* Unified Quick Actions Strip */}
-      <div className="space-y-2">
-        <h2 className="text-xs font-bold text-[var(--text-muted)] px-0.5">Akses Cepat</h2>
-        <div className="flex gap-2.5 overflow-x-auto pb-1">
-          {quickActions.map((action) => {
-            const Icon = action.icon;
-            return (
-              <Link
-                key={action.path + action.label}
-                to={action.path}
-                className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] hover:border-emerald-500/50 text-xs font-semibold text-[var(--text-main)] transition-colors whitespace-nowrap shrink-0"
-              >
-                <Icon size={15} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
-                <span>{action.label}</span>
-              </Link>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* Main 2-Column Content */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Left: Pustaka & Mimbar Pelajar Composer + Search + Feed */}
-        <div className="lg:col-span-8 space-y-5">
-          {/* Pustaka & Mimbar Pelajar Composer */}
-          <form
-            ref={composerRef}
-            onSubmit={handleCreatePost}
-            className="rounded-2xl bg-[var(--bg-card)] border border-[var(--border-main)] p-4 sm:p-5 space-y-3.5"
+      {/* Calm Hairline KPI Summary Strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 lg:divide-x divide-[var(--border-main)] rounded-2xl bg-[var(--bg-card)] border border-[var(--border-main)] overflow-hidden">
+        {summaryMetrics.map((metric) => (
+          <Link
+            key={metric.label}
+            to={metric.link}
+            className="px-4 py-3.5 flex items-center justify-between gap-2 hover:bg-[var(--bg-app)]/70 transition-colors group"
           >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h2 className="text-sm font-bold text-[var(--text-main)]">
-                  Tulis di Mimbar Pelajar
-                </h2>
-                <p className="text-[11px] text-[var(--text-muted)]">
-                  Puisi, pantun, artikel, esai, resensi, atau tanggapan berutas dari {normalizeAuthorInstitution(userData, role)}.
-                </p>
-              </div>
-              <select
-                value={postCategory}
-                onChange={(e) => setPostCategory(e.target.value as PostCategory)}
-                aria-label="Jenis karya tulis"
-                className="rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] px-3 py-1.5 text-xs font-semibold text-[var(--text-main)] outline-none focus:border-emerald-600"
-              >
-                {POST_CATEGORIES.map((cat) => (
-                  <option key={cat} value={cat}>
-                    {cat}
-                  </option>
-                ))}
-              </select>
+            <div className="min-w-0">
+              <p className="text-[11px] font-medium text-[var(--text-muted)] truncate">
+                {metric.label}
+              </p>
+              <p className="text-xl font-bold tabular-nums text-[var(--text-main)] mt-0.5">
+                {metric.value}
+              </p>
             </div>
+            <ArrowUpRight
+              size={15}
+              className="text-[var(--text-muted)] group-hover:text-emerald-600 dark:group-hover:text-emerald-400 transition-colors shrink-0"
+            />
+          </Link>
+        ))}
+      </div>
 
-            {/* Active Quote Banner */}
-            {quotingPost && (
-              <div className="rounded-xl border border-emerald-500/35 bg-emerald-500/5 p-3 space-y-1">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 inline-flex items-center gap-1.5">
-                    <Quote size={12} />
-                    Mengutip karya {quotingPost.authorName}
-                    {quotingPost.category ? ` · ${quotingPost.category}` : ''}
-                  </span>
+      {/* Main 2-Column Editorial Layout */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-7 items-start">
+        {/* Left: Calm Composer Trigger + Filter Bar + Literary & Scholar Feed */}
+        <div className="lg:col-span-8 space-y-5">
+          {/* Collapsible Composer */}
+          {!isComposerOpen ? (
+            <div className="rounded-2xl bg-[var(--bg-card)] border border-[var(--border-main)] p-3.5 flex items-center justify-between gap-3">
+              <button
+                type="button"
+                onClick={() => setIsComposerOpen(true)}
+                className="flex items-center gap-3 flex-1 min-w-0 text-left cursor-pointer group"
+              >
+                <div className="w-9 h-9 rounded-xl bg-emerald-600 text-white font-bold text-xs flex items-center justify-center overflow-hidden shrink-0">
+                  {userData?.photoURL || user?.photoURL ? (
+                    <img
+                      src={userData?.photoURL || user?.photoURL || ''}
+                      alt="Profil Anda"
+                      className="w-full h-full object-cover"
+                      referrerPolicy="no-referrer"
+                    />
+                  ) : (
+                    (userData?.displayName || user?.email || 'K').charAt(0).toUpperCase()
+                  )}
+                </div>
+                <span className="text-xs sm:text-sm text-[var(--text-muted)] group-hover:text-[var(--text-main)] transition-colors truncate">
+                  Tulis cerpen, berbagai macam puisi, pantun, atau gagasan pelajar...
+                </span>
+              </button>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => openComposerWithCategory('Cerpen')}
+                  className="hidden sm:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[var(--bg-app)] border border-[var(--border-main)] hover:border-emerald-500/45 text-xs font-semibold text-[var(--text-main)] transition-colors cursor-pointer"
+                >
+                  <Feather size={13} className="text-emerald-600 dark:text-emerald-400" />
+                  <span>Cerpen</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openComposerWithCategory('Puisi')}
+                  className="hidden sm:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[var(--bg-app)] border border-[var(--border-main)] hover:border-emerald-500/45 text-xs font-semibold text-[var(--text-main)] transition-colors cursor-pointer"
+                >
+                  <PenSquare size={13} className="text-emerald-600 dark:text-emerald-400" />
+                  <span>Puisi</span>
+                </button>
+              </div>
+            </div>
+          ) : (
+            <form
+              ref={composerRef}
+              onSubmit={handleCreatePost}
+              className="rounded-2xl bg-[var(--bg-card)] border border-[var(--border-main)] p-5 space-y-3.5"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <h2 className="text-sm font-bold text-[var(--text-main)]">
+                    Tulis Karya Baru
+                  </h2>
+                  <p className="text-[11px] text-[var(--text-muted)] truncate">
+                    Dari {normalizeAuthorInstitution(userData, role)} untuk Pustaka &amp; Mimbar Pelajar
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    value={postCategory}
+                    onChange={(e) => setPostCategory(e.target.value as PostCategory)}
+                    aria-label="Kategori karya tulis"
+                    className="rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] px-3 py-1.5 text-xs font-semibold text-[var(--text-main)] outline-none focus:border-emerald-600"
+                  >
+                    {POST_CATEGORIES.map((cat) => (
+                      <option key={cat} value={cat}>
+                        {cat}
+                      </option>
+                    ))}
+                  </select>
+
+                  {composerSubGenres.length > 0 && (
+                    <select
+                      value={postSubGenre}
+                      onChange={(e) => setPostSubGenre(e.target.value)}
+                      aria-label={
+                        postCategory === 'Cerpen' ? 'Jenis Cerpen' : 'Macam Puisi'
+                      }
+                      className="rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] px-3 py-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-400 outline-none focus:border-emerald-600"
+                    >
+                      {composerSubGenres.map((sg) => (
+                        <option key={sg} value={sg}>
+                          {sg}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+
                   <button
                     type="button"
-                    onClick={() => setQuotingPost(null)}
-                    aria-label="Batal mengutip karya"
-                    className="p-1 rounded-md text-[var(--text-muted)] hover:text-[var(--text-main)] cursor-pointer"
+                    onClick={() => setIsComposerOpen(false)}
+                    aria-label="Tutup form tulis karya"
+                    className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-main)] hover:bg-[var(--bg-app)] cursor-pointer"
                   >
-                    <X size={14} />
+                    <X size={16} />
                   </button>
                 </div>
-                {quotingPost.title && (
-                  <p className="text-xs font-bold text-[var(--text-main)] line-clamp-1">
-                    {quotingPost.title}
-                  </p>
-                )}
-                <p className="text-xs text-[var(--text-muted)] line-clamp-2">
-                  {quotingPost.excerpt}
-                </p>
               </div>
-            )}
 
-            <div className="flex items-start gap-3">
-              <div className="w-10 h-10 rounded-xl bg-emerald-600 text-white font-bold text-sm flex items-center justify-center overflow-hidden shrink-0">
-                {userData?.photoURL || user?.photoURL ? (
-                  <img
-                    src={userData?.photoURL || user?.photoURL || ''}
-                    alt="Profil Anda"
-                    className="w-full h-full object-cover"
-                    referrerPolicy="no-referrer"
-                  />
-                ) : (
-                  (userData?.displayName || user?.email || 'K').charAt(0).toUpperCase()
-                )}
-              </div>
-              <div className="flex-1 space-y-2.5 min-w-0">
+              {quotingPost && (
+                <div className="rounded-xl border border-emerald-500/35 bg-emerald-500/5 p-3 space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 inline-flex items-center gap-1.5">
+                      <Quote size={12} />
+                      Mengutip karya {quotingPost.authorName}
+                      {quotingPost.category ? ` · ${quotingPost.category}` : ''}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setQuotingPost(null)}
+                      aria-label="Batal mengutip karya"
+                      className="p-1 rounded-md text-[var(--text-muted)] hover:text-[var(--text-main)] cursor-pointer"
+                    >
+                      <X size={14} />
+                    </button>
+                  </div>
+                  {quotingPost.title && (
+                    <p className="text-xs font-bold text-[var(--text-main)] line-clamp-1">
+                      {quotingPost.title}
+                    </p>
+                  )}
+                  <p className="text-xs text-[var(--text-muted)] line-clamp-2">
+                    {quotingPost.excerpt}
+                  </p>
+                </div>
+              )}
+
+              <div className="space-y-2.5">
                 <input
                   type="text"
                   value={postTitle}
@@ -923,194 +1066,204 @@ export const Beranda: React.FC = () => {
                   className="w-full rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] px-3.5 py-2 text-sm font-semibold text-[var(--text-main)] outline-none focus:border-emerald-600"
                 />
                 <textarea
-                  rows={postCategory === 'Puisi' || postCategory === 'Pantun' ? 4 : 3}
+                  rows={
+                    postCategory === 'Cerpen'
+                      ? 5
+                      : postCategory === 'Puisi' || postCategory === 'Pantun'
+                      ? 4
+                      : 3
+                  }
                   value={postContent}
                   onChange={(e) => setPostContent(e.target.value)}
                   placeholder={CATEGORY_PLACEHOLDERS[postCategory]}
-                  className="w-full rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] p-3 text-sm text-[var(--text-main)] outline-none focus:border-emerald-600 resize-y"
+                  className={cn(
+                    'w-full rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] p-3 text-sm text-[var(--text-main)] outline-none focus:border-emerald-600 resize-y',
+                    (postCategory === 'Cerpen' ||
+                      postCategory === 'Puisi' ||
+                      postCategory === 'Pantun') &&
+                      'font-serif'
+                  )}
                 />
               </div>
-            </div>
 
-            {/* Thread Continuation Parts */}
-            {threadParts.length > 0 && (
-              <div className="space-y-2 pl-0 sm:pl-13">
-                {threadParts.map((part, idx) => (
-                  <div
-                    key={idx}
-                    className="rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] p-3 space-y-2"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[11px] font-semibold text-sky-700 dark:text-sky-400 tabular-nums">
-                        Bagian Utas #{idx + 2}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => handleRemoveThreadPart(idx)}
-                        className="text-[11px] font-semibold text-rose-600 dark:text-rose-400 hover:underline cursor-pointer"
-                      >
-                        Hapus bagian
-                      </button>
+              {threadParts.length > 0 && (
+                <div className="space-y-2">
+                  {threadParts.map((part, idx) => (
+                    <div
+                      key={idx}
+                      className="rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] p-3 space-y-2"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-semibold text-sky-700 dark:text-sky-400 tabular-nums">
+                          Bagian Utas #{idx + 2}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveThreadPart(idx)}
+                          className="text-[11px] font-semibold text-rose-600 dark:text-rose-400 hover:underline cursor-pointer"
+                        >
+                          Hapus bagian
+                        </button>
+                      </div>
+                      <textarea
+                        rows={2}
+                        value={part}
+                        onChange={(e) => handleUpdateThreadPart(idx, e.target.value)}
+                        placeholder={`Lanjutkan cerita, bait, atau gagasan ke-${idx + 2}...`}
+                        className="w-full rounded-lg bg-[var(--bg-card)] border border-[var(--border-main)] p-2.5 text-sm text-[var(--text-main)] outline-none focus:border-emerald-600 resize-y"
+                      />
                     </div>
-                    <textarea
-                      rows={2}
-                      value={part}
-                      onChange={(e) => handleUpdateThreadPart(idx, e.target.value)}
-                      placeholder={`Lanjutkan gagasan atau bait ke-${idx + 2}...`}
-                      className="w-full rounded-lg bg-[var(--bg-card)] border border-[var(--border-main)] p-2.5 text-sm text-[var(--text-main)] outline-none focus:border-emerald-600 resize-y"
-                    />
-                  </div>
-                ))}
-              </div>
-            )}
-
-            {/* Topics / Tags Input */}
-            <div className="flex items-center gap-2 pl-0 sm:pl-13">
-              <Hash size={14} className="text-[var(--text-muted)] shrink-0" />
-              <input
-                type="text"
-                value={postTagsInput}
-                onChange={(e) => setPostTagsInput(e.target.value)}
-                placeholder="Topik / Tagar (pisahkan spasi atau koma, misal: #Aswaja #SastraPelajar #Makesta)"
-                className="flex-1 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] px-3 py-1.5 text-xs text-[var(--text-main)] outline-none focus:border-emerald-600"
-              />
-            </div>
-
-            {postMediaPreview && (
-              <div className="relative rounded-xl overflow-hidden border border-[var(--border-main)] bg-[var(--bg-app)] max-h-64 flex justify-center">
-                <img
-                  src={postMediaPreview}
-                  alt="Pratinjau lampiran"
-                  className="max-h-64 w-auto object-contain"
-                />
-                <button
-                  type="button"
-                  onClick={clearPostMedia}
-                  aria-label="Hapus foto lampiran"
-                  className="absolute top-2 right-2 p-1.5 rounded-lg bg-black/70 text-white hover:bg-black cursor-pointer"
-                >
-                  <X size={14} />
-                </button>
-              </div>
-            )}
-
-            {isAdmin && showPostSchedule && (
-              <div className="flex flex-wrap items-center gap-2.5 p-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-xs">
-                <Clock size={14} className="text-amber-600 dark:text-amber-400 shrink-0" />
-                <span className="font-semibold text-[var(--text-main)]">Jadwal Tayang:</span>
-                <input
-                  type="datetime-local"
-                  value={postScheduledAt}
-                  min={new Date().toISOString().slice(0, 16)}
-                  onChange={(e) => setPostScheduledAt(e.target.value)}
-                  className="bg-[var(--bg-card)] border border-[var(--border-main)] rounded-lg px-2.5 py-1.5 text-xs text-[var(--text-main)] outline-none focus:border-emerald-600"
-                />
-                {postScheduledAt && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPostScheduledAt('');
-                      setShowPostSchedule(false);
-                    }}
-                    className="text-rose-600 dark:text-rose-400 font-semibold hover:underline cursor-pointer"
-                  >
-                    Hapus jadwal
-                  </button>
-                )}
-              </div>
-            )}
-
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-[var(--border-main)]">
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => postImageInputRef.current?.click()}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--bg-app)] border border-[var(--border-main)] hover:border-emerald-500/50 text-xs font-semibold text-[var(--text-main)] transition-colors cursor-pointer"
-                >
-                  <ImageIcon size={14} className="text-emerald-600 dark:text-emerald-400" />
-                  <span>Ilustrasi</span>
-                </button>
-                <input
-                  ref={postImageInputRef}
-                  type="file"
-                  accept="image/*"
-                  onChange={handleSelectPostPhoto}
-                  className="hidden"
-                />
-
-                <button
-                  type="button"
-                  onClick={handleAddThreadPart}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--bg-app)] border border-[var(--border-main)] hover:border-sky-500/50 text-xs font-semibold text-[var(--text-main)] transition-colors cursor-pointer"
-                >
-                  <Plus size={14} className="text-sky-600 dark:text-sky-400" />
-                  <span>Tambah Utas</span>
-                </button>
-
-                {isAdmin && (
-                  <button
-                    type="button"
-                    onClick={() => setShowPostSchedule((v) => !v)}
-                    className={cn(
-                      'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer',
-                      showPostSchedule || postScheduledAt
-                        ? 'bg-amber-500/12 border-amber-500/35 text-amber-700 dark:text-amber-400'
-                        : 'bg-[var(--bg-app)] border-[var(--border-main)] text-[var(--text-muted)] hover:text-[var(--text-main)]'
-                    )}
-                  >
-                    <Clock size={14} />
-                    <span>Jadwalkan</span>
-                  </button>
-                )}
-              </div>
+                  ))}
+                </div>
+              )}
 
               <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowDraftPreview(true)}
-                  disabled={!hasComposerPayload}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] hover:border-emerald-500/50 disabled:opacity-45 text-[var(--text-main)] text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
-                >
-                  <Eye size={14} />
-                  <span>Pratinjau</span>
-                </button>
-                <button
-                  type="submit"
-                  disabled={isPublishingPost || !hasComposerPayload}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-45 text-white text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
-                >
-                  {isPublishingPost ? (
-                    <Loader2 size={14} className="animate-spin" />
-                  ) : (
-                    <Send size={14} />
-                  )}
-                  <span>{isPublishingPost ? 'Menerbitkan...' : 'Terbitkan'}</span>
-                </button>
+                <Hash size={14} className="text-[var(--text-muted)] shrink-0" />
+                <input
+                  type="text"
+                  value={postTagsInput}
+                  onChange={(e) => setPostTagsInput(e.target.value)}
+                  placeholder="Topik / Tagar (misal: #CerpenSantri #PuisiReligi #Aswaja)"
+                  className="flex-1 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] px-3 py-1.5 text-xs text-[var(--text-main)] outline-none focus:border-emerald-600"
+                />
               </div>
-            </div>
-          </form>
 
-          {/* Indeks & Pencarian Pustaka Pelajar (Google Scholar Bar) */}
-          <section className="rounded-2xl bg-[var(--bg-card)] border border-[var(--border-main)] p-4 space-y-3">
+              {postMediaPreview && (
+                <div className="relative rounded-xl overflow-hidden border border-[var(--border-main)] bg-[var(--bg-app)] max-h-60 flex justify-center">
+                  <img
+                    src={postMediaPreview}
+                    alt="Pratinjau lampiran"
+                    className="max-h-60 w-auto object-contain"
+                  />
+                  <button
+                    type="button"
+                    onClick={clearPostMedia}
+                    aria-label="Hapus foto lampiran"
+                    className="absolute top-2 right-2 p-1.5 rounded-lg bg-black/70 text-white hover:bg-black cursor-pointer"
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
+              )}
+
+              {isAdmin && showPostSchedule && (
+                <div className="flex flex-wrap items-center gap-2.5 p-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-xs">
+                  <Clock size={14} className="text-amber-600 dark:text-amber-400 shrink-0" />
+                  <span className="font-semibold text-[var(--text-main)]">Jadwal Tayang:</span>
+                  <input
+                    type="datetime-local"
+                    value={postScheduledAt}
+                    min={new Date().toISOString().slice(0, 16)}
+                    onChange={(e) => setPostScheduledAt(e.target.value)}
+                    className="bg-[var(--bg-card)] border border-[var(--border-main)] rounded-lg px-2.5 py-1.5 text-xs text-[var(--text-main)] outline-none focus:border-emerald-600"
+                  />
+                  {postScheduledAt && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPostScheduledAt('');
+                        setShowPostSchedule(false);
+                      }}
+                      className="text-rose-600 dark:text-rose-400 font-semibold hover:underline cursor-pointer"
+                    >
+                      Hapus jadwal
+                    </button>
+                  )}
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-[var(--border-main)]">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => postImageInputRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--bg-app)] border border-[var(--border-main)] hover:border-emerald-500/50 text-xs font-semibold text-[var(--text-main)] transition-colors cursor-pointer"
+                  >
+                    <ImageIcon size={14} className="text-emerald-600 dark:text-emerald-400" />
+                    <span>Ilustrasi</span>
+                  </button>
+                  <input
+                    ref={postImageInputRef}
+                    type="file"
+                    accept="image/*"
+                    onChange={handleSelectPostPhoto}
+                    className="hidden"
+                  />
+
+                  <button
+                    type="button"
+                    onClick={handleAddThreadPart}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--bg-app)] border border-[var(--border-main)] hover:border-sky-500/50 text-xs font-semibold text-[var(--text-main)] transition-colors cursor-pointer"
+                  >
+                    <Plus size={14} className="text-sky-600 dark:text-sky-400" />
+                    <span>Tambah Utas</span>
+                  </button>
+
+                  {isAdmin && (
+                    <button
+                      type="button"
+                      onClick={() => setShowPostSchedule((v) => !v)}
+                      className={cn(
+                        'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer',
+                        showPostSchedule || postScheduledAt
+                          ? 'bg-amber-500/12 border-amber-500/35 text-amber-700 dark:text-amber-400'
+                          : 'bg-[var(--bg-app)] border-[var(--border-main)] text-[var(--text-muted)] hover:text-[var(--text-main)]'
+                      )}
+                    >
+                      <Clock size={14} />
+                      <span>Jadwalkan</span>
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowDraftPreview(true)}
+                    disabled={!hasComposerPayload}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] hover:border-emerald-500/50 disabled:opacity-45 text-[var(--text-main)] text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <Eye size={14} />
+                    <span>Pratinjau</span>
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isPublishingPost || !hasComposerPayload}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-45 text-white text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    {isPublishingPost ? (
+                      <Loader2 size={14} className="animate-spin" />
+                    ) : (
+                      <Send size={14} />
+                    )}
+                    <span>{isPublishingPost ? 'Menerbitkan...' : 'Terbitkan'}</span>
+                  </button>
+                </div>
+              </div>
+            </form>
+          )}
+
+          {/* Clean Search + Underline Navigation Filter */}
+          <div className="space-y-3">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
               <div className="relative flex-1">
                 <Search
                   size={15}
-                  className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)]"
+                  className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)]"
                 />
                 <input
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Cari judul karya, puisi, penulis, komisariat, atau #topik..."
-                  className="w-full rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] pl-9 pr-8 py-2 text-xs text-[var(--text-main)] outline-none focus:border-emerald-600"
+                  placeholder="Cari judul cerpen, puisi, penulis, jenis karya, atau #topik..."
+                  className="w-full rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] pl-9 pr-8 py-2 text-xs text-[var(--text-main)] outline-none focus:border-emerald-600"
                 />
                 {searchQuery && (
                   <button
                     type="button"
                     onClick={() => setSearchQuery('')}
                     aria-label="Hapus pencarian"
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)] hover:text-[var(--text-main)] cursor-pointer"
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)] hover:text-[var(--text-main)] cursor-pointer"
                   >
                     <X size={14} />
                   </button>
@@ -1122,7 +1275,7 @@ export const Beranda: React.FC = () => {
                   value={sortMode}
                   onChange={(e) => setSortMode(e.target.value as PostSortMode)}
                   aria-label="Urutkan karya"
-                  className="rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] px-3 py-2 text-xs font-semibold text-[var(--text-main)] outline-none focus:border-emerald-600"
+                  className="rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] px-3 py-2 text-xs font-semibold text-[var(--text-main)] outline-none focus:border-emerald-600"
                 >
                   <option value="terbaru">Terbaru</option>
                   <option value="paling_dikutip">Paling Banyak Dikutip</option>
@@ -1139,7 +1292,7 @@ export const Beranda: React.FC = () => {
                       'inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer',
                       authorUidFilter === user.uid
                         ? 'bg-emerald-600 border-emerald-600 text-white'
-                        : 'bg-[var(--bg-app)] border-[var(--border-main)] text-[var(--text-main)] hover:border-emerald-500/45'
+                        : 'bg-[var(--bg-card)] border-[var(--border-main)] text-[var(--text-main)] hover:border-emerald-500/45'
                     )}
                   >
                     <UserCheck size={14} />
@@ -1149,28 +1302,97 @@ export const Beranda: React.FC = () => {
               </div>
             </div>
 
-            {/* Category Tabs */}
-            <div className="flex items-center gap-1 p-1 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] overflow-x-auto">
-              {filterCategories.map((cat) => (
+            {/* Clean Editorial Underline Tabs */}
+            <div className="flex items-center justify-between gap-3 border-b border-[var(--border-main)]">
+              <div className="flex items-center gap-5 overflow-x-auto no-scrollbar">
+                {PRIMARY_FEED_TABS.map((tab) => {
+                  const isActive = feedCategoryFilter === tab;
+                  return (
+                    <button
+                      key={tab}
+                      type="button"
+                      onClick={() => setFeedCategoryFilter(tab)}
+                      className={cn(
+                        'py-2.5 text-xs font-semibold border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer',
+                        isActive
+                          ? 'border-emerald-600 text-emerald-700 dark:text-emerald-400'
+                          : 'border-transparent text-[var(--text-muted)] hover:text-[var(--text-main)]'
+                      )}
+                    >
+                      {tab}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <select
+                value={isSecondaryCategorySelected ? feedCategoryFilter : ''}
+                onChange={(e) => {
+                  if (e.target.value) setFeedCategoryFilter(e.target.value);
+                }}
+                aria-label="Kategori lainnya"
+                className={cn(
+                  'py-1.5 px-2.5 rounded-lg bg-transparent text-xs font-semibold outline-none cursor-pointer shrink-0',
+                  isSecondaryCategorySelected
+                    ? 'text-emerald-700 dark:text-emerald-400'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-main)]'
+                )}
+              >
+                <option value="" disabled>
+                  Lainnya...
+                </option>
+                {SECONDARY_FEED_CATEGORIES.map((cat) => (
+                  <option key={cat} value={cat} className="bg-[var(--bg-card)] text-[var(--text-main)]">
+                    {cat}
+                  </option>
+                ))}
+                {hasScheduledPosts && (
+                  <option value="Terjadwal" className="bg-[var(--bg-card)] text-[var(--text-main)]">
+                    Terjadwal
+                  </option>
+                )}
+              </select>
+            </div>
+
+            {/* Contextual Cerpen / Puisi Sub-Genre Filter Row */}
+            {activeSubGenres.length > 0 && (
+              <div className="flex items-center gap-2 overflow-x-auto pb-1">
+                <span className="text-[11px] font-medium text-[var(--text-muted)] whitespace-nowrap shrink-0">
+                  {feedCategoryFilter === 'Cerpen' ? 'Jenis Cerpen:' : 'Macam Puisi:'}
+                </span>
                 <button
-                  key={cat}
                   type="button"
-                  onClick={() => setFeedCategoryFilter(cat)}
+                  onClick={() => setFeedSubGenreFilter('Semua')}
                   className={cn(
-                    'px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer shrink-0',
-                    feedCategoryFilter === cat
-                      ? 'bg-emerald-600 text-white'
+                    'px-2.5 py-1 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer',
+                    feedSubGenreFilter === 'Semua'
+                      ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-400 font-semibold'
                       : 'text-[var(--text-muted)] hover:text-[var(--text-main)]'
                   )}
                 >
-                  {cat}
+                  Semua
                 </button>
-              ))}
-            </div>
+                {activeSubGenres.map((sg) => (
+                  <button
+                    key={sg}
+                    type="button"
+                    onClick={() => setFeedSubGenreFilter(sg)}
+                    className={cn(
+                      'px-2.5 py-1 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer',
+                      feedSubGenreFilter === sg
+                        ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-400 font-semibold'
+                        : 'text-[var(--text-muted)] hover:text-[var(--text-main)]'
+                    )}
+                  >
+                    {sg}
+                  </button>
+                ))}
+              </div>
+            )}
 
-            {/* Selected Author Filter Banner */}
+            {/* Selected Author Banner */}
             {authorUidFilter && activeAuthorSummary && (
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--border-main)] text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] px-3.5 py-2.5 text-xs">
                 <div className="flex flex-wrap items-center gap-2 min-w-0">
                   <span className="font-bold text-[var(--text-main)]">
                     Portofolio: {activeAuthorSummary.authorName}
@@ -1185,7 +1407,7 @@ export const Beranda: React.FC = () => {
                   )}
                   <span className="text-[var(--text-muted)]" aria-hidden="true">·</span>
                   <span className="text-emerald-700 dark:text-emerald-400 font-semibold tabular-nums">
-                    {activeAuthorSummary.worksCount} karya · {activeAuthorSummary.citationsCount} sitasi · {activeAuthorSummary.readsCount} dibaca
+                    {activeAuthorSummary.worksCount} karya · {activeAuthorSummary.citationsCount} sitasi
                   </span>
                 </div>
                 <button
@@ -1197,17 +1419,17 @@ export const Beranda: React.FC = () => {
                 </button>
               </div>
             )}
-          </section>
+          </div>
 
-          {/* Feed Stream */}
+          {/* Quiet Feed Header & Stream */}
           <section className="space-y-4">
-            <div className="flex items-center justify-between gap-2 px-0.5">
-              <h2 className="text-sm font-bold text-[var(--text-main)]">
-                Pustaka &amp; Mimbar Pelajar
-              </h2>
-              <span className="text-xs text-[var(--text-muted)] tabular-nums">
-                {visiblePosts.length} karya ditampilkan
+            <div className="flex items-center justify-between gap-2 text-xs text-[var(--text-muted)]">
+              <span className="font-semibold text-[var(--text-main)]">
+                {feedCategoryFilter === 'Semua'
+                  ? 'Semua Karya Pustaka & Mimbar'
+                  : `${feedCategoryFilter}${feedSubGenreFilter !== 'Semua' ? ` · ${feedSubGenreFilter}` : ''}`}
               </span>
+              <span className="tabular-nums">{visiblePosts.length} karya</span>
             </div>
 
             {visiblePosts.length === 0 ? (
@@ -1216,7 +1438,7 @@ export const Beranda: React.FC = () => {
                   Belum ada karya yang cocok dengan filter ini
                 </p>
                 <p className="text-xs text-[var(--text-muted)]">
-                  Tulis puisi, pantun, esai, atau tanggapan baru lewat mimbar di atas, atau ubah kata kunci pencarian.
+                  Tulis cerpen, puisi, pantun, atau gagasan baru lewat tombol Tulis Karya di atas.
                 </p>
               </div>
             ) : (
@@ -1248,202 +1470,13 @@ export const Beranda: React.FC = () => {
           </section>
         </div>
 
-        {/* Right: Indeks Penulis Scholar, Item Berbintang, Agenda Mendatang, Aktivitas Terkini */}
+        {/* Right Sidebar: Calm 2-Panel Layout */}
         <aside className="lg:col-span-4 space-y-5">
-          {/* Indeks Penulis & Karya Pelajar (Google Scholar Summary) */}
-          <section className="rounded-2xl bg-[var(--bg-card)] border border-[var(--border-main)] p-4 space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="text-sm font-bold text-[var(--text-main)] inline-flex items-center gap-1.5">
-                <Award size={15} className="text-emerald-600 dark:text-emerald-400" />
-                <span>Indeks Penulis Kader</span>
-              </h2>
-              <span className="text-[11px] text-[var(--text-muted)] tabular-nums">
-                Top {topAuthors.length}
-              </span>
-            </div>
-
-            {activeAuthorSummary && !authorUidFilter && (
-              <div className="rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] p-3 space-y-1.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-bold text-[var(--text-main)] truncate">
-                    Portofolio Anda
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => user?.uid && setAuthorUidFilter(user.uid)}
-                    className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer shrink-0"
-                  >
-                    Filter karya
-                  </button>
-                </div>
-                <div className="grid grid-cols-3 gap-2 text-center pt-1">
-                  <div>
-                    <p className="text-sm font-bold tabular-nums text-[var(--text-main)]">
-                      {activeAuthorSummary.worksCount}
-                    </p>
-                    <p className="text-[10px] text-[var(--text-muted)]">Karya</p>
-                  </div>
-                  <div>
-                    <p className="text-sm font-bold tabular-nums text-[var(--text-main)]">
-                      {activeAuthorSummary.citationsCount}
-                    </p>
-                    <p className="text-[10px] text-[var(--text-muted)]">Sitasi</p>
-                  </div>
-                  <div>
-                    <p className="text-sm font-bold tabular-nums text-[var(--text-main)]">
-                      {activeAuthorSummary.readsCount}
-                    </p>
-                    <p className="text-[10px] text-[var(--text-muted)]">Dibaca</p>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {topAuthors.length === 0 ? (
-              <p className="text-xs text-[var(--text-muted)] leading-relaxed">
-                Belum ada indeks penulis tercatat. Terbitkan karya pertama untuk masuk daftar indeks pustaka.
-              </p>
-            ) : (
-              <div className="divide-y divide-[var(--border-main)]">
-                {topAuthors.map((author) => (
-                  <button
-                    key={author.uid}
-                    type="button"
-                    onClick={() =>
-                      setAuthorUidFilter((prev) => (prev === author.uid ? null : author.uid))
-                    }
-                    className="w-full py-2.5 first:pt-0 last:pb-0 flex items-center justify-between gap-2.5 text-left group cursor-pointer"
-                  >
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <div className="w-8 h-8 rounded-lg bg-emerald-600 text-white text-xs font-bold flex items-center justify-center overflow-hidden shrink-0">
-                        {author.authorPhoto ? (
-                          <img
-                            src={author.authorPhoto}
-                            alt={author.authorName}
-                            className="w-full h-full object-cover"
-                            referrerPolicy="no-referrer"
-                          />
-                        ) : (
-                          author.authorName.charAt(0).toUpperCase()
-                        )}
-                      </div>
-                      <div className="min-w-0">
-                        <p className="text-xs font-bold text-[var(--text-main)] group-hover:text-emerald-700 dark:group-hover:text-emerald-400 truncate">
-                          {author.authorName}
-                        </p>
-                        <p className="text-[11px] text-[var(--text-muted)] truncate">
-                          {author.authorInstitution || 'Kader Pelajar'}
-                        </p>
-                      </div>
-                    </div>
-                    <div className="text-right shrink-0 tabular-nums">
-                      <p className="text-xs font-bold text-emerald-700 dark:text-emerald-400">
-                        {author.citationsCount} sitasi
-                      </p>
-                      <p className="text-[10px] text-[var(--text-muted)]">
-                        {author.worksCount} karya
-                      </p>
-                    </div>
-                  </button>
-                ))}
-              </div>
-            )}
-          </section>
-
-          {/* Panel Item Berbintang (Akses Langsung) */}
-          <section className="rounded-2xl bg-[var(--bg-card)] border border-[var(--border-main)] p-4 space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="text-sm font-bold text-[var(--text-main)] inline-flex items-center gap-1.5">
-                <Star size={15} className="text-amber-500 fill-amber-500" />
-                <span>Item Berbintang</span>
-              </h2>
-              <span className="text-xs font-semibold tabular-nums text-[var(--text-muted)]">
-                {favorites.length}
-              </span>
-            </div>
-
-            {favorites.length === 0 ? (
-              <p className="text-xs text-[var(--text-muted)] leading-relaxed">
-                Tandai bintang pada Surat Masuk, Surat Keluar, Template Surat, atau Buku Perpustakaan agar langsung terbuka dari sini.
-              </p>
-            ) : (
-              <div className="divide-y divide-[var(--border-main)]">
-                {favorites.slice(0, 5).map((fav) => {
-                  const typeLabel =
-                    fav.type === 'surat_masuk'
-                      ? 'Surat Masuk'
-                      : fav.type === 'surat_keluar'
-                      ? 'Surat Keluar'
-                      : fav.type === 'template_surat'
-                      ? 'Template Surat'
-                      : 'Pustaka Digital';
-                  return (
-                    <div key={fav.id} className="py-2.5 first:pt-0 last:pb-0 space-y-1.5">
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <p className="text-[11px] font-medium text-amber-600 dark:text-amber-400">
-                            {typeLabel}
-                          </p>
-                          <p className="text-xs font-bold text-[var(--text-main)] line-clamp-1">
-                            {fav.title}
-                          </p>
-                          {fav.subtitle && (
-                            <p className="text-[11px] text-[var(--text-muted)] line-clamp-1">
-                              {fav.subtitle}
-                            </p>
-                          )}
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => removeFavoriteById(fav.id)}
-                          title="Hapus dari Item Berbintang"
-                          aria-label="Hapus dari Item Berbintang"
-                          className="p-1 rounded-lg text-[var(--text-muted)] hover:text-rose-500 transition-colors cursor-pointer shrink-0"
-                        >
-                          <Trash2 size={13} />
-                        </button>
-                      </div>
-                      <div className="flex items-center justify-between gap-2">
-                        <Link
-                          to={resolveFavoriteOpenRoute(fav)}
-                          className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 hover:underline inline-flex items-center gap-0.5"
-                        >
-                          <span>Buka Langsung</span>
-                          <ChevronRight size={12} />
-                        </Link>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (fav.fileUrl && fav.type !== 'dokumen_perpustakaan') {
-                              setPreviewFavorite(fav);
-                            } else if (
-                              fav.fileUrl &&
-                              fav.type === 'dokumen_perpustakaan' &&
-                              /\.pdf(\?|$)/i.test(fav.fileUrl)
-                            ) {
-                              setPreviewFavorite(fav);
-                            } else {
-                              setDetailFavorite(fav);
-                            }
-                          }}
-                          className="text-[11px] font-semibold text-[var(--text-muted)] hover:text-[var(--text-main)] inline-flex items-center gap-1 cursor-pointer"
-                        >
-                          <Eye size={12} />
-                          <span>Pratinjau</span>
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </section>
-
           {/* Agenda Mendatang */}
-          <section className="rounded-2xl bg-[var(--bg-card)] border border-[var(--border-main)] p-4 space-y-3">
+          <section className="rounded-2xl bg-[var(--bg-card)] border border-[var(--border-main)] p-4 sm:p-5 space-y-3">
             <div className="flex items-center justify-between gap-2">
               <h2 className="text-sm font-bold text-[var(--text-main)] inline-flex items-center gap-1.5">
-                <Calendar size={15} className="text-sky-600 dark:text-sky-400" />
+                <Calendar size={15} className="text-emerald-600 dark:text-emerald-400" />
                 <span>Agenda Mendatang</span>
               </h2>
               <Link
@@ -1481,31 +1514,228 @@ export const Beranda: React.FC = () => {
             )}
           </section>
 
-          {/* Aktivitas Terkini */}
-          <section className="rounded-2xl bg-[var(--bg-card)] border border-[var(--border-main)] p-4 space-y-3">
-            <h2 className="text-sm font-bold text-[var(--text-main)] inline-flex items-center gap-1.5">
-              <Activity size={15} className="text-emerald-600 dark:text-emerald-400" />
-              <span>Aktivitas Terkini</span>
-            </h2>
+          {/* Consolidated Calm Sidebar Panel: Penulis / Berbintang / Aktivitas */}
+          <section className="rounded-2xl bg-[var(--bg-card)] border border-[var(--border-main)] overflow-hidden">
+            <div className="grid grid-cols-3 border-b border-[var(--border-main)] text-xs font-semibold">
+              <button
+                type="button"
+                onClick={() => setSidebarTab('penulis')}
+                className={cn(
+                  'py-3 px-2 flex items-center justify-center gap-1.5 border-b-2 transition-colors cursor-pointer whitespace-nowrap',
+                  sidebarTab === 'penulis'
+                    ? 'border-emerald-600 text-emerald-700 dark:text-emerald-400'
+                    : 'border-transparent text-[var(--text-muted)] hover:text-[var(--text-main)]'
+                )}
+              >
+                <Award size={13} />
+                <span>Penulis</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setSidebarTab('berbintang')}
+                className={cn(
+                  'py-3 px-2 flex items-center justify-center gap-1.5 border-b-2 transition-colors cursor-pointer whitespace-nowrap',
+                  sidebarTab === 'berbintang'
+                    ? 'border-emerald-600 text-emerald-700 dark:text-emerald-400'
+                    : 'border-transparent text-[var(--text-muted)] hover:text-[var(--text-main)]'
+                )}
+              >
+                <Star size={13} />
+                <span>Simpan ({favorites.length})</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setSidebarTab('aktivitas')}
+                className={cn(
+                  'py-3 px-2 flex items-center justify-center gap-1.5 border-b-2 transition-colors cursor-pointer whitespace-nowrap',
+                  sidebarTab === 'aktivitas'
+                    ? 'border-emerald-600 text-emerald-700 dark:text-emerald-400'
+                    : 'border-transparent text-[var(--text-muted)] hover:text-[var(--text-main)]'
+                )}
+              >
+                <Activity size={13} />
+                <span>Aktivitas</span>
+              </button>
+            </div>
 
-            {recentActivities.length === 0 ? (
-              <p className="text-xs text-[var(--text-muted)]">
-                Belum ada catatan aktivitas sistem terbaru.
-              </p>
-            ) : (
-              <div className="divide-y divide-[var(--border-main)]">
-                {recentActivities.map((act) => (
-                  <div key={act.id} className="py-2.5 first:pt-0 last:pb-0">
-                    <p className="text-xs font-semibold text-[var(--text-main)] truncate">
-                      {getActivityText(act)}
+            <div className="p-4 sm:p-5 space-y-3.5">
+              {sidebarTab === 'penulis' && (
+                <>
+                  {activeAuthorSummary && !authorUidFilter && (
+                    <div className="flex items-center justify-between gap-2 pb-3 border-b border-[var(--border-main)] text-xs">
+                      <div>
+                        <p className="font-semibold text-[var(--text-main)]">Karya Anda</p>
+                        <p className="text-[11px] text-[var(--text-muted)] tabular-nums">
+                          {activeAuthorSummary.worksCount} karya · {activeAuthorSummary.citationsCount} sitasi · {activeAuthorSummary.readsCount} dibaca
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => user?.uid && setAuthorUidFilter(user.uid)}
+                        className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer shrink-0"
+                      >
+                        Lihat
+                      </button>
+                    </div>
+                  )}
+
+                  {topAuthors.length === 0 ? (
+                    <p className="text-xs text-[var(--text-muted)] leading-relaxed">
+                      Belum ada indeks penulis kader tercatat. Terbitkan cerpen, puisi, atau artikel pertama Anda.
                     </p>
-                    <p className="text-[11px] text-[var(--text-muted)] tabular-nums mt-0.5">
-                      {formatDisplayDate(act.timestamp) || 'Baru saja'}
+                  ) : (
+                    <div className="divide-y divide-[var(--border-main)]">
+                      {topAuthors.map((author) => (
+                        <button
+                          key={author.uid}
+                          type="button"
+                          onClick={() =>
+                            setAuthorUidFilter((prev) =>
+                              prev === author.uid ? null : author.uid
+                            )
+                          }
+                          className="w-full py-2.5 first:pt-0 last:pb-0 flex items-center justify-between gap-2.5 text-left group cursor-pointer"
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <div className="w-8 h-8 rounded-lg bg-emerald-600 text-white text-xs font-bold flex items-center justify-center overflow-hidden shrink-0">
+                              {author.authorPhoto ? (
+                                <img
+                                  src={author.authorPhoto}
+                                  alt={author.authorName}
+                                  className="w-full h-full object-cover"
+                                  referrerPolicy="no-referrer"
+                                />
+                              ) : (
+                                author.authorName.charAt(0).toUpperCase()
+                              )}
+                            </div>
+                            <div className="min-w-0">
+                              <p className="text-xs font-bold text-[var(--text-main)] group-hover:text-emerald-700 dark:group-hover:text-emerald-400 truncate">
+                                {author.authorName}
+                              </p>
+                              <p className="text-[11px] text-[var(--text-muted)] truncate">
+                                {author.authorInstitution || 'Kader Pelajar'}
+                              </p>
+                            </div>
+                          </div>
+                          <div className="text-right shrink-0 tabular-nums">
+                            <p className="text-xs font-bold text-emerald-700 dark:text-emerald-400">
+                              {author.citationsCount} sitasi
+                            </p>
+                            <p className="text-[10px] text-[var(--text-muted)]">
+                              {author.worksCount} karya
+                            </p>
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </>
+              )}
+
+              {sidebarTab === 'berbintang' && (
+                <>
+                  {favorites.length === 0 ? (
+                    <p className="text-xs text-[var(--text-muted)] leading-relaxed">
+                      Tandai bintang pada Surat Masuk, Surat Keluar, Template Surat, atau Buku Perpustakaan agar mudah diakses dari sini.
                     </p>
-                  </div>
-                ))}
-              </div>
-            )}
+                  ) : (
+                    <div className="divide-y divide-[var(--border-main)]">
+                      {favorites.slice(0, 5).map((fav) => {
+                        const typeLabel =
+                          fav.type === 'surat_masuk'
+                            ? 'Surat Masuk'
+                            : fav.type === 'surat_keluar'
+                            ? 'Surat Keluar'
+                            : fav.type === 'template_surat'
+                            ? 'Template Surat'
+                            : 'Pustaka Digital';
+                        return (
+                          <div key={fav.id} className="py-2.5 first:pt-0 last:pb-0 space-y-1.5">
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <p className="text-[11px] font-medium text-amber-600 dark:text-amber-400">
+                                  {typeLabel}
+                                </p>
+                                <p className="text-xs font-bold text-[var(--text-main)] line-clamp-1">
+                                  {fav.title}
+                                </p>
+                                {fav.subtitle && (
+                                  <p className="text-[11px] text-[var(--text-muted)] line-clamp-1">
+                                    {fav.subtitle}
+                                  </p>
+                                )}
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => removeFavoriteById(fav.id)}
+                                title="Hapus dari Item Berbintang"
+                                aria-label="Hapus dari Item Berbintang"
+                                className="p-1 rounded-lg text-[var(--text-muted)] hover:text-rose-500 transition-colors cursor-pointer shrink-0"
+                              >
+                                <Trash2 size={13} />
+                              </button>
+                            </div>
+                            <div className="flex items-center justify-between gap-2">
+                              <Link
+                                to={resolveFavoriteOpenRoute(fav)}
+                                className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 hover:underline inline-flex items-center gap-0.5"
+                              >
+                                <span>Buka Langsung</span>
+                                <ChevronRight size={12} />
+                              </Link>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (fav.fileUrl && fav.type !== 'dokumen_perpustakaan') {
+                                    setPreviewFavorite(fav);
+                                  } else if (
+                                    fav.fileUrl &&
+                                    fav.type === 'dokumen_perpustakaan' &&
+                                    /\.pdf(\?|$)/i.test(fav.fileUrl)
+                                  ) {
+                                    setPreviewFavorite(fav);
+                                  } else {
+                                    setDetailFavorite(fav);
+                                  }
+                                }}
+                                className="text-[11px] font-semibold text-[var(--text-muted)] hover:text-[var(--text-main)] inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <Eye size={12} />
+                                <span>Pratinjau</span>
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </>
+              )}
+
+              {sidebarTab === 'aktivitas' && (
+                <>
+                  {recentActivities.length === 0 ? (
+                    <p className="text-xs text-[var(--text-muted)]">
+                      Belum ada catatan aktivitas sistem terbaru.
+                    </p>
+                  ) : (
+                    <div className="divide-y divide-[var(--border-main)]">
+                      {recentActivities.map((act) => (
+                        <div key={act.id} className="py-2.5 first:pt-0 last:pb-0">
+                          <p className="text-xs font-semibold text-[var(--text-main)] truncate">
+                            {getActivityText(act)}
+                          </p>
+                          <p className="text-[11px] text-[var(--text-muted)] tabular-nums mt-0.5">
+                            {formatDisplayDate(act.timestamp) || 'Baru saja'}
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
           </section>
         </aside>
       </div>
@@ -1530,6 +1760,10 @@ export const Beranda: React.FC = () => {
           mediaUrl: postMediaPreview || undefined,
           mediaType: postMediaPreview ? 'image' : undefined,
           category: postCategory,
+          subGenre:
+            (postCategory === 'Cerpen' || postCategory === 'Puisi') && postSubGenre
+              ? postSubGenre
+              : undefined,
           status:
             isAdmin && showPostSchedule && postScheduledAt && Date.parse(postScheduledAt) > Date.now()
               ? 'scheduled'

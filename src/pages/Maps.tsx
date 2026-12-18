@@ -2690,10 +2690,11 @@ const Maps: React.FC = () => {
       </div>
 
       {/* Unified Map-First Control Bar */}
-      <div className="mb-3 p-2.5 sm:p-3 bg-[var(--bg-card)] border border-[var(--border-main)] rounded-2xl shadow-sm">
-        <div className="flex flex-col xl:flex-row xl:items-center gap-2">
+      <div className="mb-3 bg-[var(--bg-card)] border border-[var(--border-main)] rounded-2xl shadow-sm">
+        {/* Row 1: Primary Scope, Search & Zona */}
+        <div className="p-2.5 sm:px-3.5 sm:py-2.5 flex flex-col lg:flex-row lg:items-center gap-2.5">
           {/* Segmented PC Switcher */}
-          <div className="inline-flex p-1 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] shrink-0 self-start xl:self-auto">
+          <div className="inline-flex p-0.5 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] shrink-0 self-start lg:self-auto">
             {(['IPNU', 'IPPNU'] as const).map((cabang) => {
               const active = selectedCabang === cabang;
               const zoneCount = cabang === 'IPNU' ? 7 : 6;
@@ -2703,7 +2704,7 @@ const Maps: React.FC = () => {
                   type="button"
                   onClick={() => handleSelectCabang(cabang)}
                   className={cn(
-                    'px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer whitespace-nowrap inline-flex items-center gap-1.5',
+                    'px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer whitespace-nowrap inline-flex items-center gap-1.5',
                     active
                       ? cabang === 'IPNU'
                         ? 'bg-emerald-600 text-white shadow-sm'
@@ -2712,8 +2713,8 @@ const Maps: React.FC = () => {
                   )}
                 >
                   <span>PC {cabang}</span>
-                  <span className={cn('text-[10px] font-semibold', active ? 'text-white/80' : 'opacity-70')}>
-                    {zoneCount} Zona
+                  <span className={cn('text-[10px] font-semibold tabular-nums', active ? 'text-white/80' : 'opacity-70')}>
+                    {zoneCount}
                   </span>
                 </button>
               );
@@ -2721,11 +2722,11 @@ const Maps: React.FC = () => {
           </div>
 
           {/* Search Input + Direct OSM Location & Entity Dropdown */}
-          <div className="relative flex-1 min-w-[220px] z-[520]">
+          <div className="relative flex-1 min-w-[200px] z-[520]">
             <div className="flex items-center gap-1.5">
               <div className="relative flex-1">
                 <Search
-                  size={15}
+                  size={14}
                   className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)] pointer-events-none"
                 />
                 <input
@@ -2746,8 +2747,8 @@ const Maps: React.FC = () => {
                       setIsSearchDropdownOpen(false);
                     }
                   }}
-                  placeholder="Cari pimpinan, anggota, atau alamat (Jl, No, Blok, RT/RW, Desa, Kec, Patokan)..."
-                  className="w-full h-10 bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl pl-9 pr-8 text-xs text-[var(--text-main)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent-primary)]"
+                  placeholder="Cari pimpinan, anggota, atau alamat di peta..."
+                  className="w-full h-9 bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl pl-8 pr-8 text-xs text-[var(--text-main)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent-primary)]"
                 />
                 {searchTerm && (
                   <button
@@ -2758,7 +2759,7 @@ const Maps: React.FC = () => {
                       setIsSearchDropdownOpen(false);
                     }}
                     aria-label="Hapus pencarian"
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-[var(--text-muted)] hover:text-[var(--text-main)] cursor-pointer"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded-md text-[var(--text-muted)] hover:text-[var(--text-main)] cursor-pointer"
                   >
                     <X size={13} />
                   </button>
@@ -2769,7 +2770,7 @@ const Maps: React.FC = () => {
                 onClick={() => void handleRunManualGeoSearch()}
                 disabled={isGeoSearching || !searchTerm.trim()}
                 title="Cari lokasi alamat tepat di peta"
-                className="h-10 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-50"
+                className="h-9 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-50 whitespace-nowrap"
               >
                 {isGeoSearching ? <Loader2 size={13} className="animate-spin" /> : <Navigation size={13} />}
                 <span className="hidden sm:inline">Cari Lokasi</span>
@@ -2777,7 +2778,7 @@ const Maps: React.FC = () => {
             </div>
 
             {isSearchDropdownOpen && searchTerm.trim().length >= 2 && (
-              <div className="absolute left-0 right-0 top-[44px] bg-[var(--bg-card)] border border-[var(--border-main)] rounded-2xl shadow-2xl overflow-hidden max-h-[360px] overflow-y-auto divide-y divide-[var(--border-main)] z-[600]">
+              <div className="absolute left-0 right-0 top-[40px] bg-[var(--bg-card)] border border-[var(--border-main)] rounded-2xl shadow-2xl overflow-hidden max-h-[360px] overflow-y-auto divide-y divide-[var(--border-main)] z-[600]">
                 <div className="px-3 py-1.5 bg-[var(--bg-app)] flex items-center justify-between text-[10px] font-bold text-[var(--text-muted)]">
                   <span>Hasil Pencarian Pimpinan, Anggota &amp; Alamat Peta</span>
                   <button
@@ -2791,7 +2792,7 @@ const Maps: React.FC = () => {
 
                 {entitySearchMatches.length > 0 && (
                   <div className="py-1">
-                    <p className="px-3 py-1 text-[9px] font-black uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+                    <p className="px-3 py-1 text-[10px] font-bold text-emerald-600 dark:text-emerald-400">
                       Pimpinan &amp; Anggota Terdaftar ({entitySearchMatches.length})
                     </p>
                     {entitySearchMatches.map((loc) => {
@@ -2835,7 +2836,7 @@ const Maps: React.FC = () => {
 
                 <div className="py-1">
                   <div className="px-3 py-1 flex items-center justify-between">
-                    <p className="text-[9px] font-black uppercase tracking-wider text-sky-600 dark:text-sky-400">
+                    <p className="text-[10px] font-bold text-sky-600 dark:text-sky-400">
                       Lokasi / Alamat di Peta {geoSearchResults.length > 0 ? `(${geoSearchResults.length})` : ''}
                     </p>
                     {isGeoSearching && (
@@ -2891,44 +2892,47 @@ const Maps: React.FC = () => {
             )}
           </div>
 
-          {/* Zona Selector + Drawer & Action Controls */}
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <select
-              aria-label="Pilih zona wilayah"
-              value={activeZona || ''}
-              onChange={(e) => handleSelectZona(e.target.value || null)}
-              className={cn(
-                'h-10 px-3 rounded-xl border text-xs font-semibold bg-[var(--bg-app)] text-[var(--text-main)] focus:outline-none focus:border-[var(--accent-primary)] cursor-pointer max-w-[230px]',
-                activeZona ? 'border-[var(--accent-primary)] text-[var(--accent-primary)]' : 'border-[var(--border-main)]'
-              )}
-            >
-              <option value="">Semua Zona ({activeZonesList.length})</option>
-              {activeZonesList.map((z) => (
-                <option key={`${selectedCabang}-${z.zona}`} value={z.zona}>
-                  {z.zona} · {z.kecamatan.length} Kec ({z.kecamatan.slice(0, 2).join(', ')})
-                </option>
-              ))}
-            </select>
+          {/* Zona Selector */}
+          <select
+            aria-label="Pilih zona wilayah"
+            value={activeZona || ''}
+            onChange={(e) => handleSelectZona(e.target.value || null)}
+            className={cn(
+              'h-9 px-3 rounded-xl border text-xs font-semibold bg-[var(--bg-app)] text-[var(--text-main)] focus:outline-none focus:border-[var(--accent-primary)] cursor-pointer w-full lg:w-[220px] shrink-0',
+              activeZona ? 'border-[var(--accent-primary)] text-[var(--accent-primary)]' : 'border-[var(--border-main)]'
+            )}
+          >
+            <option value="">Semua Zona ({activeZonesList.length})</option>
+            {activeZonesList.map((z) => (
+              <option key={`${selectedCabang}-${z.zona}`} value={z.zona}>
+                {z.zona} · {z.kecamatan.length} Kec ({z.kecamatan.slice(0, 2).join(', ')})
+              </option>
+            ))}
+          </select>
+        </div>
 
+        {/* Row 2: Quiet Secondary Actions & Scope Readout */}
+        <div className="px-3 py-2 border-t border-[var(--border-main)] bg-[var(--bg-app)]/40 rounded-b-2xl flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
               onClick={() => setShowFilterDrawer((prev) => !prev)}
               aria-expanded={showFilterDrawer}
               className={cn(
-                'h-10 px-3 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap',
+                'h-8 px-2.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap',
                 showFilterDrawer || activeFilterCount > 0
-                  ? 'bg-[var(--accent-primary)]/10 border-[var(--accent-primary)]/40 text-[var(--accent-primary)]'
-                  : 'bg-[var(--bg-app)] border-[var(--border-main)] text-[var(--text-main)] hover:border-[var(--accent-primary)]/50'
+                  ? 'bg-[var(--accent-primary)]/10 text-[var(--accent-primary)]'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text-main)] hover:bg-[var(--bg-card)]'
               )}
             >
-              <SlidersHorizontal size={14} />
+              <SlidersHorizontal size={13} />
               <span>Filter</span>
               {activeFilterCount > 0 && (
-                <span className="px-1.5 py-0.5 rounded-md bg-[var(--accent-primary)] text-white text-[10px] font-black tabular-nums leading-none">
+                <span className="px-1.5 py-0.5 rounded bg-[var(--accent-primary)] text-white text-[10px] font-black tabular-nums leading-none">
                   {activeFilterCount}
                 </span>
               )}
-              {showFilterDrawer ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+              {showFilterDrawer ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
             </button>
 
             <button
@@ -2936,23 +2940,23 @@ const Maps: React.FC = () => {
               onClick={() => setShowAnalyticsDrawer((prev) => !prev)}
               aria-expanded={showAnalyticsDrawer}
               className={cn(
-                'h-10 px-3 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap',
+                'h-8 px-2.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap',
                 showAnalyticsDrawer
-                  ? 'bg-[var(--accent-primary)]/10 border-[var(--accent-primary)]/40 text-[var(--accent-primary)]'
-                  : 'bg-[var(--bg-app)] border-[var(--border-main)] text-[var(--text-main)] hover:border-[var(--accent-primary)]/50'
+                  ? 'bg-[var(--accent-primary)]/10 text-[var(--accent-primary)]'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text-main)] hover:bg-[var(--bg-card)]'
               )}
             >
-              <BarChart3 size={14} />
+              <BarChart3 size={13} />
               <span>Ringkasan &amp; PK</span>
-              {showAnalyticsDrawer ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+              {showAnalyticsDrawer ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
             </button>
 
             <button
               type="button"
               onClick={() => openModalItem(activePcCard)}
-              className="h-10 px-3 rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] hover:border-[var(--accent-primary)]/50 text-xs font-bold text-[var(--text-main)] inline-flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap"
+              className="h-8 px-2.5 rounded-lg text-xs font-semibold text-[var(--text-muted)] hover:text-[var(--text-main)] hover:bg-[var(--bg-card)] inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
             >
-              <Building2 size={14} />
+              <Building2 size={13} />
               <span>Profil PC</span>
             </button>
 
@@ -2960,9 +2964,9 @@ const Maps: React.FC = () => {
               <button
                 type="button"
                 onClick={() => openEditConfigModal(selectedCabang)}
-                className="h-10 px-3 rounded-xl border border-[var(--accent-primary)]/30 bg-[var(--accent-primary)]/10 hover:bg-[var(--accent-primary)]/20 text-xs font-bold text-[var(--accent-primary)] inline-flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap"
+                className="h-8 px-2.5 rounded-lg text-xs font-semibold text-[var(--accent-primary)] hover:bg-[var(--accent-primary)]/10 inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
               >
-                <Edit3 size={13} />
+                <Edit3 size={12} />
                 <span>Edit Koorzon</span>
               </button>
             )}
@@ -2971,13 +2975,17 @@ const Maps: React.FC = () => {
               <button
                 type="button"
                 onClick={resetAllFilters}
-                className="h-10 px-3 rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] text-xs font-bold text-[var(--text-muted)] hover:text-[var(--text-main)] inline-flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap"
+                className="h-8 px-2.5 rounded-lg text-xs font-semibold text-rose-500 hover:bg-rose-500/10 inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
               >
-                <RotateCcw size={13} />
+                <RotateCcw size={12} />
                 <span>Reset</span>
               </button>
             )}
           </div>
+
+          <span className="text-[11px] font-medium text-[var(--text-muted)] tabular-nums">
+            PC {selectedCabang} · {activeZona || `${activeZonesList.length} Zona`} · {tierStatusBreakdown[activeJenjang].total} unit
+          </span>
         </div>
 
         {/* Collapsible Drawer 1: Filter Jenjang, Status & Pengaturan Klaster Peta */}
@@ -2989,7 +2997,7 @@ const Maps: React.FC = () => {
               exit={{ opacity: 0, height: 0 }}
               className="overflow-hidden"
             >
-              <div className="pt-3 mt-3 border-t border-[var(--border-main)] space-y-3">
+              <div className="px-3.5 pb-3.5 pt-3 border-t border-[var(--border-main)] space-y-3">
                 <div className="flex flex-wrap items-center gap-1.5">
                   <span className="text-[11px] font-bold text-[var(--text-muted)] mr-1.5 min-w-[58px]">
                     Jenjang
@@ -3190,7 +3198,7 @@ const Maps: React.FC = () => {
               exit={{ opacity: 0, height: 0 }}
               className="overflow-hidden"
             >
-              <div className="pt-3 mt-3 border-t border-[var(--border-main)] space-y-4">
+              <div className="px-3.5 pb-3.5 pt-3 border-t border-[var(--border-main)] space-y-4">
                 {/* Flat 4-column Jenjang Summary */}
                 <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
                   {JENJANG_ORDER.map((jenjang) => {
@@ -3365,7 +3373,7 @@ const Maps: React.FC = () => {
               initial={{ opacity: 0, y: -6 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -6 }}
-              className="mt-3 pt-3 border-t border-[var(--border-main)] space-y-3"
+              className="px-3.5 pb-3.5 pt-3 border-t border-[var(--border-main)] space-y-3"
             >
               <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2">
                 <div className="min-w-0 space-y-0.5">

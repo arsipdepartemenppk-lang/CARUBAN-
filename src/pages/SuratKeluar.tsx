@@ -468,28 +468,17 @@ export const SuratKeluar: React.FC = () => {
         <ReadOnlyBanner role={role} moduleName="Buku Agenda Surat Keluar" />
       )}
 
-      {/* Search Bar & Favorite Filter */}
-      <div className="bg-[var(--bg-card)] p-4 rounded-3xl border border-[var(--border-main)] shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-3">
-        <div className="relative w-full md:w-96">
-          <Search size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" />
-          <input
-            type="text"
-            placeholder="Cari nomor surat, tujuan, atau perihal..."
-            value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-            className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-2xl pl-10 pr-4 py-2.5 text-xs text-[var(--text-main)] placeholder-[var(--text-muted)] focus:outline-none focus:ring-2 focus:ring-rose-500/50"
-          />
-        </div>
-
-        <div className="inline-flex items-center p-1 rounded-2xl bg-[var(--bg-app)] border border-[var(--border-main)] self-start md:self-auto">
+      {/* Search & Favorite Filter Toolbar */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[var(--border-main)] pb-1">
+        <div className="flex items-center gap-5 overflow-x-auto no-scrollbar">
           <button
             type="button"
             onClick={() => setFilterMode('all')}
             className={cn(
-              'px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer',
+              'pb-2.5 text-xs font-bold transition-colors whitespace-nowrap border-b-2 -mb-[5px] cursor-pointer',
               filterMode === 'all'
-                ? 'bg-[var(--bg-card)] text-[var(--text-main)] shadow-sm'
-                : 'text-[var(--text-muted)] hover:text-[var(--text-main)]'
+                ? 'border-rose-500 text-[var(--text-main)]'
+                : 'border-transparent text-[var(--text-muted)] hover:text-[var(--text-main)]'
             )}
           >
             Semua ({suratList.length})
@@ -498,15 +487,26 @@ export const SuratKeluar: React.FC = () => {
             type="button"
             onClick={() => setFilterMode('favorite')}
             className={cn(
-              'px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer',
+              'pb-2.5 text-xs font-bold transition-colors whitespace-nowrap border-b-2 -mb-[5px] inline-flex items-center gap-1.5 cursor-pointer',
               filterMode === 'favorite'
-                ? 'bg-amber-500/15 text-amber-500 border border-amber-500/30 shadow-sm'
-                : 'text-[var(--text-muted)] hover:text-[var(--text-main)]'
+                ? 'border-amber-500 text-amber-500'
+                : 'border-transparent text-[var(--text-muted)] hover:text-[var(--text-main)]'
             )}
           >
             <Star size={13} className={filterMode === 'favorite' ? 'fill-amber-500 text-amber-500' : ''} />
-            <span>Favorite ({favoriteCount})</span>
+            <span>Favorit ({favoriteCount})</span>
           </button>
+        </div>
+
+        <div className="relative w-full sm:w-80 pb-2 sm:pb-1">
+          <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" />
+          <input
+            type="text"
+            placeholder="Cari nomor surat, tujuan, atau perihal..."
+            value={searchTerm}
+            onChange={(e) => setSearchTerm(e.target.value)}
+            className="w-full h-9 bg-[var(--bg-card)] border border-[var(--border-main)] rounded-xl pl-9 pr-3 text-xs text-[var(--text-main)] placeholder-[var(--text-muted)] focus:outline-none focus:border-rose-500"
+          />
         </div>
       </div>
 

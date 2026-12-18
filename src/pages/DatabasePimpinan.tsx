@@ -119,6 +119,7 @@ const DatabasePimpinan: React.FC = () => {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState(searchParams.get('pk') || searchParams.get('search') || '');
+  const [filterJenis, setFilterJenis] = useState<'Semua' | 'PAC' | 'PK' | 'PR'>('Semua');
   const [formErrors, setFormErrors] = useState<Record<string, string>>({});
   const [isGeocoding, setIsGeocoding] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
@@ -614,10 +615,13 @@ const DatabasePimpinan: React.FC = () => {
     }
   };
 
-  const filtered = pimpinan.filter(p => 
-    p.namaLembaga.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    p.namaKetua.toLowerCase().includes(searchTerm.toLowerCase())
-  );
+  const filtered = pimpinan.filter((p) => {
+    const matchesJenis = filterJenis === 'Semua' || p.jenis === filterJenis;
+    const matchesSearch =
+      (p.namaLembaga || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
+      (p.namaKetua || '').toLowerCase().includes(searchTerm.toLowerCase());
+    return matchesJenis && matchesSearch;
+  });
 
   return (
     <div className="font-sans transition-colors duration-500 text-[var(--text-main)] space-y-5">
@@ -666,145 +670,158 @@ const DatabasePimpinan: React.FC = () => {
         </div>
       ) : null}
 
-      <div className="relative">
-        <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-zinc-600" size={20} />
-        <input
-          type="text"
-          placeholder="Cari lembaga atau ketua..."
-          value={searchTerm}
-          onChange={(e) => setSearchTerm(e.target.value)}
-          className={cn(
-            "w-full border rounded-2xl py-4 pl-12 pr-4 focus:outline-none focus:border-[var(--accent-primary)] transition-all text-sm bg-[var(--bg-card)] border-[var(--border-main)] text-[var(--text-main)] shadow-sm",
-          )}
-        />
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[var(--border-main)] pb-1">
+        <div className="flex items-center gap-5 overflow-x-auto no-scrollbar">
+          {(['Semua', 'PAC', 'PK', 'PR'] as const).map((j) => (
+            <button
+              key={j}
+              type="button"
+              onClick={() => setFilterJenis(j)}
+              className={cn(
+                'pb-2.5 text-xs font-bold transition-colors whitespace-nowrap border-b-2 -mb-[5px] cursor-pointer',
+                filterJenis === j
+                  ? 'border-[var(--accent-primary)] text-[var(--text-main)]'
+                  : 'border-transparent text-[var(--text-muted)] hover:text-[var(--text-main)]'
+              )}
+            >
+              {j === 'Semua' ? 'Semua Tingkatan' : j}
+            </button>
+          ))}
+        </div>
+
+        <div className="relative w-full sm:w-72 pb-2 sm:pb-1">
+          <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" size={14} />
+          <input
+            type="text"
+            placeholder="Cari lembaga atau ketua..."
+            value={searchTerm}
+            onChange={(e) => setSearchTerm(e.target.value)}
+            className="w-full h-9 border rounded-xl pl-9 pr-3 focus:outline-none focus:border-[var(--accent-primary)] transition-colors text-xs bg-[var(--bg-card)] border-[var(--border-main)] text-[var(--text-main)]"
+          />
+        </div>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
         {filtered.map((p) => (
           <motion.div
             layout
-            initial={{ opacity: 0, scale: 0.95 }}
+            initial={{ opacity: 0, scale: 0.98 }}
             animate={{ opacity: 1, scale: 1 }}
             key={p.id}
-            className={cn(
-              "border rounded-[32px] p-8 relative overflow-hidden hover:border-[var(--accent-primary)]/50 transition-all flex flex-col justify-between bg-[var(--bg-card)] border-[var(--border-main)] shadow-sm",
-            )}
+            className="border rounded-2xl p-5 relative overflow-hidden hover:border-[var(--accent-primary)]/40 transition-colors flex flex-col justify-between bg-[var(--bg-card)] border-[var(--border-main)] shadow-sm"
           >
             <div>
-              <div className="flex justify-between items-start mb-6">
-                <div className="flex items-center gap-5">
+              <div className="flex justify-between items-start mb-4 gap-3">
+                <div className="flex items-center gap-3.5 min-w-0">
                   <div className={cn(
-                    "w-16 h-16 rounded-2xl flex items-center justify-center border shrink-0",
-                    p.statusPimpinan === 'Aktif' ? 'bg-[var(--accent-primary)]/10 text-[var(--accent-primary)] border border-[var(--accent-primary)]/20' : 
-                    p.statusPimpinan === 'Vakum' ? 'bg-rose-500/10 text-rose-500 border-rose-500/20' : 
-                    'bg-[var(--bg-app)] text-[var(--text-muted)] border-[var(--border-main)]'
+                    'w-11 h-11 rounded-xl flex items-center justify-center border shrink-0',
+                    p.statusPimpinan === 'Aktif'
+                      ? 'bg-[var(--accent-primary)]/10 text-[var(--accent-primary)] border-[var(--accent-primary)]/20'
+                      : p.statusPimpinan === 'Vakum'
+                        ? 'bg-rose-500/10 text-rose-500 border-rose-500/20'
+                        : 'bg-[var(--bg-app)] text-[var(--text-muted)] border-[var(--border-main)]'
                   )}>
-                    <Building2 size={32} />
+                    <Building2 size={20} />
                   </div>
                   <div className="min-w-0">
-                    <h3 className={cn(
-                      "font-black text-xl leading-tight truncate transition-colors text-[var(--text-main)]",
-                    )}>{p.namaLembaga} <span className="text-[var(--accent-primary)] text-xs">({p.jenis})</span></h3>
-                    <p className="text-zinc-500 text-sm font-medium mt-1 truncate">{p.namaKetua}</p>
+                    <h3 className="font-bold text-sm leading-tight truncate text-[var(--text-main)]">
+                      {p.namaLembaga} <span className="text-[var(--accent-primary)] text-xs font-semibold">({p.jenis})</span>
+                    </h3>
+                    <p className="text-[var(--text-muted)] text-xs mt-0.5 truncate">{p.namaKetua}</p>
                   </div>
                 </div>
                 {canOpenPimpinanForm && (
-                  <div className="flex items-center gap-1.5 shrink-0">
+                  <div className="flex items-center gap-1 shrink-0">
                     <button
                       onClick={() => handleOpenEditModal(p)}
                       title={canEditDatabase ? 'Edit Pimpinan & Titik Peta' : 'Ajukan Pembaruan ke Moderasi'}
-                      className={cn(
-                        "w-10 h-10 border rounded-xl flex items-center justify-center transition-all shrink-0 bg-[var(--bg-app)] border-[var(--border-main)] text-[var(--text-muted)] hover:text-blue-500",
-                      )}
+                      className="w-8 h-8 border rounded-lg flex items-center justify-center transition-colors shrink-0 bg-[var(--bg-app)] border-[var(--border-main)] text-[var(--text-muted)] hover:text-blue-500 cursor-pointer"
                     >
-                      <Edit2 size={18} />
+                      <Edit2 size={14} />
                     </button>
                     {canEditDatabase && (
                       <button
                         onClick={() => setDeleteConfirmId(p.id)}
                         title="Hapus Pimpinan"
-                        className={cn(
-                          "w-10 h-10 border rounded-xl flex items-center justify-center transition-all shrink-0 bg-[var(--bg-app)] border-[var(--border-main)] text-[var(--text-muted)] hover:text-rose-500",
-                        )}
+                        className="w-8 h-8 border rounded-lg flex items-center justify-center transition-colors shrink-0 bg-[var(--bg-app)] border-[var(--border-main)] text-[var(--text-muted)] hover:text-rose-500 cursor-pointer"
                       >
-                        <Trash2 size={18} />
+                        <Trash2 size={14} />
                       </button>
                     )}
                   </div>
                 )}
               </div>
 
-              <div className="grid grid-cols-2 gap-4 mb-6">
-                <div className="flex items-center gap-3 text-zinc-400 text-[11px] font-bold uppercase tracking-widest">
-                  <Phone size={14} className="text-[var(--accent-primary)]" /> {p.noHp}
+              <div className="grid grid-cols-2 gap-2.5 mb-3 text-[11px] font-medium text-[var(--text-muted)]">
+                <div className="flex items-center gap-2 truncate">
+                  <Phone size={13} className="text-[var(--accent-primary)] shrink-0" /> <span className="truncate">{p.noHp}</span>
                 </div>
                 {p.email && (
-                  <div className="flex items-center gap-3 text-zinc-400 text-[11px] font-bold uppercase tracking-widest truncate">
-                    <Mail size={14} className="text-[var(--accent-primary)] shrink-0" /> <span className="truncate">{p.email}</span>
+                  <div className="flex items-center gap-2 truncate">
+                    <Mail size={13} className="text-[var(--accent-primary)] shrink-0" /> <span className="truncate">{p.email}</span>
                   </div>
                 )}
-                <div className="flex items-center gap-3 text-zinc-400 text-[11px] font-bold uppercase tracking-widest">
-                  <Calendar size={14} className="text-[var(--accent-primary)] shrink-0" /> {p.masaKhidmat}
+                <div className="flex items-center gap-2 truncate">
+                  <Calendar size={13} className="text-[var(--accent-primary)] shrink-0" /> <span className="truncate">{p.masaKhidmat}</span>
                 </div>
-                <div className="flex items-center gap-3 text-zinc-400 text-[11px] font-bold uppercase tracking-widest">
-                  <Users size={14} className="text-[var(--accent-primary)] shrink-0" /> {p.organisasi}
+                <div className="flex items-center gap-2 truncate">
+                  <Users size={13} className="text-[var(--accent-primary)] shrink-0" /> <span className="truncate">{p.organisasi}</span>
                 </div>
-                <div className="flex items-center gap-3 text-zinc-400 text-[11px] font-bold uppercase tracking-widest">
-                  <Layers size={14} className="text-[var(--accent-primary)] shrink-0" /> {p.zona}
+                <div className="flex items-center gap-2 truncate col-span-2">
+                  <Layers size={13} className="text-[var(--accent-primary)] shrink-0" /> <span className="truncate">{p.zona}</span>
                 </div>
               </div>
 
-              <div className="flex items-start gap-3 text-zinc-400 text-[11px] font-bold uppercase tracking-widest mb-6">
-                <MapPin size={14} className="text-[var(--accent-primary)] shrink-0 mt-0.5" /> 
+              <div className="flex items-start gap-2 text-[var(--text-muted)] text-[11px] mb-4">
+                <MapPin size={13} className="text-[var(--accent-primary)] shrink-0 mt-0.5" />
                 <span className="line-clamp-2">{p.kecamatan}, {p.alamatDomisili}</span>
-              </div>
-
-              <div className={cn(
-                "rounded-2xl p-4 border mb-6 transition-colors",
-                isDark ? "bg-zinc-950 border-zinc-800" : "bg-zinc-50 border-zinc-200"
-              )}>
-                <p className="text-[8px] text-zinc-500 uppercase font-black tracking-widest mb-1">Koordinator Zona</p>
-                <p className={cn(
-                  "text-[10px] font-bold leading-tight transition-colors",
-                  isDark ? "text-zinc-400" : "text-zinc-600"
-                )}>{p.koorzon}</p>
               </div>
             </div>
 
-            <div className={cn(
-              "pt-6 border-t flex flex-wrap justify-between items-center gap-3 transition-colors",
-              isDark ? "border-zinc-800" : "border-zinc-200"
-            )}>
-              <div className="flex items-center gap-2.5">
-                <Activity size={15} className="text-zinc-500" />
-                <span className={`text-[10px] font-black uppercase tracking-[0.2em] ${
-                  p.statusPimpinan === 'Aktif' ? 'text-[var(--accent-primary)]' : 
-                  p.statusPimpinan === 'Vakum' ? 'text-rose-500' : 'text-zinc-500'
-                }`}>
-                  {p.statusPimpinan}
-                </span>
-                <span className="text-[10px] font-mono font-bold text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-500/20">
-                  {p.jumlahAnggota || 0} Kader
-                </span>
-              </div>
+            <div className="space-y-3">
+              {p.koorzon && (
+                <div className="pt-2.5 border-t border-[var(--border-main)] flex items-center justify-between gap-2 text-[11px]">
+                  <span className="text-[var(--text-muted)]">Koorzon</span>
+                  <span className="font-semibold text-[var(--text-main)] truncate">{p.koorzon}</span>
+                </div>
+              )}
 
-              <div className="flex items-center gap-2">
-                <Link
-                  to={`/anggota?search=${encodeURIComponent(p.namaLembaga)}`}
-                  className="text-[10px] text-zinc-400 hover:text-emerald-400 flex items-center gap-1 font-bold hover:underline"
-                  title="Lihat anggota terdaftar"
-                >
-                  <Users size={12} className="text-emerald-500" /> Anggota
-                </Link>
-                {p.jenis === 'PK' && (
+              <div className={cn(
+                'pt-3 border-t flex flex-wrap justify-between items-center gap-2',
+                isDark ? 'border-zinc-800' : 'border-zinc-200'
+              )}>
+                <div className="flex items-center gap-2">
+                  <Activity size={13} className="text-[var(--text-muted)]" />
+                  <span className={cn(
+                    'text-[11px] font-bold',
+                    p.statusPimpinan === 'Aktif' ? 'text-[var(--accent-primary)]' :
+                    p.statusPimpinan === 'Vakum' ? 'text-rose-500' : 'text-[var(--text-muted)]'
+                  )}>
+                    {p.statusPimpinan}
+                  </span>
+                  <span className="text-[11px] font-mono font-semibold text-emerald-500 tabular-nums">
+                    · {p.jumlahAnggota || 0} Kader
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-2.5">
                   <Link
-                    to={`/master-pk?search=${encodeURIComponent(p.namaLembaga)}`}
-                    className="text-[10px] text-teal-400 hover:text-teal-300 flex items-center gap-1 font-bold hover:underline bg-teal-500/10 px-2 py-0.5 rounded border border-teal-500/20"
-                    title="Buka data di Master PK"
+                    to={`/anggota?search=${encodeURIComponent(p.namaLembaga)}`}
+                    className="text-[11px] text-[var(--text-muted)] hover:text-emerald-500 flex items-center gap-1 font-semibold"
+                    title="Lihat anggota terdaftar"
                   >
-                    Master PK <ArrowRight size={10} />
+                    <Users size={12} className="text-emerald-500" /> Anggota
                   </Link>
-                )}
+                  {p.jenis === 'PK' && (
+                    <Link
+                      to={`/master-pk?search=${encodeURIComponent(p.namaLembaga)}`}
+                      className="text-[11px] text-teal-500 hover:underline flex items-center gap-1 font-semibold"
+                      title="Buka data di Master PK"
+                    >
+                      Master PK <ArrowRight size={11} />
+                    </Link>
+                  )}
+                </div>
               </div>
             </div>
           </motion.div>

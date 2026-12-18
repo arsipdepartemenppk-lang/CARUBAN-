@@ -1917,55 +1917,59 @@ export const AttendanceSystem: React.FC = () => {
       </div>
 
       {/* Tabs */}
-      <div className="flex items-center gap-2 border-b border-[var(--border-main)] px-2 overflow-x-auto whitespace-nowrap hide-scrollbar">
+      <div className="flex items-center gap-6 border-b border-[var(--border-main)] overflow-x-auto whitespace-nowrap no-scrollbar">
         <button
+          type="button"
           onClick={() => setActiveTab('scanner')}
           className={cn(
-            "px-6 py-3 text-xs font-black uppercase tracking-widest border-b-2 transition-all",
-            activeTab === 'scanner' ? "border-emerald-500 text-emerald-400" : "border-transparent text-[var(--text-muted)] hover:text-[var(--text-main)]"
+            'pb-2.5 text-xs font-bold border-b-2 -mb-[1px] transition-colors cursor-pointer',
+            activeTab === 'scanner' ? 'border-emerald-500 text-[var(--text-main)]' : 'border-transparent text-[var(--text-muted)] hover:text-[var(--text-main)]'
           )}
         >
-          Scanner & Manual
+          Scanner &amp; Manual
         </button>
         <button
+          type="button"
           onClick={() => setActiveTab('guest')}
           className={cn(
-            "px-6 py-3 text-xs font-black uppercase tracking-widest border-b-2 transition-all",
-            activeTab === 'guest' ? "border-emerald-500 text-emerald-400" : "border-transparent text-[var(--text-muted)] hover:text-[var(--text-main)]"
+            'pb-2.5 text-xs font-bold border-b-2 -mb-[1px] transition-colors cursor-pointer',
+            activeTab === 'guest' ? 'border-emerald-500 text-[var(--text-main)]' : 'border-transparent text-[var(--text-muted)] hover:text-[var(--text-main)]'
           )}
         >
           Presensi Tamu/Umum
         </button>
         <button
+          type="button"
           onClick={() => setActiveTab('analytics')}
           className={cn(
-            "px-6 py-3 text-xs font-black uppercase tracking-widest border-b-2 transition-all",
-            activeTab === 'analytics' ? "border-emerald-500 text-emerald-400" : "border-transparent text-[var(--text-muted)] hover:text-[var(--text-main)]"
+            'pb-2.5 text-xs font-bold border-b-2 -mb-[1px] transition-colors cursor-pointer',
+            activeTab === 'analytics' ? 'border-emerald-500 text-[var(--text-main)]' : 'border-transparent text-[var(--text-muted)] hover:text-[var(--text-main)]'
           )}
         >
           Dashboard Analitik
         </button>
         <button
+          type="button"
           onClick={() => setActiveTab('history')}
           className={cn(
-            "px-6 py-3 text-xs font-black uppercase tracking-widest border-b-2 transition-all",
-            activeTab === 'history' ? "border-emerald-500 text-emerald-400" : "border-transparent text-[var(--text-muted)] hover:text-[var(--text-main)]"
+            'pb-2.5 text-xs font-bold border-b-2 -mb-[1px] transition-colors cursor-pointer',
+            activeTab === 'history' ? 'border-emerald-500 text-[var(--text-main)]' : 'border-transparent text-[var(--text-muted)] hover:text-[var(--text-main)]'
           )}
         >
-          Riwayat & Laporan
+          Riwayat &amp; Laporan
         </button>
       </div>
 
       {activeTab === 'scanner' && (
-        <div className="space-y-6">
-          <div className="bg-[var(--bg-card)] p-4 md:p-6 rounded-3xl border border-[var(--border-main)] shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
+        <div className="space-y-5">
+          <div className="bg-[var(--bg-card)] px-4 py-3 rounded-2xl border border-[var(--border-main)] flex flex-col md:flex-row md:items-center justify-between gap-3">
             <div className="flex items-center gap-3 min-w-0">
-              <div className="w-12 h-12 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 flex items-center justify-center shrink-0">
-                <Calendar size={22} />
+              <div className="w-10 h-10 rounded-xl bg-emerald-500/10 text-emerald-500 flex items-center justify-center shrink-0">
+                <Calendar size={18} />
               </div>
               <div className="min-w-0">
-                <label className="text-[10px] font-black uppercase tracking-wider text-[var(--text-muted)] block">
-                  Agenda Pertemuan Aktif (Sesuai Menu Agenda):
+                <label className="text-[11px] font-semibold text-[var(--text-muted)] block">
+                  Agenda Pertemuan Aktif
                 </label>
                 {!meetingsLoaded ? (
                   <p className="text-sm font-bold text-[var(--text-muted)] flex items-center gap-2 py-1">

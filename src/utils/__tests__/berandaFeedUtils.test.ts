@@ -1,15 +1,20 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildExcerpt,
+  CERPEN_TYPES,
   computeAuthorScholarStats,
   computeTopAuthors,
   extractHashtags,
   filterAndSortScholarPosts,
   filterVisiblePosts,
+  getSubGenresForCategory,
   getUpcomingAgendas,
+  isLiteraryCategory,
+  PUISI_TYPES,
   toggleUidInArray,
   type InternalPostItem,
 } from '../berandaFeedUtils';
+import { ANTOLOGI_SASTRA_BERANDA, isAnthologyPostId } from '../../data/sastraBerandaData';
 
 describe('berandaFeedUtils', () => {
   const nowMs = Date.parse('2026-12-14T10:00:00.000Z');
@@ -30,7 +35,7 @@ describe('berandaFeedUtils', () => {
     );
   });
 
-  it('filters feed posts by publication schedule, category, saved, search, and sort order', () => {
+  it('filters feed posts by publication schedule, category, subGenre, saved, search, and sort order', () => {
     const posts: InternalPostItem[] = [
       {
         id: 'p1',
@@ -40,6 +45,7 @@ describe('berandaFeedUtils', () => {
         title: 'Senja di Pesantren',
         content: 'Di beranda sunyi kita menulis cahaya #Sastra',
         category: 'Puisi',
+        subGenre: 'Puisi Religi & Sufistik',
         citationCount: 2,
         readCount: 15,
         likes: ['u2'],
@@ -71,6 +77,20 @@ describe('berandaFeedUtils', () => {
         status: 'published',
         createdAt: '2026-12-14T07:00:00.000Z',
       },
+      {
+        id: 'p4',
+        authorUid: 'u3',
+        authorName: 'Zaid',
+        authorInstitution: 'PP Kempek',
+        title: 'Sepeda Onthel Menuju Makesta',
+        content: 'Kisah persahabatan pelajar Cirebon di tengah hujan',
+        category: 'Cerpen',
+        subGenre: 'Persahabatan Pelajar',
+        citationCount: 1,
+        readCount: 12,
+        status: 'published',
+        createdAt: '2026-12-14T06:00:00.000Z',
+      },
     ];
 
     const memberVisible = filterVisiblePosts(posts, {
@@ -79,7 +99,23 @@ describe('berandaFeedUtils', () => {
       isAdmin: false,
       nowMs,
     });
-    expect(memberVisible.map((p) => p.id)).toEqual(['p1', 'p3']);
+    expect(memberVisible.map((p) => p.id)).toEqual(['p1', 'p3', 'p4']);
+
+    const cerpenSubFiltered = filterAndSortScholarPosts(posts, {
+      category: 'Cerpen',
+      subGenre: 'Persahabatan Pelajar',
+      currentUid: 'member1',
+      nowMs,
+    });
+    expect(cerpenSubFiltered.map((p) => p.id)).toEqual(['p4']);
+
+    const puisiMismatch = filterAndSortScholarPosts(posts, {
+      category: 'Puisi',
+      subGenre: 'Haiku Pelajar',
+      currentUid: 'member1',
+      nowMs,
+    });
+    expect(puisiMismatch).toEqual([]);
 
     const adminScheduled = filterVisiblePosts(posts, {
       category: 'Terjadwal',
@@ -95,7 +131,7 @@ describe('berandaFeedUtils', () => {
       isAdmin: false,
       nowMs,
     });
-    expect(mostCited.map((p) => p.id)).toEqual(['p3', 'p1']);
+    expect(mostCited.map((p) => p.id)).toEqual(['p3', 'p1', 'p4']);
 
     const savedOnly = filterAndSortScholarPosts(posts, {
       category: 'Tersimpan',
@@ -112,7 +148,33 @@ describe('berandaFeedUtils', () => {
     expect(searched.map((p) => p.id)).toEqual(['p3']);
   });
 
-  it('computes Google Scholar author metrics and leaderboard', () => {
+  it('recognizes Cerpen, Puisi, and Pantun as literary genres and provides sub-genres', () => {
+    expect(isLiteraryCategory('Cerpen')).toBe(true);
+    expect(isLiteraryCategory('Puisi')).toBe(true);
+    expect(isLiteraryCategory('Pantun')).toBe(true);
+    expect(isLiteraryCategory('Artikel')).toBe(false);
+    expect(getSubGenresForCategory('Cerpen')).toEqual(CERPEN_TYPES);
+    expect(getSubGenresForCategory('Puisi')).toEqual(PUISI_TYPES);
+    expect(getSubGenresForCategory('Artikel')).toEqual([]);
+  });
+
+  it('includes curated anthology works covering all Cerpen and Puisi types', () => {
+    const cerpenSubGenres = new Set(
+      ANTOLOGI_SASTRA_BERANDA.filter((p) => p.category === 'Cerpen').map((p) => p.subGenre)
+    );
+    const puisiSubGenres = new Set(
+      ANTOLOGI_SASTRA_BERANDA.filter((p) => p.category === 'Puisi').map((p) => p.subGenre)
+    );
+
+    CERPEN_TYPES.forEach((sg) => expect(cerpenSubGenres.has(sg)).toBe(true));
+    PUISI_TYPES.forEach((sg) => expect(puisiSubGenres.has(sg)).toBe(true));
+    ANTOLOGI_SASTRA_BERANDA.forEach((item) => {
+      expect(isAnthologyPostId(item.id)).toBe(true);
+      expect(item.isAnthology).toBe(true);
+    });
+  });
+
+  it('computes Google Scholar author metrics and excludes anthology works from kader leaderboard', () => {
     const posts: InternalPostItem[] = [
       {
         id: 'a',
@@ -146,6 +208,17 @@ describe('berandaFeedUtils', () => {
         status: 'published',
         createdAt: '2026-12-14T07:00:00.000Z',
       },
+      {
+        id: 'antologi-puisi-sample',
+        authorUid: 'redaksi',
+        authorName: 'Redaksi Pustaka Pelajar',
+        isAnthology: true,
+        content: 'Contoh Antologi',
+        citationCount: 99,
+        readCount: 500,
+        status: 'published',
+        createdAt: '2026-12-14T06:00:00.000Z',
+      },
     ];
 
     const u1Stats = computeAuthorScholarStats(posts, 'u1', nowMs);
@@ -154,7 +227,7 @@ describe('berandaFeedUtils', () => {
     expect(u1Stats.readsCount).toBe(30);
     expect(u1Stats.likesCount).toBe(3);
 
-    const top = computeTopAuthors(posts, 2, nowMs);
+    const top = computeTopAuthors(posts, 5, nowMs);
     expect(top.map((t) => t.uid)).toEqual(['u2', 'u1']);
   });
 

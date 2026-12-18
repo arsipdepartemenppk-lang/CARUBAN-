@@ -600,10 +600,10 @@ const AlQuran: React.FC = () => {
       
       {!selectedSurah ? (
         <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }}>
-          <div className="mb-5 flex justify-between items-end">
+          <div className="mb-5 flex justify-between items-center gap-4">
             <div>
-              <h1 className="text-3xl sm:text-4xl font-black tracking-tighter mb-1 sm:mb-2 bg-gradient-to-r from-[var(--accent-primary)] to-[var(--bg-primary)] bg-clip-text text-transparent">Al-Qur'an Digital</h1>
-              <p className="text-zinc-500 text-[10px] sm:text-sm uppercase tracking-widest font-bold">7 Qira'ah & Tajwid Akurat</p>
+              <h1 className="text-2xl sm:text-3xl font-black tracking-tight text-[var(--text-main)]">Al-Qur&apos;an Digital</h1>
+              <p className="text-[var(--text-muted)] text-xs sm:text-sm font-medium">7 Qira&apos;ah &amp; Tajwid Akurat</p>
             </div>
             <PageHeaderToolbar label="Aksi Al-Qur'an Digital">
               <HeaderIconButton
@@ -624,12 +624,12 @@ const AlQuran: React.FC = () => {
           </div>
 
           {downloadProgress && downloadProgress.label && (
-            <div className="mb-6 p-4 bg-[var(--accent-primary)]/10 border border-[var(--accent-primary)]/20 rounded-2xl">
+            <div className="mb-5 p-4 bg-[var(--accent-primary)]/10 border border-[var(--accent-primary)]/20 rounded-2xl">
               <div className="flex justify-between items-center mb-2">
-                <span className="text-[10px] font-black uppercase tracking-widest text-[var(--accent-primary)]">{downloadProgress.label}</span>
-                <span className="text-[10px] font-black text-[var(--accent-primary)]">{Math.round((downloadProgress.current / downloadProgress.total) * 100)}%</span>
+                <span className="text-xs font-bold text-[var(--accent-primary)]">{downloadProgress.label}</span>
+                <span className="text-xs font-bold tabular-nums text-[var(--accent-primary)]">{Math.round((downloadProgress.current / downloadProgress.total) * 100)}%</span>
               </div>
-              <div className="w-full bg-zinc-800 h-1.5 rounded-full overflow-hidden">
+              <div className="w-full bg-[var(--border-main)] h-1.5 rounded-full overflow-hidden">
                 <motion.div 
                   className="bg-[var(--accent-primary)] h-full"
                   initial={{ width: 0 }}
@@ -639,40 +639,40 @@ const AlQuran: React.FC = () => {
             </div>
           )}
 
-          <div className="relative mb-6">
-            <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-zinc-600" size={18} />
+          <div className="relative mb-5">
+            <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" size={15} />
             <input
               type="text"
               placeholder="Cari Surah..."
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              className="w-full bg-zinc-900/50 border border-zinc-800 rounded-2xl py-3.5 sm:py-4 pl-11 sm:pl-12 pr-4 text-xs sm:text-sm focus:outline-none focus:border-[var(--accent-primary)] transition-all backdrop-blur-sm"
+              className="w-full h-10 bg-[var(--bg-card)] border border-[var(--border-main)] rounded-xl pl-10 pr-4 text-xs sm:text-sm text-[var(--text-main)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent-primary)] transition-colors"
             />
           </div>
 
           {loading ? (
             <div className="flex flex-col items-center justify-center py-20 gap-4">
-              <div className="w-10 h-10 sm:w-12 sm:h-12 border-4 border-[var(--accent-primary)]/20 border-t-[var(--accent-primary)] rounded-full animate-spin" />
-              <p className="text-[10px] font-bold text-zinc-500 uppercase tracking-widest">Memuat...</p>
+              <div className="w-10 h-10 border-4 border-[var(--accent-primary)]/20 border-t-[var(--accent-primary)] rounded-full animate-spin" />
+              <p className="text-xs font-semibold text-[var(--text-muted)]">Memuat...</p>
             </div>
           ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 sm:gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               {filteredSurahs.map((surah) => (
                 <motion.button
-                  whileHover={{ scale: 1.01 }}
-                  whileTap={{ scale: 0.99 }}
+                  whileHover={{ scale: 1.005 }}
+                  whileTap={{ scale: 0.995 }}
                   key={surah.id}
                   onClick={() => fetchVerses(surah.id)}
-                  className="flex items-center gap-3 sm:gap-4 p-3 sm:p-4 bg-zinc-900/30 border border-zinc-800 rounded-2xl sm:rounded-3xl hover:bg-zinc-800/50 transition-all group backdrop-blur-sm"
+                  className="flex items-center gap-3.5 p-3.5 bg-[var(--bg-card)] border border-[var(--border-main)] rounded-2xl hover:border-[var(--accent-primary)]/40 transition-colors group cursor-pointer"
                 >
-                  <div className="w-10 h-10 sm:w-12 sm:h-12 rounded-xl sm:rounded-2xl bg-zinc-800 flex items-center justify-center text-[var(--accent-primary)] font-black group-hover:bg-[var(--accent-primary)] group-hover:text-white transition-all text-xs sm:text-base">
+                  <div className="w-10 h-10 rounded-xl bg-[var(--bg-app)] flex items-center justify-center text-[var(--accent-primary)] font-black group-hover:bg-[var(--accent-primary)] group-hover:text-white transition-colors text-xs sm:text-sm tabular-nums shrink-0">
                     {surah.id}
                   </div>
                   <div className="flex-1 text-left min-w-0">
-                    <h3 className="font-bold text-white text-xs sm:text-sm truncate">{surah.name_complex}</h3>
-                    <p className="text-[8px] sm:text-[10px] text-zinc-500 uppercase tracking-wider truncate">{surah.translated_name.name} • {surah.verses_count} Ayat</p>
+                    <h3 className="font-bold text-[var(--text-main)] text-xs sm:text-sm truncate">{surah.name_complex}</h3>
+                    <p className="text-[11px] text-[var(--text-muted)] truncate">{surah.translated_name.name} • {surah.verses_count} Ayat</p>
                   </div>
-                  <div className="text-right">
+                  <div className="text-right shrink-0">
                     <p className="text-lg sm:text-xl font-arabic text-[var(--accent-primary)]">{surah.name_arabic}</p>
                   </div>
                 </motion.button>

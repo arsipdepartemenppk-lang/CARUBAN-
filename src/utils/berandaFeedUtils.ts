@@ -1,4 +1,5 @@
 export type PostCategory =
+  | 'Cerpen'
   | 'Puisi'
   | 'Pantun'
   | 'Artikel'
@@ -9,6 +10,7 @@ export type PostCategory =
   | 'Informasi';
 
 export const POST_CATEGORIES: PostCategory[] = [
+  'Cerpen',
   'Puisi',
   'Pantun',
   'Artikel',
@@ -19,7 +21,34 @@ export const POST_CATEGORIES: PostCategory[] = [
   'Informasi',
 ];
 
+export const CERPEN_TYPES = [
+  'Pesantren & Santri',
+  'Persahabatan Pelajar',
+  'Sejarah & Perjuangan',
+  'Inspiratif & Dakwah',
+  'Fiksi Mini',
+] as const;
+
+export const PUISI_TYPES = [
+  'Puisi Religi & Sufistik',
+  'Puisi Perjuangan & Kebangsaan',
+  'Puisi Bebas / Kontemporer',
+  'Puisi Akrostik',
+  'Soneta Pelajar',
+  'Haiku Pelajar',
+] as const;
+
+export type CerpenType = (typeof CERPEN_TYPES)[number];
+export type PuisiType = (typeof PUISI_TYPES)[number];
+
+export function getSubGenresForCategory(category?: string): readonly string[] {
+  if (category === 'Cerpen') return CERPEN_TYPES;
+  if (category === 'Puisi') return PUISI_TYPES;
+  return [];
+}
+
 export const CATEGORY_PLACEHOLDERS: Record<PostCategory, string> = {
+  Cerpen: 'Tuliskan kisah atau cerita pendek pelajar Anda di sini... (pisahkan paragraf dengan Enter)',
   Puisi: 'Tulis bait puisi pelajar Anda di sini... (gunakan Enter untuk pemisah bait)',
   Pantun: 'Tulis sampiran dan isi pantun empat baris Anda di sini...',
   Artikel: 'Tulis gagasan, opini, atau artikel populer untuk dibaca kader se-Cirebon...',
@@ -47,6 +76,7 @@ export interface QuotedPostSnapshot {
   authorName: string;
   authorInstitution?: string;
   category?: string;
+  subGenre?: string;
   excerpt: string;
 }
 
@@ -59,6 +89,7 @@ export interface InternalPostItem {
   authorInstitution?: string;
   authorZona?: string;
   isVerified?: boolean;
+  isAnthology?: boolean;
   title?: string;
   content: string;
   threadParts?: string[];
@@ -67,6 +98,7 @@ export interface InternalPostItem {
   mediaUrl?: string;
   mediaType?: 'image' | 'video' | 'audio';
   category?: PostCategory | string;
+  subGenre?: string;
   likes?: string[];
   favorites?: string[];
   comments?: PostCommentItem[];
@@ -101,7 +133,7 @@ function parseIsoMs(raw: any): number {
 }
 
 export function isLiteraryCategory(category?: string): boolean {
-  return category === 'Puisi' || category === 'Pantun';
+  return category === 'Cerpen' || category === 'Puisi' || category === 'Pantun';
 }
 
 export function extractHashtags(
@@ -243,7 +275,7 @@ export function computeTopAuthors(
 ): AuthorScholarSummary[] {
   const byUid = new Map<string, InternalPostItem[]>();
   posts.forEach((p) => {
-    if (!p.authorUid || !isPostPublishedNow(p, nowMs)) return;
+    if (!p.authorUid || p.isAnthology || !isPostPublishedNow(p, nowMs)) return;
     const list = byUid.get(p.authorUid) || [];
     list.push(p);
     byUid.set(p.authorUid, list);
@@ -274,6 +306,7 @@ export function filterAndSortScholarPosts(
   posts: InternalPostItem[],
   options: {
     category?: string;
+    subGenre?: string;
     search?: string;
     sort?: PostSortMode;
     authorUidFilter?: string | null;
@@ -284,6 +317,7 @@ export function filterAndSortScholarPosts(
 ): InternalPostItem[] {
   const {
     category = 'Semua',
+    subGenre = 'Semua',
     search = '',
     sort = 'terbaru',
     authorUidFilter = null,
@@ -314,6 +348,10 @@ export function filterAndSortScholarPosts(
         if ((post.category || 'Informasi') !== category) return false;
       }
 
+      if (subGenre !== 'Semua' && (category === 'Cerpen' || category === 'Puisi')) {
+        if ((post.subGenre || '') !== subGenre) return false;
+      }
+
       if (q) {
         const searchable = [
           post.title || '',
@@ -323,6 +361,7 @@ export function filterAndSortScholarPosts(
           post.authorName || '',
           post.authorInstitution || '',
           post.category || '',
+          post.subGenre || '',
           post.quotedPost?.authorName || '',
           post.quotedPost?.title || '',
         ]

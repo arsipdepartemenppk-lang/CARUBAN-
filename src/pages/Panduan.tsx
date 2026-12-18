@@ -476,19 +476,8 @@ export default function Panduan() {
       )}
 
       {/* Search & Tab Controls */}
-      <div className="space-y-4 mb-6">
-        <div className="relative max-w-md">
-          <Search size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)] pointer-events-none" />
-          <input
-            type="text"
-            value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-            placeholder="Cari panduan menu, role (PC/PAC/PK/PR), atau formulir..."
-            className="w-full bg-[var(--bg-card)] border border-[var(--border-main)] rounded-2xl pl-10 pr-4 py-2.5 text-sm text-[var(--text-main)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-emerald-500"
-          />
-        </div>
-
-        <div className="flex overflow-x-auto hide-scrollbar gap-2 pb-1">
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-[var(--border-main)] pb-1 mb-6">
+        <div className="flex overflow-x-auto no-scrollbar gap-5">
           {tabs.map((tab) => {
             const Icon = tab.icon;
             const active = activeTab === tab.id;
@@ -498,22 +487,31 @@ export default function Panduan() {
                 type="button"
                 onClick={() => setActiveTab(tab.id)}
                 className={cn(
-                  'inline-flex items-center gap-2 px-4 py-2.5 rounded-xl font-bold text-xs whitespace-nowrap transition-all cursor-pointer shrink-0 border',
+                  'pb-2.5 inline-flex items-center gap-1.5 font-bold text-xs whitespace-nowrap transition-colors cursor-pointer shrink-0 border-b-2 -mb-[5px]',
                   active
-                    ? 'bg-emerald-600 text-white border-emerald-500 shadow-sm'
-                    : 'bg-[var(--bg-card)] text-[var(--text-muted)] hover:text-[var(--text-main)] border-[var(--border-main)]'
+                    ? 'border-emerald-500 text-[var(--text-main)]'
+                    : 'border-transparent text-[var(--text-muted)] hover:text-[var(--text-main)]'
                 )}
               >
-                <Icon size={15} />
+                <Icon size={14} />
                 <span>{tab.label}</span>
                 {typeof tab.count === 'number' && (
-                  <span className={cn('text-[11px] tabular-nums', active ? 'text-white/90' : 'text-[var(--text-muted)]')}>
-                    ({tab.count})
-                  </span>
+                  <span className="text-[11px] opacity-75 tabular-nums">({tab.count})</span>
                 )}
               </button>
             );
           })}
+        </div>
+
+        <div className="relative w-full lg:w-72 pb-2 lg:pb-1 shrink-0">
+          <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)] pointer-events-none" />
+          <input
+            type="text"
+            value={searchTerm}
+            onChange={(e) => setSearchTerm(e.target.value)}
+            placeholder="Cari panduan menu atau role..."
+            className="w-full h-9 bg-[var(--bg-card)] border border-[var(--border-main)] rounded-xl pl-9 pr-3 text-xs text-[var(--text-main)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-emerald-500"
+          />
         </div>
       </div>
 

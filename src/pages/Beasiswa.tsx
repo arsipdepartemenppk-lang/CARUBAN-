@@ -504,45 +504,33 @@ const Beasiswa: React.FC = () => {
       )}
 
       {/* Navigation Tabs */}
-      <div className="flex flex-wrap items-center gap-2 p-1.5 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-main)] w-full sm:w-fit">
+      <div className="flex items-center gap-6 border-b border-[var(--border-main)] overflow-x-auto no-scrollbar">
         <button
           type="button"
           onClick={() => setActiveTab('programs')}
           className={cn(
-            "flex-1 sm:flex-initial flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs font-black transition-all",
+            'pb-2.5 text-xs font-bold transition-colors whitespace-nowrap border-b-2 -mb-[1px] inline-flex items-center gap-1.5 cursor-pointer',
             activeTab === 'programs'
-              ? "bg-blue-600 text-white shadow-md"
-              : "text-[var(--text-muted)] hover:text-[var(--text-main)]"
+              ? 'border-blue-500 text-[var(--text-main)]'
+              : 'border-transparent text-[var(--text-muted)] hover:text-[var(--text-main)]'
           )}
         >
-          <GraduationCap size={16} />
-          <span>Program & Link Beasiswa</span>
-          <span className={cn(
-            "px-2 py-0.5 rounded-full text-[10px]",
-            activeTab === 'programs' ? "bg-white/20 text-white" : "bg-[var(--bg-app)] text-[var(--text-muted)]"
-          )}>
-            {data.length}
-          </span>
+          <GraduationCap size={14} />
+          <span>Program &amp; Link Beasiswa ({data.length})</span>
         </button>
 
         <button
           type="button"
           onClick={() => setActiveTab('roster')}
           className={cn(
-            "flex-1 sm:flex-initial flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs font-black transition-all",
+            'pb-2.5 text-xs font-bold transition-colors whitespace-nowrap border-b-2 -mb-[1px] inline-flex items-center gap-1.5 cursor-pointer',
             activeTab === 'roster'
-              ? "bg-blue-600 text-white shadow-md"
-              : "text-[var(--text-muted)] hover:text-[var(--text-main)]"
+              ? 'border-blue-500 text-[var(--text-main)]'
+              : 'border-transparent text-[var(--text-muted)] hover:text-[var(--text-main)]'
           )}
         >
-          <Users size={16} />
-          <span>Daftar Peserta (Jenis & Kampus)</span>
-          <span className={cn(
-            "px-2 py-0.5 rounded-full text-[10px]",
-            activeTab === 'roster' ? "bg-white/20 text-white" : "bg-[var(--bg-app)] text-[var(--text-muted)]"
-          )}>
-            {pendaftar.length}
-          </span>
+          <Users size={14} />
+          <span>Daftar Peserta ({pendaftar.length})</span>
         </button>
       </div>
 
@@ -550,37 +538,38 @@ const Beasiswa: React.FC = () => {
       {activeTab === 'programs' && (
         <div className="space-y-4">
           {/* General Shareable Registration Link Banner */}
-          <div className="p-4 md:p-5 rounded-3xl bg-blue-500/10 border border-blue-500/25 flex flex-col md:flex-row md:items-center justify-between gap-4">
-            <div className="space-y-1">
-              <div className="flex items-center gap-2 text-blue-400 text-xs font-black uppercase tracking-wider">
-                <Link2 size={15} /> Link Pendaftaran Beasiswa Terpadu
+          <div className="px-4 py-3 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-main)] flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <div className="min-w-0 space-y-0.5">
+              <div className="flex items-center gap-1.5 text-blue-500 text-xs font-bold">
+                <Link2 size={14} />
+                <span>Link Pendaftaran Beasiswa Terpadu</span>
               </div>
               <p className="text-xs text-[var(--text-muted)]">
-                Bagikan link di bawah atau link khusus di tiap kartu program. Setiap anak yang mengisi lewat link otomatis masuk ke tab{' '}
+                Bagikan link umum atau link per program; pendaftar otomatis masuk ke tab{' '}
                 <button
                   type="button"
                   onClick={() => setActiveTab('roster')}
-                  className="text-blue-400 font-bold underline"
+                  className="text-blue-500 font-semibold hover:underline cursor-pointer"
                 >
                   Daftar Peserta
-                </button>{' '}
-                berdasarkan jenis beasiswa dan kampusnya.
+                </button>
+                .
               </p>
             </div>
             <div className="flex items-center gap-2 shrink-0">
               <button
                 type="button"
                 onClick={() => handleCopyRegistrationLink()}
-                className="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-black flex items-center gap-1.5 transition-all"
+                className="h-9 px-3.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
               >
                 {copiedId === 'general' ? <Check size={14} /> : <Copy size={14} />}
                 <span>{copiedId === 'general' ? 'Link Tersalin' : 'Salin Link Umum'}</span>
               </button>
               <Link
                 to="/beasiswa/daftar"
-                className="px-4 py-2.5 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] hover:border-blue-500/50 text-[var(--text-main)] text-xs font-bold flex items-center gap-1.5 transition-all"
+                className="h-9 px-3.5 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] hover:border-blue-500/50 text-[var(--text-main)] text-xs font-bold inline-flex items-center gap-1.5 transition-colors"
               >
-                <ExternalLink size={14} className="text-blue-400" />
+                <ExternalLink size={14} className="text-blue-500" />
                 <span>Buka Form</span>
               </Link>
             </div>

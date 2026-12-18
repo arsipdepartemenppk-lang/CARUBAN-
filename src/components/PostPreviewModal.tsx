@@ -34,6 +34,7 @@ export interface PostPreviewData {
   mediaUrl?: string;
   mediaType?: 'image' | 'video' | 'audio';
   category?: string;
+  subGenre?: string;
   status?: 'published' | 'scheduled';
   scheduledAt?: any;
   createdAt?: string;
@@ -142,7 +143,7 @@ export const PostPreviewModal: React.FC<PostPreviewModalProps> = ({
             <p className="text-[11px] text-[var(--text-muted)] truncate">
               {isDraft
                 ? 'Tampilan akhir saat diterbitkan ke Pustaka & Mimbar Pelajar'
-                : `${post.category || 'Karya'} · Oleh ${post.authorName || 'Kader Pelajar'}`}
+                : `${post.category || 'Karya'}${post.subGenre ? ` · ${post.subGenre}` : ''} · Oleh ${post.authorName || 'Kader Pelajar'}`}
             </p>
           </div>
           <button
@@ -199,6 +200,14 @@ export const PostPreviewModal: React.FC<PostPreviewModalProps> = ({
                     <span className="font-semibold text-emerald-700 dark:text-emerald-400">
                       {post.category}
                     </span>
+                    {post.subGenre && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="text-[var(--text-main)]/80 font-medium">
+                          {post.subGenre}
+                        </span>
+                      </>
+                    )}
                     <span aria-hidden="true">·</span>
                   </>
                 )}

@@ -3227,9 +3227,9 @@ export const TemplateSurat: React.FC = () => {
       </div>
 
       {/* Compact Role & Save Template Bar */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-2.5 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-main)] text-xs">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 px-4 py-2.5 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-main)] text-xs">
         <div className="flex flex-wrap items-center gap-2 text-[var(--text-muted)]">
-          <ShieldCheck size={15} className="text-emerald-400 shrink-0" />
+          <ShieldCheck size={14} className="text-emerald-500 shrink-0" />
           <span className="font-bold text-[var(--text-main)]">
             {userLevel === 'ADMIN' ? 'Super Admin' : userLevel === 'READONLY' ? 'Mode Baca' : `Pimpinan ${userLevel}`}
           </span>
@@ -3238,14 +3238,14 @@ export const TemplateSurat: React.FC = () => {
             Wewenang: {userLevel === 'ADMIN' ? 'Semua Tingkat (PC/PAC/PK/PR)' : allowedPresets.length > 0 ? allowedPresets.join(', ') : 'Baca Saja'}
           </span>
           <span aria-hidden="true">·</span>
-          <span className="text-emerald-400 font-semibold">
+          <span className="text-emerald-500 font-semibold">
             {tingkatPimpinan} {orgSingkatLabel} {namaWilayah}
           </span>
           {workspaceCapability.isWorkspaceMode && activeWorkspace && (
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-500 font-bold">
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/10 text-emerald-500 font-semibold">
               <Lock size={11} />{' '}
               {workspaceCapability.isDeveloperFullControl
-                ? `Mode Developer · Kop Terisi (${activeWorkspace.tingkatan} ${activeWorkspace.banom})`
+                ? `Developer · Kop Terisi (${activeWorkspace.tingkatan} ${activeWorkspace.banom})`
                 : `Kop & Tingkatan Terkunci (${activeWorkspace.tingkatan} ${activeWorkspace.banom})`}
             </span>
           )}
@@ -3268,9 +3268,9 @@ export const TemplateSurat: React.FC = () => {
               });
               setIsSaveTemplateModalOpen(true);
             }}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600/15 hover:bg-emerald-600/25 text-emerald-400 border border-emerald-500/30 font-bold text-[11px] transition-colors whitespace-nowrap shrink-0 self-start sm:self-center"
+            className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-500 font-bold text-[11px] transition-colors whitespace-nowrap shrink-0 self-start sm:self-center cursor-pointer"
           >
-            <Plus size={14} />
+            <Plus size={13} />
             <span>Simpan Template ({allowedPresets.includes(kodeTingkat) ? kodeTingkat : defaultUserTier})</span>
           </button>
         )}

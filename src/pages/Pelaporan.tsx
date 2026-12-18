@@ -519,75 +519,69 @@ const Pelaporan: React.FC = () => {
         </PageHeaderToolbar>
       </div>
 
-      {/* Main KPI Stats Cards */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
+      {/* Unified 4-Column Hairline KPI Strip */}
+      <div className="bg-[var(--bg-card)] border border-[var(--border-main)] rounded-2xl grid grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 lg:divide-x divide-[var(--border-main)] overflow-hidden mb-5">
         {stats.map((stat) => (
-          <motion.div
-            initial={{ opacity: 0, scale: 0.9 }}
-            animate={{ opacity: 1, scale: 1 }}
+          <div
             key={stat.name}
-            className={cn(
-              "border rounded-[32px] p-6 flex flex-col items-center justify-center text-center relative overflow-hidden group transition-all bg-[var(--bg-card)] border-[var(--border-main)] shadow-sm",
-            )}
+            className="px-4 py-3.5 flex items-center justify-between gap-3"
           >
-            <div 
-              className="absolute inset-0 opacity-0 group-hover:opacity-10 transition-opacity"
-              style={{ backgroundColor: stat.color }}
-            />
-            <div 
-              className="w-12 h-12 rounded-2xl flex items-center justify-center mb-4 border border-white/5"
-              style={{ backgroundColor: `${stat.color}20`, color: stat.color }}
-            >
-              <stat.icon size={24} />
+            <div className="min-w-0">
+              <p className="text-xs font-medium text-[var(--text-muted)] truncate">{stat.name}</p>
+              <p className="text-2xl font-black tabular-nums tracking-tight text-[var(--text-main)] mt-0.5">
+                {stat.count}
+              </p>
             </div>
-            <p className="text-[10px] font-black text-zinc-500 uppercase tracking-widest mb-1">{stat.name}</p>
-            <p className="text-3xl font-black tabular-nums tracking-tighter">{stat.count}</p>
-          </motion.div>
+            <div
+              className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0"
+              style={{ backgroundColor: `${stat.color}18`, color: stat.color }}
+            >
+              <stat.icon size={19} />
+            </div>
+          </div>
         ))}
       </div>
 
       {/* ========================================================================= */}
-      {/* NEW DASHBOARD SECTION: STATISTIK VISITASI SEPANJANG WAKTU (VISITS OVER TIME) */}
+      {/* DASHBOARD SECTION: STATISTIK VISITASI SEPANJANG WAKTU (VISITS OVER TIME) */}
       {/* ========================================================================= */}
-      <div className={cn(
-        "border rounded-2xl p-4 sm:p-5 mb-5 transition-all bg-[var(--bg-card)] border-[var(--border-main)] shadow-lg"
-      )}>
+      <div className="border rounded-2xl p-4 sm:p-5 mb-5 bg-[var(--bg-card)] border-[var(--border-main)] shadow-sm">
         {/* Section Header with Controls */}
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 mb-4 pb-4 border-b border-[var(--border-main)]">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 mb-4 pb-3.5 border-b border-[var(--border-main)]">
           <div>
-            <p className="text-[11px] font-bold uppercase tracking-[0.18em] text-amber-600 dark:text-amber-400 mb-1 flex items-center gap-1.5">
+            <p className="text-[11px] font-semibold text-amber-600 dark:text-amber-400 mb-0.5 flex items-center gap-1.5">
               <Compass size={13} /> Analitika Supervisi · Data Terkini
             </p>
-            <h2 className="text-xl md:text-2xl font-black tracking-tight text-[var(--text-main)] flex items-center gap-2">
-              <TrendingUp className="text-amber-400" size={26} />
+            <h2 className="text-lg md:text-xl font-black tracking-tight text-[var(--text-main)] flex items-center gap-2">
+              <TrendingUp className="text-amber-500" size={20} />
               Statistik Kunjungan Visitasi Sepanjang Waktu
             </h2>
             <p className="text-xs text-[var(--text-muted)] mt-0.5">
-              Tren frekuensi supervisi komisariat (PK) & anak cabang (PAC) per bulan, capaian kumulatif, dan rasio penyelesaian.
+              Tren frekuensi supervisi komisariat (PK) &amp; anak cabang (PAC) per bulan, capaian kumulatif, dan rasio penyelesaian.
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2">
             {/* View Mode Toggle */}
-            <div className="flex items-center bg-[var(--bg-app)] p-1 rounded-2xl border border-[var(--border-main)]">
+            <div className="flex items-center bg-[var(--bg-app)] p-1 rounded-xl border border-[var(--border-main)]">
               <button
                 onClick={() => setChartMode('trend')}
                 className={cn(
-                  "px-3 py-1.5 rounded-xl text-xs font-bold transition-all",
+                  'px-2.5 py-1 rounded-lg text-xs font-bold transition-colors cursor-pointer',
                   chartMode === 'trend'
-                    ? "bg-amber-500 text-white shadow-md shadow-amber-500/20"
-                    : "text-[var(--text-muted)] hover:text-[var(--text-main)]"
+                    ? 'bg-amber-500 text-white'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-main)]'
                 )}
               >
-                Tren & Status
+                Tren &amp; Status
               </button>
               <button
                 onClick={() => setChartMode('cumulative')}
                 className={cn(
-                  "px-3 py-1.5 rounded-xl text-xs font-bold transition-all",
+                  'px-2.5 py-1 rounded-lg text-xs font-bold transition-colors cursor-pointer',
                   chartMode === 'cumulative'
-                    ? "bg-amber-500 text-white shadow-md shadow-amber-500/20"
-                    : "text-[var(--text-muted)] hover:text-[var(--text-main)]"
+                    ? 'bg-amber-500 text-white'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-main)]'
                 )}
               >
                 Kumulatif
@@ -595,10 +589,10 @@ const Pelaporan: React.FC = () => {
               <button
                 onClick={() => setChartMode('status')}
                 className={cn(
-                  "px-3 py-1.5 rounded-xl text-xs font-bold transition-all",
+                  'px-2.5 py-1 rounded-lg text-xs font-bold transition-colors cursor-pointer',
                   chartMode === 'status'
-                    ? "bg-amber-500 text-white shadow-md shadow-amber-500/20"
-                    : "text-[var(--text-muted)] hover:text-[var(--text-main)]"
+                    ? 'bg-amber-500 text-white'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-main)]'
                 )}
               >
                 Distribusi Batang
@@ -606,16 +600,16 @@ const Pelaporan: React.FC = () => {
             </div>
 
             {/* Time Filter Toggle */}
-            <div className="flex items-center bg-[var(--bg-app)] p-1 rounded-2xl border border-[var(--border-main)]">
-              {(['6M', '1Y'] as const).map(f => (
+            <div className="flex items-center bg-[var(--bg-app)] p-1 rounded-xl border border-[var(--border-main)]">
+              {(['6M', '1Y'] as const).map((f) => (
                 <button
                   key={f}
                   onClick={() => setTimeFilter(f)}
                   className={cn(
-                    "px-3 py-1.5 rounded-xl text-xs font-bold transition-all",
+                    'px-2.5 py-1 rounded-lg text-xs font-bold transition-colors cursor-pointer',
                     timeFilter === f
-                      ? "bg-zinc-800 text-white dark:bg-zinc-700"
-                      : "text-[var(--text-muted)] hover:text-[var(--text-main)]"
+                      ? 'bg-zinc-800 text-white dark:bg-zinc-700'
+                      : 'text-[var(--text-muted)] hover:text-[var(--text-main)]'
                   )}
                 >
                   {f === '6M' ? '6 Bulan' : '1 Tahun'}
@@ -625,42 +619,42 @@ const Pelaporan: React.FC = () => {
           </div>
         </div>
 
-        {/* Highlight KPI Cards */}
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-5">
-          <div className="bg-[var(--bg-app)]/60 border border-[var(--border-main)] p-4 rounded-2xl">
-            <div className="flex items-center justify-between text-zinc-500 text-[10px] font-black uppercase tracking-wider mb-1">
+        {/* Highlight Metrics Row (Flat Hairline Dividers) */}
+        <div className="grid grid-cols-2 md:grid-cols-4 border-b border-[var(--border-main)] pb-4 mb-5 divide-y md:divide-y-0 md:divide-x divide-[var(--border-main)]">
+          <div className="py-1.5 md:pr-4">
+            <div className="flex items-center justify-between text-[var(--text-muted)] text-[11px] font-semibold">
               <span>Total Kunjungan</span>
-              <Compass size={14} className="text-amber-400" />
+              <Compass size={13} className="text-amber-500" />
             </div>
-            <p className="text-2xl font-black text-[var(--text-main)]">{totalVisits}</p>
-            <p className="text-[10px] text-zinc-500 mt-0.5">Seluruh agenda tercatat</p>
+            <p className="text-xl font-black tabular-nums text-[var(--text-main)] mt-0.5">{totalVisits}</p>
+            <p className="text-[11px] text-[var(--text-muted)]">Seluruh agenda tercatat</p>
           </div>
 
-          <div className="bg-[var(--bg-app)]/60 border border-[var(--border-main)] p-4 rounded-2xl">
-            <div className="flex items-center justify-between text-zinc-500 text-[10px] font-black uppercase tracking-wider mb-1">
+          <div className="py-1.5 md:px-4">
+            <div className="flex items-center justify-between text-[var(--text-muted)] text-[11px] font-semibold">
               <span>Tingkat Penyelesaian</span>
-              <CheckCircle2 size={14} className="text-emerald-400" />
+              <CheckCircle2 size={13} className="text-emerald-500" />
             </div>
-            <p className="text-2xl font-black text-emerald-400">{completionRate}%</p>
-            <p className="text-[10px] text-zinc-500 mt-0.5">{totalCompleted} visitasi tuntas</p>
+            <p className="text-xl font-black tabular-nums text-emerald-500 mt-0.5">{completionRate}%</p>
+            <p className="text-[11px] text-[var(--text-muted)]">{totalCompleted} visitasi tuntas</p>
           </div>
 
-          <div className="bg-[var(--bg-app)]/60 border border-[var(--border-main)] p-4 rounded-2xl">
-            <div className="flex items-center justify-between text-zinc-500 text-[10px] font-black uppercase tracking-wider mb-1">
+          <div className="py-1.5 md:px-4">
+            <div className="flex items-center justify-between text-[var(--text-muted)] text-[11px] font-semibold">
               <span>Rata-Rata Bulanan</span>
-              <BarChart3 size={14} className="text-teal-400" />
+              <BarChart3 size={13} className="text-teal-500" />
             </div>
-            <p className="text-2xl font-black text-[var(--text-main)]">{monthlyAverage}</p>
-            <p className="text-[10px] text-zinc-500 mt-0.5">Kunjungan per bulan</p>
+            <p className="text-xl font-black tabular-nums text-[var(--text-main)] mt-0.5">{monthlyAverage}</p>
+            <p className="text-[11px] text-[var(--text-muted)]">Kunjungan per bulan</p>
           </div>
 
-          <div className="bg-[var(--bg-app)]/60 border border-[var(--border-main)] p-4 rounded-2xl">
-            <div className="flex items-center justify-between text-zinc-500 text-[10px] font-black uppercase tracking-wider mb-1">
+          <div className="py-1.5 md:pl-4">
+            <div className="flex items-center justify-between text-[var(--text-muted)] text-[11px] font-semibold">
               <span>Puncak Supervisi</span>
-              <Calendar size={14} className="text-amber-600 dark:text-amber-400" />
+              <Calendar size={13} className="text-amber-500" />
             </div>
-            <p className="text-2xl font-black text-amber-600 dark:text-amber-400">{peakMonth?.label || '-'}</p>
-            <p className="text-[10px] text-zinc-500 mt-0.5">{peakMonth?.total || 0} agenda visitasi</p>
+            <p className="text-xl font-black tabular-nums text-amber-600 dark:text-amber-400 mt-0.5">{peakMonth?.label || '-'}</p>
+            <p className="text-[11px] text-[var(--text-muted)]">{peakMonth?.total || 0} agenda visitasi</p>
           </div>
         </div>
 

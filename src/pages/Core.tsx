@@ -1119,85 +1119,85 @@ const CoreModule: React.FC = () => {
         </div>
       )}
 
-      {/* KPI Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-[var(--bg-card)] border border-[var(--border-main)] rounded-2xl p-4 space-y-1">
+      {/* Unified 4-Column Hairline KPI Strip */}
+      <div className="bg-[var(--bg-card)] border border-[var(--border-main)] rounded-2xl grid grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 lg:divide-x divide-[var(--border-main)] overflow-hidden">
+        <div className="px-4 py-3.5 space-y-0.5">
           <p className="text-xs font-medium text-[var(--text-muted)]">Total PK Terpetakan</p>
           <p className="text-2xl font-bold tabular-nums text-[var(--text-main)]">{totalPKCount}</p>
-          <p className="text-xs text-[var(--text-muted)]">SLTP · SLTA · Ponpes</p>
+          <p className="text-[11px] text-[var(--text-muted)]">SLTP · SLTA · Ponpes</p>
         </div>
-        <div className="bg-[var(--bg-card)] border border-[var(--border-main)] rounded-2xl p-4 space-y-1">
+        <div className="px-4 py-3.5 space-y-0.5">
           <p className="text-xs font-medium text-[var(--text-muted)]">Rata-Rata Skor CORE</p>
           <p className="text-2xl font-bold tabular-nums text-emerald-600 dark:text-emerald-400">
             {avgScore}%
           </p>
-          <p className="text-xs text-[var(--text-muted)]">
+          <p className="text-[11px] text-[var(--text-muted)] tabular-nums">
             {pkEvaluationsOnly.length} laporan · {verifiedEvals.length} terverifikasi
           </p>
         </div>
-        <div className="bg-[var(--bg-card)] border border-[var(--border-main)] rounded-2xl p-4 space-y-1">
-          <p className="text-xs font-medium text-[var(--text-muted)]">PK Terhubung Modul Aplikasi</p>
+        <div className="px-4 py-3.5 space-y-0.5">
+          <p className="text-xs font-medium text-[var(--text-muted)]">PK Terhubung Modul</p>
           <p className="text-2xl font-bold tabular-nums text-[var(--text-main)]">
             {connectedAppsCount}
           </p>
-          <p className="text-xs text-[var(--text-muted)] tabular-nums">
-            {connectedAppsPct}% aktif Ruang Kerja SK · Surat · Kader
+          <p className="text-[11px] text-[var(--text-muted)] tabular-nums">
+            {connectedAppsPct}% aktif SK · Surat · Kader
           </p>
         </div>
-        <div className="bg-[var(--bg-card)] border border-[var(--border-main)] rounded-2xl p-4 space-y-1">
+        <div className="px-4 py-3.5 space-y-0.5">
           <p className="text-xs font-medium text-[var(--text-muted)]">Prioritas Pendampingan</p>
           <p className="text-2xl font-bold tabular-nums text-amber-600 dark:text-amber-400">
             {needCoachingCount}
           </p>
-          <p className="text-xs text-[var(--text-muted)]">Perlu bimbingan atau visitasi</p>
+          <p className="text-[11px] text-[var(--text-muted)]">Perlu bimbingan atau visitasi</p>
         </div>
       </div>
 
-      {/* Segmented Workspace Tabs & Filters */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-        <div className="inline-flex p-1 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] w-fit max-w-full overflow-x-auto">
+      {/* Underline Workspace Tabs & Filters */}
+      <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3 border-b border-[var(--border-main)] pb-1">
+        <div className="flex items-center gap-5 overflow-x-auto no-scrollbar">
           <button
             type="button"
             onClick={() => setActiveTab('ekosistem')}
             className={cn(
-              'px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer',
+              'pb-2.5 text-xs font-bold transition-colors whitespace-nowrap border-b-2 -mb-[5px] cursor-pointer',
               activeTab === 'ekosistem'
-                ? 'bg-emerald-600 text-white'
-                : 'text-[var(--text-muted)] hover:text-[var(--text-main)]'
+                ? 'border-emerald-500 text-[var(--text-main)]'
+                : 'border-transparent text-[var(--text-muted)] hover:text-[var(--text-main)]'
             )}
           >
-            Kondisi & Ekosistem PK
+            Kondisi &amp; Ekosistem PK
           </button>
           <button
             type="button"
             onClick={() => setActiveTab('evaluasi')}
             className={cn(
-              'px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer',
+              'pb-2.5 text-xs font-bold transition-colors whitespace-nowrap border-b-2 -mb-[5px] cursor-pointer',
               activeTab === 'evaluasi'
-                ? 'bg-emerald-600 text-white'
-                : 'text-[var(--text-muted)] hover:text-[var(--text-main)]'
+                ? 'border-emerald-500 text-[var(--text-main)]'
+                : 'border-transparent text-[var(--text-muted)] hover:text-[var(--text-main)]'
             )}
           >
-            Evaluasi & Akreditasi ({pkEvaluationsOnly.length})
+            Evaluasi &amp; Akreditasi ({pkEvaluationsOnly.length})
           </button>
           <button
             type="button"
             onClick={() => setActiveTab('bimbingan')}
             className={cn(
-              'px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer',
+              'pb-2.5 text-xs font-bold transition-colors whitespace-nowrap border-b-2 -mb-[5px] cursor-pointer',
               activeTab === 'bimbingan'
-                ? 'bg-emerald-600 text-white'
-                : 'text-[var(--text-muted)] hover:text-[var(--text-main)]'
+                ? 'border-emerald-500 text-[var(--text-main)]'
+                : 'border-transparent text-[var(--text-muted)] hover:text-[var(--text-main)]'
             )}
           >
-            Catatan Bimbingan & RTL ({coachingItems.length})
+            Catatan Bimbingan &amp; RTL ({coachingItems.length})
           </button>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative min-w-[210px] flex-1 sm:flex-initial">
+        <div className="flex flex-wrap items-center gap-2 pb-2 xl:pb-1">
+          <div className="relative min-w-[200px] flex-1 sm:flex-initial">
             <Search
-              size={15}
+              size={14}
               className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)] pointer-events-none"
             />
             <input
@@ -1205,14 +1205,14 @@ const CoreModule: React.FC = () => {
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Cari nama PK, kecamatan, kendala..."
-              className="w-full bg-[var(--bg-card)] border border-[var(--border-main)] rounded-lg py-2 pl-9 pr-3 text-xs outline-none focus:border-emerald-600 text-[var(--text-main)]"
+              className="w-full h-9 bg-[var(--bg-card)] border border-[var(--border-main)] rounded-xl pl-9 pr-3 text-xs outline-none focus:border-emerald-500 text-[var(--text-main)]"
             />
           </div>
 
           <select
             value={filterZona}
             onChange={(e) => setFilterZona(e.target.value)}
-            className="bg-[var(--bg-card)] border border-[var(--border-main)] rounded-lg px-3 py-2 text-xs font-medium text-[var(--text-main)] outline-none focus:border-emerald-600"
+            className="h-9 bg-[var(--bg-card)] border border-[var(--border-main)] rounded-xl px-2.5 text-xs font-semibold text-[var(--text-main)] outline-none focus:border-emerald-500 cursor-pointer"
           >
             {uniqueZonas.map((z) => (
               <option key={z} value={z}>
@@ -1224,7 +1224,7 @@ const CoreModule: React.FC = () => {
           <select
             value={filterJenjang}
             onChange={(e) => setFilterJenjang(e.target.value)}
-            className="bg-[var(--bg-card)] border border-[var(--border-main)] rounded-lg px-3 py-2 text-xs font-medium text-[var(--text-main)] outline-none focus:border-emerald-600"
+            className="h-9 bg-[var(--bg-card)] border border-[var(--border-main)] rounded-xl px-2.5 text-xs font-semibold text-[var(--text-main)] outline-none focus:border-emerald-500 cursor-pointer"
           >
             <option value="Semua">Semua Jenjang</option>
             {PK_JENJANG_OPTIONS.map((j) => (
@@ -1238,10 +1238,10 @@ const CoreModule: React.FC = () => {
             <select
               value={filterStage}
               onChange={(e) => setFilterStage(e.target.value)}
-              className="bg-[var(--bg-card)] border border-[var(--border-main)] rounded-lg px-3 py-2 text-xs font-medium text-[var(--text-main)] outline-none focus:border-emerald-600"
+              className="h-9 bg-[var(--bg-card)] border border-[var(--border-main)] rounded-xl px-2.5 text-xs font-semibold text-[var(--text-main)] outline-none focus:border-emerald-500 cursor-pointer"
             >
               <option value="Semua">Semua Tahap Pembinaan</option>
-              <option value="Mandiri & Unggul">Mandiri & Unggul</option>
+              <option value="Mandiri & Unggul">Mandiri &amp; Unggul</option>
               <option value="Berkembang">Berkembang</option>
               <option value="Perlu Pendampingan">Perlu Pendampingan</option>
               <option value="Perintis / Vakum">Perintis / Vakum</option>

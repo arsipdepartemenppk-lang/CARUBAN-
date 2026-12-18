@@ -1234,34 +1234,35 @@ export const Agenda: React.FC = () => {
         />
       )}
 
-      {/* Filter and Category Pills */}
-      <div className="bg-[var(--bg-card)] p-4 rounded-3xl border border-[var(--border-main)] shadow-sm flex flex-col md:flex-row items-center justify-between gap-4">
-        <div className="relative w-full md:w-96">
-          <Search size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" />
-          <input
-            type="text"
-            placeholder="Cari agenda atau lokasi..."
-            value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-            className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-2xl pl-10 pr-4 py-2.5 text-xs text-[var(--text-main)] placeholder-[var(--text-muted)] focus:outline-none focus:ring-2 focus:ring-orange-500/50"
-          />
-        </div>
-
-        <div className="flex items-center gap-2 overflow-x-auto pb-1 md:pb-0 scrollbar-none">
+      {/* Filter & Category Toolbar */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[var(--border-main)] pb-1">
+        <div className="flex items-center gap-5 overflow-x-auto no-scrollbar">
           {['Semua', 'Kaderisasi', 'Rapat', 'PHBI', 'Konferensi'].map((c) => (
             <button
               key={c}
+              type="button"
               onClick={() => setSelectedCategory(c)}
               className={cn(
-                "px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all whitespace-nowrap",
+                'pb-2.5 text-xs font-bold transition-colors whitespace-nowrap border-b-2 -mb-[5px] cursor-pointer',
                 selectedCategory === c
-                  ? "bg-orange-600 text-white"
-                  : "bg-[var(--bg-app)] text-[var(--text-muted)] hover:text-[var(--text-main)] border border-[var(--border-main)]"
+                  ? 'border-orange-500 text-[var(--text-main)]'
+                  : 'border-transparent text-[var(--text-muted)] hover:text-[var(--text-main)]'
               )}
             >
               {c}
             </button>
           ))}
+        </div>
+
+        <div className="relative w-full sm:w-72 pb-2 sm:pb-1">
+          <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" />
+          <input
+            type="text"
+            placeholder="Cari agenda atau lokasi..."
+            value={searchTerm}
+            onChange={(e) => setSearchTerm(e.target.value)}
+            className="w-full h-9 bg-[var(--bg-card)] border border-[var(--border-main)] rounded-xl pl-9 pr-3 text-xs text-[var(--text-main)] placeholder-[var(--text-muted)] focus:outline-none focus:border-orange-500"
+          />
         </div>
       </div>
 
