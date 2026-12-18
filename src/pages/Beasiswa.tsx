@@ -19,6 +19,11 @@ import * as XLSX from 'xlsx';
 import { cn } from '../lib/utils';
 import { useToast } from '../components/Toast';
 import { ConfirmDialog } from '../components/ConfirmDialog';
+import {
+  PageHeaderToolbar,
+  PageHeaderDivider,
+  HeaderIconButton,
+} from '../components/PageHeaderActions';
 import { isAdminOrDeveloper, isPCOrAbove } from '../utils/rbac';
 import { ReadOnlyBanner } from '../components/ReadOnlyBanner';
 import { JENIS_BEASISWA_OPTIONS, KAMPUS_SUGGESTIONS } from '../utils/beasiswaConstants';
@@ -472,27 +477,26 @@ const Beasiswa: React.FC = () => {
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
-          <button
-            type="button"
+        <PageHeaderToolbar label="Aksi Beasiswa">
+          <HeaderIconButton
+            icon={<UserPlus size={17} />}
+            label="Daftar Beasiswa"
+            tone="primary-emerald"
             onClick={() => openRegisterModal(null)}
-            className="flex items-center gap-2 px-4 py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs shadow-lg shadow-emerald-900/20 active:scale-95 transition-all"
-          >
-            <UserPlus size={16} />
-            <span>Daftar Beasiswa</span>
-          </button>
+          />
 
           {canEditDatabase && (
-            <button
-              type="button"
-              onClick={openAddProgramModal}
-              className="flex items-center gap-2 px-4 py-3 bg-blue-600 hover:bg-blue-500 rounded-2xl shadow-lg shadow-blue-900/20 active:scale-95 transition-all text-white font-black text-xs"
-            >
-              <Plus size={16} />
-              <span>Tambah Program</span>
-            </button>
+            <>
+              <PageHeaderDivider />
+              <HeaderIconButton
+                icon={<Plus size={18} />}
+                label="Tambah Program Beasiswa"
+                tone="primary-blue"
+                onClick={openAddProgramModal}
+              />
+            </>
           )}
-        </div>
+        </PageHeaderToolbar>
       </div>
 
       {!canEditDatabase && (

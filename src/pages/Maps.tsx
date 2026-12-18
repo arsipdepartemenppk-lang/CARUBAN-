@@ -43,6 +43,11 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { cn } from '../lib/utils';
 import * as maplibregl from 'maplibre-gl';
 import MapComponent, { type MapFocusAction, useMapLibre } from '../components/MapComponent';
+import {
+  PageHeaderToolbar,
+  PageHeaderDivider,
+  HeaderIconButton,
+} from '../components/PageHeaderActions';
 import MapClusterLayer, { type ClusterMapItem } from '../components/MapClusterLayer';
 import MapRouteOverlay from '../components/MapRouteOverlay';
 import MapPicker from '../components/MapPicker';
@@ -2637,78 +2642,51 @@ const Maps: React.FC = () => {
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1 bg-[var(--bg-card)] p-1 rounded-2xl border border-[var(--border-main)] shadow-sm">
-          <button
-            type="button"
+        <PageHeaderToolbar label="Kontrol Peta Kepengurusan">
+          <HeaderIconButton
+            icon={<MapIcon size={17} />}
+            label="Tampilan Peta Interaktif"
+            tone={viewMode === 'map' ? 'primary' : 'neutral'}
+            active={viewMode === 'map'}
             onClick={() => setViewMode('map')}
-            className={cn(
-              'px-3.5 py-2 rounded-xl text-[11px] font-bold transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0',
-              viewMode === 'map'
-                ? 'bg-[var(--accent-primary)] text-white shadow-sm'
-                : 'text-[var(--text-muted)] hover:text-[var(--text-main)] hover:bg-[var(--bg-app)]'
-            )}
-          >
-            <MapIcon size={14} />
-            <span>Peta</span>
-          </button>
-          <button
-            type="button"
+          />
+          <HeaderIconButton
+            icon={<Layers size={17} />}
+            label="Tampilan Daftar Zona"
+            tone={viewMode === 'grid' ? 'primary' : 'neutral'}
+            active={viewMode === 'grid'}
             onClick={() => {
               setViewMode('grid');
               setIsMapFullscreen(false);
             }}
-            className={cn(
-              'px-3.5 py-2 rounded-xl text-[11px] font-bold transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0',
-              viewMode === 'grid'
-                ? 'bg-[var(--accent-primary)] text-white shadow-sm'
-                : 'text-[var(--text-muted)] hover:text-[var(--text-main)] hover:bg-[var(--bg-app)]'
-            )}
-          >
-            <Layers size={14} />
-            <span>Daftar</span>
-          </button>
+          />
 
-          <span className="w-px h-5 bg-[var(--border-main)] mx-0.5 hidden sm:inline-block" aria-hidden="true" />
+          <PageHeaderDivider />
 
-          <button
-            type="button"
+          <HeaderIconButton
+            icon={<Route size={17} />}
+            label="Rencanakan Rute Kunjungan"
+            tone={showRouteHud ? 'primary-blue' : 'sky'}
+            active={showRouteHud}
             onClick={handleOpenRoutePlannerPanel}
-            className={cn(
-              'px-3.5 py-2 rounded-xl text-[11px] font-bold transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0',
-              showRouteHud
-                ? 'bg-sky-600 text-white shadow-sm'
-                : 'text-sky-600 dark:text-sky-400 hover:bg-sky-500/10'
-            )}
-          >
-            <Route size={14} />
-            <span>Rute</span>
-          </button>
-          <button
-            type="button"
+          />
+          <HeaderIconButton
+            icon={<Compass size={17} />}
+            label="Cari Komisariat / PAC Terdekat"
+            tone="emerald"
             onClick={handleFindNearest}
-            className="px-3.5 py-2 rounded-xl text-[11px] font-bold transition-all flex items-center gap-1.5 text-[var(--accent-primary)] hover:bg-[var(--accent-primary)]/10 cursor-pointer whitespace-nowrap shrink-0"
-          >
-            <Compass size={14} />
-            <span>Terdekat</span>
-          </button>
-          <button
-            type="button"
+          />
+          <HeaderIconButton
+            icon={isMapFullscreen && viewMode === 'map' ? <Minimize2 size={17} /> : <Maximize2 size={17} />}
+            label={isMapFullscreen && viewMode === 'map' ? 'Perkecil Peta ke Ukuran Normal' : 'Perbesar Peta Layar Penuh'}
+            tone={isMapFullscreen && viewMode === 'map' ? 'primary-emerald' : 'neutral'}
+            active={isMapFullscreen && viewMode === 'map'}
             onClick={() => {
               setViewMode('map');
               setIsMapFullscreen((prev) => !prev);
             }}
-            aria-label={isMapFullscreen ? 'Perkecil peta ke ukuran normal' : 'Perbesar peta layar penuh'}
-            className={cn(
-              'px-3.5 py-2 rounded-xl text-[11px] font-bold transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0',
-              isMapFullscreen && viewMode === 'map'
-                ? 'bg-emerald-600 text-white shadow-sm'
-                : 'text-[var(--text-main)] hover:bg-[var(--bg-app)]'
-            )}
-          >
-            {isMapFullscreen && viewMode === 'map' ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
-            <span>{isMapFullscreen && viewMode === 'map' ? 'Normal' : 'Full Layar'}</span>
-          </button>
-        </div>
+          />
+        </PageHeaderToolbar>
       </div>
 
       {/* Unified Map-First Control Bar */}

@@ -13,6 +13,11 @@ import { useWorkspace } from '../components/workspace/WorkspaceProvider';
 import { useToast } from '../components/Toast';
 import { useFavorites } from '../hooks/useFavorites';
 import { cn } from '../lib/utils';
+import {
+  PageHeaderToolbar,
+  PageHeaderDivider,
+  HeaderIconButton,
+} from '../components/PageHeaderActions';
 import { motion, AnimatePresence } from 'framer-motion';
 import { LOGO_IPNU, LOGO_IPPNU } from '../utils/pdfUtils';
 import { downloadOfficialLetterPdf, resolveKopContactEntries, type KopContactKind } from '../utils/letterPdfExport';
@@ -3172,17 +3177,19 @@ export const TemplateSurat: React.FC = () => {
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
+        <PageHeaderToolbar label="Aksi Dokumen Surat">
+          <HeaderIconButton
+            icon={copied ? <Check size={17} /> : <Copy size={17} />}
+            label={copied ? 'Teks Surat Tersalin' : 'Salin Teks Surat'}
+            tone={copied ? 'emerald' : 'neutral'}
             onClick={handleCopy}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] text-xs font-bold text-[var(--text-main)] hover:bg-[var(--bg-app)] transition-colors whitespace-nowrap shrink-0"
-          >
-            {copied ? <Check size={14} className="text-emerald-400" /> : <Copy size={14} />}
-            <span>{copied ? 'Tersalin' : 'Salin Teks'}</span>
-          </button>
-          <button
-            type="button"
+          />
+
+          <HeaderIconButton
+            icon={<Eye size={17} />}
+            label={isAuthorityViolated ? 'Pratinjau Diblokir (Hierarki Tidak Sah)' : 'Pratinjau Surat'}
+            tone={isAuthorityViolated ? 'danger' : 'emerald'}
+            disabled={isAuthorityViolated}
             onClick={() => {
               if (isAuthorityViolated) {
                 showToast(`Hierarki tidak sah: Pimpinan ${kodeTingkat} tidak berwenang menerbitkan surat ini`, 'error');
@@ -3190,55 +3197,33 @@ export const TemplateSurat: React.FC = () => {
               }
               setIsPDFPreviewOpen(true);
             }}
+          />
+
+          <HeaderIconButton
+            icon={<Printer size={17} />}
+            label="Cetak Surat"
+            tone={isAuthorityViolated ? 'danger' : 'neutral'}
             disabled={isAuthorityViolated}
-            className={cn(
-              "inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold border transition-colors whitespace-nowrap shrink-0",
-              isAuthorityViolated
-                ? "bg-zinc-900 border-red-500/40 text-red-300 opacity-60 cursor-not-allowed"
-                : "bg-[var(--bg-card)] border-[var(--border-main)] text-[var(--text-main)] hover:bg-[var(--bg-app)]"
-            )}
-          >
-            <Eye size={14} className="text-emerald-400" />
-            <span>Pratinjau</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => void handleDownloadPdf()}
-            disabled={isAuthorityViolated || isDownloadingPdf}
-            className={cn(
-              "inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-black transition-colors whitespace-nowrap shrink-0 cursor-pointer",
-              isAuthorityViolated
-                ? "bg-red-950/80 text-red-300 border border-red-500/50 cursor-not-allowed opacity-80"
-                : "bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white shadow-sm"
-            )}
-          >
-            {isAuthorityViolated ? (
-              <>
-                <AlertTriangle size={14} className="text-red-400" />
-                <span>Penerbitan Diblokir</span>
-              </>
-            ) : (
-              <>
-                <Download size={14} />
-                <span>{isDownloadingPdf ? 'Menyiapkan...' : 'Unduh PDF'}</span>
-              </>
-            )}
-          </button>
-          <button
-            type="button"
             onClick={handlePrint}
-            disabled={isAuthorityViolated}
-            className={cn(
-              "inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold border transition-colors whitespace-nowrap shrink-0 cursor-pointer",
+          />
+
+          <PageHeaderDivider />
+
+          <HeaderIconButton
+            icon={isAuthorityViolated ? <AlertTriangle size={17} /> : <Download size={17} />}
+            label={
               isAuthorityViolated
-                ? "bg-zinc-900 border-red-500/40 text-red-300 opacity-60 cursor-not-allowed"
-                : "bg-[var(--bg-card)] border-[var(--border-main)] text-[var(--text-main)] hover:bg-[var(--bg-app)]"
-            )}
-          >
-            <Printer size={14} />
-            <span>Cetak</span>
-          </button>
-        </div>
+                ? 'Penerbitan Diblokir (Hierarki Tidak Sah)'
+                : isDownloadingPdf
+                  ? 'Menyiapkan PDF...'
+                  : 'Unduh PDF Surat'
+            }
+            tone={isAuthorityViolated ? 'danger' : 'primary-emerald'}
+            loading={!isAuthorityViolated && isDownloadingPdf}
+            disabled={isAuthorityViolated || isDownloadingPdf}
+            onClick={() => void handleDownloadPdf()}
+          />
+        </PageHeaderToolbar>
       </div>
 
       {/* Compact Role & Save Template Bar */}

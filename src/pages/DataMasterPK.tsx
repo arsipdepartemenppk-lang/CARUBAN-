@@ -16,6 +16,11 @@ import { useToast } from '../components/Toast';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { PaginationFooter } from '../components/PaginationFooter';
 import { MasterPkDetailModal } from '../components/MasterPkDetailModal';
+import {
+  PageHeaderToolbar,
+  PageHeaderDivider,
+  HeaderIconButton,
+} from '../components/PageHeaderActions';
 import * as XLSX from 'xlsx';
 import { motion, AnimatePresence } from 'framer-motion';
 import { cn } from '../lib/utils';
@@ -1279,84 +1284,77 @@ export const DataMasterPK: React.FC = () => {
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
+        <PageHeaderToolbar label="Aksi Master PK">
           {canEditDatabase && (
-            <button
+            <HeaderIconButton
+              icon={<RefreshCw size={17} className={cn(isSyncing && 'animate-spin')} />}
+              label={isSyncing ? 'Menyingkronkan Basis Data...' : 'Sinkronkan Basis Data'}
+              tone="emerald"
               onClick={handleSyncData}
               disabled={isSyncing}
-              className="min-h-[44px] flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-bold text-xs shadow-lg shadow-teal-600/20 active:scale-95 transition-all disabled:opacity-50"
-              title="Sinkronkan basis data Anggota, Master PK, dan Database Pimpinan"
-            >
-              <RefreshCw size={15} className={cn("text-white", isSyncing && "animate-spin")} />
-              <span>{isSyncing ? 'Menyingkronkan...' : 'Sinkronkan Basis Data'}</span>
-            </button>
+            />
           )}
 
           {canEditDatabase && (
-            <button
-              type="button"
+            <HeaderIconButton
+              icon={<GitMerge size={17} className={cn(isMergingDuplicates && 'animate-spin')} />}
+              label={isMergingDuplicates ? 'Menggabungkan Duplikat...' : 'Gabungkan Duplikat Master PK'}
+              tone="amber"
               onClick={() => setIsMergeConfirmOpen(true)}
               disabled={isMergingDuplicates}
-              className="min-h-[44px] flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-[var(--bg-card)] border border-amber-500/40 text-xs font-bold text-amber-600 dark:text-amber-400 hover:bg-amber-500/10 transition-all shadow-sm disabled:opacity-50"
-              title="Satukan lembaga ganda lintas periode & migrasi arsip lama ke satu induk unik"
-            >
-              <GitMerge size={15} className={isMergingDuplicates ? 'animate-spin' : ''} />
-              <span>{isMergingDuplicates ? 'Menggabungkan...' : 'Gabungkan Duplikat Master PK'}</span>
-            </button>
+            />
           )}
 
           {canEditDatabase && (
-            <button
-              type="button"
+            <HeaderIconButton
+              icon={<Trash2 size={17} />}
+              label={isExecutingCleanup ? 'Membersihkan SP & Vakum...' : 'Bersihkan SP & Vakum'}
+              tone="rose"
               onClick={handleOpenCleanupModal}
               disabled={isExecutingCleanup}
-              className="min-h-[44px] flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-[var(--bg-card)] border border-rose-500/40 text-xs font-bold text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 transition-all shadow-sm disabled:opacity-50"
-              title="Hapus data yang hanya menyertakan Surat Pengesahan dan komisariat yang vakum"
-            >
-              <Trash2 size={15} />
-              <span>{isExecutingCleanup ? 'Membersihkan...' : 'Bersihkan SP & Vakum'}</span>
-            </button>
+            />
           )}
 
           {canManageMasterPk && (
-            <button
+            <HeaderIconButton
+              icon={<FileText size={17} />}
+              label="Sinkronisasi Drive SK"
+              tone="teal"
               onClick={() => {
                 setIsDriveModalOpen(true);
                 if (scannedDriveRecords.length === 0 && !isDriveScanning) {
                   void handleScanDriveFolder(false);
                 }
               }}
-              className="min-h-[44px] flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-[var(--bg-card)] border border-teal-500/40 text-xs font-bold text-teal-600 dark:text-teal-400 hover:bg-teal-500/10 transition-all shadow-sm"
-              title="Baca SK Lengkap maupun Arsip Susunan Pengurus langsung dari Google Drive"
-            >
-              <FileText size={16} />
-              <span>Sinkronisasi Drive SK</span>
-            </button>
+            />
           )}
 
-          <button
-            type="button"
+          <HeaderIconButton
+            icon={
+              isExportingExcel ? (
+                <Loader2 size={17} className="animate-spin" />
+              ) : (
+                <Download size={17} />
+              )
+            }
+            label={isExportingExcel ? 'Menyiapkan Export Excel...' : 'Export Excel'}
+            tone="teal"
             onClick={() => void handleExportExcel()}
             disabled={isExportingExcel}
-            className="min-h-[44px] flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-main)] text-xs font-bold text-[var(--text-main)] hover:bg-[var(--bg-app)] transition-all shadow-sm disabled:opacity-50"
-          >
-            {isExportingExcel ? (
-              <Loader2 size={16} className="animate-spin text-teal-400" />
-            ) : (
-              <Download size={16} className="text-teal-400" />
-            )}
-            <span>{isExportingExcel ? 'Menyiapkan Excel...' : 'Export Excel'}</span>
-          </button>
+          />
 
           {canOpenPKForm && (
-            <button
-              onClick={handleOpenAdd}
-              className="min-h-[44px] flex items-center gap-2 px-5 py-2.5 rounded-2xl bg-teal-600 hover:bg-teal-500 text-white font-bold text-xs shadow-lg shadow-teal-600/20 active:scale-95 transition-all"
-            >
-              <Plus size={16} /> {canManageMasterPk ? 'Tambah Komisariat' : 'Ajukan Komisariat'}
-            </button>
+            <>
+              <PageHeaderDivider />
+              <HeaderIconButton
+                icon={<Plus size={18} />}
+                label={canManageMasterPk ? 'Tambah Komisariat' : 'Ajukan Komisariat'}
+                tone="primary-teal"
+                onClick={handleOpenAdd}
+              />
+            </>
           )}
-        </div>
+        </PageHeaderToolbar>
       </div>
 
       {canProposePKUpdate ? (

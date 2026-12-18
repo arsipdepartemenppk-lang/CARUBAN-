@@ -14,6 +14,10 @@ import { cn } from '../lib/utils';
 import { getAsbabunNuzul } from '../services/asbabunNuzulService';
 import { QuranQRModal, QuranQRScanner, QuranQRData } from '../components/QuranQRModal';
 import { copyToClipboard } from '../utils/clipboardUtils';
+import {
+  PageHeaderToolbar,
+  HeaderIconButton,
+} from '../components/PageHeaderActions';
 
 interface Surah {
   id: number;
@@ -601,29 +605,22 @@ const AlQuran: React.FC = () => {
               <h1 className="text-3xl sm:text-4xl font-black tracking-tighter mb-1 sm:mb-2 bg-gradient-to-r from-[var(--accent-primary)] to-[var(--bg-primary)] bg-clip-text text-transparent">Al-Qur'an Digital</h1>
               <p className="text-zinc-500 text-[10px] sm:text-sm uppercase tracking-widest font-bold">7 Qira'ah & Tajwid Akurat</p>
             </div>
-            <div className="flex gap-2">
-              <button
+            <PageHeaderToolbar label="Aksi Al-Qur'an Digital">
+              <HeaderIconButton
+                icon={<QrCode size={17} />}
+                label="Pindai QR Code Ayat Al-Qur'an"
+                tone="emerald"
                 onClick={() => setShowScanner(true)}
-                className="p-2 sm:p-3 bg-emerald-600/10 border border-emerald-500/30 rounded-xl sm:rounded-2xl text-emerald-400 hover:bg-emerald-600/20 transition-all flex items-center gap-2 text-[8px] sm:text-[10px] font-black uppercase tracking-widest backdrop-blur-sm shadow-sm"
-                title="Pindai QR Code Ayat Al-Qur'an"
-              >
-                <QrCode size={14} className="sm:w-4 sm:h-4 text-emerald-400" />
-                <span className="hidden xs:inline">Scan QR</span>
-              </button>
-              <button
-                onClick={downloadAllSurahs}
+              />
+              <HeaderIconButton
+                icon={<CloudDownload size={17} />}
+                label="Unduh Semua Teks Surah Offline"
+                tone="neutral"
+                loading={Boolean(downloadProgress?.label?.includes('Surah') || downloadProgress?.label?.includes('Ayat'))}
                 disabled={downloadProgress !== null}
-                className="p-2 sm:p-3 bg-[var(--bg-card)] border border-[var(--border-main)] rounded-xl sm:rounded-2xl text-[var(--text-muted)] hover:text-[var(--accent-primary)] hover:border-[var(--accent-primary)]/50 transition-all flex items-center gap-2 text-[8px] sm:text-[10px] font-black uppercase tracking-widest backdrop-blur-sm disabled:opacity-50"
-                title="Download Semua Teks Surah"
-              >
-                {downloadProgress?.label?.includes('Surah') || downloadProgress?.label?.includes('Ayat') ? (
-                  <div className="w-3 h-3 border-2 border-[var(--accent-primary)]/20 border-t-[var(--accent-primary)] rounded-full animate-spin" />
-                ) : (
-                  <CloudDownload size={14} className="sm:w-4 sm:h-4" />
-                )}
-                <span className="hidden xs:inline">Unduh Semua Teks</span>
-              </button>
-            </div>
+                onClick={downloadAllSurahs}
+              />
+            </PageHeaderToolbar>
           </div>
 
           {downloadProgress && downloadProgress.label && (

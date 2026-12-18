@@ -22,6 +22,11 @@ import {
 } from 'firebase/firestore';
 import { db } from '../firebase';
 import { useFirebase } from '../components/FirebaseProvider';
+import {
+  PageHeaderToolbar,
+  PageHeaderDivider,
+  HeaderIconButton,
+} from '../components/PageHeaderActions';
 import { useToast } from '../components/Toast';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { MemberForm } from '../components/MemberForm';
@@ -674,51 +679,50 @@ export const DataAnggota: React.FC = () => {
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
-          <button
+        <PageHeaderToolbar label="Aksi Data Anggota">
+          <HeaderIconButton
+            icon={<HardDrive size={17} />}
+            label={`Cache Offline (${offlineCacheCount} data tersimpan)`}
+            tone="emerald"
+            badge={offlineCacheCount}
             onClick={handleManualOfflineSync}
-            title="Simpan data anggota ke memori PWA offline untuk kunjungan ke pelosok tanpa sinyal"
-            className="flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-[var(--bg-card)] border border-emerald-500/30 text-xs font-bold text-emerald-400 hover:bg-emerald-500/10 transition-all shadow-sm"
-          >
-            <HardDrive size={15} />
-            <span>Cache Offline ({offlineCacheCount})</span>
-          </button>
+          />
 
-          <button
+          <HeaderIconButton
+            icon={viewMode === 'table' ? <MapIcon size={17} /> : <List size={17} />}
+            label={viewMode === 'table' ? 'Tampilkan Peta Sebaran' : 'Tampilkan Tabel'}
+            tone={viewMode === 'table' ? 'emerald' : 'blue'}
             onClick={() => setViewMode(viewMode === 'table' ? 'map' : 'table')}
-            className="flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-main)] text-xs font-bold text-[var(--text-main)] hover:bg-[var(--bg-app)] transition-all shadow-sm"
-          >
-            {viewMode === 'table' ? <MapIcon size={16} className="text-emerald-400" /> : <List size={16} className="text-blue-400" />}
-            {viewMode === 'table' ? 'Peta Sebaran' : 'Tampilan Tabel'}
-          </button>
+          />
 
           {canEditDatabase && (
-            <button
+            <HeaderIconButton
+              icon={<Upload size={17} />}
+              label="Import CSV Anggota"
+              tone="teal"
               onClick={() => setIsImportOpen(true)}
-              className="flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-main)] text-xs font-bold text-[var(--text-main)] hover:bg-[var(--bg-app)] transition-all shadow-sm"
-            >
-              <Upload size={16} className="text-teal-600 dark:text-teal-400" />
-              Import CSV
-            </button>
+            />
           )}
 
-          <button
+          <HeaderIconButton
+            icon={<Download size={17} />}
+            label="Export Excel"
+            tone="teal"
             onClick={handleExportExcel}
-            className="flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-main)] text-xs font-bold text-[var(--text-main)] hover:bg-[var(--bg-app)] transition-all shadow-sm"
-          >
-            <Download size={16} className="text-teal-400" />
-            Export Excel
-          </button>
+          />
 
           {canOpenMemberForm && (
-            <button
-              onClick={handleOpenAddForm}
-              className="flex items-center gap-2 px-5 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-lg shadow-emerald-600/20 active:scale-95 transition-all"
-            >
-              <UserPlus size={16} /> {canEditDatabase ? 'Tambah Anggota' : 'Ajukan Anggota Baru'}
-            </button>
+            <>
+              <PageHeaderDivider />
+              <HeaderIconButton
+                icon={<UserPlus size={17} />}
+                label={canEditDatabase ? 'Tambah Anggota' : 'Ajukan Anggota Baru'}
+                tone="primary-emerald"
+                onClick={handleOpenAddForm}
+              />
+            </>
           )}
-        </div>
+        </PageHeaderToolbar>
       </div>
 
       {canProposeMemberUpdate ? (

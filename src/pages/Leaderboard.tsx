@@ -15,6 +15,10 @@ import {
 } from 'lucide-react';
 import { motion } from 'framer-motion';
 import { cn } from '../lib/utils';
+import {
+  PageHeaderToolbar,
+  HeaderIconLink,
+} from '../components/PageHeaderActions';
 import { useFirebase } from '../components/FirebaseProvider';
 import { isAdminOrDeveloper, isPKOrAbove } from '../utils/rbac';
 import {
@@ -319,22 +323,20 @@ const Leaderboard: React.FC = () => {
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <Link
+        <PageHeaderToolbar label="Navigasi Leaderboard PK">
+          <HeaderIconLink
             to="/core"
-            className="px-3 py-2 rounded-lg border border-[var(--border-main)] bg-[var(--bg-card)] text-xs font-semibold text-[var(--text-main)] hover:bg-[var(--bg-app)] inline-flex items-center gap-1.5 whitespace-nowrap"
-          >
-            <ClipboardCheck size={14} className="text-emerald-600" />
-            <span>Modul CORE</span>
-          </Link>
-          <Link
+            icon={<ClipboardCheck size={17} />}
+            label="Buka Modul CORE PK"
+            tone="emerald"
+          />
+          <HeaderIconLink
             to="/core-rules"
-            className="px-3 py-2 rounded-lg border border-[var(--border-main)] bg-[var(--bg-card)] text-xs font-semibold text-[var(--text-main)] hover:bg-[var(--bg-app)] inline-flex items-center gap-1.5 whitespace-nowrap"
-          >
-            <BookOpenText size={14} className="text-sky-600" />
-            <span>Tata Aturan</span>
-          </Link>
-        </div>
+            icon={<BookOpenText size={17} />}
+            label="Tata Aturan Ekosistem CORE"
+            tone="sky"
+          />
+        </PageHeaderToolbar>
       </div>
 
       <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">

@@ -12,6 +12,11 @@ import { useWorkspace } from '../components/workspace/WorkspaceProvider';
 import { useToast } from '../components/Toast';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { PaginationFooter } from '../components/PaginationFooter';
+import {
+  PageHeaderToolbar,
+  PageHeaderDivider,
+  HeaderIconButton,
+} from '../components/PageHeaderActions';
 import { motion, AnimatePresence } from 'framer-motion';
 import { cn } from '../lib/utils';
 import * as XLSX from 'xlsx';
@@ -423,38 +428,40 @@ export const SuratKeluar: React.FC = () => {
           </p>
         </div>
 
-        <div className="flex items-center gap-3">
-          <button
+        <PageHeaderToolbar label="Aksi Surat Keluar">
+          <HeaderIconButton
+            icon={<Download size={17} />}
+            label="Export Excel Surat Keluar"
+            tone="rose"
             onClick={handleExport}
-            className="flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-main)] text-xs font-bold text-[var(--text-main)] hover:bg-[var(--bg-app)] transition-all shadow-sm"
-          >
-            <Download size={16} className="text-rose-400" />
-            Export Excel
-          </button>
+          />
 
           {canEditDatabase && (
-            <button
-              onClick={() => {
-                setEditingId(null);
-                setFormData({
-                  nomorSurat: '',
-                  tanggalKirim: new Date().toISOString().slice(0, 10),
-                  tujuanSurat: '',
-                  perihal: '',
-                  penandatangan: 'Ketua Cabang & Sekretaris',
-                  status: 'Terkirim',
-                  fileUrl: '',
-                  fileName: '',
-                  fileType: ''
-                });
-                setIsModalOpen(true);
-              }}
-              className="flex items-center gap-2 px-5 py-2.5 rounded-2xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs shadow-lg shadow-rose-600/20 active:scale-95 transition-all"
-            >
-              <Plus size={16} /> Catat Surat Keluar
-            </button>
+            <>
+              <PageHeaderDivider />
+              <HeaderIconButton
+                icon={<Plus size={18} />}
+                label="Catat Surat Keluar"
+                tone="primary-rose"
+                onClick={() => {
+                  setEditingId(null);
+                  setFormData({
+                    nomorSurat: '',
+                    tanggalKirim: new Date().toISOString().slice(0, 10),
+                    tujuanSurat: '',
+                    perihal: '',
+                    penandatangan: 'Ketua Cabang & Sekretaris',
+                    status: 'Terkirim',
+                    fileUrl: '',
+                    fileName: '',
+                    fileType: ''
+                  });
+                  setIsModalOpen(true);
+                }}
+              />
+            </>
           )}
-        </div>
+        </PageHeaderToolbar>
       </div>
 
       {!canEditDatabase && (

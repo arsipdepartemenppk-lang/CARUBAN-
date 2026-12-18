@@ -46,6 +46,12 @@ import { useToast } from '../components/Toast';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { ReadOnlyBanner } from '../components/ReadOnlyBanner';
 import { cn } from '../lib/utils';
+import {
+  PageHeaderToolbar,
+  PageHeaderDivider,
+  HeaderIconButton,
+  HeaderIconLink,
+} from '../components/PageHeaderActions';
 import { logActivity } from '../utils/activityLogger';
 import {
   isAdminOrDeveloper,
@@ -1057,32 +1063,31 @@ const CoreModule: React.FC = () => {
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-          <Link
+        <PageHeaderToolbar label="Navigasi & Aksi CORE PK">
+          <HeaderIconLink
             to="/core-rules"
-            className="px-3.5 py-2 rounded-lg border border-[var(--border-main)] bg-[var(--bg-card)] text-xs font-semibold text-[var(--text-main)] hover:bg-[var(--bg-app)] transition-colors inline-flex items-center gap-1.5 whitespace-nowrap"
-          >
-            <BookOpenText size={15} className="text-sky-600 dark:text-sky-400" />
-            <span>Tata Aturan</span>
-          </Link>
-          <Link
+            icon={<BookOpenText size={17} />}
+            label="Tata Aturan Ekosistem CORE"
+            tone="sky"
+          />
+          <HeaderIconLink
             to="/leaderboard"
-            className="px-3.5 py-2 rounded-lg border border-[var(--border-main)] bg-[var(--bg-card)] text-xs font-semibold text-[var(--text-main)] hover:bg-[var(--bg-app)] transition-colors inline-flex items-center gap-1.5 whitespace-nowrap"
-          >
-            <Trophy size={15} className="text-amber-600 dark:text-amber-400" />
-            <span>Leaderboard PK</span>
-          </Link>
+            icon={<Trophy size={17} />}
+            label="Leaderboard PK"
+            tone="amber"
+          />
           {canSubmitSelfReport && (
-            <button
-              type="button"
-              onClick={() => openNewEvaluationModal()}
-              className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition-colors inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
-            >
-              <Plus size={15} />
-              <span>{canCoachAndVerify ? 'Input Evaluasi & Bimbingan' : 'Ajukan Laporan PK'}</span>
-            </button>
+            <>
+              <PageHeaderDivider />
+              <HeaderIconButton
+                icon={<Plus size={18} />}
+                label={canCoachAndVerify ? 'Input Evaluasi & Bimbingan' : 'Ajukan Laporan PK'}
+                tone="primary-emerald"
+                onClick={() => openNewEvaluationModal()}
+              />
+            </>
           )}
-        </div>
+        </PageHeaderToolbar>
       </div>
 
       {isPacReadOnly && (

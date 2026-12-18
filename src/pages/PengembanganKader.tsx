@@ -18,10 +18,13 @@ import {
   UserCheck,
   Trash2,
   Edit2,
-  ArrowUpRight,
   GraduationCap,
   FileDown,
 } from 'lucide-react';
+import {
+  PageHeaderToolbar,
+  HeaderIconLink,
+} from '../components/PageHeaderActions';
 import {
   collection,
   onSnapshot,
@@ -1032,32 +1035,26 @@ const PengembanganKader: React.FC = () => {
           </div>
 
           {/* Connected Cross-Menu Shortcuts (Anti-Duplication Links) */}
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <Link
+          <PageHeaderToolbar label="Pintasan Menu Kaderisasi">
+            <HeaderIconLink
               to="/anggota"
-              className="px-3.5 py-2 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] text-xs font-semibold text-[var(--text-main)] hover:border-emerald-500/50 transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
-            >
-              <Users size={14} className="text-emerald-500" />
-              Biodata Anggota
-              <ArrowUpRight size={13} className="text-[var(--text-muted)]" />
-            </Link>
-            <Link
+              icon={<Users size={17} />}
+              label="Biodata Anggota & Kader"
+              tone="emerald"
+            />
+            <HeaderIconLink
               to="/perpustakaan"
-              className="px-3.5 py-2 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] text-xs font-semibold text-[var(--text-main)] hover:border-emerald-500/50 transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
-            >
-              <BookOpen size={14} className="text-emerald-500" />
-              Modul Materi Perpustakaan
-              <ArrowUpRight size={13} className="text-[var(--text-muted)]" />
-            </Link>
-            <Link
+              icon={<BookOpen size={17} />}
+              label="Modul Materi Perpustakaan"
+              tone="emerald"
+            />
+            <HeaderIconLink
               to="/presensi"
-              className="px-3.5 py-2 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] text-xs font-semibold text-[var(--text-main)] hover:border-emerald-500/50 transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
-            >
-              <QrCode size={14} className="text-emerald-500" />
-              Presensi QR
-              <ArrowUpRight size={13} className="text-[var(--text-muted)]" />
-            </Link>
-          </div>
+              icon={<QrCode size={17} />}
+              label="Presensi QR Pertemuan"
+              tone="emerald"
+            />
+          </PageHeaderToolbar>
         </header>
 
         {!canEditDatabase && (

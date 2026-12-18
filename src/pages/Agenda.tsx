@@ -17,6 +17,11 @@ import { safeLocalStorage } from '../utils/safeStorage';
 import { useToast } from '../components/Toast';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { EventQRModal } from '../components/EventQRModal';
+import {
+  PageHeaderToolbar,
+  PageHeaderDivider,
+  HeaderIconButton,
+} from '../components/PageHeaderActions';
 import { motion, AnimatePresence } from 'framer-motion';
 import { cn } from '../lib/utils';
 import { toJSDate, formatDisplayDate } from '../utils/dateUtils';
@@ -1155,10 +1160,12 @@ export const Agenda: React.FC = () => {
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
+        <PageHeaderToolbar label="Aksi Agenda & Kalender">
           {canCreateAgendaData && (
-            <button
-              type="button"
+            <HeaderIconButton
+              icon={<ClipboardList size={17} />}
+              label="Susun Draf Rundown (AI)"
+              tone="amber"
               onClick={() => {
                 applyAIPreset('MAKESTA');
                 setAiError(null);
@@ -1168,58 +1175,54 @@ export const Agenda: React.FC = () => {
                 }));
                 setIsAIModalOpen(true);
               }}
-              className="flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-amber-600 hover:bg-amber-500 text-white font-bold text-xs shadow-md shadow-amber-950/20 active:scale-95 transition-all"
-            >
-              <ClipboardList size={16} />
-              <span>Susun Draf Rundown (AI)</span>
-            </button>
+            />
           )}
 
-          <button
-            type="button"
+          <HeaderIconButton
+            icon={<CalendarIcon size={17} />}
+            label="Ekspor Kalender (.ics)"
+            tone="orange"
             onClick={() => {
               downloadCalendarIcs(filteredAgendas, `agenda_ipnu_ippnu_cirebon_${new Date().toISOString().slice(0, 10)}.ics`);
               showToast(`File kalender .ics (${filteredAgendas.length} agenda) berhasil diunduh`, 'success');
             }}
-            className="flex items-center gap-1.5 px-4 py-2.5 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-main)] hover:border-orange-500/50 text-[var(--text-main)] font-bold text-xs shadow-sm transition-all"
-            title="Ekspor seluruh agenda ke file .ics untuk kalender Google / Outlook"
-          >
-            <CalendarIcon size={15} className="text-orange-400" />
-            <span>Ekspor Kalender (.ics)</span>
-          </button>
+          />
 
           {canCreateAgendaData && (
-            <button
-              onClick={() => {
-                setEditingId(null);
-                setShowVenueMap(true);
-                setFormData({
-                  title: '',
-                  category: 'Rapat',
-                  tingkat: defaultTier,
-                  date: new Date().toISOString().slice(0, 10),
-                  startTime: '19:30',
-                  endTime: '22:00',
-                  location: PRESET_VENUES[0].name,
-                  latitude: PRESET_VENUES[0].lat,
-                  longitude: PRESET_VENUES[0].lng,
-                  radiusMeters: 100,
-                  enforceLocation: true,
-                  enforceTime: true,
-                  description: '',
-                  organizer: `${defaultTier} IPNU Kab. Cirebon`,
-                  targetParticipants: 'Pengurus Harian & Lembaga',
-                  status: 'Akan Datang',
-                  tor: createEmptyTor(),
-                });
-                setIsModalOpen(true);
-              }}
-              className="flex items-center gap-1.5 px-4 py-2.5 rounded-2xl bg-orange-600 hover:bg-orange-500 text-white font-bold text-xs shadow-lg shadow-orange-600/20 active:scale-95 transition-all"
-            >
-              <Plus size={16} /> Tambah Manual
-            </button>
+            <>
+              <PageHeaderDivider />
+              <HeaderIconButton
+                icon={<Plus size={18} />}
+                label="Tambah Agenda Manual"
+                tone="primary-orange"
+                onClick={() => {
+                  setEditingId(null);
+                  setShowVenueMap(true);
+                  setFormData({
+                    title: '',
+                    category: 'Rapat',
+                    tingkat: defaultTier,
+                    date: new Date().toISOString().slice(0, 10),
+                    startTime: '19:30',
+                    endTime: '22:00',
+                    location: PRESET_VENUES[0].name,
+                    latitude: PRESET_VENUES[0].lat,
+                    longitude: PRESET_VENUES[0].lng,
+                    radiusMeters: 100,
+                    enforceLocation: true,
+                    enforceTime: true,
+                    description: '',
+                    organizer: `${defaultTier} IPNU Kab. Cirebon`,
+                    targetParticipants: 'Pengurus Harian & Lembaga',
+                    status: 'Akan Datang',
+                    tor: createEmptyTor(),
+                  });
+                  setIsModalOpen(true);
+                }}
+              />
+            </>
           )}
-        </div>
+        </PageHeaderToolbar>
       </div>
 
       {!canEditDatabase && !capability.isWorkspaceMode && (

@@ -14,6 +14,11 @@ import { db, auth, handleFirestoreError, OperationType } from '../firebase';
 import { useFirebase } from '../components/FirebaseProvider';
 import { useTheme } from '../components/ThemeProvider';
 import { useToast } from '../components/Toast';
+import {
+  PageHeaderToolbar,
+  PageHeaderDivider,
+  HeaderIconButton,
+} from '../components/PageHeaderActions';
 import { 
   Plus, Search, Trash2, Edit2, Building2, Phone, MapPin, Calendar, Activity, 
   Layers, Users, Mail, RefreshCw, CheckCircle2, ArrowRight, X, Navigation, Loader2 
@@ -621,28 +626,30 @@ const DatabasePimpinan: React.FC = () => {
           <h1 className="text-3xl font-black tracking-tighter uppercase text-[var(--text-main)]">Database Pimpinan</h1>
           <p className="text-[var(--text-muted)] text-sm mt-1">PAC, PR, dan PK Kab. Cirebon.</p>
         </div>
-        <div className="flex flex-wrap items-center gap-3">
-          {canEditDatabase && (
-            <button
-              onClick={handleSyncData}
-              disabled={isSyncing}
-              className="flex items-center gap-2 px-4 py-3 rounded-2xl bg-teal-600 hover:bg-teal-500 text-white font-bold text-xs shadow-md active:scale-95 transition-all disabled:opacity-50"
-              title="Sinkronkan basis data Anggota, Master PK, dan Database Pimpinan"
-            >
-              <RefreshCw size={16} className={cn("text-white", isSyncing && "animate-spin")} />
-              <span>{isSyncing ? 'Menyingkronkan...' : 'Sinkronkan Basis Data'}</span>
-            </button>
-          )}
+        {(canEditDatabase || canOpenPimpinanForm) && (
+          <PageHeaderToolbar label="Aksi Database Pimpinan">
+            {canEditDatabase && (
+              <HeaderIconButton
+                icon={<RefreshCw size={17} className={cn(isSyncing && 'animate-spin')} />}
+                label={isSyncing ? 'Menyingkronkan Basis Data...' : 'Sinkronkan Basis Data'}
+                tone="teal"
+                onClick={handleSyncData}
+                disabled={isSyncing}
+              />
+            )}
 
-          {canOpenPimpinanForm && (
-            <button
-              onClick={handleOpenAddModal}
-              className="px-5 py-3 bg-[var(--accent-primary)] rounded-2xl shadow-lg shadow-[var(--accent-primary)]/20 active:scale-95 transition-all flex items-center gap-2 text-white font-bold text-xs"
-            >
-              <Plus size={18} /> {canEditDatabase ? 'Tambah Pimpinan' : 'Ajukan Pimpinan'}
-            </button>
-          )}
-        </div>
+            {canEditDatabase && canOpenPimpinanForm && <PageHeaderDivider />}
+
+            {canOpenPimpinanForm && (
+              <HeaderIconButton
+                icon={<Plus size={18} />}
+                label={canEditDatabase ? 'Tambah Pimpinan' : 'Ajukan Pimpinan'}
+                tone="primary"
+                onClick={handleOpenAddModal}
+              />
+            )}
+          </PageHeaderToolbar>
+        )}
       </div>
 
       {canProposePimpinanUpdate ? (

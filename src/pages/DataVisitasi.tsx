@@ -9,6 +9,11 @@ import { db } from '../firebase';
 import { fetchFirestorePage, safeGetCountFromServer, DEFAULT_PAGE_SIZE } from '../utils/firestorePagination';
 import { commitBatchedWrites, makeDocRef } from '../utils/firestoreBatch';
 import { PaginationFooter } from '../components/PaginationFooter';
+import {
+  PageHeaderToolbar,
+  PageHeaderDivider,
+  HeaderIconButton,
+} from '../components/PageHeaderActions';
 import { useFirebase } from '../components/FirebaseProvider';
 import { useToast } from '../components/Toast';
 import { ConfirmDialog } from '../components/ConfirmDialog';
@@ -579,56 +584,56 @@ export const DataVisitasi: React.FC = () => {
           </p>
         </div>
 
-        <div className="flex items-center gap-3 flex-wrap">
-          <button
+        <PageHeaderToolbar label="Aksi Data Visitasi">
+          <HeaderIconButton
+            icon={<Download size={17} />}
+            label="Export Excel Visitasi"
+            tone="amber"
             onClick={handleExport}
-            className="flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-main)] text-xs font-bold text-[var(--text-main)] hover:bg-[var(--bg-app)] transition-all shadow-sm"
-          >
-            <Download size={16} className="text-amber-400" />
-            Excel
-          </button>
+          />
 
-          <button
+          <HeaderIconButton
+            icon={<FileText size={17} />}
+            label="Export PDF Visitasi"
+            tone="amber"
             onClick={handleExportPDF}
-            className="flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-main)] text-xs font-bold text-[var(--text-main)] hover:bg-[var(--bg-app)] transition-all shadow-sm"
-          >
-            <FileText size={16} className="text-amber-400" />
-            PDF
-          </button>
+          />
 
-          <button
+          <HeaderIconButton
+            icon={<Calendar size={17} />}
+            label="Hubungkan Google Calendar"
+            tone="blue"
             onClick={() => setIsCalendarModalOpen(true)}
-            className="flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-blue-600/10 border border-blue-600/20 text-xs font-bold text-blue-400 hover:bg-blue-600/20 transition-all shadow-sm"
-          >
-            <Calendar size={16} />
-            Hubungkan Kalender
-          </button>
+          />
 
           {canEditVisitasi && (
-            <button
-              onClick={() => {
-                setEditingId(null);
-                setFormData({
-                  targetLembaga: '',
-                  zona: capability.assignedZona || 'Zona 1',
-                  tanggalVisitasi: new Date().toISOString().slice(0, 10),
-                  waktu: '09:00',
-                  status: 'Terjadwal',
-                  timVisitasi: 'Departemen Organisasi, Departemen Kaderisasi',
-                  catatanKaderisasi: '',
-                  catatanAdministrasi: '',
-                  rekomendasi: '',
-                  contactPhone: '',
-                  dokumentasiUrl: ''
-                });
-                setIsModalOpen(true);
-              }}
-              className="flex items-center gap-2 px-5 py-2.5 rounded-2xl bg-amber-600 hover:bg-amber-500 text-white font-bold text-xs shadow-lg shadow-amber-600/20 active:scale-95 transition-all"
-            >
-              <Plus size={16} /> Jadwalkan Visitasi
-            </button>
+            <>
+              <PageHeaderDivider />
+              <HeaderIconButton
+                icon={<Plus size={18} />}
+                label="Jadwalkan Visitasi"
+                tone="primary-amber"
+                onClick={() => {
+                  setEditingId(null);
+                  setFormData({
+                    targetLembaga: '',
+                    zona: capability.assignedZona || 'Zona 1',
+                    tanggalVisitasi: new Date().toISOString().slice(0, 10),
+                    waktu: '09:00',
+                    status: 'Terjadwal',
+                    timVisitasi: 'Departemen Organisasi, Departemen Kaderisasi',
+                    catatanKaderisasi: '',
+                    catatanAdministrasi: '',
+                    rekomendasi: '',
+                    contactPhone: '',
+                    dokumentasiUrl: ''
+                  });
+                  setIsModalOpen(true);
+                }}
+              />
+            </>
           )}
-        </div>
+        </PageHeaderToolbar>
       </div>
 
       {pendingWaVisitasi && (

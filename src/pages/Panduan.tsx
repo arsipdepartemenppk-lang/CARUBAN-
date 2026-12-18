@@ -22,6 +22,10 @@ import { useFirebase } from '../components/FirebaseProvider';
 import { useNotifications } from '../components/NotificationProvider';
 import { useToast } from '../components/Toast';
 import { sendAdminNotification } from '../utils/adminNotificationService';
+import {
+  PageHeaderToolbar,
+  HeaderIconButton,
+} from '../components/PageHeaderActions';
 import { isAdminOrDeveloper } from '../utils/rbac';
 import { formatDisplayDate, toJSDate } from '../utils/dateUtils';
 import { Role } from '../types';
@@ -434,14 +438,14 @@ export default function Panduan() {
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={downloadManualBook}
-          className="inline-flex items-center justify-center gap-2 px-5 py-3 bg-emerald-600 hover:bg-emerald-500 text-white rounded-2xl font-bold text-xs uppercase tracking-wider transition-all shadow-md shadow-emerald-600/20 whitespace-nowrap shrink-0 cursor-pointer"
-        >
-          <Download size={16} />
-          <span>Unduh PDF Manual</span>
-        </button>
+        <PageHeaderToolbar label="Aksi Panduan">
+          <HeaderIconButton
+            icon={<Download size={18} />}
+            label="Unduh PDF Manual Book"
+            tone="primary-emerald"
+            onClick={downloadManualBook}
+          />
+        </PageHeaderToolbar>
       </div>
 
       {/* Live Notification Auto-Sync Strip */}

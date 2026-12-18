@@ -17,6 +17,11 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { cn } from '../lib/utils';
 import QRCode from 'react-qr-code';
 import { EventQRModal } from '../components/EventQRModal';
+import {
+  PageHeaderToolbar,
+  PageHeaderDivider,
+  HeaderIconButton,
+} from '../components/PageHeaderActions';
 import * as XLSX from 'xlsx';
 import { getCachedMemberData } from '../utils/offlineMemberCache';
 import { jsPDF } from 'jspdf';
@@ -1885,31 +1890,30 @@ export const AttendanceSystem: React.FC = () => {
           </p>
         </div>
 
-        <div className="flex items-center gap-2.5 flex-wrap">
-          <button
+        <PageHeaderToolbar label="Aksi Scanner Presensi">
+          <HeaderIconButton
+            icon={soundEnabled ? <Volume2 size={17} /> : <VolumeX size={17} />}
+            label={soundEnabled ? 'Matikan Suara Beep' : 'Aktifkan Suara Beep'}
+            tone={soundEnabled ? 'emerald' : 'neutral'}
             onClick={() => setSoundEnabled(!soundEnabled)}
-            className="p-2.5 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-main)] hover:bg-[var(--bg-app)] transition-all"
-            title={soundEnabled ? 'Matikan Suara Beep' : 'Aktifkan Suara Beep'}
-          >
-            {soundEnabled ? <Volume2 size={16} className="text-emerald-400" /> : <VolumeX size={16} className="text-zinc-500" />}
-          </button>
+          />
 
-          <button
+          <HeaderIconButton
+            icon={<Download size={17} />}
+            label="Export Excel Daftar Hadir"
+            tone="emerald"
             onClick={handleExportAttendees}
-            className="flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-main)] text-xs font-bold text-[var(--text-main)] hover:bg-[var(--bg-app)] transition-all shadow-sm"
-          >
-            <Download size={16} className="text-emerald-400" />
-            Excel
-          </button>
+          />
 
-          <button
+          <PageHeaderDivider />
+
+          <HeaderIconButton
+            icon={isFullscreen ? <Minimize2 size={17} /> : <Maximize2 size={17} />}
+            label={isFullscreen ? 'Keluar Mode Layar Penuh' : 'Layar Penuh / Mode Meja Registrasi'}
+            active={isFullscreen}
             onClick={() => setIsFullscreen(!isFullscreen)}
-            className="p-2.5 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-main)] hover:bg-[var(--bg-app)] transition-all"
-            title="Layar Penuh / Mode Meja Registrasi"
-          >
-            {isFullscreen ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
-          </button>
-        </div>
+          />
+        </PageHeaderToolbar>
       </div>
 
       {/* Tabs */}

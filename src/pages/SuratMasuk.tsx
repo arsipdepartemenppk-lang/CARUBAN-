@@ -11,6 +11,11 @@ import { useWorkspace } from '../components/workspace/WorkspaceProvider';
 import { useToast } from '../components/Toast';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { PaginationFooter } from '../components/PaginationFooter';
+import {
+  PageHeaderToolbar,
+  PageHeaderDivider,
+  HeaderIconButton,
+} from '../components/PageHeaderActions';
 import { motion, AnimatePresence } from 'framer-motion';
 import { cn } from '../lib/utils';
 import * as XLSX from 'xlsx';
@@ -501,42 +506,44 @@ export const SuratMasuk: React.FC = () => {
           </p>
         </div>
 
-        <div className="flex items-center gap-3">
-          <button
+        <PageHeaderToolbar label="Aksi Surat Masuk">
+          <HeaderIconButton
+            icon={<Download size={17} />}
+            label="Export Excel Surat Masuk"
+            tone="teal"
             onClick={handleExport}
-            className="flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-main)] text-xs font-bold text-[var(--text-main)] hover:bg-[var(--bg-app)] transition-all shadow-sm"
-          >
-            <Download size={16} className="text-teal-600 dark:text-teal-400" />
-            Export Excel
-          </button>
+          />
 
           {canEditDatabase && (
-            <button
-              onClick={() => {
-                setEditingId(null);
-                setFormData({
-                  nomorSurat: '',
-                  tanggalSurat: new Date().toISOString().slice(0, 10),
-                  tanggalTerima: new Date().toISOString().slice(0, 10),
-                  asalSurat: '',
-                  perihal: '',
-                  disposisi: 'Ketua Cabang / Sekretaris',
-                  status: 'Diterima',
-                  fileUrl: '',
-                  fileName: '',
-                  fileType: '',
-                  emailPengirim: '',
-                  noHpPengirim: '',
-                  alasanCatatan: ''
-                });
-                setIsModalOpen(true);
-              }}
-              className="flex items-center gap-2 px-5 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-lg shadow-emerald-600/20 active:scale-95 transition-all"
-            >
-              <Plus size={16} /> Catat Surat Masuk
-            </button>
+            <>
+              <PageHeaderDivider />
+              <HeaderIconButton
+                icon={<Plus size={18} />}
+                label="Catat Surat Masuk"
+                tone="primary-emerald"
+                onClick={() => {
+                  setEditingId(null);
+                  setFormData({
+                    nomorSurat: '',
+                    tanggalSurat: new Date().toISOString().slice(0, 10),
+                    tanggalTerima: new Date().toISOString().slice(0, 10),
+                    asalSurat: '',
+                    perihal: '',
+                    disposisi: 'Ketua Cabang / Sekretaris',
+                    status: 'Diterima',
+                    fileUrl: '',
+                    fileName: '',
+                    fileType: '',
+                    emailPengirim: '',
+                    noHpPengirim: '',
+                    alasanCatatan: ''
+                  });
+                  setIsModalOpen(true);
+                }}
+              />
+            </>
           )}
-        </div>
+        </PageHeaderToolbar>
       </div>
 
       {pendingExternalReview && (

@@ -23,6 +23,10 @@ import { DigitalMemberCard } from '../components/DigitalMemberCard';
 import { MemberQRModal } from '../components/MemberQRModal';
 import { Link } from 'react-router-dom';
 import {
+  PageHeaderToolbar,
+  HeaderIconButton,
+} from '../components/PageHeaderActions';
+import {
   decryptMemberRecord,
   findMatchingMemberForUser,
   linkUserAndMember,
@@ -462,14 +466,14 @@ export default function ProfilPengguna() {
 
         <div className="flex items-center gap-2 shrink-0 self-start sm:self-center">
           <NetworkSyncStatus />
-          <button
-            type="button"
-            onClick={() => auth.signOut()}
-            className="px-3.5 py-2 rounded-xl border border-rose-500/25 text-rose-500 hover:bg-rose-500/10 text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
-          >
-            <LogOut size={14} />
-            <span>Keluar</span>
-          </button>
+          <PageHeaderToolbar label="Aksi Akun">
+            <HeaderIconButton
+              icon={<LogOut size={17} />}
+              label="Keluar dari Akun"
+              tone="rose"
+              onClick={() => auth.signOut()}
+            />
+          </PageHeaderToolbar>
         </div>
       </div>
 

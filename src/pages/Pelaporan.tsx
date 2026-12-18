@@ -16,6 +16,11 @@ import {
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { cn } from '../lib/utils';
+import {
+  PageHeaderToolbar,
+  PageHeaderDivider,
+  HeaderIconButton,
+} from '../components/PageHeaderActions';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import * as XLSX from 'xlsx';
@@ -480,49 +485,38 @@ const Pelaporan: React.FC = () => {
           <h1 className="text-2xl md:text-3xl font-black tracking-tighter">PELAPORAN &amp; ANALITIK</h1>
           <p className="text-zinc-500 text-xs md:text-sm font-bold uppercase tracking-widest">Visualisasi Data &amp; Statistik Real-time</p>
         </div>
-        <div className="flex flex-wrap items-center gap-2.5">
-          <button 
-            type="button"
-            onClick={handleExportPDF}
-            className="flex items-center gap-2 px-3.5 py-2 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-black uppercase tracking-widest shadow-lg shadow-emerald-600/20 transition-all cursor-pointer"
-            title="Export PDF Summary"
-          >
-            <FileText size={14} />
-            Quick PDF
-          </button>
-
-          <button
-            type="button"
+        <PageHeaderToolbar label="Aksi Pelaporan & Analitik">
+          <HeaderIconButton
+            icon={<Bell size={17} />}
+            label="Pengingat Tindak Lanjut"
+            tone="amber"
+            badge={reminderSummary.totalActionableCount}
             onClick={() => setIsReminderModalOpen(true)}
-            className="flex items-center gap-2 px-4 py-2 rounded-2xl bg-amber-500/15 text-amber-500 border border-amber-500/30 text-[10px] font-black uppercase tracking-widest hover:bg-amber-500/25 transition-all cursor-pointer"
-          >
-            <Bell size={14} />
-            <span>Reminders</span>
-            {reminderSummary.totalActionableCount > 0 && (
-              <span className="px-1.5 py-0.5 rounded-md bg-amber-500 text-black text-[9px] font-black leading-none">
-                {reminderSummary.totalActionableCount}
-              </span>
-            )}
-          </button>
-          
-          <button
-            type="button"
+          />
+
+          <HeaderIconButton
+            icon={<Database size={17} />}
+            label="Export Data CSV"
+            tone="blue"
             onClick={handleExportCSV}
-            className="flex items-center gap-2 px-4 py-2 rounded-2xl bg-blue-500/10 text-blue-500 border border-blue-500/20 text-[10px] font-black uppercase tracking-widest hover:bg-blue-500/20 transition-all cursor-pointer"
-          >
-            <Database size={14} />
-            CSV
-          </button>
-          <div className={cn(
-            "flex items-center gap-2 px-4 py-2 rounded-2xl border text-[10px] font-black uppercase tracking-widest transition-all",
-            isOnline 
-              ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20" 
-              : "bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-500/20"
-          )}>
-            {isOnline ? <Wifi size={14} /> : <WifiOff size={14} />}
-            {isOnline ? 'Online' : 'Offline'}
-          </div>
-        </div>
+          />
+
+          <HeaderIconButton
+            icon={isOnline ? <Wifi size={17} /> : <WifiOff size={17} />}
+            label={isOnline ? 'Koneksi Online (Tersinkron)' : 'Mode Offline'}
+            tone={isOnline ? 'emerald' : 'rose'}
+            onClick={() => undefined}
+          />
+
+          <PageHeaderDivider />
+
+          <HeaderIconButton
+            icon={<FileText size={17} />}
+            label="Export Ringkasan PDF"
+            tone="primary-emerald"
+            onClick={handleExportPDF}
+          />
+        </PageHeaderToolbar>
       </div>
 
       {/* Main KPI Stats Cards */}

@@ -20,6 +20,10 @@ import {
 } from 'lucide-react';
 import { motion } from 'framer-motion';
 import { CORE_RULES_SECTIONS as sections, PK_CORE_PILLARS } from '../constants/coreRules';
+import {
+  PageHeaderToolbar,
+  HeaderIconLink,
+} from '../components/PageHeaderActions';
 
 export default function CoreRules() {
   const [, setActiveSection] = useState('pengarsipan');
@@ -63,46 +67,46 @@ export default function CoreRules() {
       </div>
 
       <div className="w-full space-y-9 py-2 lg:py-4">
-        <header className="space-y-4 border-b border-[var(--border-main)] pb-6">
-          <p className="inline-flex items-center gap-2 text-emerald-700 dark:text-emerald-400 text-xs font-bold tracking-wide">
-            <ShieldCheck size={15} />
-            <span>Pedoman Ekosistem CORE Khusus Pimpinan Komisariat (PK)</span>
-          </p>
-          <h1 className="text-4xl lg:text-5xl font-extrabold text-[var(--text-main)] tracking-tight leading-tight max-w-3xl">
-            Tata Aturan & Standar Operasional Ekosistem PK
-          </h1>
-          <p className="text-[var(--text-muted)] text-base lg:text-lg max-w-2xl leading-relaxed">
-            Panduan menyeluruh Departemen Pengembangan & Pembinaan Komisariat (PPK) PC IPNU–IPPNU Kabupaten Cirebon: mulai dari legalitas SK, tata arsip, kaderisasi, visitasi, pembimbingan, hingga akreditasi Grade A–D.
-          </p>
+        <header className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-[var(--border-main)] pb-6">
+          <div className="space-y-3">
+            <p className="inline-flex items-center gap-2 text-emerald-700 dark:text-emerald-400 text-xs font-bold tracking-wide">
+              <ShieldCheck size={15} />
+              <span>Pedoman Ekosistem CORE Khusus Pimpinan Komisariat (PK)</span>
+            </p>
+            <h1 className="text-4xl lg:text-5xl font-extrabold text-[var(--text-main)] tracking-tight leading-tight max-w-3xl">
+              Tata Aturan & Standar Operasional Ekosistem PK
+            </h1>
+            <p className="text-[var(--text-muted)] text-base lg:text-lg max-w-2xl leading-relaxed">
+              Panduan menyeluruh Departemen Pengembangan & Pembinaan Komisariat (PPK) PC IPNU–IPPNU Kabupaten Cirebon: mulai dari legalitas SK, tata arsip, kaderisasi, visitasi, pembimbingan, hingga akreditasi Grade A–D.
+            </p>
 
-          <div className="flex flex-wrap items-center gap-4 text-xs text-[var(--text-muted)]">
-            <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--text-main)]">
-              <Users size={15} className="text-emerald-600" />
-              Berlaku untuk: PC (PPK), Koorzon, PAC & PK (SLTP/SLTA/Ponpes)
-            </span>
-            <span aria-hidden="true">·</span>
-            <span className="inline-flex items-center gap-1.5">
-              <Calendar size={15} className="text-sky-600" />
-              Edisi Pedoman 2026
-            </span>
+            <div className="flex flex-wrap items-center gap-4 text-xs text-[var(--text-muted)]">
+              <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--text-main)]">
+                <Users size={15} className="text-emerald-600" />
+                Berlaku untuk: PC (PPK), Koorzon, PAC & PK (SLTP/SLTA/Ponpes)
+              </span>
+              <span aria-hidden="true">·</span>
+              <span className="inline-flex items-center gap-1.5">
+                <Calendar size={15} className="text-sky-600" />
+                Edisi Pedoman 2026
+              </span>
+            </div>
           </div>
 
-          <div className="flex flex-wrap gap-2.5 pt-1">
-            <Link
+          <PageHeaderToolbar label="Navigasi Tata Aturan CORE">
+            <HeaderIconLink
               to="/core"
-              className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition-colors inline-flex items-center gap-1.5"
-            >
-              <ClipboardCheck size={15} />
-              <span>Buka Modul CORE PK</span>
-            </Link>
-            <Link
+              icon={<ClipboardCheck size={17} />}
+              label="Buka Modul CORE PK"
+              tone="primary-emerald"
+            />
+            <HeaderIconLink
               to="/leaderboard"
-              className="px-4 py-2 rounded-lg border border-[var(--border-main)] bg-[var(--bg-card)] text-xs font-semibold text-[var(--text-main)] hover:bg-[var(--bg-app)] inline-flex items-center gap-1.5"
-            >
-              <Trophy size={15} className="text-amber-600" />
-              <span>Lihat Leaderboard PK</span>
-            </Link>
-          </div>
+              icon={<Trophy size={17} />}
+              label="Lihat Leaderboard PK"
+              tone="amber"
+            />
+          </PageHeaderToolbar>
         </header>
 
         {/* 1. Legalitas & Pengarsipan PK */}
