@@ -70,7 +70,7 @@ const AnimatedPageOutlet: React.FC = () => {
 };
 
 export default function AppLayout() {
-  const { user, userData, loading, role } = useFirebase();
+  const { user, userData, loading, authReady, role } = useFirebase();
   const { setTheme, resolvedTheme } = useTheme();
   const navigate = useNavigate();
   const location = useLocation();
@@ -89,18 +89,34 @@ export default function AppLayout() {
   } = useWorkspace();
 
   useEffect(() => {
+    let cancelled = false;
+    let syncQueueModule: typeof import('../../services/syncQueue')['syncQueue'] | null = null;
     const checkSync = async () => {
+      if (cancelled || document.visibilityState === 'hidden') return;
       try {
-        const { syncQueue } = await import('../../services/syncQueue');
-        const q = await syncQueue.getQueue();
-        setPendingSyncCount(q.length);
+        if (!syncQueueModule) {
+          const mod = await import('../../services/syncQueue');
+          syncQueueModule = mod.syncQueue;
+        }
+        const q = await syncQueueModule.getQueue();
+        if (!cancelled) setPendingSyncCount(q.length);
       } catch (err) {
         console.warn('Sync check failed:', err);
       }
     };
-    const interval = setInterval(checkSync, 10000);
-    checkSync();
-    return () => clearInterval(interval);
+    const interval = setInterval(checkSync, 20000);
+    const handleVis = () => {
+      if (document.visibilityState === 'visible') {
+        void checkSync();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVis);
+    void checkSync();
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', handleVis);
+    };
   }, []);
 
   useEffect(() => {
@@ -120,10 +136,10 @@ export default function AppLayout() {
   const effectiveUserData = userData || offlineSummary;
 
   useEffect(() => {
-    if (!loading && !user && isOnline && !canAccessWithoutAuth) {
+    if (authReady && !loading && !user && isOnline && !canAccessWithoutAuth) {
       navigate('/login');
     }
-  }, [user, loading, navigate, isOnline, canAccessWithoutAuth]);
+  }, [authReady, user, loading, navigate, isOnline, canAccessWithoutAuth]);
 
   useEffect(() => {
     const handleNotifNavigate = (event: Event) => {
@@ -138,9 +154,13 @@ export default function AppLayout() {
   }, [navigate]);
 
   // Scheduled Content Worker (Client-Side for Admins & Developers)
+  const currentUserUid = user?.uid ?? null;
   useEffect(() => {
-    if (user && (role === 'admin' || role === 'developer')) {
+    if (currentUserUid && (role === 'admin' || role === 'developer')) {
       const interval = setInterval(async () => {
+        if (document.visibilityState === 'hidden' || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+          return;
+        }
         try {
           const firestoreNow = Timestamp.now();
           
@@ -178,21 +198,27 @@ export default function AppLayout() {
             await batch.commit();
           }
         } catch (error) {
-          console.error('Scheduled Content Worker Error:', error);
+          console.warn('Scheduled Content Worker notice:', error);
         }
       }, 60000);
       return () => clearInterval(interval);
     }
-  }, [user, role]);
+  }, [currentUserUid, role]);
 
   // Local Notification Scheduler Checker (respects Waktu Tenang)
+  const preferencesRef = React.useRef(preferences);
+  preferencesRef.current = preferences;
+  const hasScheduledReminders = (preferences.scheduledReminders?.length ?? 0) > 0;
+
   useEffect(() => {
-    if (user && preferences.scheduledReminders?.length > 0) {
+    if (currentUserUid && hasScheduledReminders) {
       const triggeredIds = new Set<string>();
       const interval = setInterval(() => {
-        if (isWithinQuietHours(preferences)) return;
+        if (document.visibilityState === 'hidden') return;
+        const currentPrefs = preferencesRef.current;
+        if (isWithinQuietHours(currentPrefs)) return;
         const now = new Date();
-        preferences.scheduledReminders.forEach((reminder) => {
+        (currentPrefs.scheduledReminders || []).forEach((reminder) => {
           if (triggeredIds.has(reminder.id)) return;
           const reminderDate = new Date(reminder.date);
           const diff = reminderDate.getTime() - now.getTime();
@@ -227,7 +253,7 @@ export default function AppLayout() {
       }, 30000);
       return () => clearInterval(interval);
     }
-  }, [user, preferences, navigate]);
+  }, [currentUserUid, hasScheduledReminders, navigate]);
 
   const isActive = (path: string) => location.pathname === path;
 

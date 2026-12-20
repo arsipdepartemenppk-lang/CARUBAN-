@@ -34,6 +34,8 @@ const isIframeContext = (() => {
   }
 })();
 
+const MAX_FIRESTORE_CACHE_BYTES = 40 * 1024 * 1024; // 40 MB safe cap for mobile APK/WebView
+
 // Initialize Firestore with auto-detected long polling for proxied/iframe environments,
 // and use memoryLocalCache inside iframes to avoid multi-tab IndexedDB lock contention.
 export const db = (() => {
@@ -44,6 +46,7 @@ export const db = (() => {
         localCache: isIframeContext
           ? memoryLocalCache()
           : persistentLocalCache({
+              cacheSizeBytes: MAX_FIRESTORE_CACHE_BYTES,
               tabManager: persistentMultipleTabManager(),
             }),
         experimentalAutoDetectLongPolling: true,
@@ -67,17 +70,15 @@ export const db = (() => {
 })();
 
 export const auth = getAuth(app);
-try {
-  setPersistence(auth, isIframeContext ? inMemoryPersistence : browserLocalPersistence).catch(() => {
-    try {
-      setPersistence(auth, inMemoryPersistence);
-    } catch {
-      // Ignore
-    }
-  });
-} catch {
-  // Ignore
-}
+export const authPersistenceReady: Promise<void> = (() => {
+  try {
+    return setPersistence(auth, isIframeContext ? inMemoryPersistence : browserLocalPersistence).catch(() =>
+      setPersistence(auth, inMemoryPersistence).catch(() => {})
+    );
+  } catch {
+    return Promise.resolve();
+  }
+})();
 export const storage = getStorage(app, firebaseConfig.storageBucket);
 export const messaging: Messaging | null = (() => {
   try {

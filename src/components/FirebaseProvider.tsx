@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
-import { auth, db } from '../firebase';
+import { auth, authPersistenceReady, db } from '../firebase';
 import { onAuthStateChanged, User } from 'firebase/auth';
 import { Firestore, doc, onSnapshot, setDoc } from 'firebase/firestore';
 import { getToken } from 'firebase/messaging';
@@ -19,6 +19,7 @@ interface FirebaseContextType {
   user: User | null;
   userData: any | null;
   loading: boolean;
+  authReady: boolean;
   role: Role | null;
 }
 
@@ -28,30 +29,40 @@ export const FirebaseProvider = ({ children }: { children: React.ReactNode }) =>
   const [user, setUser] = useState<User | null>(null);
   const [userData, setUserData] = useState<any | null>(null);
   const [loading, setLoading] = useState(true);
+  const [authReady, setAuthReady] = useState(false);
   const [role, setRole] = useState<Role | null>(null);
 
   useEffect(() => {
+    let active = true;
     let resolved = false;
     const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+    // Allow offline public screens to stop spinning without marking auth as definitely signed out
     const failsafeTimer = window.setTimeout(() => {
-      if (!resolved) {
+      if (active && !resolved) {
         setLoading(false);
       }
-    }, isOffline ? 900 : 5000);
+    }, isOffline ? 1200 : 8000);
 
     let unsubUser: (() => void) | null = null;
-    const unsubscribe = onAuthStateChanged(auth, (user) => {
-      resolved = true;
-      window.clearTimeout(failsafeTimer);
-      console.log('Auth state changed:', user?.email || 'No user');
-      setUser(user);
+    let unsubscribeAuth: (() => void) | null = null;
+
+    const attachAuthListener = () => {
+      if (!active) return;
+      unsubscribeAuth = onAuthStateChanged(auth, (currentUser) => {
+        if (!active) return;
+        resolved = true;
+        setAuthReady(true);
+        window.clearTimeout(failsafeTimer);
+        console.log('Auth state changed:', currentUser?.email || 'No user');
+        setUser(currentUser);
       
       if (unsubUser) {
         unsubUser();
         unsubUser = null;
       }
 
-      if (user) {
+      if (currentUser) {
+        const user = currentUser;
         const isUserPermanentAdmin = isPermanentAdminDeveloperEmail(user.email);
         const userDocRef = doc(db, 'users', user.uid);
 
@@ -175,67 +186,104 @@ export const FirebaseProvider = ({ children }: { children: React.ReactNode }) =>
         }
         setLoading(false);
       }
-    });
+      });
+    };
+
+    authPersistenceReady.finally(attachAuthListener);
 
     return () => {
+      active = false;
       window.clearTimeout(failsafeTimer);
-      unsubscribe();
+      if (unsubscribeAuth) unsubscribeAuth();
       if (unsubUser) unsubUser();
     };
   }, []);
 
+  const userUid = user?.uid ?? null;
+  const userEmail = user?.email ?? null;
+  const userDisplayName = user?.displayName ?? null;
+
   useEffect(() => {
-    if (user) {
-      const statusRef = doc(db, 'user_status', user.uid);
-      
-      const setOnline = async () => {
-        if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
-        try {
-          await setDoc(statusRef, {
+    if (!userUid) return;
+
+    const statusRef = doc(db, 'user_status', userUid);
+    let visibilityTimer: number | null = null;
+    let lastWrittenOnline: boolean | null = null;
+
+    const setOnline = async () => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      if (lastWrittenOnline === true) return;
+      lastWrittenOnline = true;
+      try {
+        await setDoc(
+          statusRef,
+          {
             isOnline: true,
             lastSeen: new Date().toISOString(),
-            email: user.email,
-            displayName: user.displayName
-          }, { merge: true });
-        } catch (error) {
-          console.warn('Offline/online status notice:', error);
-        }
-      };
+            email: userEmail,
+            displayName: userDisplayName,
+          },
+          { merge: true }
+        );
+      } catch (error) {
+        lastWrittenOnline = null;
+        console.warn('Offline/online status notice:', error);
+      }
+    };
 
-      const setOffline = async () => {
-        if (!auth.currentUser) return;
-        
-        try {
-          await setDoc(statusRef, {
+    const setOffline = async () => {
+      if (!auth.currentUser) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      if (lastWrittenOnline === false) return;
+      lastWrittenOnline = false;
+      try {
+        await setDoc(
+          statusRef,
+          {
             isOnline: false,
-            lastSeen: new Date().toISOString()
-          }, { merge: true });
-        } catch (error: any) {
-          if (error.code === 'permission-denied') return;
-          console.error('Error setting offline status:', error);
-        }
-      };
+            lastSeen: new Date().toISOString(),
+          },
+          { merge: true }
+        );
+      } catch (error: any) {
+        lastWrittenOnline = null;
+        if (error?.code === 'permission-denied') return;
+        console.warn('Error setting offline status:', error);
+      }
+    };
 
-      setOnline();
+    void setOnline();
 
-      const handleVisibilityChange = () => {
-        if (document.visibilityState === 'visible') {
-          setOnline();
-        } else {
-          setOffline();
-        }
-      };
+    const handleVisibilityChange = () => {
+      if (visibilityTimer !== null) {
+        window.clearTimeout(visibilityTimer);
+        visibilityTimer = null;
+      }
+      if (document.visibilityState === 'visible') {
+        void setOnline();
+      } else {
+        // Delay offline write slightly so quick app switches (camera/gallery/share) do not churn Firestore
+        visibilityTimer = window.setTimeout(() => {
+          void setOffline();
+        }, 5000);
+      }
+    };
 
-      window.addEventListener('visibilitychange', handleVisibilityChange);
-      window.addEventListener('beforeunload', setOffline);
+    const handleBeforeUnload = () => {
+      void setOffline();
+    };
 
-      return () => {
-        setOffline();
-        window.removeEventListener('visibilitychange', handleVisibilityChange);
-        window.removeEventListener('beforeunload', setOffline);
-      };
-    }
-  }, [user]);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('beforeunload', handleBeforeUnload);
+
+    return () => {
+      if (visibilityTimer !== null) {
+        window.clearTimeout(visibilityTimer);
+      }
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+    };
+  }, [userUid, userEmail, userDisplayName]);
 
   // FCM Token Registration (only when online and valid VAPID key is configured)
   useEffect(() => {
@@ -273,7 +321,7 @@ export const FirebaseProvider = ({ children }: { children: React.ReactNode }) =>
   }, [user, role]);
 
   return (
-    <FirebaseContext.Provider value={{ db, user, userData, loading, role }}>
+    <FirebaseContext.Provider value={{ db, user, userData, loading, authReady, role }}>
       {children}
     </FirebaseContext.Provider>
   );

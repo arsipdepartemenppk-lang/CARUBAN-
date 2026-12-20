@@ -7,7 +7,6 @@ import { CacheableResponsePlugin } from 'workbox-cacheable-response';
 
 declare let self: ServiceWorkerGlobalScope & { __WB_MANIFEST: any };
 
-self.skipWaiting();
 clientsClaim();
 cleanupOutdatedCaches();
 
@@ -175,6 +174,13 @@ registerRoute(
     !url.searchParams.has('t'),
   new StaleWhileRevalidate({
     cacheName: STATIC_ASSETS_CACHE,
+    plugins: [
+      new ExpirationPlugin({
+        maxEntries: 80,
+        maxAgeSeconds: 30 * 24 * 60 * 60, // 30 Days
+      }),
+      new CacheableResponsePlugin({ statuses: [200] }),
+    ],
   })
 );
 

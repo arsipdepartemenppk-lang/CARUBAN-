@@ -16,7 +16,11 @@ if (
 ) {
   try {
     registerSW({
-      immediate: true,
+      immediate: false,
+      onNeedRefresh() {
+        // Apply updates safely on next full navigation/reload instead of interrupting active sessions
+        console.info('Pembaruan aplikasi siap diterapkan saat sesi berikutnya dimulai.');
+      },
       onRegisterError(err) {
         console.warn('Service worker registration notice:', err);
       },
@@ -26,15 +30,34 @@ if (
   }
 }
 
+const PRESERVED_CACHE_PREFIXES = [
+  'caruban-books-pdf-',
+  'caruban-library-data-',
+  'caruban-member-data-',
+  'map-tiles-',
+  'quran-cache-',
+];
+
 const recoverFromChunkError = () => {
+  // Never force reload when offline — reloading offline causes blank/error screens
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return;
+  }
   const lastReload = safeSessionStorage.getItem('chunk_load_reload');
   const now = Date.now();
-  if (!lastReload || now - parseInt(lastReload, 10) > 30000) {
+  const minCooldownMs = 2 * 60 * 1000;
+  if (!lastReload || now - parseInt(lastReload, 10) > minCooldownMs) {
     safeSessionStorage.setItem('chunk_load_reload', now.toString());
     if (typeof caches !== 'undefined') {
       caches
         .keys()
-        .then((keys) => Promise.all(keys.map((k) => caches.delete(k))))
+        .then((keys) =>
+          Promise.all(
+            keys
+              .filter((k) => !PRESERVED_CACHE_PREFIXES.some((prefix) => k.startsWith(prefix)))
+              .map((k) => caches.delete(k))
+          )
+        )
         .catch(() => {})
         .finally(() => window.location.reload());
     } else {

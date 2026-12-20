@@ -710,6 +710,18 @@ const MushafPageSheet: React.FC<MushafPageSheetProps> = ({
   );
 };
 
+function setBoundedCache<V>(map: Map<number, V>, key: number, value: V, maxEntries: number) {
+  if (map.has(key)) {
+    map.delete(key);
+  }
+  map.set(key, value);
+  while (map.size > maxEntries) {
+    const oldestKey = map.keys().next().value;
+    if (oldestKey === undefined) break;
+    map.delete(oldestKey);
+  }
+}
+
 export const PdfBookReader: React.FC<PdfBookReaderProps> = ({
   book,
   onClose,
@@ -1151,7 +1163,7 @@ export const PdfBookReader: React.FC<PdfBookReaderProps> = ({
       if (!isExternalArchiveBook) return;
       if (ocrPageCacheRef.current.has(pg) || ocrInFlightRef.current.has(pg)) return;
       ocrInFlightRef.current.add(pg);
-      ocrPageCacheRef.current.set(pg, { blocks: [], rawText: '', checked: false });
+      setBoundedCache(ocrPageCacheRef.current, pg, { blocks: [], rawText: '', checked: false }, 80);
       setCacheVersion((v) => v + 1);
 
       try {
@@ -1185,13 +1197,18 @@ export const PdfBookReader: React.FC<PdfBookReaderProps> = ({
         const blocks = hasReadableOcrContent(rawText)
           ? parseOcrTextToBlocks(rawText)
           : [];
-        ocrPageCacheRef.current.set(pg, {
-          blocks,
-          rawText,
-          checked: true,
-        });
+        setBoundedCache(
+          ocrPageCacheRef.current,
+          pg,
+          {
+            blocks,
+            rawText,
+            checked: true,
+          },
+          80
+        );
       } catch {
-        ocrPageCacheRef.current.set(pg, { blocks: [], rawText: '', checked: true });
+        setBoundedCache(ocrPageCacheRef.current, pg, { blocks: [], rawText: '', checked: true }, 80);
       } finally {
         ocrInFlightRef.current.delete(pg);
         setCacheVersion((v) => v + 1);
@@ -1225,7 +1242,7 @@ export const PdfBookReader: React.FC<PdfBookReaderProps> = ({
         );
         if (cancelled) return;
         results.forEach((res) => {
-          pdfPageCacheRef.current.set(res.pageNumber, res);
+          setBoundedCache(pdfPageCacheRef.current, res.pageNumber, res, 120);
         });
         setCacheVersion((v) => v + 1);
         setLoadingCurrentPage(false);
@@ -1263,7 +1280,7 @@ export const PdfBookReader: React.FC<PdfBookReaderProps> = ({
           try {
             const parsed = await extractPdfPageVerbatim(pdfDoc, pg);
             if (!cancelled) {
-              pdfPageCacheRef.current.set(pg, parsed);
+              setBoundedCache(pdfPageCacheRef.current, pg, parsed, 120);
             }
           } catch {
             // Skip page error

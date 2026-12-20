@@ -24,37 +24,36 @@ class ErrorBoundary extends Component<Props, State> {
   public componentDidCatch(error: Error, errorInfo: ErrorInfo) {
     console.error('Uncaught error:', error, errorInfo);
 
-    const lastCrash = safeSessionStorage.getItem('last_crash_time');
-    const now = Date.now();
-
-    if (!lastCrash || (now - parseInt(lastCrash, 10)) > 30000) {
-      safeSessionStorage.setItem('last_crash_time', now.toString());
-      console.log('Attempting auto-recovery...');
-
-      try {
-        const volatilePrefixes = ['caruban_temp_', 'chunk_load_reload', 'last_route_error'];
-        safeLocalStorage.keys().forEach((key) => {
-          if (volatilePrefixes.some((prefix) => key.startsWith(prefix))) {
-            safeLocalStorage.removeItem(key);
-          }
-        });
-      } catch (e) {
-        console.error('Failed to clear volatile storage during recovery', e);
-      }
-
-      window.location.reload();
+    try {
+      const volatilePrefixes = ['caruban_temp_', 'last_route_error'];
+      safeLocalStorage.keys().forEach((key) => {
+        if (volatilePrefixes.some((prefix) => key.startsWith(prefix))) {
+          safeLocalStorage.removeItem(key);
+        }
+      });
+      safeSessionStorage.removeItem('chunk_load_reload');
+    } catch (e) {
+      console.error('Failed to clear volatile storage on error', e);
     }
   }
 
   private handleReset = () => {
     safeSessionStorage.removeItem('last_crash_time');
+    safeSessionStorage.removeItem('chunk_load_reload');
     this.setState({ hasError: false, error: null });
     window.location.reload();
   };
 
   private handleGoHome = () => {
+    safeSessionStorage.removeItem('last_crash_time');
+    safeSessionStorage.removeItem('chunk_load_reload');
     this.setState({ hasError: false, error: null });
-    window.location.href = '/';
+    if (window.location.pathname !== '/') {
+      window.history.pushState({}, '', '/');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    } else {
+      window.location.reload();
+    }
   };
 
   public render() {

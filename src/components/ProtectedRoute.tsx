@@ -17,11 +17,12 @@ export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({
   allowedRoles,
   workspaceCapabilityCheck,
 }) => {
-  const { user, role, loading } = useFirebase();
+  const { user, role, loading, authReady } = useFirebase();
   const { capability } = useWorkspace();
   const location = useLocation();
+  const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
 
-  if (loading) {
+  if (loading || (isOnline && !authReady)) {
     return (
       <div className="min-h-[500px] flex flex-col items-center justify-center p-8 text-center gap-3">
         <div className="w-10 h-10 border-3 border-emerald-500 border-t-transparent rounded-full animate-spin" />
