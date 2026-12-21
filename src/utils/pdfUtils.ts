@@ -284,7 +284,9 @@ export async function generateMemberCard(member: any) {
     pdf.addImage(frontCanvas.toDataURL('image/png'), 'PNG', 0, 0, 500, 300);
     pdf.addPage([500, 300], 'landscape');
     pdf.addImage(backCanvas.toDataURL('image/png'), 'PNG', 0, 0, 500, 300);
-    pdf.save(`KTA_${member.namaLengkap.replace(/\s+/g, '_')}.pdf`);
+    const rawMemberName = String(member?.namaLengkap || 'Anggota').trim() || 'Anggota';
+    const safeFilePart = rawMemberName.replace(/[^a-zA-Z0-9_-]+/g, '_').replace(/^_+|_+$/g, '') || 'Anggota';
+    pdf.save(`KTA_${safeFilePart}.pdf`);
   } catch (error) {
     console.error('Error generating PDF:', error);
     throw error;

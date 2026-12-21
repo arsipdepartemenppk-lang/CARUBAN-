@@ -10,6 +10,25 @@ export type MarketplaceStatus = 'Tersedia' | 'Pre-Order' | 'Habis';
 export type MarketplaceTingkat = 'PC' | 'PAC' | 'PK' | 'PR';
 export type MarketplaceBanom = 'IPNU' | 'IPPNU' | 'Bersama';
 
+export type StoreMode = 'link' | 'manual';
+
+export interface MarketplaceProductVariant {
+  name: string;
+  priceDelta: number;
+  stock?: number;
+}
+
+export interface DetectedStoreProductItem {
+  title: string;
+  price?: number;
+  unit?: string;
+  category?: MarketplaceCategory | string;
+  status?: MarketplaceStatus;
+  description?: string;
+  imageUrl?: string;
+  promoBadge?: string;
+}
+
 export interface MarketplaceItem {
   id: string;
   title: string;
@@ -17,9 +36,20 @@ export interface MarketplaceItem {
   price: number;
   unit?: string;
   stock?: number;
+  minOrder?: number;
   status: MarketplaceStatus;
   description?: string;
   imageUrl?: string;
+  galleryUrls?: string[];
+  storeUrl?: string;
+  storeMode?: StoreMode;
+  storeName?: string;
+  storeAddress?: string;
+  storeHours?: string;
+  prepTime?: string;
+  deliveryOptions?: string[];
+  variants?: MarketplaceProductVariant[];
+  promoBadge?: string;
   sellerUid: string;
   sellerName: string;
   pimpinanName: string;
@@ -92,6 +122,7 @@ export interface MarketplaceOrder {
   itemId: string;
   itemTitle: string;
   itemImageUrl?: string;
+  variantName?: string;
   sellerUid: string;
   sellerName: string;
   sellerPimpinan: string;
@@ -122,6 +153,14 @@ export interface MarketplaceOrder {
   createdAt: string;
   updatedAt: string;
 }
+
+export const MANUAL_DELIVERY_OPTIONS = [
+  'Ambil di Toko / Sekretariat',
+  'Antar Kurir Lokal',
+  'Bayar di Tempat (COD)',
+  'Ekspedisi Luar Kota',
+  'Pre-Order Acara',
+] as const;
 
 export const SHIPPING_OPTIONS: { id: ShippingMethod; desc: string }[] = [
   { id: 'Ambil di Sekretariat', desc: 'Gratis — ambil langsung di sekretariat pimpinan' },

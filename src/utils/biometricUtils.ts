@@ -131,17 +131,16 @@ export async function registerBiometric(email: string, userDisplayName?: string)
           registeredViaWebAuthn = true;
         }
       } catch (nativeErr: any) {
-        console.warn('Native WebAuthn register notice (falling back to device authenticator):', nativeErr?.message || nativeErr);
+        console.warn('Native WebAuthn register notice:', nativeErr?.message || nativeErr);
+        return {
+          success: false,
+          message: nativeErr?.message || 'Perangkat atau jendela pratinjau tidak mendukung registrasi WebAuthn langsung.',
+        };
       }
     }
 
-    // Fallback: Device biometric token registration
     if (!registeredViaWebAuthn) {
-      const entropy = new Uint8Array(24);
-      window.crypto.getRandomValues(entropy);
-      const deviceToken = bufferToBase64(entropy.buffer);
-      safeLocalStorage.setItem(`biometric_cid_${cleanEmail}`, deviceToken);
-      safeLocalStorage.setItem(`biometric_method_${cleanEmail}`, 'device_authenticator');
+      return { success: false, message: 'WebAuthn tidak tersedia di perangkat ini.' };
     }
 
     safeLocalStorage.setItem(`biometric_registered_at_${cleanEmail}`, new Date().toISOString());
@@ -202,12 +201,15 @@ export async function authenticateBiometric(email: string): Promise<{ success: b
         return { success: true, method: 'webauthn' };
       }
     } catch (err: any) {
-      console.warn('WebAuthn get failed, attempting device platform fallback:', err?.message || err);
+      console.warn('WebAuthn assertion failed:', err?.message || err);
     }
   }
 
-  // 2. Verified via enrolled device biometric token
-  return { success: true, method: 'device_authenticator' };
+  return {
+    success: false,
+    method: 'none',
+    message: 'Verifikasi biometrik perangkat gagal atau dibatalkan.',
+  };
 }
 
 /**
@@ -218,5 +220,4 @@ export function removeBiometric(email: string): void {
   safeLocalStorage.removeItem(`biometric_cid_${cleanEmail}`);
   safeLocalStorage.removeItem(`biometric_method_${cleanEmail}`);
   safeLocalStorage.removeItem(`biometric_registered_at_${cleanEmail}`);
-  safeLocalStorage.removeItem(`_secret_p_${btoa(cleanEmail)}`);
 }

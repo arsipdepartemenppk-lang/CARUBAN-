@@ -10,6 +10,7 @@ import {
   X,
   AlertCircle,
   RefreshCw,
+  ExternalLink,
 } from 'lucide-react';
 import { doc, setDoc } from 'firebase/firestore';
 import { db } from '../../firebase';
@@ -19,6 +20,7 @@ import {
   computeFrameMotionDelta,
   enrollFaceDescriptor,
   extractFaceDescriptorFromVideo,
+  isInCrossOriginIframe,
   loadLocalBiometricPrefs,
   saveLocalBiometricPrefs,
   verifyFaceDescriptor,
@@ -44,7 +46,8 @@ export interface BiometricFaceModalProps {
 }
 
 const REQUIRED_ENROLL_SAMPLES = 3;
-const MOTION_LIVENESS_THRESHOLD = 2.2;
+const MOTION_LIVENESS_THRESHOLD = 1.5;
+const CUMULATIVE_MOTION_TARGET = 3.0;
 
 export const BiometricFaceModal: React.FC<BiometricFaceModalProps> = ({
   isOpen,
@@ -82,6 +85,8 @@ export const BiometricFaceModal: React.FC<BiometricFaceModalProps> = ({
   const [livenessPassed, setLivenessPassed] = useState(false);
   const [motionScore, setMotionScore] = useState(0);
   const [verifyAttempted, setVerifyAttempted] = useState(false);
+  const cumulativeMotionRef = useRef(0);
+  const inIframe = isInCrossOriginIframe();
 
   const stopCamera = useCallback(() => {
     if (streamRef.current) {
@@ -100,6 +105,26 @@ export const BiometricFaceModal: React.FC<BiometricFaceModalProps> = ({
     setCameraReady(false);
   }, []);
 
+  const attachStreamToVideo = useCallback(async (stream: MediaStream) => {
+    const video = videoRef.current;
+    if (!video) return;
+    if (video.srcObject !== stream) {
+      video.srcObject = stream;
+    }
+    if (video.readyState < 1) {
+      await new Promise<void>((resolve) => {
+        const done = () => {
+          video.removeEventListener('loadedmetadata', done);
+          window.clearTimeout(timer);
+          resolve();
+        };
+        const timer = window.setTimeout(done, 1500);
+        video.addEventListener('loadedmetadata', done, { once: true });
+      });
+    }
+    await video.play().catch(() => {});
+  }, []);
+
   const startCamera = useCallback(async () => {
     stopCamera();
     setCameraError('');
@@ -112,45 +137,61 @@ export const BiometricFaceModal: React.FC<BiometricFaceModalProps> = ({
       return;
     }
 
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          facingMode: 'user',
-          width: { ideal: 640 },
-          height: { ideal: 480 },
-        },
-        audio: false,
-      });
+    const constraintAttempts: MediaStreamConstraints[] = [
+      { video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } }, audio: false },
+      { video: { facingMode: 'user' }, audio: false },
+      { video: true, audio: false },
+    ];
 
-      if (!mountedRef.current) {
-        stream.getTracks().forEach((t) => t.stop());
-        return;
+    let stream: MediaStream | null = null;
+    let lastErr: any = null;
+    for (const constraints of constraintAttempts) {
+      try {
+        stream = await navigator.mediaDevices.getUserMedia(constraints);
+        break;
+      } catch (err: any) {
+        lastErr = err;
+        if (err?.name === 'NotAllowedError' || err?.name === 'PermissionDeniedError') {
+          break;
+        }
       }
+    }
 
-      streamRef.current = stream;
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-        await videoRef.current.play().catch(() => {});
-      }
-      setCameraReady(true);
-      setStatusText(
-        mode === 'enroll-face'
-          ? 'Posisikan wajah di dalam oval, lalu ambil 3 sampel.'
-          : 'Hadapkan wajah ke kamera dan gerakkan kepala sedikit untuk verifikasi keaktifan.'
-      );
-    } catch (err: any) {
-      const name = err?.name || '';
+    if (!stream) {
+      const name = lastErr?.name || '';
       if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
         setCameraError(
           'Izin kamera ditolak. Aktifkan izin kamera pada browser Anda untuk menggunakan Pengenalan Wajah.'
         );
-      } else if (name === 'NotFoundError') {
+      } else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
         setCameraError('Kamera tidak ditemukan pada perangkat ini.');
       } else {
-        setCameraError(err?.message || 'Gagal membuka kamera depan.');
+        setCameraError(lastErr?.message || 'Gagal membuka kamera depan.');
       }
+      return;
     }
-  }, [mode, stopCamera]);
+
+    if (!mountedRef.current) {
+      stream.getTracks().forEach((t) => t.stop());
+      return;
+    }
+
+    streamRef.current = stream;
+    await attachStreamToVideo(stream);
+    setCameraReady(true);
+    setStatusText(
+      mode === 'enroll-face'
+        ? 'Posisikan wajah di dalam oval, lalu ambil 3 sampel.'
+        : 'Hadapkan wajah ke kamera dan gerakkan kepala sedikit atau kedipkan mata.'
+    );
+  }, [mode, stopCamera, attachStreamToVideo]);
+
+  // Ensure active stream is always attached if <video> mounts right after mode switch
+  useEffect(() => {
+    if (isOpen && (mode === 'enroll-face' || mode === 'verify-face') && streamRef.current) {
+      attachStreamToVideo(streamRef.current).catch(() => {});
+    }
+  }, [isOpen, mode, cameraReady, attachStreamToVideo]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -172,6 +213,7 @@ export const BiometricFaceModal: React.FC<BiometricFaceModalProps> = ({
       setCameraError('');
       setProcessing(false);
       lastPatchRef.current = null;
+      cumulativeMotionRef.current = 0;
       return;
     }
 
@@ -181,6 +223,7 @@ export const BiometricFaceModal: React.FC<BiometricFaceModalProps> = ({
       setMotionScore(0);
       setVerifyAttempted(false);
       lastPatchRef.current = null;
+      cumulativeMotionRef.current = 0;
       startCamera();
     } else {
       stopCamera();
@@ -218,13 +261,15 @@ export const BiometricFaceModal: React.FC<BiometricFaceModalProps> = ({
 
       if (lastPatchRef.current) {
         const delta = computeFrameMotionDelta(lastPatchRef.current, analysis.previewPatch);
-        setMotionScore((prev) => Math.max(prev * 0.65, delta));
-        if (delta >= MOTION_LIVENESS_THRESHOLD) {
+        cumulativeMotionRef.current += delta;
+        const effectiveScore = Math.max(delta, cumulativeMotionRef.current * 0.5);
+        setMotionScore((prev) => Math.max(prev * 0.7, effectiveScore));
+        if (delta >= MOTION_LIVENESS_THRESHOLD || cumulativeMotionRef.current >= CUMULATIVE_MOTION_TARGET) {
           setLivenessPassed(true);
         }
       }
       lastPatchRef.current = analysis.previewPatch;
-    }, 350);
+    }, 320);
 
     return () => {
       cancelled = true;
@@ -323,8 +368,8 @@ export const BiometricFaceModal: React.FC<BiometricFaceModalProps> = ({
       return;
     }
 
-    if (!livenessPassed) {
-      setErrorMsg('Gerakkan kepala sedikit atau kedipkan mata terlebih dahulu untuk memastikan keaktifan wajah.');
+    if (!livenessPassed && cumulativeMotionRef.current < 1.2) {
+      setErrorMsg('Gerakkan kepala sedikit atau kedipkan mata sekali di depan kamera untuk verifikasi keaktifan.');
       return;
     }
 
@@ -383,7 +428,7 @@ export const BiometricFaceModal: React.FC<BiometricFaceModalProps> = ({
     ) {
       const timer = window.setTimeout(() => {
         handleRunVerify();
-      }, 450);
+      }, 750);
       return () => window.clearTimeout(timer);
     }
   }, [
@@ -460,6 +505,23 @@ export const BiometricFaceModal: React.FC<BiometricFaceModalProps> = ({
                 <p className="text-xs text-[var(--text-muted)] leading-relaxed">
                   Akun Anda sudah terdaftar. Pilih metode keamanan cepat di perangkat ini. Anda juga bisa mengubahnya kapan saja di menu <strong>Pengaturan</strong>.
                 </p>
+
+                {inIframe && (
+                  <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2.5 text-[11px] text-amber-700 dark:text-amber-300 leading-relaxed space-y-1.5">
+                    <p>
+                      Di jendela pratinjau, gunakan <strong>Pengenalan Wajah (Kamera)</strong> atau buka aplikasi di tab penuh untuk mengaktifkan <strong>Sidik Jari / Face ID</strong> perangkat.
+                    </p>
+                    <a
+                      href={typeof window !== 'undefined' ? window.location.href : '/'}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 font-bold underline hover:opacity-80"
+                    >
+                      <ExternalLink size={11} />
+                      <span>Buka di Tab Baru</span>
+                    </a>
+                  </div>
+                )}
 
                 <div className="space-y-2.5">
                   <button

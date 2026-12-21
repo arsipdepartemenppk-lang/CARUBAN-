@@ -1,0 +1,1412 @@
+import React, { useEffect, useState } from 'react';
+import {
+  Check,
+  Clock,
+  Globe,
+  ImagePlus,
+  Layers,
+  Loader2,
+  MapPin,
+  Plus,
+  Sparkles,
+  Store,
+  Trash2,
+  Truck,
+  Upload,
+  X,
+} from 'lucide-react';
+import { addDoc, collection, doc, updateDoc } from 'firebase/firestore';
+import { db, auth } from '../../firebase';
+import { authFetch } from '../../utils/authFetch';
+import { handleFirestoreError, OperationType } from '../../utils/firebaseUtils';
+import { uploadMedia } from '../../utils/uploadUtils';
+import { useToast } from '../Toast';
+import { cn } from '../../lib/utils';
+import {
+  StorefrontHomepagePreview,
+  MarketplaceImage,
+  extractHostname,
+  looksLikeWebpageUrl,
+  normalizeStoreInputUrl,
+  primeStorePreviewCache,
+} from './MarketplaceImage';
+import {
+  MANUAL_DELIVERY_OPTIONS,
+  formatRupiah,
+  isSafeHttpUrl,
+  normalizeWhatsApp,
+  type DetectedStoreProductItem,
+  type MarketplaceBanom,
+  type MarketplaceCategory,
+  type MarketplaceItem,
+  type MarketplaceProductVariant,
+  type MarketplaceStatus,
+  type MarketplaceTingkat,
+  type StoreMode,
+} from '../../types/marketplacePayment';
+
+const CATEGORIES: MarketplaceCategory[] = [
+  'Atribut & Seragam',
+  'Buku & Modul',
+  'Jasa Desain & Media',
+  'Merchandise',
+  'Konsumsi & Katering',
+  'Lainnya',
+];
+
+const STATUS_OPTIONS: MarketplaceStatus[] = ['Tersedia', 'Pre-Order', 'Habis'];
+const TINGKAT_OPTIONS: MarketplaceTingkat[] = ['PC', 'PAC', 'PK', 'PR'];
+const BANOM_OPTIONS: MarketplaceBanom[] = ['IPNU', 'IPPNU', 'Bersama'];
+const UNIT_SUGGESTIONS = ['pcs', 'porsi', 'paket', 'cup', 'box', 'eksemplar', 'project'];
+const PROMO_HIGHLIGHTS = ['', 'Best Seller', 'Homemade', 'Halal', 'Pre-Order', 'Promo Paket', 'Terlaris'];
+
+const isSafeImageUrl = (url?: string): boolean => {
+  const s = (url || '').trim();
+  if (!s) return false;
+  if (s.startsWith('/uploads/') || s.startsWith('/api/media/')) {
+    return !s.includes('..');
+  }
+  return isSafeHttpUrl(s);
+};
+
+interface VariantDraft {
+  name: string;
+  priceDelta: string;
+  stock: string;
+}
+
+interface FormState {
+  storeMode: StoreMode;
+  title: string;
+  category: MarketplaceCategory;
+  price: string;
+  unit: string;
+  stock: string;
+  minOrder: string;
+  status: MarketplaceStatus;
+  description: string;
+  imageUrl: string;
+  galleryUrls: string[];
+  storeUrl: string;
+  storeName: string;
+  storeAddress: string;
+  storeHours: string;
+  prepTime: string;
+  deliveryOptions: string[];
+  variants: VariantDraft[];
+  promoBadge: string;
+  sellerName: string;
+  pimpinanName: string;
+  tingkat: MarketplaceTingkat;
+  banom: MarketplaceBanom;
+  whatsapp: string;
+}
+
+const createEmptyForm = (): FormState => ({
+  storeMode: 'link',
+  title: '',
+  category: 'Atribut & Seragam',
+  price: '',
+  unit: 'pcs',
+  stock: '',
+  minOrder: '1',
+  status: 'Tersedia',
+  description: '',
+  imageUrl: '',
+  galleryUrls: [],
+  storeUrl: '',
+  storeName: '',
+  storeAddress: '',
+  storeHours: '',
+  prepTime: '',
+  deliveryOptions: ['Ambil di Toko / Sekretariat', 'Antar Kurir Lokal'],
+  variants: [],
+  promoBadge: '',
+  sellerName: '',
+  pimpinanName: '',
+  tingkat: 'PAC',
+  banom: 'Bersama',
+  whatsapp: '',
+});
+
+interface MarketplaceStoreFormModalProps {
+  isOpen: boolean;
+  onClose: () => void;
+  editingItem: MarketplaceItem | null;
+  user: { uid: string; displayName?: string | null } | null;
+  userData: Record<string, any> | null;
+  role: string | null | undefined;
+  canSell: boolean;
+}
+
+export const MarketplaceStoreFormModal: React.FC<MarketplaceStoreFormModalProps> = ({
+  isOpen,
+  onClose,
+  editingItem,
+  user,
+  userData,
+  role,
+  canSell,
+}) => {
+  const { showToast } = useToast();
+
+  const [form, setForm] = useState<FormState>(createEmptyForm);
+  const [isSaving, setIsSaving] = useState(false);
+  const [isBulkImporting, setIsBulkImporting] = useState(false);
+  const [isFetchingPreview, setIsFetchingPreview] = useState(false);
+  const [isUploadingPhoto, setIsUploadingPhoto] = useState(false);
+  const [isUploadingGallery, setIsUploadingGallery] = useState(false);
+  const [previewNotice, setPreviewNotice] = useState('');
+  const [detectedProducts, setDetectedProducts] = useState<DetectedStoreProductItem[]>([]);
+  const [selectedDetectedIndex, setSelectedDetectedIndex] = useState<number | null>(null);
+  const [keepOpenForMore, setKeepOpenForMore] = useState(false);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setPreviewNotice('');
+    setDetectedProducts([]);
+    setSelectedDetectedIndex(null);
+    setKeepOpenForMore(false);
+
+    if (editingItem) {
+      const hasLink = Boolean(
+        editingItem.storeUrl ||
+          (editingItem.imageUrl && looksLikeWebpageUrl(editingItem.imageUrl))
+      );
+      const inferredMode: StoreMode =
+        editingItem.storeMode === 'manual'
+          ? 'manual'
+          : hasLink
+            ? 'link'
+            : 'manual';
+
+      setForm({
+        storeMode: inferredMode,
+        title: editingItem.title || '',
+        category: editingItem.category || 'Atribut & Seragam',
+        price: String(editingItem.price ?? ''),
+        unit: editingItem.unit || 'pcs',
+        stock: editingItem.stock !== undefined ? String(editingItem.stock) : '',
+        minOrder: editingItem.minOrder !== undefined ? String(editingItem.minOrder) : '1',
+        status: editingItem.status || 'Tersedia',
+        description: editingItem.description || '',
+        imageUrl: editingItem.imageUrl || '',
+        galleryUrls: Array.isArray(editingItem.galleryUrls) ? editingItem.galleryUrls : [],
+        storeUrl: editingItem.storeUrl || '',
+        storeName: editingItem.storeName || '',
+        storeAddress: editingItem.storeAddress || '',
+        storeHours: editingItem.storeHours || '',
+        prepTime: editingItem.prepTime || '',
+        deliveryOptions:
+          Array.isArray(editingItem.deliveryOptions) && editingItem.deliveryOptions.length > 0
+            ? editingItem.deliveryOptions
+            : ['Ambil di Toko / Sekretariat', 'Antar Kurir Lokal'],
+        variants: Array.isArray(editingItem.variants)
+          ? editingItem.variants.map((v) => ({
+              name: v.name || '',
+              priceDelta: String(v.priceDelta ?? 0),
+              stock: v.stock !== undefined ? String(v.stock) : '',
+            }))
+          : [],
+        promoBadge: editingItem.promoBadge || '',
+        sellerName: editingItem.sellerName || '',
+        pimpinanName: editingItem.pimpinanName || '',
+        tingkat: editingItem.tingkat || 'PAC',
+        banom: editingItem.banom || 'Bersama',
+        whatsapp: editingItem.whatsapp || '',
+      });
+    } else {
+      const defaultTingkat: MarketplaceTingkat =
+        role === 'PC' || role === 'admin' || role === 'developer'
+          ? 'PC'
+          : role === 'PAC'
+            ? 'PAC'
+            : role === 'PK'
+              ? 'PK'
+              : 'PR';
+      const defaultBanom: MarketplaceBanom =
+        userData?.banom === 'IPNU' || userData?.banom === 'IPPNU' ? userData.banom : 'Bersama';
+
+      setForm({
+        ...createEmptyForm(),
+        sellerName: userData?.displayName || user?.displayName || '',
+        pimpinanName: userData?.asalPimpinan || '',
+        tingkat: defaultTingkat,
+        banom: defaultBanom,
+        whatsapp: userData?.phoneNumber || userData?.noHp || '',
+      });
+    }
+  }, [isOpen, editingItem, user, userData, role]);
+
+  if (!isOpen) return null;
+
+  const applyDetectedProduct = (prod: DetectedStoreProductItem, idx: number) => {
+    setSelectedDetectedIndex(idx);
+    const validCat = CATEGORIES.includes(prod.category as MarketplaceCategory)
+      ? (prod.category as MarketplaceCategory)
+      : form.category;
+    setForm((prev) => ({
+      ...prev,
+      title: prod.title.slice(0, 160),
+      category: validCat,
+      price: prod.price !== undefined ? String(prod.price) : prev.price,
+      unit: prod.unit || prev.unit,
+      status: prod.status || prev.status,
+      description: prod.description ? prod.description.slice(0, 2000) : prev.description,
+      imageUrl: prod.imageUrl && isSafeImageUrl(prod.imageUrl) ? prod.imageUrl : prev.imageUrl,
+      promoBadge: prod.promoBadge ? prod.promoBadge.slice(0, 40) : prev.promoBadge,
+    }));
+    showToast(`Produk "${prod.title}" diisikan ke formulir.`, 'success');
+  };
+
+  const fetchStorePreview = async (rawUrl: string, forceFillAll = false) => {
+    const normalized = normalizeStoreInputUrl(rawUrl);
+    if (!normalized || normalized.startsWith('/')) {
+      if (rawUrl.trim()) {
+        showToast('URL toko tidak valid. Gunakan format https://...', 'error');
+      }
+      return;
+    }
+
+    setIsFetchingPreview(true);
+    setPreviewNotice('');
+    try {
+      const res = await authFetch('/api/marketplace/link-preview', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: normalized }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok || !data.preview) {
+        setPreviewNotice(data?.error || 'Tidak dapat membaca halaman dari link toko ini.');
+        return;
+      }
+
+      const p = data.preview;
+      const detected: DetectedStoreProductItem[] = Array.isArray(p.detectedProducts)
+        ? p.detectedProducts
+        : [];
+      setDetectedProducts(detected);
+
+      if (!p.isDirectImage) {
+        primeStorePreviewCache(p.sourceUrl || normalized, {
+          sourceUrl: p.sourceUrl || normalized,
+          imageUrl: isSafeHttpUrl(p.imageUrl) ? p.imageUrl : '',
+          proxiedImageUrl: typeof p.proxiedImageUrl === 'string' ? p.proxiedImageUrl : '',
+          iconUrl: isSafeHttpUrl(p.iconUrl) ? p.iconUrl : '',
+          faviconUrl: isSafeHttpUrl(p.faviconUrl) ? p.faviconUrl : '',
+          host: String(p.host || extractHostname(normalized)),
+          siteName: String(p.siteName || extractHostname(normalized)),
+          storeName: typeof p.storeName === 'string' ? p.storeName : undefined,
+          platformName: String(p.platformName || 'Website Toko'),
+          title: String(p.title || ''),
+          description: String(p.description || ''),
+          price: typeof p.price === 'number' ? p.price : undefined,
+          whatsapp: typeof p.whatsapp === 'string' ? p.whatsapp : undefined,
+          storeAddress: typeof p.storeAddress === 'string' ? p.storeAddress : undefined,
+          storeHours: typeof p.storeHours === 'string' ? p.storeHours : undefined,
+          suggestedCategory: typeof p.suggestedCategory === 'string' ? p.suggestedCategory : undefined,
+          suggestedUnit: typeof p.suggestedUnit === 'string' ? p.suggestedUnit : undefined,
+          suggestedStatus: p.suggestedStatus === 'Pre-Order' ? 'Pre-Order' : 'Tersedia',
+          homepageLinks: Array.isArray(p.homepageLinks) ? p.homepageLinks : [],
+          detectedProducts: detected,
+          iframeAllowed: Boolean(p.iframeAllowed),
+        });
+      }
+
+      const firstProd = detected[0];
+      const nextCat =
+        (firstProd?.category && CATEGORIES.includes(firstProd.category as MarketplaceCategory)
+          ? (firstProd.category as MarketplaceCategory)
+          : null) ||
+        (p.suggestedCategory && CATEGORIES.includes(p.suggestedCategory as MarketplaceCategory)
+          ? (p.suggestedCategory as MarketplaceCategory)
+          : null);
+
+      const shouldFill = (currentVal: string) => forceFillAll || !currentVal.trim();
+
+      setForm((prev) => {
+        const nextTitle = firstProd?.title
+          ? (shouldFill(prev.title) ? firstProd.title : prev.title)
+          : shouldFill(prev.title) && p.title
+            ? String(p.title).slice(0, 160)
+            : prev.title;
+
+        const nextPrice =
+          firstProd?.price !== undefined
+            ? (shouldFill(prev.price) ? String(firstProd.price) : prev.price)
+            : shouldFill(prev.price) && p.price
+              ? String(p.price)
+              : prev.price;
+
+        const nextDesc = firstProd?.description
+          ? (shouldFill(prev.description) ? firstProd.description : prev.description)
+          : shouldFill(prev.description) && p.description
+            ? String(p.description).slice(0, 2000)
+            : prev.description;
+
+        const candidateImg = firstProd?.imageUrl || p.imageUrl || (p.isDirectImage ? normalized : '');
+
+        return {
+          ...prev,
+          storeMode: p.isDirectImage ? prev.storeMode : 'link',
+          storeUrl: p.isDirectImage ? prev.storeUrl : (p.sourceUrl || normalized),
+          storeName: shouldFill(prev.storeName) && p.storeName ? String(p.storeName).slice(0, 140) : prev.storeName,
+          storeAddress:
+            shouldFill(prev.storeAddress) && p.storeAddress
+              ? String(p.storeAddress).slice(0, 300)
+              : prev.storeAddress,
+          storeHours:
+            shouldFill(prev.storeHours) && p.storeHours
+              ? String(p.storeHours).slice(0, 80)
+              : prev.storeHours,
+          whatsapp:
+            shouldFill(prev.whatsapp) && p.whatsapp
+              ? String(p.whatsapp).slice(0, 30)
+              : prev.whatsapp,
+          category: nextCat || prev.category,
+          unit: firstProd?.unit || p.suggestedUnit || prev.unit,
+          status:
+            firstProd?.status ||
+            (p.suggestedStatus === 'Pre-Order' ? 'Pre-Order' : prev.status),
+          title: nextTitle.slice(0, 160),
+          price: nextPrice,
+          description: nextDesc.slice(0, 2000),
+          promoBadge: firstProd?.promoBadge
+            ? String(firstProd.promoBadge).slice(0, 40)
+            : prev.promoBadge,
+          imageUrl: candidateImg || prev.imageUrl,
+        };
+      });
+
+      if (detected.length > 0) {
+        setSelectedDetectedIndex(0);
+        setPreviewNotice(
+          `Ditemukan ${detected.length} produk/menu dari link toko dan formulir terisi otomatis.`
+        );
+        showToast(`${detected.length} produk dari link toko siap digunakan!`, 'success');
+      } else if (p.title || p.imageUrl) {
+        setPreviewNotice(
+          data.warning || 'Data toko & halaman utama berhasil diisi otomatis dari link.'
+        );
+        showToast('Data toko berhasil diisi otomatis dari link.', 'success');
+      } else {
+        setPreviewNotice(
+          data.warning ||
+            'Tampilan halaman toko dimuat. Lengkapi nama produk dan harga di bawah.'
+        );
+      }
+    } catch {
+      setPreviewNotice('Gagal terhubung ke server pratinjau. Anda tetap dapat mengisi manual.');
+    } finally {
+      setIsFetchingPreview(false);
+    }
+  };
+
+  const handleProductPhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !user) return;
+    setIsUploadingPhoto(true);
+    setPreviewNotice('');
+    try {
+      const uploadedUrl = await uploadMedia(file, 'marketplace', user.uid);
+      setForm((prev) => ({ ...prev, imageUrl: uploadedUrl }));
+      setPreviewNotice('Foto utama produk berhasil diunggah.');
+      showToast('Foto produk berhasil diunggah.', 'success');
+    } catch (err: any) {
+      showToast(err?.message || 'Gagal mengunggah foto produk.', 'error');
+    } finally {
+      setIsUploadingPhoto(false);
+    }
+  };
+
+  const handleGalleryUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    e.target.value = '';
+    if (!files.length || !user) return;
+    const remainingSlots = Math.max(0, 4 - form.galleryUrls.length);
+    if (remainingSlots === 0) {
+      showToast('Maksimal 4 foto galeri tambahan.', 'info');
+      return;
+    }
+
+    setIsUploadingGallery(true);
+    try {
+      const uploaded: string[] = [];
+      for (const file of files.slice(0, remainingSlots)) {
+        const url = await uploadMedia(file, 'marketplace', user.uid);
+        uploaded.push(url);
+      }
+      setForm((prev) => ({
+        ...prev,
+        galleryUrls: [...prev.galleryUrls, ...uploaded].slice(0, 4),
+      }));
+      showToast(`${uploaded.length} foto galeri berhasil ditambahkan.`, 'success');
+    } catch (err: any) {
+      showToast(err?.message || 'Gagal mengunggah foto galeri.', 'error');
+    } finally {
+      setIsUploadingGallery(false);
+    }
+  };
+
+  const toggleDeliveryOption = (option: string) => {
+    setForm((prev) => {
+      const exists = prev.deliveryOptions.includes(option);
+      const next = exists
+        ? prev.deliveryOptions.filter((o) => o !== option)
+        : [...prev.deliveryOptions, option];
+      return { ...prev, deliveryOptions: next.slice(0, 6) };
+    });
+  };
+
+  const addVariantRow = (name = '', priceDelta = '0') => {
+    if (form.variants.length >= 12) {
+      showToast('Maksimal 12 varian per produk.', 'info');
+      return;
+    }
+    setForm((prev) => ({
+      ...prev,
+      variants: [...prev.variants, { name, priceDelta, stock: '' }],
+    }));
+  };
+
+  const addPresetVariants = (type: 'food' | 'size') => {
+    const presets: VariantDraft[] =
+      type === 'food'
+        ? [
+            { name: 'Original / Tidak Pedas', priceDelta: '0', stock: '' },
+            { name: 'Pedas Sedang', priceDelta: '0', stock: '' },
+            { name: 'Ekstra Pedas + Topping', priceDelta: '3000', stock: '' },
+          ]
+        : [
+            { name: 'Ukuran M', priceDelta: '0', stock: '' },
+            { name: 'Ukuran L', priceDelta: '0', stock: '' },
+            { name: 'Ukuran XL', priceDelta: '5000', stock: '' },
+          ];
+    setForm((prev) => {
+      const existingNames = new Set(prev.variants.map((v) => v.name.toLowerCase()));
+      const merged = [
+        ...prev.variants,
+        ...presets.filter((p) => !existingNames.has(p.name.toLowerCase())),
+      ].slice(0, 12);
+      return { ...prev, variants: merged };
+    });
+  };
+
+  const buildSanitizedPayload = (overrides?: Partial<FormState>) => {
+    const src = { ...form, ...(overrides || {}) };
+    const now = new Date().toISOString();
+    const title = src.title.trim();
+    const price = Math.max(0, Math.min(1_000_000_000, Math.round(Number(src.price))));
+    const waClean = normalizeWhatsApp(src.whatsapp);
+    const sellerName = src.sellerName.trim();
+    const pimpinanName = src.pimpinanName.trim();
+    const stockNum = src.stock.trim() === '' ? undefined : Math.max(0, Math.min(100000, Math.round(Number(src.stock))));
+    const minOrderNum = src.minOrder.trim() === '' ? undefined : Math.max(1, Math.min(1000, Math.round(Number(src.minOrder))));
+
+    const rawImageUrl = src.imageUrl.trim();
+    const rawStoreUrl = src.storeMode === 'link' ? src.storeUrl.trim() : '';
+    const normalizedStore = normalizeStoreInputUrl(rawStoreUrl);
+    const validStoreUrl = normalizedStore && isSafeHttpUrl(normalizedStore) ? normalizedStore : '';
+    const normalizedImage = normalizeStoreInputUrl(rawImageUrl);
+    const inferredStoreUrl =
+      src.storeMode === 'link'
+        ? validStoreUrl || (normalizedImage && looksLikeWebpageUrl(normalizedImage) ? normalizedImage : '')
+        : '';
+
+    const cleanVariants: MarketplaceProductVariant[] = src.variants
+      .map<MarketplaceProductVariant | null>((v) => {
+        const name = v.name.trim().slice(0, 60);
+        if (!name) return null;
+        const priceDelta = Math.round(Number(v.priceDelta) || 0);
+        const clampedDelta = Math.max(-100_000_000, Math.min(100_000_000, priceDelta));
+        const vStock = v.stock.trim() !== '' && Number.isFinite(Number(v.stock))
+          ? Math.max(0, Math.min(100000, Math.round(Number(v.stock))))
+          : undefined;
+        return vStock !== undefined
+          ? { name, priceDelta: clampedDelta, stock: vStock }
+          : { name, priceDelta: clampedDelta };
+      })
+      .filter((v): v is MarketplaceProductVariant => v !== null)
+      .slice(0, 12);
+
+    const cleanGallery = src.galleryUrls
+      .map((u) => normalizeStoreInputUrl(u) || u.trim())
+      .filter((u) => isSafeImageUrl(u))
+      .slice(0, 4);
+
+    const payload: Record<string, any> = {
+      title: title.slice(0, 160),
+      category: src.category,
+      price: Number.isFinite(price) ? price : 0,
+      unit: src.unit.trim().slice(0, 40) || 'pcs',
+      status: src.status,
+      description: src.description.trim().slice(0, 2000),
+      imageUrl: isSafeImageUrl(normalizedImage || rawImageUrl) ? (normalizedImage || rawImageUrl).slice(0, 1000) : '',
+      storeUrl: isSafeHttpUrl(inferredStoreUrl) ? inferredStoreUrl.slice(0, 1000) : '',
+      storeMode: src.storeMode,
+      sellerUid: editingItem ? editingItem.sellerUid : user!.uid,
+      sellerName: sellerName.slice(0, 140),
+      pimpinanName: pimpinanName.slice(0, 180),
+      tingkat: src.tingkat,
+      banom: src.banom,
+      whatsapp: waClean.slice(0, 30),
+      createdAt: editingItem ? editingItem.createdAt : now,
+      updatedAt: now,
+    };
+
+    if (stockNum !== undefined && Number.isFinite(stockNum)) {
+      payload.stock = stockNum;
+    }
+    if (minOrderNum !== undefined && Number.isFinite(minOrderNum) && minOrderNum >= 1) {
+      payload.minOrder = minOrderNum;
+    }
+    if (src.storeName.trim()) {
+      payload.storeName = src.storeName.trim().slice(0, 140);
+    }
+    if (src.storeAddress.trim()) {
+      payload.storeAddress = src.storeAddress.trim().slice(0, 300);
+    }
+    if (src.storeHours.trim()) {
+      payload.storeHours = src.storeHours.trim().slice(0, 80);
+    }
+    if (src.prepTime.trim()) {
+      payload.prepTime = src.prepTime.trim().slice(0, 80);
+    }
+    if (src.promoBadge.trim()) {
+      payload.promoBadge = src.promoBadge.trim().slice(0, 40);
+    }
+    if (cleanGallery.length > 0) {
+      payload.galleryUrls = cleanGallery;
+    }
+    if (src.deliveryOptions.length > 0) {
+      payload.deliveryOptions = src.deliveryOptions.slice(0, 6).map((d) => String(d).slice(0, 60));
+    }
+    if (cleanVariants.length > 0) {
+      payload.variants = cleanVariants;
+    }
+
+    return payload;
+  };
+
+  const handleBulkImportDetected = async () => {
+    if (!user || !canSell || detectedProducts.length === 0) return;
+    const sellerName = form.sellerName.trim();
+    const pimpinanName = form.pimpinanName.trim();
+    const waClean = normalizeWhatsApp(form.whatsapp);
+    if (!sellerName || !pimpinanName || waClean.length < 6) {
+      showToast('Lengkapi Asal Pimpinan, Nama Penjual, dan No. WhatsApp sebelum mengimpor menu.', 'error');
+      return;
+    }
+
+    setIsBulkImporting(true);
+    try {
+      let imported = 0;
+      for (const prod of detectedProducts.slice(0, 15)) {
+        const cat = CATEGORIES.includes(prod.category as MarketplaceCategory)
+          ? (prod.category as MarketplaceCategory)
+          : form.category;
+        const payload = buildSanitizedPayload({
+          title: prod.title,
+          category: cat,
+          price: String(prod.price ?? (Number(form.price) || 0)),
+          unit: prod.unit || form.unit || 'porsi',
+          status: prod.status || form.status,
+          description: prod.description || form.description,
+          imageUrl: prod.imageUrl && isSafeImageUrl(prod.imageUrl) ? prod.imageUrl : form.imageUrl,
+          promoBadge: prod.promoBadge || '',
+        });
+        await addDoc(collection(db, 'marketplace_items'), payload);
+        imported++;
+      }
+      showToast(`${imported} produk/menu dari link toko berhasil diterbitkan ke Marketplace!`, 'success');
+      onClose();
+    } catch (error) {
+      try {
+        handleFirestoreError(error, OperationType.CREATE, 'marketplace_items', auth);
+      } catch {
+        showToast('Sebagian atau seluruh produk gagal diimpor.', 'error');
+      }
+    } finally {
+      setIsBulkImporting(false);
+    }
+  };
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user || !canSell) return;
+
+    const title = form.title.trim();
+    const price = Math.round(Number(form.price));
+    const waClean = normalizeWhatsApp(form.whatsapp);
+    const sellerName = form.sellerName.trim();
+    const pimpinanName = form.pimpinanName.trim();
+
+    if (!title || !sellerName || !pimpinanName) {
+      showToast('Nama produk, penjual, dan asal pimpinan wajib diisi.', 'error');
+      return;
+    }
+    if (form.storeMode === 'manual' && !form.storeName.trim()) {
+      showToast('Untuk Toko Manual, isi Nama Toko / Usaha Anda.', 'error');
+      return;
+    }
+    if (!Number.isFinite(price) || price < 0 || price > 1_000_000_000) {
+      showToast('Harga produk harus berupa angka yang valid.', 'error');
+      return;
+    }
+    if (waClean.length < 6 || waClean.length > 30) {
+      showToast('Nomor WhatsApp aktif wajib diisi dengan benar.', 'error');
+      return;
+    }
+
+    setIsSaving(true);
+    try {
+      const payload = buildSanitizedPayload();
+
+      if (editingItem) {
+        await updateDoc(doc(db, 'marketplace_items', editingItem.id), payload);
+        showToast('Produk marketplace berhasil diperbarui.', 'success');
+        onClose();
+      } else {
+        await addDoc(collection(db, 'marketplace_items'), payload);
+        showToast('Produk berhasil ditambahkan ke Marketplace Pimpinan.', 'success');
+        if (keepOpenForMore) {
+          setForm((prev) => ({
+            ...prev,
+            title: '',
+            price: '',
+            stock: '',
+            description: '',
+            imageUrl: '',
+            galleryUrls: [],
+            variants: [],
+            promoBadge: '',
+          }));
+          setPreviewNotice('Produk tersimpan! Profil toko Anda dipertahankan — silakan isi produk berikutnya.');
+        } else {
+          onClose();
+        }
+      }
+    } catch (error) {
+      try {
+        handleFirestoreError(
+          error,
+          editingItem ? OperationType.UPDATE : OperationType.CREATE,
+          editingItem ? `marketplace_items/${editingItem.id}` : 'marketplace_items',
+          auth
+        );
+      } catch (formatted: any) {
+        let msg = 'Gagal menyimpan produk.';
+        try {
+          const parsed = JSON.parse(formatted.message);
+          if (parsed.userFriendlyMessage) msg = parsed.userFriendlyMessage;
+        } catch {
+          // keep fallback
+        }
+        showToast(msg, 'error');
+      }
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const previewStore =
+    form.storeMode === 'link'
+      ? normalizeStoreInputUrl(form.storeUrl) ||
+        (form.imageUrl.trim() && looksLikeWebpageUrl(form.imageUrl)
+          ? normalizeStoreInputUrl(form.imageUrl)
+          : '')
+      : '';
+
+  return (
+    <div
+      className="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-2xl bg-[var(--bg-card)] border border-[var(--border-main)] rounded-3xl shadow-2xl max-h-[92vh] flex flex-col overflow-hidden text-[var(--text-main)]"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="px-5 py-4 border-b border-[var(--border-main)] flex items-center justify-between bg-[var(--bg-app)] shrink-0">
+          <div>
+            <h2 className="text-base font-black">
+              {editingItem ? 'Edit Toko & Produk Marketplace' : 'Buat Toko / Tambah Produk'}
+            </h2>
+            <p className="text-[11px] text-[var(--text-muted)]">
+              Pilih impor otomatis dari link toko online atau buat toko lokal manual dengan etalase lengkap.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Tutup form"
+            className="p-1.5 rounded-lg hover:bg-[var(--bg-card)] text-[var(--text-muted)] cursor-pointer"
+          >
+            <X size={18} />
+          </button>
+        </div>
+
+        <form onSubmit={handleSave} className="p-5 space-y-4 overflow-y-auto text-xs">
+          {/* Store Mode Segmented Switch */}
+          <div className="grid grid-cols-2 gap-2 p-1.5 rounded-2xl bg-[var(--bg-app)] border border-[var(--border-main)]">
+            <button
+              type="button"
+              onClick={() => setForm((prev) => ({ ...prev, storeMode: 'link' }))}
+              className={cn(
+                'p-2.5 rounded-xl text-left transition-colors cursor-pointer flex items-start gap-2.5',
+                form.storeMode === 'link'
+                  ? 'bg-[var(--bg-card)] border border-emerald-500/40 text-[var(--text-main)] shadow-sm'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text-main)]'
+              )}
+            >
+              <Globe
+                size={16}
+                className={cn('shrink-0 mt-0.5', form.storeMode === 'link' ? 'text-emerald-500' : '')}
+              />
+              <div className="min-w-0">
+                <p className="font-black text-xs leading-tight">Dari Link Toko Online</p>
+                <p className="text-[10px] text-[var(--text-muted)] mt-0.5 leading-snug">
+                  Tempel link toko, data menu &amp; harga terisi otomatis
+                </p>
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setForm((prev) => ({ ...prev, storeMode: 'manual' }))}
+              className={cn(
+                'p-2.5 rounded-xl text-left transition-colors cursor-pointer flex items-start gap-2.5',
+                form.storeMode === 'manual'
+                  ? 'bg-[var(--bg-card)] border border-emerald-500/40 text-[var(--text-main)] shadow-sm'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text-main)]'
+              )}
+            >
+              <Store
+                size={16}
+                className={cn('shrink-0 mt-0.5', form.storeMode === 'manual' ? 'text-emerald-500' : '')}
+              />
+              <div className="min-w-0">
+                <p className="font-black text-xs leading-tight">Buat Toko Manual</p>
+                <p className="text-[10px] text-[var(--text-muted)] mt-0.5 leading-snug">
+                  Tanpa website: etalase, galeri foto, varian, jam buka &amp; lokasi
+                </p>
+              </div>
+            </button>
+          </div>
+
+          {/* MODE 1: Link Toko Online Auto-fill */}
+          {form.storeMode === 'link' && (
+            <div className="space-y-3 p-3.5 rounded-2xl bg-[var(--bg-app)] border border-[var(--border-main)]">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <label className="font-bold text-[var(--text-main)] flex items-center gap-1.5">
+                  <Globe size={14} className="text-emerald-500" />
+                  <span>Link Toko Online / Website Makanan / Katalog</span>
+                </label>
+                <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-semibold">
+                  Otomatis deteksi menu, harga, deskripsi &amp; WA
+                </span>
+              </div>
+
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={form.storeUrl}
+                  onChange={(e) => {
+                    setForm({ ...form, storeUrl: e.target.value });
+                    setPreviewNotice('');
+                  }}
+                  onPaste={(e) => {
+                    const pasted = e.clipboardData.getData('text');
+                    if (pasted && normalizeStoreInputUrl(pasted)) {
+                      window.setTimeout(() => fetchStorePreview(pasted, !editingItem), 60);
+                    }
+                  }}
+                  onBlur={() => {
+                    if (form.storeUrl.trim() && !form.title.trim()) {
+                      fetchStorePreview(form.storeUrl, true);
+                    }
+                  }}
+                  placeholder="https://rice-bowl.tokoanda.com atau link Shopee / Tokopedia..."
+                  className="flex-1 h-9 px-3 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-main)]"
+                />
+                <button
+                  type="button"
+                  disabled={isFetchingPreview || !form.storeUrl.trim()}
+                  onClick={() => fetchStorePreview(form.storeUrl, true)}
+                  className="h-9 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold inline-flex items-center gap-1.5 shrink-0 disabled:opacity-50 cursor-pointer"
+                >
+                  {isFetchingPreview ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}
+                  <span>Isi Otomatis</span>
+                </button>
+              </div>
+
+              {previewNotice && (
+                <p className="text-[11px] text-emerald-600 dark:text-emerald-400 font-medium leading-snug">
+                  {previewNotice}
+                </p>
+              )}
+
+              {/* Detected Menu / Product List from Store URL */}
+              {detectedProducts.length > 0 && (
+                <div className="space-y-2 pt-1 border-t border-[var(--border-main)]">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <p className="text-[11px] font-bold text-[var(--text-main)]">
+                      Menu / Produk Terdeteksi di Toko ({detectedProducts.length}) — klik untuk isi form:
+                    </p>
+                    {!editingItem && detectedProducts.length > 1 && (
+                      <button
+                        type="button"
+                        disabled={isBulkImporting}
+                        onClick={handleBulkImportDetected}
+                        className="h-7 px-2.5 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-[10px] font-bold inline-flex items-center gap-1 disabled:opacity-50 cursor-pointer"
+                      >
+                        {isBulkImporting ? <Loader2 size={11} className="animate-spin" /> : <Plus size={11} />}
+                        <span>Terbitkan Semua ({Math.min(15, detectedProducts.length)} Menu)</span>
+                      </button>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-44 overflow-y-auto pr-1">
+                    {detectedProducts.map((prod, idx) => {
+                      const active = selectedDetectedIndex === idx;
+                      return (
+                        <button
+                          key={`${prod.title}-${idx}`}
+                          type="button"
+                          onClick={() => applyDetectedProduct(prod, idx)}
+                          className={cn(
+                            'p-2 rounded-xl border text-left transition-colors cursor-pointer flex items-center justify-between gap-2',
+                            active
+                              ? 'bg-emerald-500/10 border-emerald-500 text-[var(--text-main)]'
+                              : 'bg-[var(--bg-card)] border-[var(--border-main)] hover:border-emerald-500/40'
+                          )}
+                        >
+                          <div className="min-w-0 flex-1">
+                            <p className="font-bold text-[11px] text-[var(--text-main)] truncate">{prod.title}</p>
+                            <p className="text-[10px] text-[var(--text-muted)] truncate">
+                              {prod.price ? formatRupiah(prod.price) : 'Harga disesuaikan'}
+                              {prod.unit ? ` / ${prod.unit}` : ''}
+                            </p>
+                          </div>
+                          {active && <Check size={13} className="text-emerald-500 shrink-0" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {previewStore && !previewStore.startsWith('/') && (
+                <div className="space-y-1.5 pt-1">
+                  <p className="text-[11px] font-bold text-[var(--text-muted)]">
+                    Pratinjau Halaman Asli Toko Online
+                  </p>
+                  <StorefrontHomepagePreview
+                    storeUrl={previewStore}
+                    productImageUrl={form.imageUrl}
+                    fallbackTitle={form.storeName || form.title}
+                    fallbackSeller={form.pimpinanName || form.sellerName}
+                    compact
+                  />
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Store Identity & Operations Section (Rich features for Manual Store, optional refine for Link mode) */}
+          <div className="space-y-3 p-3.5 rounded-2xl bg-[var(--bg-app)] border border-[var(--border-main)]">
+            <div className="flex items-center justify-between gap-2">
+              <p className="font-bold text-[var(--text-main)] flex items-center gap-1.5">
+                <Store size={14} className="text-emerald-500" />
+                <span>
+                  {form.storeMode === 'manual' ? 'Profil & Layanan Toko Manual *' : 'Identitas & Lokasi Toko'}
+                </span>
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="font-bold text-[var(--text-muted)] block mb-1">
+                  Nama Toko / Usaha {form.storeMode === 'manual' ? '*' : ''}
+                </label>
+                <input
+                  required={form.storeMode === 'manual'}
+                  type="text"
+                  value={form.storeName}
+                  onChange={(e) => setForm({ ...form, storeName: e.target.value })}
+                  placeholder="Contoh: Dapur Rice Bowl Syifaudin"
+                  className="w-full h-9 px-3 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-main)]"
+                />
+              </div>
+              <div>
+                <label className="font-bold text-[var(--text-muted)] block mb-1">
+                  No. WhatsApp Toko *
+                </label>
+                <input
+                  required
+                  type="tel"
+                  value={form.whatsapp}
+                  onChange={(e) => setForm({ ...form, whatsapp: e.target.value })}
+                  placeholder="081234567890"
+                  className="w-full h-9 px-3 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-main)]"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="sm:col-span-1">
+                <label className="font-bold text-[var(--text-muted)] flex items-center gap-1 mb-1">
+                  <Clock size={11} className="text-emerald-500" /> Jam Buka
+                </label>
+                <input
+                  type="text"
+                  value={form.storeHours}
+                  onChange={(e) => setForm({ ...form, storeHours: e.target.value })}
+                  placeholder="08.00 – 20.00 WIB"
+                  className="w-full h-9 px-3 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-main)]"
+                />
+              </div>
+              <div className="sm:col-span-1">
+                <label className="font-bold text-[var(--text-muted)] block mb-1">
+                  Estimasi Siap / PO
+                </label>
+                <input
+                  type="text"
+                  value={form.prepTime}
+                  onChange={(e) => setForm({ ...form, prepTime: e.target.value })}
+                  placeholder="Siap ± 20 menit / PO H-1"
+                  className="w-full h-9 px-3 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-main)]"
+                />
+              </div>
+              <div className="sm:col-span-1">
+                <label className="font-bold text-[var(--text-muted)] block mb-1">
+                  Label Sorotan
+                </label>
+                <select
+                  value={form.promoBadge}
+                  onChange={(e) => setForm({ ...form, promoBadge: e.target.value })}
+                  className="w-full h-9 px-3 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-main)]"
+                >
+                  {PROMO_HIGHLIGHTS.map((h) => (
+                    <option key={h || 'none'} value={h}>
+                      {h || 'Tanpa label'}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <label className="font-bold text-[var(--text-muted)] flex items-center gap-1 mb-1">
+                <MapPin size={11} className="text-emerald-500" /> Alamat Toko / Lokasi Pengambilan
+              </label>
+              <input
+                type="text"
+                value={form.storeAddress}
+                onChange={(e) => setForm({ ...form, storeAddress: e.target.value })}
+                placeholder="Contoh: Jl. Sunan Gunung Jati No. 12, Palimanan, Kab. Cirebon"
+                className="w-full h-9 px-3 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-main)]"
+              />
+            </div>
+
+            {/* Delivery & Service Options */}
+            <div>
+              <label className="font-bold text-[var(--text-muted)] flex items-center gap-1 mb-1.5">
+                <Truck size={11} className="text-emerald-500" /> Layanan Pengambilan &amp; Pengiriman Toko
+              </label>
+              <div className="flex flex-wrap gap-1.5">
+                {MANUAL_DELIVERY_OPTIONS.map((opt) => {
+                  const selected = form.deliveryOptions.includes(opt);
+                  return (
+                    <button
+                      key={opt}
+                      type="button"
+                      onClick={() => toggleDeliveryOption(opt)}
+                      className={cn(
+                        'h-7 px-2.5 rounded-lg border text-[11px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer',
+                        selected
+                          ? 'bg-emerald-600 border-emerald-600 text-white'
+                          : 'bg-[var(--bg-card)] border-[var(--border-main)] text-[var(--text-muted)] hover:text-[var(--text-main)]'
+                      )}
+                    >
+                      {selected && <Check size={11} />}
+                      <span>{opt}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+
+          {/* Product Details */}
+          <div className="space-y-3">
+            <div>
+              <label className="font-bold text-[var(--text-muted)] block mb-1">Nama Produk / Menu / Jasa *</label>
+              <input
+                required
+                type="text"
+                value={form.title}
+                onChange={(e) => setForm({ ...form, title: e.target.value })}
+                placeholder="Contoh: Rice Bowl Ayam Teriyaki atau Jas Almamater IPNU"
+                className="w-full h-9 px-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-[var(--text-main)]"
+              />
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="font-bold text-[var(--text-muted)] block mb-1">Kategori</label>
+                <select
+                  value={form.category}
+                  onChange={(e) => setForm({ ...form, category: e.target.value as MarketplaceCategory })}
+                  className="w-full h-9 px-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-[var(--text-main)]"
+                >
+                  {CATEGORIES.map((c) => (
+                    <option key={c} value={c}>{c}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="font-bold text-[var(--text-muted)] block mb-1">Status Ketersediaan</label>
+                <select
+                  value={form.status}
+                  onChange={(e) => setForm({ ...form, status: e.target.value as MarketplaceStatus })}
+                  className="w-full h-9 px-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-[var(--text-main)]"
+                >
+                  {STATUS_OPTIONS.map((s) => (
+                    <option key={s} value={s}>{s}</option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div>
+                <label className="font-bold text-[var(--text-muted)] block mb-1">Harga (Rp) *</label>
+                <input
+                  required
+                  type="number"
+                  min={0}
+                  value={form.price}
+                  onChange={(e) => setForm({ ...form, price: e.target.value })}
+                  placeholder="15000"
+                  className="w-full h-9 px-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-[var(--text-main)]"
+                />
+              </div>
+              <div>
+                <label className="font-bold text-[var(--text-muted)] block mb-1">Satuan</label>
+                <input
+                  list="marketplace-unit-list"
+                  type="text"
+                  value={form.unit}
+                  onChange={(e) => setForm({ ...form, unit: e.target.value })}
+                  placeholder="porsi / pcs"
+                  className="w-full h-9 px-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-[var(--text-main)]"
+                />
+                <datalist id="marketplace-unit-list">
+                  {UNIT_SUGGESTIONS.map((u) => (
+                    <option key={u} value={u} />
+                  ))}
+                </datalist>
+              </div>
+              <div>
+                <label className="font-bold text-[var(--text-muted)] block mb-1">Stok</label>
+                <input
+                  type="number"
+                  min={0}
+                  value={form.stock}
+                  onChange={(e) => setForm({ ...form, stock: e.target.value })}
+                  placeholder="opsional"
+                  className="w-full h-9 px-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-[var(--text-main)]"
+                />
+              </div>
+              <div>
+                <label className="font-bold text-[var(--text-muted)] block mb-1">Min. Order</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={1000}
+                  value={form.minOrder}
+                  onChange={(e) => setForm({ ...form, minOrder: e.target.value })}
+                  placeholder="1"
+                  className="w-full h-9 px-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-[var(--text-main)]"
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Product Variants Section (Essential for Manual Food / Apparel / Retail Stores) */}
+          <div className="space-y-2.5 p-3.5 rounded-2xl bg-[var(--bg-app)] border border-[var(--border-main)]">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <label className="font-bold text-[var(--text-main)] flex items-center gap-1.5">
+                <Layers size={13} className="text-emerald-500" />
+                <span>Varian Menu / Rasa / Ukuran (Opsional)</span>
+              </label>
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => addPresetVariants('food')}
+                  className="h-7 px-2 rounded-lg border border-[var(--border-main)] bg-[var(--bg-card)] text-[10px] font-semibold hover:border-emerald-500/40 cursor-pointer"
+                >
+                  + Preset Level Pedas
+                </button>
+                <button
+                  type="button"
+                  onClick={() => addPresetVariants('size')}
+                  className="h-7 px-2 rounded-lg border border-[var(--border-main)] bg-[var(--bg-card)] text-[10px] font-semibold hover:border-emerald-500/40 cursor-pointer"
+                >
+                  + Preset Ukuran
+                </button>
+                <button
+                  type="button"
+                  onClick={() => addVariantRow('', '0')}
+                  className="h-7 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Plus size={11} /> Tambah Varian
+                </button>
+              </div>
+            </div>
+
+            {form.variants.length === 0 ? (
+              <p className="text-[11px] text-[var(--text-muted)]">
+                Belum ada varian. Gunakan tombol di atas jika produk memiliki pilihan rasa, tingkat pedas, topping, atau ukuran.
+              </p>
+            ) : (
+              <div className="space-y-2">
+                {form.variants.map((v, idx) => (
+                  <div key={idx} className="grid grid-cols-12 gap-2 items-center">
+                    <input
+                      type="text"
+                      value={v.name}
+                      onChange={(e) => {
+                        const next = [...form.variants];
+                        next[idx] = { ...next[idx], name: e.target.value };
+                        setForm({ ...form, variants: next });
+                      }}
+                      placeholder="Nama varian (mis. Ekstra Keju)"
+                      className="col-span-6 h-8 px-2.5 rounded-lg bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-main)]"
+                    />
+                    <input
+                      type="number"
+                      value={v.priceDelta}
+                      onChange={(e) => {
+                        const next = [...form.variants];
+                        next[idx] = { ...next[idx], priceDelta: e.target.value };
+                        setForm({ ...form, variants: next });
+                      }}
+                      placeholder="+Harga (0)"
+                      title="Selisih harga dari harga dasar (boleh 0)"
+                      className="col-span-3 h-8 px-2.5 rounded-lg bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-main)]"
+                    />
+                    <input
+                      type="number"
+                      min={0}
+                      value={v.stock}
+                      onChange={(e) => {
+                        const next = [...form.variants];
+                        next[idx] = { ...next[idx], stock: e.target.value };
+                        setForm({ ...form, variants: next });
+                      }}
+                      placeholder="Stok"
+                      className="col-span-2 h-8 px-2 rounded-lg bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-main)]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setForm((prev) => ({
+                          ...prev,
+                          variants: prev.variants.filter((_, i) => i !== idx),
+                        }))
+                      }
+                      aria-label="Hapus varian"
+                      className="col-span-1 h-8 rounded-lg bg-rose-500/10 text-rose-500 hover:bg-rose-500/20 inline-flex items-center justify-center cursor-pointer"
+                    >
+                      <Trash2 size={12} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Photo & Multi-Photo Gallery */}
+          <div className="space-y-2.5 p-3.5 rounded-2xl bg-[var(--bg-app)] border border-[var(--border-main)]">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <label className="font-bold text-[var(--text-main)] flex items-center gap-1.5">
+                <ImagePlus size={13} className="text-emerald-500" />
+                <span>Foto Produk &amp; Galeri Menu</span>
+              </label>
+              <div className="flex items-center gap-3">
+                <label className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer">
+                  {isUploadingPhoto ? <Loader2 size={12} className="animate-spin" /> : <Upload size={12} />}
+                  <span>{isUploadingPhoto ? 'Mengunggah...' : 'Upload Foto Utama'}</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    disabled={isUploadingPhoto}
+                    onChange={handleProductPhotoUpload}
+                    className="hidden"
+                  />
+                </label>
+                <label className="inline-flex items-center gap-1 text-[11px] font-bold text-teal-600 dark:text-teal-400 hover:underline cursor-pointer">
+                  {isUploadingGallery ? <Loader2 size={12} className="animate-spin" /> : <Plus size={12} />}
+                  <span>{isUploadingGallery ? 'Mengunggah...' : `Tambah Galeri (${form.galleryUrls.length}/4)`}</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    multiple
+                    disabled={isUploadingGallery || form.galleryUrls.length >= 4}
+                    onChange={handleGalleryUpload}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+            </div>
+
+            <input
+              type="text"
+              value={form.imageUrl}
+              onChange={(e) => setForm({ ...form, imageUrl: e.target.value })}
+              onBlur={() => {
+                if (form.imageUrl.trim() && looksLikeWebpageUrl(form.imageUrl)) {
+                  fetchStorePreview(form.imageUrl, !form.title.trim());
+                }
+              }}
+              placeholder="URL Foto Produk (https://...) atau klik Upload Foto Utama di atas"
+              className="w-full h-9 px-3 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-main)]"
+            />
+
+            {(form.imageUrl.trim() || form.galleryUrls.length > 0) && (
+              <div className="flex items-center gap-2 overflow-x-auto pt-1">
+                {form.imageUrl.trim() && (
+                  <div className="relative w-20 h-16 rounded-xl overflow-hidden border border-emerald-500/40 bg-[var(--bg-card)] shrink-0">
+                    <MarketplaceImage
+                      imageUrl={form.imageUrl}
+                      storeUrl={form.storeMode === 'link' ? form.storeUrl : ''}
+                      alt={form.title || 'Foto Utama'}
+                      iconSize={20}
+                      compact
+                    />
+                  </div>
+                )}
+                {form.galleryUrls.map((gUrl, idx) => (
+                  <div
+                    key={`${gUrl}-${idx}`}
+                    className="relative w-20 h-16 rounded-xl overflow-hidden border border-[var(--border-main)] bg-[var(--bg-card)] shrink-0 group"
+                  >
+                    <img src={gUrl} alt={`Galeri ${idx + 1}`} referrerPolicy="no-referrer" className="w-full h-full object-cover" />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setForm((prev) => ({
+                          ...prev,
+                          galleryUrls: prev.galleryUrls.filter((_, i) => i !== idx),
+                        }))
+                      }
+                      aria-label="Hapus foto galeri"
+                      className="absolute top-1 right-1 w-5 h-5 rounded-full bg-black/70 text-white inline-flex items-center justify-center cursor-pointer"
+                    >
+                      <X size={11} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Organization & Seller Info */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="font-bold text-[var(--text-muted)] block mb-1">Asal Pimpinan *</label>
+              <input
+                required
+                type="text"
+                value={form.pimpinanName}
+                onChange={(e) => setForm({ ...form, pimpinanName: e.target.value })}
+                placeholder="Contoh: PAC IPNU Kec. Weru"
+                className="w-full h-9 px-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-[var(--text-main)]"
+              />
+            </div>
+            <div>
+              <label className="font-bold text-[var(--text-muted)] block mb-1">Nama Penjual / PJ *</label>
+              <input
+                required
+                type="text"
+                value={form.sellerName}
+                onChange={(e) => setForm({ ...form, sellerName: e.target.value })}
+                placeholder="Nama penanggung jawab"
+                className="w-full h-9 px-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-[var(--text-main)]"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="font-bold text-[var(--text-muted)] block mb-1">Tingkat</label>
+              <select
+                value={form.tingkat}
+                onChange={(e) => setForm({ ...form, tingkat: e.target.value as MarketplaceTingkat })}
+                className="w-full h-9 px-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-[var(--text-main)]"
+              >
+                {TINGKAT_OPTIONS.map((t) => (
+                  <option key={t} value={t}>{t}</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="font-bold text-[var(--text-muted)] block mb-1">Banom</label>
+              <select
+                value={form.banom}
+                onChange={(e) => setForm({ ...form, banom: e.target.value as MarketplaceBanom })}
+                className="w-full h-9 px-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-[var(--text-main)]"
+              >
+                {BANOM_OPTIONS.map((b) => (
+                  <option key={b} value={b}>{b}</option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div>
+            <label className="font-bold text-[var(--text-muted)] block mb-1">Deskripsi Produk / Menu / Ketentuan</label>
+            <textarea
+              rows={3}
+              value={form.description}
+              onChange={(e) => setForm({ ...form, description: e.target.value })}
+              placeholder="Rincian menu, bahan, ukuran, porsi, jadwal PO, atau ketentuan pemesanan..."
+              className="w-full px-3 py-2 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-[var(--text-main)]"
+            />
+          </div>
+
+          {!editingItem && (
+            <label className="flex items-center gap-2 text-[11px] font-medium text-[var(--text-muted)] cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={keepOpenForMore}
+                onChange={(e) => setKeepOpenForMore(e.target.checked)}
+                className="rounded border-[var(--border-main)] accent-emerald-600"
+              />
+              <span>Simpan &amp; lanjutkan tambah produk lain di toko ini (profil toko otomatis dipertahankan)</span>
+            </label>
+          )}
+
+          <div className="flex justify-end gap-2 pt-3 border-t border-[var(--border-main)]">
+            <button
+              type="button"
+              onClick={onClose}
+              className="h-9 px-4 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] font-semibold text-[var(--text-muted)] cursor-pointer"
+            >
+              Batal
+            </button>
+            <button
+              type="submit"
+              disabled={isSaving || isBulkImporting}
+              className="h-9 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold disabled:opacity-50 cursor-pointer"
+            >
+              {isSaving ? 'Menyimpan...' : editingItem ? 'Simpan Perubahan' : 'Publikasikan Produk'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+};

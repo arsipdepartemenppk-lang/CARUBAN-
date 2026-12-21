@@ -117,6 +117,9 @@ const ESBUILD_VENDOR_ENTRIES: Record<string, string> = {
   'firebase-firestore': 'firebase/firestore',
   'firebase-storage': 'firebase/storage',
   'firebase-messaging': 'firebase/messaging',
+  'maplibre-gl': 'maplibre-gl',
+  'tailwind-merge': 'tailwind-merge',
+  'clsx': 'clsx',
 };
 
 const CJS_NAMED_WRAPPER_SPECS = [
@@ -417,6 +420,13 @@ export default defineConfig(({ command, mode }) => {
     },
     server: {
       hmr: false,
+      allowedHosts: [
+        '.run.app',
+        '.aistudio.google.com',
+        '.googleusercontent.com',
+        'localhost',
+        '127.0.0.1',
+      ],
     },
   };
 });

@@ -19,6 +19,13 @@ import { registerLibraryProxyRoutes } from './src/server/libraryProxyRoutes';
 import { registerSkDriveParserRoutes } from './src/server/skDriveParser';
 import { registerMarketplacePaymentRoutes } from './src/server/marketplacePaymentRoutes';
 import { registerBiometricAuthRoutes } from './src/server/biometricAuthRoutes';
+import { registerMarketplacePreviewRoutes } from './src/server/marketplacePreviewRoutes';
+import {
+  isAllowedLinktreeUrl,
+  isCorsOriginAllowed,
+  isDisallowedUploadMimeOrExtension,
+  shouldForceAttachmentDisposition,
+} from './src/server/securityPolicy';
 import {
   NOTIFICATION_PRIVILEGED_ROLES,
   encryptMemberWebhookPayload,
@@ -242,6 +249,7 @@ process.on('uncaughtException', (err) => {
 
 async function startServer() {
   const app = express();
+  app.set('trust proxy', 1);
   const portFlagIdx = process.argv.indexOf('--port');
   const cliPort = portFlagIdx !== -1 ? Number(process.argv[portFlagIdx + 1]) : NaN;
   const PORT = Number.isFinite(cliPort) && cliPort > 0 ? cliPort : Number(process.env.PORT) || 3000;
@@ -249,8 +257,18 @@ async function startServer() {
   // 1. Web Application Firewall (WAF) & Anti-DDoS Mitigation Shield
   app.use(waf.middleware);
 
-  const allowedOrigins = process.env.APP_URL ? [process.env.APP_URL] : true;
-  app.use(cors({ origin: allowedOrigins, credentials: true }));
+  app.use((req, res, next) => {
+    const reqHost = String(req.headers['x-forwarded-host'] || req.headers.host || '');
+    return cors({
+      origin: (origin, callback) => {
+        if (isCorsOriginAllowed(origin, reqHost, process.env.APP_URL)) {
+          return callback(null, true);
+        }
+        return callback(null, false);
+      },
+      credentials: true,
+    })(req, res, next);
+  });
   app.use(express.json({ limit: '2mb' }));
 
   // --- WAF Persistence with SQLite ---
@@ -977,7 +995,18 @@ async function startServer() {
 
   // Serve static files from public folder
   app.use(express.static(path.join(process.cwd(), 'public')));
-  app.use('/uploads', express.static(uploadsDir));
+  app.use(
+    '/uploads',
+    (req, res, next) => {
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+      if (shouldForceAttachmentDisposition(undefined, req.path)) {
+        res.setHeader('Content-Disposition', 'attachment');
+      }
+      next();
+    },
+    express.static(uploadsDir)
+  );
 
   // --- Security: Multer Configuration with Disk Storage ---
   const storage = multer.diskStorage({
@@ -1025,7 +1054,6 @@ async function startServer() {
         'image/heif',
         'image/bmp',
         'image/x-ms-bmp',
-        'image/svg+xml',
         'video/mp4',
         'video/webm',
         'video/quicktime',
@@ -1046,6 +1074,11 @@ async function startServer() {
       ];
       const allowedExtensions = /\.(jpe?g|png|gif|webp|avif|heic|heif|bmp|mp4|webm|mov|m4v|3gp|mp3|wav|ogg|pdf|docx?|xlsx?|txt)$/i;
       const mimeLower = String(file.mimetype || '').toLowerCase();
+
+      if (isDisallowedUploadMimeOrExtension(file.originalname, mimeLower)) {
+        cb(new Error('Format SVG/HTML/XML/script tidak diizinkan demi keamanan. Gunakan PNG, JPG, atau WebP.'));
+        return;
+      }
 
       if (
         !mimeLower ||
@@ -1145,6 +1178,7 @@ async function startServer() {
           (err) => {
             if (err) {
               console.error('Database error:', err);
+              fs.promises.unlink(req.file!.path).catch(() => {});
               return res.status(500).json({ error: 'Gagal menyimpan media ke database' });
             }
             return res.json({
@@ -1176,12 +1210,14 @@ async function startServer() {
       }
 
       const safeName = (row.filename || 'dokumen').replace(/["\r\n]/g, '_');
+      const forceAttachment = isDownload || shouldForceAttachmentDisposition(row.mimeType, row.filename);
       res.setHeader('Content-Type', row.mimeType || 'application/octet-stream');
       res.setHeader(
         'Content-Disposition',
-        `${isDownload ? 'attachment' : 'inline'}; filename="${safeName}"`
+        `${forceAttachment ? 'attachment' : 'inline'}; filename="${safeName}"`
       );
       res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
       res.setHeader('Cache-Control', 'public, max-age=31536000');
 
       if (row.localPath) {
@@ -2724,8 +2760,7 @@ Aturan:
         return res.status(400).json({ ok: false, error: 'Format URL Linktree tidak valid.' });
       }
 
-      const host = parsedUrl.hostname.toLowerCase();
-      if (parsedUrl.protocol !== 'https:' || (host !== 'linktr.ee' && host !== 'www.linktr.ee')) {
+      if (!isAllowedLinktreeUrl(parsedUrl.toString())) {
         return res.status(400).json({
           ok: false,
           error: 'Hanya URL resmi https://linktr.ee/... yang didukung.',
@@ -2736,22 +2771,41 @@ Aturan:
       const timer = setTimeout(() => controller.abort(), 8000);
       let html = '';
       try {
-        const upstream = await fetch(parsedUrl.toString(), {
-          signal: controller.signal,
-          redirect: 'follow',
-          headers: {
-            'User-Agent': 'Mozilla/5.0 (compatible; CarubanCoreBot/1.0)',
-            Accept: 'text/html,application/xhtml+xml',
-            'Accept-Language': 'id,en;q=0.9',
-          },
-        });
-        if (!upstream.ok) {
+        let currentUrl = parsedUrl.toString();
+        let upstream: Response | null = null;
+        for (let hop = 0; hop <= 3; hop++) {
+          const hopRes = await fetch(currentUrl, {
+            signal: controller.signal,
+            redirect: 'manual',
+            headers: {
+              'User-Agent': 'Mozilla/5.0 (compatible; CarubanCoreBot/1.0)',
+              Accept: 'text/html,application/xhtml+xml',
+              'Accept-Language': 'id,en;q=0.9',
+            },
+          });
+          if (hopRes.status >= 300 && hopRes.status < 400) {
+            const loc = hopRes.headers.get('location');
+            await hopRes.body?.cancel().catch(() => {});
+            if (!loc || hop === 3) {
+              return res.status(400).json({ ok: false, error: 'Terlalu banyak pengalihan URL Linktree.' });
+            }
+            const nextUrl = new URL(loc, currentUrl).toString();
+            if (!isAllowedLinktreeUrl(nextUrl)) {
+              return res.status(400).json({ ok: false, error: 'Redirect di luar domain linktr.ee ditolak.' });
+            }
+            currentUrl = nextUrl;
+            continue;
+          }
+          upstream = hopRes;
+          break;
+        }
+        if (!upstream || !upstream.ok) {
           return res.status(502).json({
             ok: false,
-            error: `Linktree mengembalikan status ${upstream.status}. Pastikan halaman bersifat publik.`,
+            error: `Linktree mengembalikan status ${upstream?.status || 502}. Pastikan halaman bersifat publik.`,
           });
         }
-        const finalHost = new URL(upstream.url || parsedUrl.toString()).hostname.toLowerCase();
+        const finalHost = new URL(upstream.url || currentUrl).hostname.toLowerCase();
         if (finalHost !== 'linktr.ee' && finalHost !== 'www.linktr.ee') {
           return res.status(400).json({ ok: false, error: 'Redirect di luar domain linktr.ee ditolak.' });
         }
@@ -2915,6 +2969,7 @@ Aturan:
   registerSkDriveParserRoutes(app, requireAuth);
   registerMarketplacePaymentRoutes(app, requireAuth, db);
   registerBiometricAuthRoutes(app, requireAuth, db, () => firebaseApp);
+  registerMarketplacePreviewRoutes(app, requireAuth);
 
   app.use('/api/*', (req, res) => {
     res.status(404).json({ error: `API route not found: ${req.originalUrl}` });
@@ -2950,6 +3005,24 @@ Aturan:
   };
 
   if (process.env.NODE_ENV !== 'production') {
+    const devAllowedHosts = [
+      '.run.app',
+      '.aistudio.google.com',
+      '.googleusercontent.com',
+      'localhost',
+      '127.0.0.1',
+    ];
+    if (process.env.APP_URL) {
+      try {
+        const appHost = new URL(process.env.APP_URL).hostname;
+        if (appHost && !devAllowedHosts.includes(appHost)) {
+          devAllowedHosts.push(appHost);
+        }
+      } catch {
+        // ignore invalid APP_URL
+      }
+    }
+
     let viteInstance: any = null;
     const viteReadyPromise = import('vite')
       .then(({ createServer: createViteServer }) =>
@@ -2957,6 +3030,7 @@ Aturan:
           server: {
             middlewareMode: true,
             hmr: false,
+            allowedHosts: devAllowedHosts,
           },
           appType: 'spa',
         })
@@ -2971,6 +3045,9 @@ Aturan:
       });
 
     app.use(async (req, res, next) => {
+      if (req.method === 'GET' && req.path === '/sw.js') {
+        return res.status(404).type('text/plain').end('Service worker is disabled in development mode.');
+      }
       if (!viteInstance) {
         await viteReadyPromise;
       }

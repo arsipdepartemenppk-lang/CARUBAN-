@@ -2,11 +2,12 @@ import type express from 'express';
 import crypto from 'crypto';
 import type sqlite3 from 'sqlite3';
 import { getAuth } from 'firebase-admin/auth';
+import { isValidWebAuthnOrigin } from './securityPolicy';
 
 const CHALLENGE_TTL_MS = 5 * 60 * 1000;
 const FACE_DESCRIPTOR_LENGTH = 128;
-const FACE_COSINE_THRESHOLD = 0.90;
-const FACE_DISTANCE_THRESHOLD = 0.45;
+const FACE_COSINE_THRESHOLD = 0.82;
+const FACE_DISTANCE_THRESHOLD = 0.60;
 const MAX_FAILED_FACE_ATTEMPTS = 5;
 const FACE_LOCKOUT_MS = 5 * 60 * 1000;
 
@@ -89,19 +90,33 @@ function compareDescriptors(a: number[], b: number[]): { cosine: number; distanc
 }
 
 function resolveRpId(req: express.Request): string {
+  const candidates: string[] = [];
   const originHeader = String(req.headers.origin || '').trim();
   if (originHeader) {
     try {
-      return new URL(originHeader).hostname;
+      candidates.push(new URL(originHeader).hostname.toLowerCase());
     } catch {
-      // fall through
+      // ignore invalid origin
     }
   }
-  const forwardedHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+  const forwardedHost = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+    .split(',')[0]
+    .trim();
   if (forwardedHost) {
-    return forwardedHost.split(':')[0];
+    candidates.push(forwardedHost.split(':')[0].toLowerCase());
   }
-  return 'localhost';
+
+  const clientRpId = String(req.body?.rpId || req.query?.rpId || '').trim().toLowerCase();
+  if (clientRpId && /^[a-z0-9.-]+$/.test(clientRpId)) {
+    const matchesAllowed = candidates.some(
+      (host) => host === clientRpId || host.endsWith(`.${clientRpId}`)
+    );
+    if (matchesAllowed || clientRpId === 'localhost' || clientRpId === '127.0.0.1') {
+      return clientRpId;
+    }
+  }
+
+  return candidates[0] || 'localhost';
 }
 
 function verifyWebAuthnAssertionSignature(params: {
@@ -122,10 +137,22 @@ function verifyWebAuthnAssertionSignature(params: {
 
   // COSE alg: -7 = ES256, -257 = RS256, -35 = ES384
   if (params.algorithm === -7) {
-    return crypto.verify('sha256', signedData, publicKey, params.signature);
+    if (crypto.verify('sha256', signedData, { key: publicKey, dsaEncoding: 'der' }, params.signature)) {
+      return true;
+    }
+    if (params.signature.length === 64) {
+      return crypto.verify('sha256', signedData, { key: publicKey, dsaEncoding: 'ieee-p1363' }, params.signature);
+    }
+    return false;
   }
   if (params.algorithm === -35) {
-    return crypto.verify('sha384', signedData, publicKey, params.signature);
+    if (crypto.verify('sha384', signedData, { key: publicKey, dsaEncoding: 'der' }, params.signature)) {
+      return true;
+    }
+    if (params.signature.length === 96) {
+      return crypto.verify('sha384', signedData, { key: publicKey, dsaEncoding: 'ieee-p1363' }, params.signature);
+    }
+    return false;
   }
   if (params.algorithm === -257) {
     return crypto.verify('RSA-SHA256', signedData, publicKey, params.signature);
@@ -259,13 +286,15 @@ export function registerBiometricAuthRoutes(
         return res.json({
           ok: true,
           hasPasskey: false,
+          hasPasskeyForHost: false,
           hasFace: false,
           passkeyCount: 0,
         });
       }
+      const rpId = resolveRpId(req);
       const [creds, face] = await Promise.all([
-        dbAll<{ credential_id: string }>(
-          `SELECT credential_id FROM biometric_credentials WHERE email_lower = ?`,
+        dbAll<{ credential_id: string; rp_id: string }>(
+          `SELECT credential_id, rp_id FROM biometric_credentials WHERE email_lower = ?`,
           [emailLower]
         ),
         dbGet<{ uid: string }>(
@@ -273,11 +302,14 @@ export function registerBiometricAuthRoutes(
           [emailLower]
         ),
       ]);
+      const matchingHostCount = creds.filter((c) => !c.rp_id || c.rp_id.toLowerCase() === rpId).length;
       return res.json({
         ok: true,
         hasPasskey: creds.length > 0,
+        hasPasskeyForHost: matchingHostCount > 0,
         hasFace: Boolean(face),
         passkeyCount: creds.length,
+        rpId,
       });
     } catch (err: any) {
       console.error('Biometric status error:', err?.message || err);
@@ -398,8 +430,12 @@ export function registerBiometricAuthRoutes(
         return res.status(400).json({ ok: false, error: 'Data klien WebAuthn tidak valid.' });
       }
 
-      if (clientData.type !== 'webauthn.create' || clientData.challenge !== challenge) {
-        return res.status(400).json({ ok: false, error: 'Verifikasi tantangan WebAuthn gagal.' });
+      if (
+        clientData.type !== 'webauthn.create' ||
+        clientData.challenge !== challenge ||
+        !isValidWebAuthnOrigin(clientData.origin, row.rp_id)
+      ) {
+        return res.status(400).json({ ok: false, error: 'Verifikasi tantangan atau origin WebAuthn gagal.' });
       }
 
       // Validate that publicKeySpki parses cleanly as a DER SPKI public key
@@ -476,6 +512,14 @@ export function registerBiometricAuthRoutes(
       const challenge = crypto.randomBytes(32).toString('base64url');
       const expiresAt = Date.now() + CHALLENGE_TTL_MS;
 
+      const hostCreds = creds.filter((c) => !c.rp_id || c.rp_id.toLowerCase() === rpId);
+      if (hostCreds.length === 0) {
+        return res.status(409).json({
+          ok: false,
+          error: `Kunci biometrik akun ini terdaftar di domain berbeda (${creds[0].rp_id}). Masuk dengan kata sandi lalu aktifkan ulang di domain ${rpId}.`,
+        });
+      }
+
       await dbRun(
         `INSERT INTO biometric_challenges (challenge, kind, uid, email_lower, rp_id, expires_at, used)
          VALUES (?, 'login', NULL, ?, ?, ?, 0)`,
@@ -486,7 +530,7 @@ export function registerBiometricAuthRoutes(
         ok: true,
         challenge,
         rpId,
-        allowCredentialIds: creds.map((c) => c.credential_id),
+        allowCredentialIds: hostCreds.map((c) => c.credential_id),
       });
     } catch (err: any) {
       console.error('Biometric login challenge error:', err?.message || err);
@@ -538,13 +582,24 @@ export function registerBiometricAuthRoutes(
         return res.status(400).json({ ok: false, error: 'Data klien WebAuthn tidak valid.' });
       }
 
-      if (clientData.type !== 'webauthn.get' || clientData.challenge !== challenge) {
-        return res.status(401).json({ ok: false, error: 'Verifikasi tantangan login gagal.' });
+      if (
+        clientData.type !== 'webauthn.get' ||
+        clientData.challenge !== challenge ||
+        !isValidWebAuthnOrigin(clientData.origin, cred.rp_id || challengeRow.rp_id)
+      ) {
+        return res.status(401).json({ ok: false, error: 'Verifikasi tantangan atau origin login gagal.' });
       }
 
       const authDataBuf = base64UrlToBuffer(authenticatorData);
       if (authDataBuf.length < 37) {
         return res.status(400).json({ ok: false, error: 'Data authenticator tidak valid.' });
+      }
+      const expectedRpHash = crypto
+        .createHash('sha256')
+        .update((cred.rp_id || challengeRow.rp_id).toLowerCase())
+        .digest();
+      if (!crypto.timingSafeEqual(authDataBuf.subarray(0, 32), expectedRpHash)) {
+        return res.status(401).json({ ok: false, error: 'Verifikasi domain RP ID biometrik gagal.' });
       }
       // Check UP (User Present, bit 0) flag
       const flags = authDataBuf[32];

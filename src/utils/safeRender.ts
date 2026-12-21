@@ -43,3 +43,57 @@ export function toSafeText(value: unknown, fallback = ''): string {
 
   return String(value) || fallback;
 }
+
+const ALLOWED_TAJWID_TAGS = new Set([
+  'tajweed',
+  'rule',
+  'span',
+  'endofayah',
+  'b',
+  'i',
+]);
+
+/**
+ * Sanitizes Quran API Tajwid HTML so only harmless Tajwid highlighting tags
+ * and safe alphanumeric CSS classes remain, blocking scripts/handlers/styles.
+ */
+export function sanitizeTajweedHtml(rawHtml: unknown): string {
+  if (typeof rawHtml !== 'string' || !rawHtml) return '';
+
+  // Remove high-risk block elements completely including their inner payloads
+  let cleaned = rawHtml
+    .replace(/<\s*(script|style|iframe|object|embed|svg|math|noscript|template)[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi, '')
+    .replace(/<\s*(script|style|iframe|object|embed|svg|math|noscript|template)\b[^>]*\/?>/gi, '');
+
+  // Filter every remaining HTML tag against an explicit strict allowlist
+  cleaned = cleaned.replace(/<\/?([a-zA-Z0-9:-]+)([^>]*)>/g, (full, rawTag: string, rawAttrs: string) => {
+    const tag = rawTag.toLowerCase();
+    if (!ALLOWED_TAJWID_TAGS.has(tag)) {
+      return '';
+    }
+
+    const isClosing = full.startsWith('</');
+    if (isClosing) {
+      return `</${tag}>`;
+    }
+
+    const classMatch = rawAttrs.match(/\bclass\s*=\s*(?:"([^"]*)"|'([^']*)'|([a-zA-Z0-9_-]+))/i);
+    const rawClass = (classMatch?.[1] ?? classMatch?.[2] ?? classMatch?.[3] ?? '')
+      .replace(/[^a-zA-Z0-9_-\s]/g, ' ')
+      .trim()
+      .slice(0, 80);
+
+    const dataMatch = rawAttrs.match(/\bdata-tajweed\s*=\s*(?:"([^"]*)"|'([^']*)'|([a-zA-Z0-9_-]+))/i);
+    const rawData = (dataMatch?.[1] ?? dataMatch?.[2] ?? dataMatch?.[3] ?? '')
+      .replace(/[^a-zA-Z0-9_-]/g, '')
+      .slice(0, 40);
+
+    const attrs: string[] = [];
+    if (rawClass) attrs.push(`class="${rawClass}"`);
+    if (rawData) attrs.push(`data-tajweed="${rawData}"`);
+    return attrs.length > 0 ? `<${tag} ${attrs.join(' ')}>` : `<${tag}>`;
+  });
+
+  return cleaned;
+}
+

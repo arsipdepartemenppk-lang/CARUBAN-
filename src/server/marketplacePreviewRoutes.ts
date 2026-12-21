@@ -1,0 +1,991 @@
+import dns from 'dns/promises';
+import net from 'net';
+import type express from 'express';
+
+const PREVIEW_TIMEOUT_MS = 8000;
+const PROXY_TIMEOUT_MS = 7000;
+const MAX_HTML_BYTES = 1_500_000;
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+const MAX_REDIRECTS = 3;
+
+const IMAGE_EXT_RE = /\.(jpe?g|png|webp|gif|avif|svg|bmp|ico)(\?|#|$)/i;
+
+function isPrivateOrReservedIp(ip: string): boolean {
+  const normalized = ip.trim().toLowerCase();
+  // IPv4-mapped IPv6 (e.g. ::ffff:127.0.0.1)
+  if (normalized.startsWith('::ffff:')) {
+    return isPrivateOrReservedIp(normalized.slice(7));
+  }
+  const version = net.isIP(normalized);
+  if (version === 4) {
+    const parts = normalized.split('.').map(Number);
+    if (parts.length !== 4 || parts.some((n) => !Number.isFinite(n))) return true;
+    const [a, b] = parts;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true; // link-local / cloud metadata
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
+    if (a >= 224) return true; // multicast/reserved
+    return false;
+  }
+  if (version === 6) {
+    if (normalized === '::' || normalized === '::1') return true;
+    if (normalized.startsWith('fc') || normalized.startsWith('fd')) return true; // ULA
+    if (normalized.startsWith('fe80') || normalized.startsWith('fe9') || normalized.startsWith('fea') || normalized.startsWith('feb')) {
+      return true; // link-local
+    }
+    if (normalized.startsWith('ff')) return true; // multicast
+    return false;
+  }
+  return true;
+}
+
+export function normalizeExternalUrl(raw: string): string | null {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed || trimmed.length > 1000) return null;
+  if (/^(javascript|data|vbscript|file):/i.test(trimmed)) return null;
+  const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed.replace(/^\/+/, '')}`;
+  try {
+    const parsed = new URL(withScheme);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    if (parsed.username || parsed.password) return null;
+    if (!parsed.hostname || !parsed.hostname.includes('.')) return null;
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+async function assertPublicHost(rawUrl: string): Promise<URL> {
+  const parsed = new URL(rawUrl);
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('Hanya tautan http/https yang diizinkan.');
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (
+    host === 'localhost' ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    host === 'metadata.google.internal'
+  ) {
+    throw new Error('Alamat lokal atau internal tidak diizinkan.');
+  }
+  if (net.isIP(host)) {
+    if (isPrivateOrReservedIp(host)) {
+      throw new Error('Alamat IP internal tidak diizinkan.');
+    }
+    return parsed;
+  }
+  const records = await dns.lookup(host, { all: true, verbatim: true });
+  if (!records || records.length === 0) {
+    throw new Error('Domain toko tidak dapat dijangkau.');
+  }
+  for (const rec of records) {
+    if (isPrivateOrReservedIp(rec.address)) {
+      throw new Error('Domain mengarah ke alamat internal yang diblokir.');
+    }
+  }
+  return parsed;
+}
+
+async function safeFetchWithRedirects(
+  startUrl: string,
+  opts: {
+    timeoutMs: number;
+    accept: string;
+    headers?: Record<string, string>;
+    userAgent?: string;
+  }
+): Promise<{ response: Response; finalUrl: string; clearTimer: () => void }> {
+  let currentUrl = startUrl;
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    const checkedUrl = await assertPublicHost(currentUrl);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), opts.timeoutMs);
+    const clearTimer = () => clearTimeout(timer);
+    let response: Response;
+    try {
+      response = await fetch(checkedUrl.toString(), {
+        signal: controller.signal,
+        redirect: 'manual',
+        headers: {
+          'User-Agent':
+            opts.userAgent ||
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+          Accept: opts.accept,
+          'Accept-Language': 'id-ID,id;q=0.9,en-US;q=0.8,en;q=0.7',
+          ...(opts.headers || {}),
+        },
+      });
+    } catch (err) {
+      clearTimer();
+      throw err;
+    }
+
+    if (response.status >= 300 && response.status < 400) {
+      clearTimer();
+      const location = response.headers.get('location');
+      if (!location) {
+        return { response, finalUrl: checkedUrl.toString(), clearTimer: () => {} };
+      }
+      currentUrl = new URL(location, checkedUrl).toString();
+      continue;
+    }
+    return { response, finalUrl: checkedUrl.toString(), clearTimer };
+  }
+  throw new Error('Terlalu banyak pengalihan (redirect) pada tautan toko.');
+}
+
+function decodeHtmlEntities(input: string): string {
+  return input
+    .replace(/&amp;/gi, '&')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&#(\d+);/g, (_, n) => {
+      const code = Number(n);
+      return Number.isFinite(code) && code > 0 && code < 1114112 ? String.fromCodePoint(code) : '';
+    });
+}
+
+function resolveSafeCandidateUrl(raw: string | null | undefined, baseUrl: string): string {
+  if (!raw) return '';
+  const cleaned = decodeHtmlEntities(String(raw).trim());
+  if (!cleaned || /^(javascript|data|vbscript|file):/i.test(cleaned)) return '';
+  try {
+    const abs = new URL(cleaned, baseUrl);
+    if (abs.protocol !== 'http:' && abs.protocol !== 'https:') return '';
+    return abs.toString().slice(0, 1000);
+  } catch {
+    return '';
+  }
+}
+
+function extractMetaContent(html: string, attrName: string, attrValue: string): string {
+  const escaped = attrValue.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const reA = new RegExp(
+    `<meta\\b[^>]*?\\b${attrName}\\s*=\\s*(?:"${escaped}"|'${escaped}'|${escaped})[^>]*?\\bcontent\\s*=\\s*(?:"([^"]+)"|'([^']+)'|([^\\s>]+))[^>]*>`,
+    'i'
+  );
+  const reB = new RegExp(
+    `<meta\\b[^>]*?\\bcontent\\s*=\\s*(?:"([^"]+)"|'([^']+)'|([^\\s>]+))[^>]*?\\b${attrName}\\s*=\\s*(?:"${escaped}"|'${escaped}'|${escaped})[^>]*>`,
+    'i'
+  );
+  const m = html.match(reA) || html.match(reB);
+  const val = m?.[1] || m?.[2] || m?.[3] || '';
+  return val ? decodeHtmlEntities(val.trim()) : '';
+}
+
+function extractLinkHref(html: string, relPattern: RegExp): string {
+  const tags = html.match(/<link\b[^>]*>/gi) || [];
+  for (const tag of tags) {
+    const relMatch = tag.match(/rel\s*=\s*["']([^"']+)["']/i);
+    const hrefMatch = tag.match(/href\s*=\s*["']([^"']+)["']/i);
+    if (relMatch?.[1] && hrefMatch?.[1] && relPattern.test(relMatch[1])) {
+      return decodeHtmlEntities(hrefMatch[1].trim());
+    }
+  }
+  return '';
+}
+
+const BLOCKED_IFRAME_DOMAINS = [
+  'shopee.co.id',
+  'shopee.com',
+  's.shopee.co.id',
+  'shp.ee',
+  'tokopedia.com',
+  'lazada.co.id',
+  'bukalapak.com',
+  'blibli.com',
+  'tiktok.com',
+  'vt.tiktok.com',
+  'instagram.com',
+  'facebook.com',
+  'fb.com',
+  'linktr.ee',
+  'wa.me',
+  'wa.link',
+];
+
+function detectPlatformName(host: string): string {
+  const h = host.toLowerCase();
+  if (h.includes('shopee') || h === 'shp.ee') return 'Shopee';
+  if (h.includes('tokopedia')) return 'Tokopedia';
+  if (h.includes('tiktok')) return 'TikTok Shop';
+  if (h.includes('lazada')) return 'Lazada';
+  if (h.includes('bukalapak')) return 'Bukalapak';
+  if (h.includes('blibli')) return 'Blibli';
+  if (h.includes('instagram')) return 'Instagram';
+  if (h.includes('linktr.ee')) return 'Linktree';
+  if (h === 'wa.me' || h === 'wa.link') return 'WhatsApp Store';
+  return 'Website Toko';
+}
+
+function isIframeAllowedByHeaders(headers: Headers | undefined, finalUrl: string): boolean {
+  try {
+    const host = new URL(finalUrl).hostname.toLowerCase().replace(/^www\./, '');
+    if (BLOCKED_IFRAME_DOMAINS.some((d) => host === d || host.endsWith(`.${d}`))) {
+      return false;
+    }
+  } catch {
+    return false;
+  }
+  if (!headers) return false;
+  const xfo = String(headers.get('x-frame-options') || '').toUpperCase().trim();
+  if (xfo.includes('DENY') || xfo.includes('SAMEORIGIN')) {
+    return false;
+  }
+  const csp = String(headers.get('content-security-policy') || '');
+  const faMatch = csp.match(/frame-ancestors\s+([^;]+)/i);
+  if (faMatch?.[1]) {
+    const val = faMatch[1].trim();
+    if (val !== '*') {
+      return false;
+    }
+  }
+  return true;
+}
+
+function stripTags(html: string): string {
+  return decodeHtmlEntities(html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim());
+}
+
+export interface DetectedStoreProduct {
+  title: string;
+  price?: number;
+  unit?: string;
+  category?: string;
+  status?: 'Tersedia' | 'Pre-Order' | 'Habis';
+  description?: string;
+  imageUrl?: string;
+  promoBadge?: string;
+}
+
+const FOOD_KEYWORDS_RE =
+  /\b(rice\s*bowl|ayam|nasi|mie|bakso|soto|sate|geprek|katsu|teriyaki|sambal|kopi|teh|es\s+|jus|minuman|makanan|kuliner|katering|catering|snack|kue|roti|puding|pisang|salad|lauk|bento|prasmanan|warung|resto|cafe|kedai|dapur|cemilan|jajanan)\b/i;
+
+function detectCategoryFromText(text: string): string {
+  const s = text.toLowerCase();
+  if (FOOD_KEYWORDS_RE.test(s)) return 'Konsumsi & Katering';
+  if (/\b(jas|almamater|seragam|batik|baju|kaos|kemeja|peci|kerudung|jilbab|pin|lencana|bendera|bordir|atribut|pdh|pdl)\b/i.test(s)) {
+    return 'Atribut & Seragam';
+  }
+  if (/\b(buku|modul|kitab|pdprt|makesta|lakmud|lakut|panduan|literasi|majalah|buletin|ebook|materi)\b/i.test(s)) {
+    return 'Buku & Modul';
+  }
+  if (/\b(desain|design|video|editing|fotografi|undangan|spanduk|banner|poster|feed|logo|cetak|percetakan|website|aplikasi|jasa)\b/i.test(s)) {
+    return 'Jasa Desain & Media';
+  }
+  if (/\b(gantungan|totebag|tumbler|mug|topi|stiker|merchandise|souvenir|plakat|selempang)\b/i.test(s)) {
+    return 'Merchandise';
+  }
+  return 'Lainnya';
+}
+
+function detectUnitFromProduct(title: string, category: string): string {
+  const t = title.toLowerCase();
+  if (/\b(paket|hampers|parcel)\b/.test(t)) return 'paket';
+  if (/\b(cup|gelas|botol|kopi|teh|jus|jeruk|puding)\b/.test(t)) return 'cup';
+  if (/\b(rice\s*bowl|bowl|porsi|nasi|mie|bakso|soto|sate|ayam|box|kotak)\b/.test(t)) return 'porsi';
+  if (category === 'Buku & Modul') return 'eksemplar';
+  if (category === 'Jasa Desain & Media') return 'project';
+  return 'pcs';
+}
+
+function extractIndonesianWhatsapp(text: string): string {
+  const waLinkMatch =
+    text.match(/https?:\/\/(?:wa\.me|api\.whatsapp\.com\/send\?[^"'\s>]*?phone=)(\+?\d{8,16})/i) ||
+    text.match(/\bwa\.me\/(\+?\d{8,16})/i);
+  const raw = waLinkMatch?.[1] || text.match(/(?:WhatsApp|WA|Telp|HP|Hubungi)[^0-9+]{0,16}((?:\+62|62|08)[0-9\-\s]{7,18})/i)?.[1] || text.match(/\b(08\d{2}[\s-]?\d{3,4}[\s-]?\d{3,5})\b/)?.[1] || '';
+  const digits = raw.replace(/[^\d]/g, '');
+  if (!digits || digits.length < 9 || digits.length > 16) return '';
+  if (digits.startsWith('0')) return `62${digits.slice(1)}`;
+  if (digits.startsWith('8')) return `62${digits}`;
+  return digits;
+}
+
+function extractAddressSnippet(text: string): string {
+  const m =
+    text.match(/(?:berlokasi|lokasi|alamat|pesan antar|area|kawasan|kecamatan|kabupaten|kota)\s*(?:di|:)\s*([A-Z0-9][^.!?\n]{6,110})/i) ||
+    text.match(/\bdi\s+((?:[A-Z][a-zA-Z]+(?:\s+[A-Z]?[a-zA-Z]+)*,\s*){1,3}(?:Kabupaten|Kota)?\s*[A-Z][a-zA-Z\s]{2,40})/);
+  return m?.[1] ? decodeHtmlEntities(m[1].replace(/\s+/g, ' ').trim()).slice(0, 180) : '';
+}
+
+function parseJsNumericPrice(raw: string): number | undefined {
+  const clean = raw.replace(/[_\s]/g, '').trim();
+  const n = Number(clean);
+  if (!Number.isFinite(n) || n < 500 || n > 100_000_000) return undefined;
+  return Math.round(n);
+}
+
+function parseJsStringField(objChunk: string, keys: string[]): string {
+  for (const key of keys) {
+    const re = new RegExp(`(?:^|[,{\\s])${key}\\s*:\\s*(?:"([^"\\\\]*(?:\\\\.[^"\\\\]*)*)"|'([^'\\\\]*(?:\\\\.[^'\\\\]*)*)'|\`([^\`\\\\]*(?:\\\\.[^\`\\\\]*)*)\`)`, 'm');
+    const m = objChunk.match(re);
+    const val = m?.[1] ?? m?.[2] ?? m?.[3] ?? '';
+    if (val) {
+      return val.replace(/\\n/g, ' ').replace(/\\(['"`\\])/g, '$1').replace(/\s+/g, ' ').trim();
+    }
+  }
+  return '';
+}
+
+export function extractProductsFromBundleCode(code: string, baseUrl: string, fallbackStatus: 'Tersedia' | 'Pre-Order'): DetectedStoreProduct[] {
+  const results: DetectedStoreProduct[] = [];
+  const seenTitles = new Set<string>();
+  const objectRe = /\{[^{}]{12,950}\}/g;
+  let match: RegExpExecArray | null;
+  let scanned = 0;
+
+  while ((match = objectRe.exec(code)) !== null && scanned < 1500 && results.length < 20) {
+    scanned++;
+    const chunk = match[0];
+    if (!/\b(?:price|harga)\s*:/i.test(chunk)) continue;
+
+    const priceMatch = chunk.match(/\b(?:price|harga)\s*:\s*(\d+(?:\.\d+)?(?:e[+-]?\d+)?)/i);
+    const price = priceMatch?.[1] ? parseJsNumericPrice(priceMatch[1]) : undefined;
+    if (price === undefined) continue;
+
+    const title = parseJsStringField(chunk, ['name', 'title', 'nama', 'productName', 'menuName']);
+    if (!title || title.length < 3 || title.length > 140) continue;
+    if (/\$\{/.test(title)) continue;
+    const key = title.toLowerCase();
+    if (seenTitles.has(key)) continue;
+
+    const description =
+      parseJsStringField(chunk, ['description', 'desc', 'deskripsi', 'itemsText', 'subtitle', 'meta']) || '';
+    const promoBadge = parseJsStringField(chunk, ['badge', 'label', 'promo']) || '';
+    const rawCat = parseJsStringField(chunk, ['category', 'kategori']) || '';
+    const rawImage = parseJsStringField(chunk, ['image', 'imageUrl', 'img', 'photo', 'thumbnail']);
+    let imageUrl = '';
+    if (rawImage && !rawImage.startsWith('/src/') && !rawImage.includes('${')) {
+      imageUrl = resolveSafeCandidateUrl(rawImage, baseUrl);
+    }
+
+    const category = detectCategoryFromText(`${title} ${rawCat} ${description}`);
+    const unit = detectUnitFromProduct(title, category);
+
+    seenTitles.add(key);
+    results.push({
+      title: title.slice(0, 140),
+      price,
+      unit,
+      category,
+      status: fallbackStatus,
+      description: description ? description.slice(0, 500) : undefined,
+      imageUrl: imageUrl || undefined,
+      promoBadge: promoBadge ? promoBadge.slice(0, 40) : undefined,
+    });
+  }
+
+  return results;
+}
+
+function extractSameOriginModuleScriptUrls(html: string, finalUrl: string): string[] {
+  const out: string[] = [];
+  let originHost = '';
+  try {
+    originHost = new URL(finalUrl).hostname.toLowerCase();
+  } catch {
+    return out;
+  }
+  const scriptTags = html.match(/<script\b[^>]*src\s*=\s*(?:"([^"]+)"|'([^']+)')[^>]*>/gi) || [];
+  for (const tag of scriptTags.slice(0, 8)) {
+    const srcMatch = tag.match(/\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)')/i);
+    const src = srcMatch?.[1] || srcMatch?.[2] || '';
+    if (!src) continue;
+    const abs = resolveSafeCandidateUrl(src, finalUrl);
+    if (!abs) continue;
+    try {
+      const parsed = new URL(abs);
+      if (parsed.hostname.toLowerCase() !== originHost) continue;
+      if (!/\.m?js(\?|$)/i.test(parsed.pathname)) continue;
+      out.push(abs);
+      if (out.length >= 2) break;
+    } catch {
+      // skip invalid
+    }
+  }
+  return out;
+}
+
+function extractStoreHoursFromCodeOrHtml(text: string): string {
+  const m = text.match(/start\s*:\s*['"`](\d{2}:\d{2})['"`][^}]{0,40}end\s*:\s*['"`](\d{2}:\d{2})['"`]/i);
+  if (m?.[1] && m?.[2]) {
+    const m2 = text.match(/start2\s*:\s*['"`](\d{2}:\d{2})['"`][^}]{0,40}end2\s*:\s*['"`](\d{2}:\d{2})['"`]/i);
+    return m2?.[1] && m2?.[2]
+      ? `${m[1]}–${m[2]} & ${m2[1]}–${m2[2]} WIB`
+      : `${m[1]} – ${m[2]} WIB`;
+  }
+  const hourLine = text.match(/(?:Buka|Jam\s*(?:Buka|Operasional))[:\s]*([0-9]{1,2}[.:][0-9]{2}\s*[-–]\s*[0-9]{1,2}[.:][0-9]{2}(?:\s*WIB)?)/i);
+  return hourLine?.[1] ? hourLine[1].trim() : '';
+}
+
+function extractBodyHeroImage(html: string): string {
+  const imgTags = html.match(/<img\b[^>]*>/gi) || [];
+  for (const tag of imgTags.slice(0, 25)) {
+    const srcMatch =
+      tag.match(/\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)')/i) ||
+      tag.match(/\bdata-src\s*=\s*(?:"([^"]+)"|'([^']+)')/i);
+    const candidate = (srcMatch?.[1] || srcMatch?.[2] || '').trim();
+    if (!candidate) continue;
+    if (/^(data:|blob:|javascript:)/i.test(candidate)) continue;
+    if (/favicon|spacer|pixel|1x1|blank\.gif|transparent|emoji/i.test(candidate)) continue;
+    return candidate;
+  }
+  return '';
+}
+
+function extractHomepageLinks(
+  html: string,
+  baseUrl: string,
+  jsonLdItems: Array<{ label: string; url: string }>
+): Array<{ label: string; url: string }> {
+  const out: Array<{ label: string; url: string }> = [];
+  const seenUrls = new Set<string>();
+  const seenLabels = new Set<string>();
+
+  const pushLink = (rawLabel: string, rawUrl: string) => {
+    if (out.length >= 6) return;
+    const label = rawLabel.replace(/\s+/g, ' ').trim();
+    if (label.length < 3 || label.length > 42) return;
+    if (/^(login|masuk|daftar|register|sign\s*in|sign\s*up|privacy|kebijakan|terms|syarat|cookie|skip|menu|home|beranda)$/i.test(label)) {
+      return;
+    }
+    const safeUrl = resolveSafeCandidateUrl(rawUrl, baseUrl);
+    if (!safeUrl) return;
+    const labelKey = label.toLowerCase();
+    if (seenUrls.has(safeUrl) || seenLabels.has(labelKey)) return;
+    seenUrls.add(safeUrl);
+    seenLabels.add(labelKey);
+    out.push({ label, url: safeUrl });
+  };
+
+  for (const item of jsonLdItems) {
+    pushLink(item.label, item.url);
+  }
+
+  const anchorRe = /<a\b[^>]*?href\s*=\s*(?:"([^"]+)"|'([^']+)')[^>]*>([\s\S]*?)<\/a>/gi;
+  let m: RegExpExecArray | null;
+  let scanned = 0;
+  while ((m = anchorRe.exec(html)) !== null && scanned < 80 && out.length < 6) {
+    scanned++;
+    const href = (m[1] || m[2] || '').trim();
+    if (!href || href.startsWith('#') || /^(javascript|mailto|tel):/i.test(href)) continue;
+    const label = stripTags(m[3] || '');
+    if (!label) continue;
+    pushLink(label, href);
+  }
+
+  return out;
+}
+
+function extractJsonLdStoreData(html: string): {
+  image: string;
+  title: string;
+  description: string;
+  price?: number;
+  whatsapp: string;
+  address: string;
+  items: Array<{ label: string; url: string }>;
+  products: DetectedStoreProduct[];
+} {
+  const result = {
+    image: '',
+    title: '',
+    description: '',
+    price: undefined as number | undefined,
+    whatsapp: '',
+    address: '',
+    items: [] as Array<{ label: string; url: string }>,
+    products: [] as DetectedStoreProduct[],
+  };
+  const scripts = html.match(/<script[^>]*type\s*=\s*["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi) || [];
+  for (const scriptTag of scripts.slice(0, 8)) {
+    const inner = scriptTag.replace(/^<script[^>]*>/i, '').replace(/<\/script>$/i, '').trim();
+    if (!inner || inner.length > 200_000) continue;
+    try {
+      const parsed = JSON.parse(inner);
+      const nodes = Array.isArray(parsed)
+        ? parsed
+        : parsed?.['@graph'] && Array.isArray(parsed['@graph'])
+          ? parsed['@graph']
+          : [parsed];
+      for (const node of nodes) {
+        if (!node || typeof node !== 'object') continue;
+        let nodeImg = '';
+        const img = node.image || node.logo;
+        if (typeof img === 'string') nodeImg = img;
+        else if (Array.isArray(img) && typeof img[0] === 'string') nodeImg = img[0];
+        else if (img && typeof img.url === 'string') nodeImg = img.url;
+        if (!result.image && nodeImg) result.image = nodeImg;
+
+        if (!result.title && typeof node.name === 'string') {
+          result.title = node.name.trim();
+        }
+        if (!result.description && typeof node.description === 'string') {
+          result.description = node.description.trim();
+        }
+        if (!result.whatsapp && typeof node.telephone === 'string') {
+          result.whatsapp = extractIndonesianWhatsapp(node.telephone);
+        }
+        if (!result.address && node.address) {
+          const addr = node.address;
+          if (typeof addr === 'string') result.address = addr.trim();
+          else if (typeof addr === 'object') {
+            const parts = [addr.streetAddress, addr.addressLocality, addr.addressRegion]
+              .filter((x) => typeof x === 'string' && x.trim())
+              .map((x) => x.trim());
+            if (parts.length) result.address = parts.join(', ').slice(0, 200);
+          }
+        }
+        let nodePrice: number | undefined;
+        if (node.offers) {
+          const offer = Array.isArray(node.offers) ? node.offers[0] : node.offers;
+          const rawPrice = Number(offer?.price ?? offer?.lowPrice);
+          if (Number.isFinite(rawPrice) && rawPrice > 0 && rawPrice <= 1_000_000_000) {
+            nodePrice = Math.round(rawPrice);
+            if (result.price === undefined) result.price = nodePrice;
+          }
+        }
+
+        const nodeType = String(node['@type'] || '');
+        if (/Product|MenuItem|Food|Offer/i.test(nodeType) && typeof node.name === 'string' && node.name.trim()) {
+          const cat = detectCategoryFromText(`${node.name} ${node.description || ''}`);
+          result.products.push({
+            title: node.name.trim().slice(0, 140),
+            price: nodePrice,
+            unit: detectUnitFromProduct(node.name, cat),
+            category: cat,
+            description: typeof node.description === 'string' ? node.description.trim().slice(0, 500) : undefined,
+            imageUrl: nodeImg || undefined,
+          });
+        }
+
+        if (Array.isArray(node.itemListElement)) {
+          for (const el of node.itemListElement.slice(0, 10)) {
+            const target = el?.item || el;
+            const name = typeof target?.name === 'string' ? target.name.trim() : '';
+            const url = typeof target?.url === 'string' ? target.url.trim() : typeof el?.url === 'string' ? el.url.trim() : '';
+            const offer = target?.offers ? (Array.isArray(target.offers) ? target.offers[0] : target.offers) : null;
+            const itemPrice = Number(offer?.price ?? offer?.lowPrice);
+            if (name && url) {
+              result.items.push({ label: name, url });
+            }
+            if (name && Number.isFinite(itemPrice) && itemPrice > 0) {
+              const cat = detectCategoryFromText(`${name} ${target?.description || ''}`);
+              result.products.push({
+                title: name.slice(0, 140),
+                price: Math.round(itemPrice),
+                unit: detectUnitFromProduct(name, cat),
+                category: cat,
+                description: typeof target?.description === 'string' ? target.description.trim().slice(0, 500) : undefined,
+              });
+            }
+          }
+        }
+      }
+    } catch {
+      // ignore malformed JSON-LD
+    }
+  }
+  return result;
+}
+
+export function extractStorePreviewFromHtml(html: string, finalUrl: string) {
+  let host = '';
+  try {
+    host = new URL(finalUrl).hostname.replace(/^www\./i, '');
+  } catch {
+    host = '';
+  }
+
+  const jsonLd = extractJsonLdStoreData(html);
+  const ogImage =
+    extractMetaContent(html, 'property', 'og:image:secure_url') ||
+    extractMetaContent(html, 'property', 'og:image:url') ||
+    extractMetaContent(html, 'property', 'og:image') ||
+    extractMetaContent(html, 'name', 'og:image') ||
+    extractMetaContent(html, 'name', 'twitter:image') ||
+    extractMetaContent(html, 'property', 'twitter:image') ||
+    extractMetaContent(html, 'name', 'twitter:image:src') ||
+    extractMetaContent(html, 'itemprop', 'image') ||
+    jsonLd.image ||
+    extractLinkHref(html, /^image_src$/i) ||
+    extractBodyHeroImage(html) ||
+    '';
+
+  const iconHref =
+    extractLinkHref(html, /apple-touch-icon/i) ||
+    extractLinkHref(html, /\bicon\b/i) ||
+    '';
+
+  const titleTagMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+  const rawTitle =
+    extractMetaContent(html, 'property', 'og:title') ||
+    extractMetaContent(html, 'name', 'twitter:title') ||
+    jsonLd.title ||
+    (titleTagMatch?.[1] ? decodeHtmlEntities(titleTagMatch[1].replace(/\s+/g, ' ').trim()) : '');
+
+  const description =
+    extractMetaContent(html, 'property', 'og:description') ||
+    extractMetaContent(html, 'name', 'description') ||
+    jsonLd.description ||
+    '';
+
+  const rawSiteName = extractMetaContent(html, 'property', 'og:site_name');
+  const titleStorePrefix = rawTitle ? rawTitle.split(/\s*[—|–-]\s*/)[0]?.trim() : '';
+  const storeName = (rawSiteName || titleStorePrefix || host).slice(0, 120);
+
+  const rawThemeColor = extractMetaContent(html, 'name', 'theme-color');
+  const themeColor = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(rawThemeColor) ? rawThemeColor : '';
+
+  const imageUrl = resolveSafeCandidateUrl(ogImage, finalUrl);
+  const extractedIconUrl = resolveSafeCandidateUrl(iconHref, finalUrl);
+  const fallbackFavicon = host
+    ? `https://www.google.com/s2/favicons?domain=${encodeURIComponent(host)}&sz=128`
+    : '';
+  const homepageLinks = extractHomepageLinks(html, finalUrl, jsonLd.items);
+  const platformName = detectPlatformName(host);
+
+  const combinedText = `${rawTitle} ${description} ${stripTags(html.slice(0, 25000))}`;
+  const whatsapp = jsonLd.whatsapp || extractIndonesianWhatsapp(`${description} ${html.slice(0, 40000)}`);
+  const storeAddress = jsonLd.address || extractAddressSnippet(`${description} ${rawTitle}`);
+  const storeHours = extractStoreHoursFromCodeOrHtml(html);
+  const suggestedStatus: 'Tersedia' | 'Pre-Order' = /\b(pre[\s-]*order|\(po\)|sistem\s+po)\b/i.test(combinedText)
+    ? 'Pre-Order'
+    : 'Tersedia';
+  const suggestedCategory = detectCategoryFromText(`${rawTitle} ${description}`);
+  const suggestedUnit = detectUnitFromProduct(`${rawTitle} ${description}`, suggestedCategory);
+
+  return {
+    siteName: storeName.slice(0, 80),
+    storeName,
+    host,
+    platformName,
+    themeColor,
+    title: rawTitle.slice(0, 160),
+    description: description.slice(0, 500),
+    price: jsonLd.price,
+    whatsapp,
+    storeAddress,
+    storeHours,
+    suggestedCategory,
+    suggestedUnit,
+    suggestedStatus,
+    imageUrl,
+    iconUrl: extractedIconUrl || fallbackFavicon,
+    faviconUrl: fallbackFavicon,
+    homepageLinks,
+    detectedProducts: jsonLd.products,
+  };
+}
+
+export function registerMarketplacePreviewRoutes(
+  app: express.Express,
+  requireAuth: express.RequestHandler
+) {
+  app.post('/api/marketplace/link-preview', requireAuth, async (req, res) => {
+    try {
+      const normalized = normalizeExternalUrl(String(req.body?.url || ''));
+      if (!normalized) {
+        return res.status(400).json({
+          ok: false,
+          error: 'Format URL toko/website tidak valid. Gunakan https://...',
+        });
+      }
+
+      const host = new URL(normalized).hostname.replace(/^www\./i, '');
+      const platformName = detectPlatformName(host);
+      const defaultFavicon = `https://www.google.com/s2/favicons?domain=${encodeURIComponent(host)}&sz=128`;
+
+      // Short-circuit direct image URLs
+      if (IMAGE_EXT_RE.test(normalized)) {
+        return res.json({
+          ok: true,
+          preview: {
+            sourceUrl: normalized,
+            siteName: host,
+            storeName: host,
+            host,
+            platformName,
+            themeColor: '',
+            title: '',
+            description: '',
+            imageUrl: normalized,
+            proxiedImageUrl: `/api/marketplace/image-proxy?url=${encodeURIComponent(normalized)}`,
+            iconUrl: defaultFavicon,
+            faviconUrl: defaultFavicon,
+            homepageLinks: [],
+            detectedProducts: [],
+            iframeAllowed: false,
+            isDirectImage: true,
+          },
+        });
+      }
+
+      const readLimitedText = async (resp: Response, clearTimer: () => void, maxBytes = MAX_HTML_BYTES, stopOnBody = true): Promise<string> => {
+        try {
+          const reader = resp.body?.getReader();
+          if (!reader) return (await resp.text()).slice(0, maxBytes);
+          const decoder = new TextDecoder('utf-8');
+          let out = '';
+          let bytes = 0;
+          while (bytes < maxBytes) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            bytes += value.byteLength;
+            out += decoder.decode(value, { stream: true });
+            if (stopOnBody && bytes > 550_000 && /<\/body>/i.test(out)) {
+              break;
+            }
+          }
+          reader.cancel().catch(() => {});
+          return out;
+        } finally {
+          clearTimer();
+        }
+      };
+
+      const attemptAgents = [
+        'facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)',
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+      ];
+
+      let bestExtracted: ReturnType<typeof extractStorePreviewFromHtml> | null = null;
+      let bestHtml = '';
+      let bestFinalUrl = normalized;
+      let bestIframeAllowed = false;
+      let lastErrorMsg = '';
+      let lastStatus = 0;
+
+      for (const ua of attemptAgents) {
+        let fetchResult: { response: Response; finalUrl: string; clearTimer: () => void };
+        try {
+          fetchResult = await safeFetchWithRedirects(normalized, {
+            timeoutMs: PREVIEW_TIMEOUT_MS,
+            accept: 'text/html,application/xhtml+xml,image/*;q=0.9,*/*;q=0.5',
+            userAgent: ua,
+          });
+        } catch (err: any) {
+          lastErrorMsg =
+            err?.name === 'AbortError'
+              ? 'Waktu habis saat mengambil pratinjau toko.'
+              : err?.message || 'Tidak dapat mengakses situs toko.';
+          continue;
+        }
+
+        const { response, finalUrl, clearTimer } = fetchResult;
+        bestFinalUrl = finalUrl;
+        lastStatus = response.status;
+        const contentType = String(response.headers.get('content-type') || '').toLowerCase();
+
+        if (contentType.startsWith('image/')) {
+          clearTimer();
+          return res.json({
+            ok: true,
+            preview: {
+              sourceUrl: finalUrl,
+              siteName: host,
+              storeName: host,
+              host,
+              platformName,
+              themeColor: '',
+              title: '',
+              description: '',
+              imageUrl: finalUrl,
+              proxiedImageUrl: `/api/marketplace/image-proxy?url=${encodeURIComponent(finalUrl)}`,
+              iconUrl: defaultFavicon,
+              faviconUrl: defaultFavicon,
+              homepageLinks: [],
+              detectedProducts: [],
+              iframeAllowed: false,
+              isDirectImage: true,
+            },
+          });
+        }
+
+        if (!response.ok) {
+          clearTimer();
+          continue;
+        }
+
+        const iframeOk = isIframeAllowedByHeaders(response.headers, finalUrl);
+        const html = await readLimitedText(response, clearTimer, MAX_HTML_BYTES, true);
+        const extracted = extractStorePreviewFromHtml(html, finalUrl);
+        if (!bestExtracted || (!bestExtracted.imageUrl && extracted.imageUrl) || (extracted.detectedProducts.length > bestExtracted.detectedProducts.length)) {
+          bestExtracted = extracted;
+          bestHtml = html;
+          bestIframeAllowed = iframeOk;
+        }
+        if (extracted.imageUrl && extracted.detectedProducts.length > 0) {
+          bestExtracted = extracted;
+          bestHtml = html;
+          bestIframeAllowed = iframeOk;
+          break;
+        }
+      }
+
+      if (!bestExtracted) {
+        const warning =
+          lastStatus > 0
+            ? `Situs toko menolak akses otomatis (HTTP ${lastStatus}). Anda dapat mengisi detail produk secara manual di bawah.`
+            : lastErrorMsg || 'Tidak dapat mengakses situs toko.';
+        return res.json({
+          ok: true,
+          partial: true,
+          warning,
+          preview: {
+            sourceUrl: bestFinalUrl,
+            siteName: host,
+            storeName: host,
+            host,
+            platformName,
+            themeColor: '',
+            title: '',
+            description: '',
+            imageUrl: '',
+            proxiedImageUrl: '',
+            iconUrl: defaultFavicon,
+            faviconUrl: defaultFavicon,
+            homepageLinks: [],
+            detectedProducts: [],
+            iframeAllowed: false,
+            isDirectImage: false,
+          },
+        });
+      }
+
+      // If few/no products came from HTML/JSON-LD, safely inspect same-origin SPA JS bundle(s) for menu/product data
+      let detectedProducts = [...bestExtracted.detectedProducts];
+      let extraHours = bestExtracted.storeHours;
+      let extraWhatsapp = bestExtracted.whatsapp;
+
+      if (detectedProducts.length === 0 && bestHtml) {
+        const scriptUrls = extractSameOriginModuleScriptUrls(bestHtml, bestFinalUrl);
+        for (const scriptUrl of scriptUrls) {
+          try {
+            const { response, clearTimer } = await safeFetchWithRedirects(scriptUrl, {
+              timeoutMs: 4500,
+              accept: 'application/javascript,text/javascript,*/*',
+            });
+            if (!response.ok) {
+              clearTimer();
+              continue;
+            }
+            const jsCode = await readLimitedText(response, clearTimer, 750_000, false);
+            const bundleProducts = extractProductsFromBundleCode(
+              jsCode,
+              bestFinalUrl,
+              bestExtracted.suggestedStatus
+            );
+            if (bundleProducts.length > 0) {
+              detectedProducts = bundleProducts;
+            }
+            if (!extraHours) {
+              extraHours = extractStoreHoursFromCodeOrHtml(jsCode);
+            }
+            if (!extraWhatsapp) {
+              extraWhatsapp = extractIndonesianWhatsapp(jsCode);
+            }
+            if (detectedProducts.length > 0) break;
+          } catch {
+            // ignore script inspection failures safely
+          }
+        }
+      }
+
+      const firstDetected = detectedProducts[0];
+      const bestImage = bestExtracted.imageUrl || firstDetected?.imageUrl || '';
+      const bestPrice = bestExtracted.price ?? firstDetected?.price;
+      const bestCategory =
+        firstDetected?.category && firstDetected.category !== 'Lainnya'
+          ? firstDetected.category
+          : bestExtracted.suggestedCategory;
+      const bestUnit = firstDetected?.unit || bestExtracted.suggestedUnit;
+
+      return res.json({
+        ok: true,
+        partial: !bestImage && detectedProducts.length === 0,
+        warning:
+          detectedProducts.length > 0
+            ? `Berhasil mendeteksi ${detectedProducts.length} produk/menu dari link toko.`
+            : !bestImage
+              ? 'Tampilan halaman awal toko dimuat. Data toko sudah diisi otomatis dan siap dilengkapi.'
+              : undefined,
+        preview: {
+          sourceUrl: bestFinalUrl,
+          ...bestExtracted,
+          whatsapp: extraWhatsapp || bestExtracted.whatsapp,
+          storeHours: extraHours || bestExtracted.storeHours,
+          suggestedCategory: bestCategory,
+          suggestedUnit: bestUnit,
+          price: bestPrice,
+          imageUrl: bestImage,
+          proxiedImageUrl: bestImage
+            ? `/api/marketplace/image-proxy?url=${encodeURIComponent(bestImage)}`
+            : '',
+          detectedProducts,
+          iframeAllowed: bestIframeAllowed,
+          isDirectImage: false,
+        },
+      });
+    } catch (err: any) {
+      console.error('Marketplace link preview error:', err?.message || err);
+      return res.status(500).json({ ok: false, error: 'Gagal memuat pratinjau link toko.' });
+    }
+  });
+
+  // SSRF-safe image proxy to load hotlink-protected store images cleanly
+  app.get('/api/marketplace/image-proxy', async (req, res) => {
+    let clearTimer = () => {};
+    try {
+      const normalized = normalizeExternalUrl(String(req.query.url || ''));
+      if (!normalized) {
+        return res.status(400).send('Invalid image URL');
+      }
+
+      const result = await safeFetchWithRedirects(normalized, {
+        timeoutMs: PROXY_TIMEOUT_MS,
+        accept: 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
+      });
+      clearTimer = result.clearTimer;
+      const { response } = result;
+
+      if (!response.ok) {
+        return res.status(502).send('Upstream image error');
+      }
+
+      const contentType = String(response.headers.get('content-type') || '').toLowerCase();
+      if (!contentType.startsWith('image/')) {
+        return res.status(415).send('Not an image');
+      }
+
+      const contentLength = Number(response.headers.get('content-length') || 0);
+      if (contentLength > MAX_IMAGE_BYTES) {
+        return res.status(413).send('Image too large');
+      }
+
+      const buf = Buffer.from(await response.arrayBuffer());
+      if (buf.byteLength > MAX_IMAGE_BYTES) {
+        return res.status(413).send('Image too large');
+      }
+
+      const cleanContentType = contentType.split(';')[0] || 'image/jpeg';
+      res.setHeader('Content-Type', cleanContentType);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+      if (cleanContentType.includes('svg') || cleanContentType.includes('xml')) {
+        res.setHeader('Content-Disposition', 'attachment');
+      }
+      res.setHeader('Cache-Control', 'public, max-age=3600');
+      return res.status(200).send(buf);
+    } catch {
+      return res.status(502).send('Failed to load image');
+    } finally {
+      clearTimer();
+    }
+  });
+}

@@ -19,12 +19,15 @@ import {
   Loader2,
   AlertCircle,
   Send,
+  Upload,
+  MapPin,
 } from 'lucide-react';
 import QRCode from 'react-qr-code';
 import { doc, setDoc, updateDoc } from 'firebase/firestore';
 import { db, auth } from '../../firebase';
 import { authFetch } from '../../utils/authFetch';
 import { handleFirestoreError, OperationType } from '../../utils/firebaseUtils';
+import { uploadMedia } from '../../utils/uploadUtils';
 import { useToast } from '../Toast';
 import { cn } from '../../lib/utils';
 import {
@@ -40,6 +43,7 @@ import {
   type MarketplaceItem,
   type MarketplaceOrder,
   type MarketplacePaymentConfig,
+  type MarketplaceProductVariant,
   type PaymentMethodId,
   type ShippingMethod,
 } from '../../types/marketplacePayment';
@@ -48,6 +52,7 @@ interface MarketplaceCheckoutModalProps {
   isOpen: boolean;
   onClose: () => void;
   item: MarketplaceItem | null;
+  initialVariant?: MarketplaceProductVariant | null;
   existingOrder?: MarketplaceOrder | null;
   user: { uid: string; email?: string | null; displayName?: string | null } | null;
   userData: Record<string, any> | null;
@@ -61,6 +66,7 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
   isOpen,
   onClose,
   item,
+  initialVariant = null,
   existingOrder,
   user,
   userData,
@@ -75,6 +81,7 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
   const [activeOrder, setActiveOrder] = useState<MarketplaceOrder | null>(null);
 
   const [quantity, setQuantity] = useState(1);
+  const [selectedVariant, setSelectedVariant] = useState<MarketplaceProductVariant | null>(null);
   const [shippingMethod, setShippingMethod] = useState<ShippingMethod>('Ambil di Sekretariat');
   const [shippingAddress, setShippingAddress] = useState('');
   const [notes, setNotes] = useState('');
@@ -85,6 +92,7 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
   const [isCreating, setIsCreating] = useState(false);
   const [isCheckingStatus, setIsCheckingStatus] = useState(false);
   const [isConfirming, setIsConfirming] = useState(false);
+  const [isUploadingProof, setIsUploadingProof] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [warningMsg, setWarningMsg] = useState<string | null>(null);
 
@@ -173,7 +181,9 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
       setStep('invoice');
     } else if (item) {
       setActiveOrder(null);
-      setQuantity(1);
+      setQuantity(Math.max(1, item.minOrder || 1));
+      const itemVariants = Array.isArray(item.variants) ? item.variants : [];
+      setSelectedVariant(initialVariant || (itemVariants.length > 0 ? itemVariants[0] : null));
       setShippingMethod(
         item.category === 'Jasa Desain & Media' ? 'Layanan Digital' : 'Ambil di Sekretariat'
       );
@@ -194,7 +204,7 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
       setStep('checkout');
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen, existingOrder?.orderId, item?.id, user?.uid]);
+  }, [isOpen, existingOrder?.orderId, item?.id, initialVariant?.name, user?.uid]);
 
   useEffect(() => {
     if (!isOpen || step !== 'invoice' || !activeOrder) return;
@@ -222,7 +232,11 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
 
   if (!isOpen || (!item && !activeOrder)) return null;
 
-  const subtotalPreview = item ? item.price * quantity : 0;
+  const minQty = item ? Math.max(1, item.minOrder || 1) : 1;
+  const effectiveUnitPrice = item
+    ? Math.max(0, item.price + (selectedVariant?.priceDelta || 0))
+    : 0;
+  const subtotalPreview = item ? effectiveUnitPrice * quantity : 0;
 
   const handleCopy = async (key: string, value: string, label: string) => {
     try {
@@ -265,8 +279,8 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
         body: JSON.stringify({
           orderId,
           itemId: item.id,
-          itemTitle: item.title,
-          unitPrice: item.price,
+          itemTitle: selectedVariant ? `${item.title} (${selectedVariant.name})` : item.title,
+          unitPrice: effectiveUnitPrice,
           quantity,
           shippingFee: 0,
           method: selectedMethod,
@@ -285,15 +299,24 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
         setWarningMsg(String(gwData.warning));
       }
 
+      const safeThumb =
+        item.imageUrl &&
+        (isSafeHttpUrl(item.imageUrl) ||
+          item.imageUrl.startsWith('/uploads/') ||
+          item.imageUrl.startsWith('/api/media/'))
+          ? item.imageUrl.trim().slice(0, 1000)
+          : '';
+
       const nowIso = new Date().toISOString();
       const orderPayload: Omit<MarketplaceOrder, 'id'> = {
         orderId,
         itemId: item.id.slice(0, 160),
         itemTitle: item.title.slice(0, 160),
-        itemImageUrl: isSafeHttpUrl(item.imageUrl) ? item.imageUrl!.trim().slice(0, 1000) : '',
+        itemImageUrl: safeThumb,
+        ...(selectedVariant ? { variantName: selectedVariant.name.slice(0, 80) } : {}),
         sellerUid: item.sellerUid.slice(0, 160),
         sellerName: item.sellerName.slice(0, 140),
-        sellerPimpinan: item.pimpinanName.slice(0, 180),
+        sellerPimpinan: (item.storeName || item.pimpinanName).slice(0, 180),
         sellerWhatsapp: normalizeWhatsApp(item.whatsapp).slice(0, 30) || '62000000',
         buyerUid: user.uid,
         buyerName: nameClean.slice(0, 140),
@@ -301,8 +324,14 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
         buyerPhone: phoneClean.slice(0, 30),
         shippingMethod,
         shippingAddress: shippingAddress.trim().slice(0, 500),
-        notes: notes.trim().slice(0, 600),
-        unitPrice: item.price,
+        notes: [
+          selectedVariant ? `Varian: ${selectedVariant.name}` : '',
+          notes.trim(),
+        ]
+          .filter(Boolean)
+          .join(' · ')
+          .slice(0, 600),
+        unitPrice: effectiveUnitPrice,
         quantity,
         subtotal: gwData.subtotal,
         shippingFee: gwData.shippingFee || 0,
@@ -380,12 +409,34 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
     }
   };
 
+  const handleUploadProofPhoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !user) return;
+    setIsUploadingProof(true);
+    try {
+      const uploaded = await uploadMedia(file, 'marketplace', user.uid);
+      setProofUrl(uploaded);
+      showToast('Foto bukti transfer berhasil diunggah.', 'success');
+    } catch (err: any) {
+      showToast(err?.message || 'Gagal mengunggah bukti transfer.', 'error');
+    } finally {
+      setIsUploadingProof(false);
+    }
+  };
+
   const handleSubmitConfirmation = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeOrder || !user) return;
-    const cleanProofUrl = isSafeHttpUrl(proofUrl) ? proofUrl.trim().slice(0, 1000) : '';
-    if (proofUrl.trim() && !cleanProofUrl) {
-      showToast('URL bukti transfer harus diawali https:// atau http://', 'error');
+    const trimmedProof = proofUrl.trim();
+    const cleanProofUrl =
+      isSafeHttpUrl(trimmedProof) ||
+      trimmedProof.startsWith('/uploads/') ||
+      trimmedProof.startsWith('/api/media/')
+        ? trimmedProof.slice(0, 1000)
+        : '';
+    if (trimmedProof && !cleanProofUrl) {
+      showToast('URL bukti transfer tidak valid.', 'error');
       return;
     }
 
@@ -424,7 +475,7 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
     const lines = [
       `Assalamu'alaikum, saya ingin mengonfirmasi pesanan Marketplace Pimpinan Caruban Core:`,
       `• Order ID: *${order.orderId}*`,
-      `• Produk: ${order.itemTitle} (x${order.quantity})`,
+      `• Produk: ${order.itemTitle}${order.variantName ? ` (${order.variantName})` : ''} (x${order.quantity})`,
       `• Total: *${formatRupiah(order.totalAmount)}*`,
       `• Metode: ${PAYMENT_METHOD_LABELS[order.paymentMethod]}`,
       `• Pengiriman: ${order.shippingMethod}`,
@@ -478,46 +529,100 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
         {step === 'checkout' && item ? (
           <form onSubmit={handleCreateOrder} className="p-5 overflow-y-auto space-y-5 text-xs">
             {/* Product Summary */}
-            <div className="flex items-center gap-3 p-3 rounded-2xl bg-[var(--bg-app)] border border-[var(--border-main)]">
-              <div className="w-16 h-16 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] overflow-hidden shrink-0 flex items-center justify-center">
-                {isSafeHttpUrl(item.imageUrl) ? (
-                  <img
-                    src={item.imageUrl}
-                    alt={item.title}
-                    referrerPolicy="no-referrer"
-                    className="w-full h-full object-cover"
-                  />
-                ) : (
-                  <Building2 size={22} className="text-[var(--text-muted)] opacity-50" />
-                )}
+            <div className="p-3 rounded-2xl bg-[var(--bg-app)] border border-[var(--border-main)] space-y-2.5">
+              <div className="flex items-center gap-3">
+                <div className="w-16 h-16 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] overflow-hidden shrink-0 flex items-center justify-center">
+                  {item.imageUrl &&
+                  (isSafeHttpUrl(item.imageUrl) ||
+                    item.imageUrl.startsWith('/uploads/') ||
+                    item.imageUrl.startsWith('/api/media/')) ? (
+                    <img
+                      src={item.imageUrl}
+                      alt={item.title}
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <Building2 size={22} className="text-[var(--text-muted)] opacity-50" />
+                  )}
+                </div>
+                <div className="flex-1 min-w-0">
+                  <p className="font-black text-sm line-clamp-1">{item.title}</p>
+                  <p className="text-[11px] text-[var(--text-muted)] truncate">
+                    {item.storeName ? `${item.storeName} · ${item.pimpinanName}` : item.pimpinanName}
+                  </p>
+                  <p className="text-sm font-black text-emerald-600 dark:text-emerald-400 tabular-nums mt-0.5">
+                    {formatRupiah(effectiveUnitPrice)}
+                    {item.unit && <span className="text-[10px] font-medium text-[var(--text-muted)]"> / {item.unit}</span>}
+                  </p>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setQuantity((q) => Math.max(minQty, q - 1))}
+                    className="w-7 h-7 rounded-lg border border-[var(--border-main)] bg-[var(--bg-card)] flex items-center justify-center cursor-pointer"
+                    aria-label="Kurangi jumlah"
+                  >
+                    <Minus size={13} />
+                  </button>
+                  <span className="w-7 text-center font-black tabular-nums">{quantity}</span>
+                  <button
+                    type="button"
+                    onClick={() => setQuantity((q) => Math.min(1000, item.stock ? Math.min(item.stock, q + 1) : q + 1))}
+                    className="w-7 h-7 rounded-lg border border-[var(--border-main)] bg-[var(--bg-card)] flex items-center justify-center cursor-pointer"
+                    aria-label="Tambah jumlah"
+                  >
+                    <Plus size={13} />
+                  </button>
+                </div>
               </div>
-              <div className="flex-1 min-w-0">
-                <p className="font-black text-sm line-clamp-1">{item.title}</p>
-                <p className="text-[11px] text-[var(--text-muted)] truncate">{item.pimpinanName}</p>
-                <p className="text-sm font-black text-emerald-600 dark:text-emerald-400 tabular-nums mt-0.5">
-                  {formatRupiah(item.price)}
-                  {item.unit && <span className="text-[10px] font-medium text-[var(--text-muted)]"> / {item.unit}</span>}
-                </p>
-              </div>
-              <div className="flex items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setQuantity((q) => Math.max(1, q - 1))}
-                  className="w-7 h-7 rounded-lg border border-[var(--border-main)] bg-[var(--bg-card)] flex items-center justify-center cursor-pointer"
-                  aria-label="Kurangi jumlah"
-                >
-                  <Minus size={13} />
-                </button>
-                <span className="w-7 text-center font-black tabular-nums">{quantity}</span>
-                <button
-                  type="button"
-                  onClick={() => setQuantity((q) => Math.min(1000, item.stock ? Math.min(item.stock, q + 1) : q + 1))}
-                  className="w-7 h-7 rounded-lg border border-[var(--border-main)] bg-[var(--bg-card)] flex items-center justify-center cursor-pointer"
-                  aria-label="Tambah jumlah"
-                >
-                  <Plus size={13} />
-                </button>
-              </div>
+
+              {Array.isArray(item.variants) && item.variants.length > 0 && (
+                <div className="pt-2 border-t border-[var(--border-main)] space-y-1.5">
+                  <span className="text-[10px] font-bold text-[var(--text-muted)] block">
+                    Pilih Varian:
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {item.variants.map((v) => {
+                      const active = selectedVariant?.name === v.name;
+                      return (
+                        <button
+                          key={v.name}
+                          type="button"
+                          onClick={() => setSelectedVariant(v)}
+                          className={cn(
+                            'h-7 px-2.5 rounded-lg border text-[11px] font-semibold cursor-pointer transition-colors',
+                            active
+                              ? 'bg-emerald-600 border-emerald-600 text-white'
+                              : 'bg-[var(--bg-card)] border-[var(--border-main)] text-[var(--text-main)] hover:border-emerald-500/40'
+                          )}
+                        >
+                          {v.name}
+                          {v.priceDelta !== 0 && ` (${v.priceDelta > 0 ? '+' : ''}${formatRupiah(v.priceDelta)})`}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {(item.storeAddress || item.storeHours || minQty > 1) && (
+                <div className="pt-2 border-t border-[var(--border-main)] flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-[var(--text-muted)]">
+                  {item.storeAddress && (
+                    <span className="inline-flex items-center gap-1">
+                      <MapPin size={10} className="text-emerald-500 shrink-0" />
+                      {item.storeAddress}
+                    </span>
+                  )}
+                  {item.storeHours && (
+                    <span className="inline-flex items-center gap-1">
+                      <Clock size={10} className="text-emerald-500 shrink-0" />
+                      Buka {item.storeHours}
+                    </span>
+                  )}
+                  {minQty > 1 && <span className="font-semibold text-amber-600 dark:text-amber-400">Min. order {minQty}</span>}
+                </div>
+              )}
             </div>
 
             {/* Buyer Details */}
@@ -913,13 +1018,26 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
                       placeholder="No. referensi / nama pengirim"
                       className="h-9 px-3 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-main)]"
                     />
-                    <input
-                      type="url"
-                      value={proofUrl}
-                      onChange={(e) => setProofUrl(e.target.value)}
-                      placeholder="Link bukti transfer (opsional, https://...)"
-                      className="h-9 px-3 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-main)]"
-                    />
+                    <div className="flex gap-1.5">
+                      <input
+                        type="text"
+                        value={proofUrl}
+                        onChange={(e) => setProofUrl(e.target.value)}
+                        placeholder="Link / foto bukti bayar"
+                        className="flex-1 min-w-0 h-9 px-3 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-main)]"
+                      />
+                      <label className="h-9 px-2.5 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] hover:border-emerald-500/40 font-bold inline-flex items-center gap-1 shrink-0 cursor-pointer">
+                        {isUploadingProof ? <Loader2 size={12} className="animate-spin" /> : <Upload size={12} className="text-emerald-500" />}
+                        <span>Upload</span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          disabled={isUploadingProof}
+                          onChange={handleUploadProofPhoto}
+                          className="hidden"
+                        />
+                      </label>
+                    </div>
                   </div>
                   <input
                     type="text"

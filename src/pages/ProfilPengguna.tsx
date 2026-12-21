@@ -16,8 +16,7 @@ import imageCompression from 'browser-image-compression';
 import { uploadMedia } from '../utils/uploadUtils';
 import { Logo } from '../components/Logo';
 import { motion } from 'framer-motion';
-import { isBiometricAvailable, registerBiometric } from '../utils/biometricUtils';
-import { safeLocalStorage } from '../utils/safeStorage';
+import { loadLocalBiometricPrefs } from '../utils/biometricAuth';
 import { ContributionCalendar } from '../components/ContributionCalendar';
 import { DigitalMemberCard } from '../components/DigitalMemberCard';
 import { MemberQRModal } from '../components/MemberQRModal';
@@ -956,40 +955,50 @@ export default function ProfilPengguna() {
                 </div>
               </div>
 
-              {/* Login Biometrik */}
+              {/* Login Biometrik & Pengenalan Wajah */}
               <div className="py-3 flex items-center justify-between gap-3">
                 <div className="flex items-center gap-3 min-w-0">
                   <Fingerprint size={18} className="text-emerald-500 shrink-0" />
                   <div className="min-w-0">
-                    <p className="text-sm font-bold text-[var(--text-main)]">Login Biometrik</p>
-                    <p className="text-[11px] text-[var(--text-muted)]">Sidik jari atau wajah perangkat</p>
+                    <p className="text-sm font-bold text-[var(--text-main)]">Biometrik &amp; Pengenalan Wajah</p>
+                    <p className="text-[11px] text-[var(--text-muted)]">
+                      {(() => {
+                        const prefs = loadLocalBiometricPrefs();
+                        const passkeyOn = Boolean(
+                          userData?.biometricPasskeyEnabled ||
+                            (prefs?.email === (user?.email || '').toLowerCase() && prefs.passkeyEnabled)
+                        );
+                        const faceOn = Boolean(
+                          userData?.biometricFaceEnabled ||
+                            (prefs?.email === (user?.email || '').toLowerCase() && prefs.faceEnabled)
+                        );
+                        if (passkeyOn && faceOn) return 'Sidik Jari / Face ID & Pengenalan Wajah aktif';
+                        if (passkeyOn) return 'Sidik Jari / Face ID perangkat aktif';
+                        if (faceOn) return 'Pengenalan Wajah aktif';
+                        return 'Aktifkan Sidik Jari, Face ID, atau Pengenalan Wajah di Pengaturan';
+                      })()}
+                    </p>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    if (!user?.email) return;
-                    const available = await isBiometricAvailable();
-                    if (!available) {
-                      showToast('Biometrik tidak didukung di perangkat ini', 'error');
-                      return;
-                    }
-                    try {
-                      await registerBiometric(user.email);
-                      showToast('Biometrik berhasil didaftarkan', 'success');
-                    } catch (err: any) {
-                      showToast('Gagal daftar biometrik: ' + err.message, 'error');
-                    }
-                  }}
+                <Link
+                  to="/pengaturan"
                   className={cn(
-                    'px-3.5 py-2 rounded-xl text-xs font-bold transition-colors cursor-pointer shrink-0',
-                    safeLocalStorage.getItem(`biometric_cid_${user?.email}`)
-                      ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/25'
+                    'px-3.5 py-2 rounded-xl text-xs font-bold transition-colors shrink-0',
+                    userData?.biometricPasskeyEnabled ||
+                      userData?.biometricFaceEnabled ||
+                      (loadLocalBiometricPrefs()?.email === (user?.email || '').toLowerCase() &&
+                        (loadLocalBiometricPrefs()?.passkeyEnabled || loadLocalBiometricPrefs()?.faceEnabled))
+                      ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/25 hover:bg-emerald-500/15'
                       : 'bg-[var(--bg-app)] border border-[var(--border-main)] hover:border-emerald-500/40 text-[var(--text-main)]'
                   )}
                 >
-                  {safeLocalStorage.getItem(`biometric_cid_${user?.email}`) ? 'Sudah Aktif' : 'Aktifkan'}
-                </button>
+                  {userData?.biometricPasskeyEnabled ||
+                  userData?.biometricFaceEnabled ||
+                  (loadLocalBiometricPrefs()?.email === (user?.email || '').toLowerCase() &&
+                    (loadLocalBiometricPrefs()?.passkeyEnabled || loadLocalBiometricPrefs()?.faceEnabled))
+                    ? 'Kelola'
+                    : 'Aktifkan'}
+                </Link>
               </div>
 
               {/* Download APK / Pasang PWA */}

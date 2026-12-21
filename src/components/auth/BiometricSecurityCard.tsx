@@ -10,12 +10,14 @@ import {
   Lock,
   AlertCircle,
   CheckCircle2,
+  ExternalLink,
 } from 'lucide-react';
 import { db } from '../../firebase';
 import { useFirebase } from '../FirebaseProvider';
 import { useToast } from '../Toast';
 import { authFetch } from '../../utils/authFetch';
 import {
+  isInCrossOriginIframe,
   isPlatformBiometricAvailable,
   isWebAuthnSupported,
   loadLocalBiometricPrefs,
@@ -97,8 +99,8 @@ export const BiometricSecurityCard: React.FC = () => {
     [user, emailLower]
   );
 
-  const fetchBiometricSummary = useCallback(async () => {
-    if (!user) return;
+  const fetchBiometricSummary = useCallback(async (): Promise<{ passkeyCount: number; faceEnabled: boolean } | null> => {
+    if (!user) return null;
     setLoading(true);
     try {
       const res = await authFetch('/api/auth/biometric/me');
@@ -128,9 +130,11 @@ export const BiometricSecurityCard: React.FC = () => {
             updatedAt: new Date().toISOString(),
           });
         }
+        return { passkeyCount: list.length, faceEnabled: face };
       }
+      return null;
     } catch {
-      // silent fallback
+      return null;
     } finally {
       setLoading(false);
     }
@@ -155,10 +159,10 @@ export const BiometricSecurityCard: React.FC = () => {
       }
       setInlineSuccess('Sidik Jari / Face ID berhasil ditambahkan.');
       showToast('Login biometrik perangkat aktif', 'success');
-      await fetchBiometricSummary();
+      const fresh = await fetchBiometricSummary();
       await syncPrefsToStorageAndFirestore({
-        passkeyEnabled: true,
-        faceEnabled,
+        passkeyEnabled: fresh ? fresh.passkeyCount > 0 : true,
+        faceEnabled: fresh ? fresh.faceEnabled : faceEnabled,
         autoLockOnReturn,
       });
     } finally {
@@ -284,6 +288,25 @@ export const BiometricSecurityCard: React.FC = () => {
                 <span>{inlineSuccess}</span>
               </div>
             )}
+          </div>
+        )}
+
+        {isInCrossOriginIframe() && (
+          <div className="px-5 py-3">
+            <div className="rounded-2xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-700 dark:text-amber-300 space-y-1.5">
+              <p className="leading-relaxed">
+                Sidik Jari / Face ID dibatasi di jendela pratinjau. Anda tetap bisa memakai <strong>Pengenalan Wajah (Kamera)</strong> atau membuka aplikasi di tab penuh.
+              </p>
+              <a
+                href={typeof window !== 'undefined' ? window.location.href : '/'}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 font-bold underline hover:opacity-80"
+              >
+                <ExternalLink size={12} />
+                <span>Buka Aplikasi di Tab Baru</span>
+              </a>
+            </div>
           </div>
         )}
 

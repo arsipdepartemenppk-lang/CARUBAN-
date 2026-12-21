@@ -18,6 +18,7 @@ import {
   PageHeaderToolbar,
   HeaderIconButton,
 } from '../components/PageHeaderActions';
+import { sanitizeTajweedHtml } from '../utils/safeRender';
 
 interface Surah {
   id: number;
@@ -1029,7 +1030,7 @@ const AlQuran: React.FC = () => {
 
                     <div className="text-[32px] sm:text-[40px] text-right font-arabic leading-[2.5] mb-4 sm:mb-6 text-[var(--text-main)]" dir="rtl">
                       {showTajwid ? (
-                        <span dangerouslySetInnerHTML={{ __html: verse.text_uthmani_tajweed }} />
+                        <span dangerouslySetInnerHTML={{ __html: sanitizeTajweedHtml(verse.text_uthmani_tajweed) }} />
                       ) : (
                         <span>{verse.text_uthmani}</span>
                       )}
@@ -1350,7 +1351,7 @@ const AlQuran: React.FC = () => {
                             title={`Ayat ${verse.verse_number} (Klik untuk dengar & lihat arti)`}
                           >
                             {showTajwid ? (
-                              <span dangerouslySetInnerHTML={{ __html: stripEndOfAyahMarker(verse.text_uthmani_tajweed) }} />
+                              <span dangerouslySetInnerHTML={{ __html: sanitizeTajweedHtml(stripEndOfAyahMarker(verse.text_uthmani_tajweed)) }} />
                             ) : (
                               <span>{stripEndOfAyahMarker(verse.text_uthmani)}</span>
                             )}

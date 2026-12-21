@@ -1,0 +1,123 @@
+import { describe, expect, it } from 'vitest';
+import {
+  extractProductsFromBundleCode,
+  extractStorePreviewFromHtml,
+  normalizeExternalUrl,
+} from '../../server/marketplacePreviewRoutes';
+import { looksLikeWebpageUrl } from '../../components/marketplace/MarketplaceImage';
+
+describe('marketplace store preview helpers', () => {
+  it('normalizes valid external store URLs and rejects unsafe schemes', () => {
+    expect(normalizeExternalUrl('tokopedia.com/caruban-store')).toBe('https://tokopedia.com/caruban-store');
+    expect(normalizeExternalUrl('https://shopee.co.id/toko')).toBe('https://shopee.co.id/toko');
+    expect(normalizeExternalUrl('javascript:alert(1)')).toBeNull();
+    expect(normalizeExternalUrl('data:text/html,hi')).toBeNull();
+    expect(normalizeExternalUrl('https://user:pass@example.com')).toBeNull();
+  });
+
+  it('extracts og:image, title, description, price, and favicon from store HTML', () => {
+    const html = `
+      <html>
+        <head>
+          <meta property="og:title" content="Jas Almamater IPNU &amp; Bordir" />
+          <meta property="og:image" content="/images/jas-ipnu.jpg" />
+          <meta property="og:site_name" content="Toko Pelajar Cirebon" />
+          <meta name="description" content="Seragam resmi kualitas premium" />
+          <link rel="apple-touch-icon" href="/apple-icon.png" />
+          <script type="application/ld+json">
+            {"@type":"Product","name":"Jas Almamater","offers":{"price":125000}}
+          </script>
+        </head>
+      </html>
+    `;
+    const preview = extractStorePreviewFromHtml(html, 'https://toko.pelajarcirebon.id/produk/jas');
+    expect(preview.title).toBe('Jas Almamater IPNU & Bordir');
+    expect(preview.imageUrl).toBe('https://toko.pelajarcirebon.id/images/jas-ipnu.jpg');
+    expect(preview.iconUrl).toBe('https://toko.pelajarcirebon.id/apple-icon.png');
+    expect(preview.siteName).toBe('Toko Pelajar Cirebon');
+    expect(preview.price).toBe(125000);
+  });
+
+  it('extracts homepage links, body hero fallback image, theme color, and platform label', () => {
+    const html = `
+      <html>
+        <head>
+          <meta name="theme-color" content="#059669" />
+          <title>Toko Resmi IPNU Cirebon</title>
+        </head>
+        <body>
+          <img src="/assets/hero-banner.jpg" alt="Banner" />
+          <nav>
+            <a href="/katalog">Katalog Lengkap</a>
+            <a href="/produk/jas-almamater">Jas Almamater</a>
+            <a href="javascript:void(0)">Ignore</a>
+          </nav>
+        </body>
+      </html>
+    `;
+    const preview = extractStorePreviewFromHtml(html, 'https://shopee.co.id/ipnucirebon');
+    expect(preview.platformName).toBe('Shopee');
+    expect(preview.themeColor).toBe('#059669');
+    expect(preview.imageUrl).toBe('https://shopee.co.id/assets/hero-banner.jpg');
+    expect(preview.homepageLinks).toEqual([
+      { label: 'Katalog Lengkap', url: 'https://shopee.co.id/katalog' },
+      { label: 'Jas Almamater', url: 'https://shopee.co.id/produk/jas-almamater' },
+    ]);
+  });
+
+  it('detects Indonesian food store details (WA, address, Pre-Order, category, unit) from HTML', () => {
+    const html = `
+      <html>
+        <head>
+          <title>Dapur Syifa — Rice Bowl Rumahan</title>
+          <meta name="description" content="Rice bowl ayam teriyaki dengan sistem Pre-Order (PO) berlokasi di Palimanan, Kabupaten Cirebon. Hubungi WA 0838-5654-7027. Jam Buka 09:00 - 17:00 WIB." />
+        </head>
+        <body></body>
+      </html>
+    `;
+    const preview = extractStorePreviewFromHtml(html, 'https://rice-bowl.example.workers.dev');
+    expect(preview.storeName).toBe('Dapur Syifa');
+    expect(preview.suggestedCategory).toBe('Konsumsi & Katering');
+    expect(preview.suggestedUnit).toBe('porsi');
+    expect(preview.suggestedStatus).toBe('Pre-Order');
+    expect(preview.whatsapp).toBe('6283856547027');
+    expect(preview.storeHours).toBe('09:00 - 17:00 WIB');
+    expect(preview.storeAddress).toContain('Palimanan');
+  });
+
+  it('extracts menu items including scientific price notation from CSR JS bundles and skips unbundled /src/ images', () => {
+    const jsCode = `
+      const menus = [
+        { id: 1, name: "Rice Bowl Chicken Katsu", price: 15e3, description: \`Ayam katsu renyah + saus teriyaki\`, badge: "Best Seller", image: "/src/assets/images/katsu.jpg" },
+        { id: 2, name: 'Es Kopi Susu Gula Aren', price: 12000, description: 'Segar dingin nikmat', image: '/assets/kopi-123.webp' },
+        { id: 3, name: 'Rice Bowl Chicken Katsu', price: 15000 }
+      ];
+    `;
+    const items = extractProductsFromBundleCode(jsCode, 'https://rice-bowl.example.workers.dev', 'Pre-Order');
+    expect(items).toHaveLength(2);
+    expect(items[0]).toMatchObject({
+      title: 'Rice Bowl Chicken Katsu',
+      price: 15000,
+      unit: 'porsi',
+      category: 'Konsumsi & Katering',
+      status: 'Pre-Order',
+      promoBadge: 'Best Seller',
+      description: 'Ayam katsu renyah + saus teriyaki',
+    });
+    expect(items[0].imageUrl).toBeUndefined();
+    expect(items[1]).toMatchObject({
+      title: 'Es Kopi Susu Gula Aren',
+      price: 12000,
+      unit: 'cup',
+      category: 'Konsumsi & Katering',
+      imageUrl: 'https://rice-bowl.example.workers.dev/assets/kopi-123.webp',
+    });
+  });
+
+  it('distinguishes store webpage URLs from direct image URLs', () => {
+    expect(looksLikeWebpageUrl('https://shopee.co.id/toko-saya')).toBe(true);
+    expect(looksLikeWebpageUrl('https://www.tokopedia.com/unit-usaha')).toBe(true);
+    expect(looksLikeWebpageUrl('https://cdn.example.com/product.jpg')).toBe(false);
+    expect(looksLikeWebpageUrl('https://res.cloudinary.com/demo/image/upload/v1/sample')).toBe(false);
+  });
+});

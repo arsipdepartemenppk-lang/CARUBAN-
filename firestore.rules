@@ -1033,7 +1033,16 @@ service cloud.firestore {
         isSignedIn() &&
         'workspace_id' in request.resource.data &&
         isWorkspaceRole(request.resource.data.workspace_id, ['WAKIL_ADMIN', 'VALIDATOR_KETUA']) &&
-        request.resource.data.createdBy == request.auth.uid
+        request.resource.data.createdBy == request.auth.uid &&
+        request.resource.data.name is string &&
+        request.resource.data.name.size() > 0 &&
+        request.resource.data.name.size() <= 200 &&
+        request.resource.data.body is string &&
+        request.resource.data.body.size() > 0 &&
+        request.resource.data.body.size() <= 50000 &&
+        ((!('requiresSKAuthority' in request.resource.data) || request.resource.data.requiresSKAuthority == false) &&
+         (!('category' in request.resource.data) || request.resource.data.category != 'SK') &&
+         (!('indeks' in request.resource.data) || request.resource.data.indeks != '01') || isPC())
       );
       allow update, delete: if isAdmin();
     }
@@ -1043,7 +1052,16 @@ service cloud.firestore {
         isSignedIn() &&
         'workspace_id' in request.resource.data &&
         isWorkspaceRole(request.resource.data.workspace_id, ['WAKIL_ADMIN', 'VALIDATOR_KETUA']) &&
-        request.resource.data.createdBy == request.auth.uid
+        request.resource.data.createdBy == request.auth.uid &&
+        request.resource.data.name is string &&
+        request.resource.data.name.size() > 0 &&
+        request.resource.data.name.size() <= 200 &&
+        request.resource.data.body is string &&
+        request.resource.data.body.size() > 0 &&
+        request.resource.data.body.size() <= 50000 &&
+        ((!('requiresSKAuthority' in request.resource.data) || request.resource.data.requiresSKAuthority == false) &&
+         (!('category' in request.resource.data) || request.resource.data.category != 'SK') &&
+         (!('indeks' in request.resource.data) || request.resource.data.indeks != '01') || isPC())
       );
       allow update, delete: if isAdmin();
     }
@@ -2021,10 +2039,12 @@ service cloud.firestore {
                'tingkat', 'banom', 'whatsapp', 'createdAt', 'updatedAt'
              ]) &&
              data.keys().hasOnly([
-               'title', 'category', 'price', 'unit', 'stock', 'status',
-               'description', 'imageUrl', 'sellerUid', 'sellerName',
-               'pimpinanName', 'tingkat', 'banom', 'whatsapp',
-               'createdAt', 'updatedAt'
+               'title', 'category', 'price', 'unit', 'stock', 'minOrder', 'status',
+               'description', 'imageUrl', 'galleryUrls', 'storeUrl',
+               'storeMode', 'storeName', 'storeAddress', 'storeHours',
+               'prepTime', 'deliveryOptions', 'variants', 'promoBadge',
+               'sellerUid', 'sellerName', 'pimpinanName', 'tingkat', 'banom',
+               'whatsapp', 'createdAt', 'updatedAt'
              ]) &&
              data.title is string && data.title.size() > 0 && data.title.size() <= 160 &&
              data.category in [
@@ -2034,9 +2054,32 @@ service cloud.firestore {
              data.price is number && data.price >= 0 && data.price <= 1000000000 &&
              (!('unit' in data) || (data.unit is string && data.unit.size() <= 40)) &&
              (!('stock' in data) || (data.stock is number && data.stock >= 0 && data.stock <= 100000)) &&
+             (!('minOrder' in data) || (data.minOrder is int && data.minOrder >= 1 && data.minOrder <= 1000)) &&
              data.status in ['Tersedia', 'Pre-Order', 'Habis'] &&
              (!('description' in data) || (data.description is string && data.description.size() <= 2000)) &&
              (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 1000)) &&
+             (!('galleryUrls' in data) || (
+               data.galleryUrls is list &&
+               data.galleryUrls.size() <= 4 &&
+               (data.galleryUrls.size() == 0 || (data.galleryUrls[0] is string && data.galleryUrls[0].size() <= 1000))
+             )) &&
+             (!('storeUrl' in data) || (data.storeUrl is string && data.storeUrl.size() <= 1000)) &&
+             (!('storeMode' in data) || data.storeMode in ['link', 'manual']) &&
+             (!('storeName' in data) || (data.storeName is string && data.storeName.size() <= 140)) &&
+             (!('storeAddress' in data) || (data.storeAddress is string && data.storeAddress.size() <= 300)) &&
+             (!('storeHours' in data) || (data.storeHours is string && data.storeHours.size() <= 80)) &&
+             (!('prepTime' in data) || (data.prepTime is string && data.prepTime.size() <= 80)) &&
+             (!('deliveryOptions' in data) || (
+               data.deliveryOptions is list &&
+               data.deliveryOptions.size() <= 6 &&
+               (data.deliveryOptions.size() == 0 || (data.deliveryOptions[0] is string && data.deliveryOptions[0].size() <= 60))
+             )) &&
+             (!('variants' in data) || (
+               data.variants is list &&
+               data.variants.size() <= 12 &&
+               (data.variants.size() == 0 || data.variants[0] is map)
+             )) &&
+             (!('promoBadge' in data) || (data.promoBadge is string && data.promoBadge.size() <= 40)) &&
              data.sellerUid is string && data.sellerUid.size() > 0 && data.sellerUid.size() <= 160 &&
              data.sellerName is string && data.sellerName.size() > 0 && data.sellerName.size() <= 140 &&
              data.pimpinanName is string && data.pimpinanName.size() > 0 && data.pimpinanName.size() <= 180 &&
@@ -2045,7 +2088,7 @@ service cloud.firestore {
              data.whatsapp is string && data.whatsapp.size() >= 6 && data.whatsapp.size() <= 30 &&
              data.createdAt is string && data.createdAt.size() <= 64 &&
              data.updatedAt is string && data.updatedAt.size() <= 64 &&
-             data.size() <= 18;
+             data.size() <= 29;
     }
 
     match /marketplace_items/{itemId} {
@@ -2109,7 +2152,7 @@ service cloud.firestore {
                'expiresAt', 'createdAt', 'updatedAt'
              ]) &&
              data.keys().hasOnly([
-               'orderId', 'itemId', 'itemTitle', 'itemImageUrl',
+               'orderId', 'itemId', 'itemTitle', 'itemImageUrl', 'variantName',
                'sellerUid', 'sellerName', 'sellerPimpinan', 'sellerWhatsapp',
                'buyerUid', 'buyerName', 'buyerEmail', 'buyerPhone',
                'shippingMethod', 'shippingAddress', 'notes',
@@ -2122,6 +2165,7 @@ service cloud.firestore {
              data.itemId is string && data.itemId.size() > 0 && data.itemId.size() <= 160 &&
              data.itemTitle is string && data.itemTitle.size() > 0 && data.itemTitle.size() <= 160 &&
              (!('itemImageUrl' in data) || (data.itemImageUrl is string && data.itemImageUrl.size() <= 1000)) &&
+             (!('variantName' in data) || (data.variantName is string && data.variantName.size() <= 80)) &&
              data.sellerUid is string && data.sellerUid.size() > 0 && data.sellerUid.size() <= 160 &&
              data.sellerName is string && data.sellerName.size() > 0 && data.sellerName.size() <= 140 &&
              data.sellerPimpinan is string && data.sellerPimpinan.size() > 0 && data.sellerPimpinan.size() <= 180 &&
@@ -2151,7 +2195,7 @@ service cloud.firestore {
              (!('paidAt' in data) || (data.paidAt is string && data.paidAt.size() <= 64)) &&
              data.createdAt is string && data.createdAt.size() <= 64 &&
              data.updatedAt is string && data.updatedAt.size() <= 64 &&
-             data.size() <= 34;
+             data.size() <= 35;
     }
 
     match /marketplace_orders/{orderId} {

@@ -88,7 +88,34 @@ export const BiometricLockOverlay: React.FC = () => {
       effectiveAutoLock &&
       !isBiometricSessionUnlocked()
     ) {
-      setLocked(true);
+      let active = true;
+      fetch(`/api/auth/biometric/status?email=${encodeURIComponent(emailLower)}&rpId=${encodeURIComponent(window.location.hostname)}`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          if (!active) return;
+          if (!data?.ok) {
+            // Do not trap user if biometric backend is temporarily unreachable
+            setLocked(false);
+            return;
+          }
+          const serverHasPasskey = Boolean(data.hasPasskeyForHost);
+          const serverHasFace = Boolean(data.hasFace);
+          setPasskeyEnabled(serverHasPasskey);
+          setFaceEnabled(serverHasFace);
+          if (serverHasPasskey || serverHasFace) {
+            setLocked(true);
+          } else {
+            // Stale local/Firestore flags (e.g. different domain or server reset) — unlock gracefully
+            markBiometricSessionUnlocked(true);
+            setLocked(false);
+          }
+        })
+        .catch(() => {
+          if (active) setLocked(false);
+        });
+      return () => {
+        active = false;
+      };
     } else {
       setLocked(false);
     }

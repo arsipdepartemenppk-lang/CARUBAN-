@@ -1225,6 +1225,10 @@ export default function Login() {
                           setError('Login Sidik Jari / Face ID belum diaktifkan untuk akun ini. Masuk dengan kata sandi lalu aktifkan di Pengaturan.');
                           return;
                         }
+                        if (!status.hasPasskeyForHost) {
+                          setError(`Sidik Jari / Face ID akun ini terdaftar di domain lain. Masuk dengan kata sandi lalu aktifkan ulang di domain ${window.location.hostname}.`);
+                          return;
+                        }
                         const res = await authenticateBiometricPasskey(targetEmail);
                         if (!res.ok || !res.verified) {
                           setError(res.error || 'Verifikasi Sidik Jari / Face ID belum berhasil.');

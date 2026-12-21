@@ -345,24 +345,33 @@ export function computeFrameMotionDelta(prevPatch: number[], currPatch: number[]
 
 export async function fetchBiometricStatusForEmail(email: string): Promise<{
   hasPasskey: boolean;
+  hasPasskeyForHost: boolean;
   hasFace: boolean;
   passkeyCount: number;
+  rpId?: string;
 }> {
   const clean = email.trim().toLowerCase();
   if (!clean || !clean.includes('@')) {
-    return { hasPasskey: false, hasFace: false, passkeyCount: 0 };
+    return { hasPasskey: false, hasPasskeyForHost: false, hasFace: false, passkeyCount: 0 };
   }
+  const rpId = typeof window !== 'undefined' ? window.location.hostname : '';
   try {
-    const res = await fetch(`/api/auth/biometric/status?email=${encodeURIComponent(clean)}`);
+    const res = await fetch(
+      `/api/auth/biometric/status?email=${encodeURIComponent(clean)}&rpId=${encodeURIComponent(rpId)}`
+    );
     const data = await res.json().catch(() => ({}));
-    if (!res.ok || !data.ok) return { hasPasskey: false, hasFace: false, passkeyCount: 0 };
+    if (!res.ok || !data.ok) {
+      return { hasPasskey: false, hasPasskeyForHost: false, hasFace: false, passkeyCount: 0 };
+    }
     return {
       hasPasskey: Boolean(data.hasPasskey),
+      hasPasskeyForHost: Boolean(data.hasPasskeyForHost ?? data.hasPasskey),
       hasFace: Boolean(data.hasFace),
       passkeyCount: Number(data.passkeyCount || 0),
+      rpId: typeof data.rpId === 'string' ? data.rpId : rpId,
     };
   } catch {
-    return { hasPasskey: false, hasFace: false, passkeyCount: 0 };
+    return { hasPasskey: false, hasPasskeyForHost: false, hasFace: false, passkeyCount: 0 };
   }
 }
 
@@ -376,46 +385,73 @@ export async function registerBiometricPasskey(label: string): Promise<{
   }
 
   try {
+    const currentRpId = typeof window !== 'undefined' ? window.location.hostname : '';
     const challengeRes = await authFetch('/api/auth/biometric/register-challenge', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ rpId: currentRpId }),
     });
     const challengeData = await challengeRes.json().catch(() => ({}));
     if (!challengeRes.ok || !challengeData.ok) {
       return { ok: false, error: challengeData.error || 'Gagal memulai pendaftaran biometrik.' };
     }
 
-    const credential = (await navigator.credentials.create({
-      publicKey: {
-        challenge: base64UrlToBuffer(challengeData.challenge) as BufferSource,
-        rp: {
-          name: 'Caruban Core',
-          id: challengeData.rpId,
-        },
-        user: {
-          id: base64UrlToBuffer(challengeData.userId) as BufferSource,
-          name: challengeData.email,
-          displayName: challengeData.email,
-        },
-        pubKeyCredParams: [
-          { type: 'public-key', alg: -7 }, // ES256
-          { type: 'public-key', alg: -257 }, // RS256
-        ],
-        authenticatorSelection: {
-          authenticatorAttachment: 'platform',
-          userVerification: 'required',
-          residentKey: 'preferred',
-        },
-        timeout: 60000,
-        attestation: 'none',
-        excludeCredentials: Array.isArray(challengeData.excludeCredentialIds)
-          ? challengeData.excludeCredentialIds.map((id: string) => ({
-              type: 'public-key' as const,
-              id: base64UrlToBuffer(id) as BufferSource,
-            }))
-          : [],
+    const baseCreateOptions: PublicKeyCredentialCreationOptions = {
+      challenge: base64UrlToBuffer(challengeData.challenge) as BufferSource,
+      rp: {
+        name: 'Caruban Core',
+        id: challengeData.rpId || currentRpId,
       },
-    })) as PublicKeyCredential | null;
+      user: {
+        id: base64UrlToBuffer(challengeData.userId) as BufferSource,
+        name: challengeData.email,
+        displayName: challengeData.email,
+      },
+      pubKeyCredParams: [
+        { type: 'public-key', alg: -7 }, // ES256
+        { type: 'public-key', alg: -257 }, // RS256
+        { type: 'public-key', alg: -35 }, // ES384
+      ],
+      authenticatorSelection: {
+        authenticatorAttachment: 'platform',
+        userVerification: 'preferred',
+        residentKey: 'preferred',
+      },
+      timeout: 60000,
+      attestation: 'none',
+      excludeCredentials: Array.isArray(challengeData.excludeCredentialIds)
+        ? challengeData.excludeCredentialIds.map((id: string) => ({
+            type: 'public-key' as const,
+            id: base64UrlToBuffer(id) as BufferSource,
+          }))
+        : [],
+    };
+
+    let credential: PublicKeyCredential | null = null;
+    try {
+      credential = (await navigator.credentials.create({
+        publicKey: baseCreateOptions,
+      })) as PublicKeyCredential | null;
+    } catch (firstErr: any) {
+      // Retry without platform attachment constraint for devices using cross-device passkeys / Windows Hello / external keys
+      if (
+        firstErr?.name === 'NotSupportedError' ||
+        firstErr?.name === 'ConstraintError' ||
+        firstErr?.name === 'InvalidStateError'
+      ) {
+        credential = (await navigator.credentials.create({
+          publicKey: {
+            ...baseCreateOptions,
+            authenticatorSelection: {
+              userVerification: 'preferred',
+              residentKey: 'preferred',
+            },
+          },
+        })) as PublicKeyCredential | null;
+      } else {
+        throw firstErr;
+      }
+    }
 
     if (!credential) {
       return { ok: false, error: 'Pendaftaran biometrik dibatalkan.' };
@@ -485,10 +521,11 @@ export async function authenticateBiometricPasskey(email: string): Promise<Biome
   }
 
   try {
+    const currentRpId = typeof window !== 'undefined' ? window.location.hostname : '';
     const challengeRes = await fetch('/api/auth/biometric/login-challenge', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: email.trim().toLowerCase() }),
+      body: JSON.stringify({ email: email.trim().toLowerCase(), rpId: currentRpId }),
     });
     const challengeData = await challengeRes.json().catch(() => ({}));
     if (!challengeRes.ok || !challengeData.ok) {
@@ -504,14 +541,14 @@ export async function authenticateBiometricPasskey(email: string): Promise<Biome
     const assertion = (await navigator.credentials.get({
       publicKey: {
         challenge: base64UrlToBuffer(challengeData.challenge) as BufferSource,
-        rpId: challengeData.rpId,
+        rpId: challengeData.rpId || currentRpId,
         allowCredentials: Array.isArray(challengeData.allowCredentialIds)
           ? challengeData.allowCredentialIds.map((id: string) => ({
               type: 'public-key' as const,
               id: base64UrlToBuffer(id) as BufferSource,
             }))
           : [],
-        userVerification: 'required',
+        userVerification: 'preferred',
         timeout: 60000,
       },
     })) as PublicKeyCredential | null;
