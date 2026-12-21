@@ -815,31 +815,31 @@ export const MENU_GUIDES: MenuGuideItem[] = [
     ],
   },
   {
-    id: 'donasi',
-    title: 'Donasi & Kas Organisasi',
-    route: '/donasi',
+    id: 'marketplace',
+    title: 'Marketplace Pimpinan',
+    route: '/marketplace',
     category: 'ibadah',
-    rolesLabel: 'Semua Role',
+    rolesLabel: 'Semua Role (Jual: PR+)',
     allowedRoles: ALL_AUTHENTICATED_ROLES,
     summary:
-      'Kanal infak kader, donasi kemandirian organisasi, dan program bakti sosial PC IPNU IPPNU Kabupaten Cirebon lengkap dengan penyalinan nomor rekening instan dan QRIS resmi.',
+      'Etalase produk dan jasa unit usaha pimpinan PC, PAC, PK, dan PR IPNU IPPNU Kabupaten Cirebon lengkap dengan filter kategori, banom, serta pemesanan langsung via WhatsApp.',
     overview:
-      'Menyediakan saluran resmi yang aman dan terpusat bagi kader, alumni, dan donatur untuk berpartisipasi dalam pendanaan program kaderisasi dan sosial kemasyarakatan.',
+      'Mendukung kemandirian ekonomi organisasi dengan mempertemukan kebutuhan atribut, buku, merchandise, jasa desain, dan konsumsi antar pimpinan dalam satu katalog terpadu.',
     steps: [
-      'Buka halaman Donasi (/donasi) untuk membaca rincian program penggalangan dana aktif dan alokasi penggunaannya.',
-      'Pilih kanal transfer bank resmi (gunakan tombol Salin Rekening satu klik) atau pindai kode QRIS yang tampil di layar.',
-      'Setelah transaksi selesai, simpan bukti transfer dan lakukan konfirmasi melalui tautan/kontak bendahara atau sekretariat cabang yang tersedia di halaman.',
+      'Buka halaman Marketplace Pimpinan (/marketplace) untuk menelusuri produk atau jasa berdasarkan kategori, tingkatan pimpinan, maupun banom.',
+      'Klik tombol Detail untuk membaca spesifikasi lengkap atau tombol Pesan untuk langsung terhubung ke WhatsApp penjual.',
+      'Pimpinan tingkat PR ke atas serta Admin/Developer dapat menekan Tambah Produk untuk memasarkan unit usaha organisasinya.',
     ],
     features: [
       {
-        name: 'Daftar Program & Target Penyaluran',
+        name: 'Katalog Unit Usaha Terintegrasi',
         detail:
-          'Menjelaskan tujuan pendanaan kegiatan kaderisasi, beasiswa pelajar, serta aksi sosial kebencanaan IPNU-IPPNU.',
+          'Menampilkan atribut & seragam, buku & modul, jasa desain & media, merchandise, hingga konsumsi dengan status ketersediaan real-time.',
       },
       {
-        name: 'Salin Rekening Instan & QRIS Resmi',
+        name: 'Pemesanan Cepat via WhatsApp',
         detail:
-          'Meminimalkan salah ketik nomor rekening lewat tombol salin satu klik dan kode pembayaran QRIS resmi.',
+          'Menghubungkan pembeli langsung ke nomor penanggung jawab pimpinan dengan pesan pesanan otomatis.',
       },
     ],
   },

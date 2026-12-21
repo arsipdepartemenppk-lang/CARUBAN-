@@ -41,7 +41,7 @@ const Amaliah = lazyWithRetry(() => import('./pages/Amaliah'));
 const PerpustakaanAI = lazyWithRetry(() => import('./pages/PerpustakaanAI'));
 const PengembanganKader = lazyWithRetry(() => import('./pages/PengembanganKader'));
 const Panduan = lazyWithRetry(() => import('./pages/Panduan'));
-const Donasi = lazyWithRetry(() => import('./pages/Donasi'));
+const MarketplacePimpinan = lazyWithRetry(() => import('./pages/MarketplacePimpinan'));
 const Beasiswa = lazyWithRetry(() => import('./pages/Beasiswa'));
 const AdminUserManagement = lazyWithRetry(() => import('./pages/AdminUserManagement'));
 const AdminPKManagement = lazyWithRetry(() => import('./pages/AdminPKManagement'));
@@ -145,7 +145,8 @@ export default function App() {
                     {/* Kaderisasi & Beasiswa */}
                     <Route path="/kaderisasi" element={<PengembanganKader />} />
                     <Route path="/beasiswa" element={<Beasiswa />} />
-                    <Route path="/donasi" element={<Donasi />} />
+                    <Route path="/marketplace" element={<MarketplacePimpinan />} />
+                    <Route path="/donasi" element={<RedirectWithQuery to="/marketplace" />} />
 
                     {/* Administrasi & Persuratan */}
                     <Route path="/agenda" element={<Agenda />} />

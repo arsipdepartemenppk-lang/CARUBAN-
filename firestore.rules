@@ -1961,5 +1961,94 @@ service cloud.firestore {
                        isWorkspaceRole(resource.data.workspace_id, ['WAKIL_ADMIN', 'VALIDATOR_KETUA']) ||
                        (isSignedIn() && resource.data.created_by == request.auth.uid && isWorkspaceActiveMember(resource.data.workspace_id));
     }
+
+    // ===============================================================
+    // Kaderisasi Linktree Hub (Publik/Signed-in Read, Admin Write)
+    // ===============================================================
+    function isValidKaderisasiLinktree(data) {
+      return data.keys().hasAll(['title', 'theme', 'buttonStyle', 'links', 'updatedAt', 'updatedBy']) &&
+             data.keys().hasOnly([
+               'title', 'handle', 'bio', 'sourceUrl', 'avatarUrl',
+               'theme', 'buttonStyle', 'links', 'updatedAt', 'updatedBy'
+             ]) &&
+             data.title is string && data.title.size() > 0 && data.title.size() <= 140 &&
+             (!('handle' in data) || (data.handle is string && data.handle.size() <= 80)) &&
+             (!('bio' in data) || (data.bio is string && data.bio.size() <= 500)) &&
+             (!('sourceUrl' in data) || (data.sourceUrl is string && data.sourceUrl.size() <= 400)) &&
+             (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 1000)) &&
+             data.theme in ['emerald', 'teal', 'midnight', 'amber', 'rose'] &&
+             data.buttonStyle in ['rounded', 'pill', 'soft'] &&
+             data.links is list && data.links.size() <= 60 &&
+             (data.links.size() == 0 || data.links[0] is map) &&
+             data.updatedAt is string && data.updatedAt.size() <= 64 &&
+             data.updatedBy is string && data.updatedBy.size() <= 160 &&
+             data.updatedBy == request.auth.uid &&
+             data.size() <= 12;
+    }
+
+    match /kaderisasi_linktree/{hubId} {
+      allow get: if isValidId(hubId);
+      allow list: if isSignedIn();
+      allow create, update: if isValidId(hubId) && isAdmin() && isValidKaderisasiLinktree(request.resource.data);
+      allow delete: if isValidId(hubId) && isAdmin();
+    }
+
+    // ===============================================================
+    // Marketplace Pimpinan (Unit Usaha PC / PAC / PK / PR)
+    // ===============================================================
+    function isValidMarketplaceItem(data) {
+      return data.keys().hasAll([
+               'title', 'category', 'price', 'status',
+               'sellerUid', 'sellerName', 'pimpinanName',
+               'tingkat', 'banom', 'whatsapp', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'title', 'category', 'price', 'unit', 'stock', 'status',
+               'description', 'imageUrl', 'sellerUid', 'sellerName',
+               'pimpinanName', 'tingkat', 'banom', 'whatsapp',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.title is string && data.title.size() > 0 && data.title.size() <= 160 &&
+             data.category in [
+               'Atribut & Seragam', 'Buku & Modul', 'Jasa Desain & Media',
+               'Merchandise', 'Konsumsi & Katering', 'Lainnya'
+             ] &&
+             data.price is number && data.price >= 0 && data.price <= 1000000000 &&
+             (!('unit' in data) || (data.unit is string && data.unit.size() <= 40)) &&
+             (!('stock' in data) || (data.stock is number && data.stock >= 0 && data.stock <= 100000)) &&
+             data.status in ['Tersedia', 'Pre-Order', 'Habis'] &&
+             (!('description' in data) || (data.description is string && data.description.size() <= 2000)) &&
+             (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 1000)) &&
+             data.sellerUid is string && data.sellerUid.size() > 0 && data.sellerUid.size() <= 160 &&
+             data.sellerName is string && data.sellerName.size() > 0 && data.sellerName.size() <= 140 &&
+             data.pimpinanName is string && data.pimpinanName.size() > 0 && data.pimpinanName.size() <= 180 &&
+             data.tingkat in ['PC', 'PAC', 'PK', 'PR'] &&
+             data.banom in ['IPNU', 'IPPNU', 'Bersama'] &&
+             data.whatsapp is string && data.whatsapp.size() >= 6 && data.whatsapp.size() <= 30 &&
+             data.createdAt is string && data.createdAt.size() <= 64 &&
+             data.updatedAt is string && data.updatedAt.size() <= 64 &&
+             data.size() <= 18;
+    }
+
+    match /marketplace_items/{itemId} {
+      allow get: if isValidId(itemId) && isSignedIn();
+      allow list: if isSignedIn();
+      allow create: if isValidId(itemId) &&
+                       isPR() &&
+                       isValidMarketplaceItem(request.resource.data) &&
+                       request.resource.data.sellerUid == request.auth.uid;
+      allow update: if isValidId(itemId) &&
+                       isValidMarketplaceItem(request.resource.data) &&
+                       request.resource.data.sellerUid == resource.data.sellerUid &&
+                       request.resource.data.createdAt == resource.data.createdAt &&
+                       (
+                         isAdmin() ||
+                         (isSignedIn() && resource.data.sellerUid == request.auth.uid)
+                       );
+      allow delete: if isValidId(itemId) && (
+        isAdmin() ||
+        (isSignedIn() && resource.data.sellerUid == request.auth.uid)
+      );
+    }
   }
 }

@@ -735,6 +735,48 @@
         "updatedBy": { "type": "string", "maxLength": 160 }
       },
       "required": ["slug", "source", "jenisSurat", "nomorSurat", "perihal", "tujuan", "status", "updatedAt", "updatedBy"]
+    },
+    "KaderisasiLinktree": {
+      "title": "KaderisasiLinktree",
+      "description": "Konfigurasi Linktree Kaderisasi yang dapat diimpor dari URL Linktree dan disesuaikan tampilannya",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "maxLength": 140 },
+        "handle": { "type": "string", "maxLength": 80 },
+        "bio": { "type": "string", "maxLength": 500 },
+        "sourceUrl": { "type": "string", "maxLength": 400 },
+        "avatarUrl": { "type": "string", "maxLength": 1000 },
+        "theme": { "type": "string", "enum": ["emerald", "teal", "midnight", "amber", "rose"] },
+        "buttonStyle": { "type": "string", "enum": ["rounded", "pill", "soft"] },
+        "links": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedBy": { "type": "string", "maxLength": 160 }
+      },
+      "required": ["title", "theme", "buttonStyle", "links", "updatedAt", "updatedBy"]
+    },
+    "MarketplaceItem": {
+      "title": "MarketplaceItem",
+      "description": "Produk dan jasa unit usaha pimpinan PC/PAC/PK/PR pada Marketplace Pimpinan",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "maxLength": 160 },
+        "category": { "type": "string", "enum": ["Atribut & Seragam", "Buku & Modul", "Jasa Desain & Media", "Merchandise", "Konsumsi & Katering", "Lainnya"] },
+        "price": { "type": "integer" },
+        "unit": { "type": "string", "maxLength": 40 },
+        "stock": { "type": "integer" },
+        "status": { "type": "string", "enum": ["Tersedia", "Pre-Order", "Habis"] },
+        "description": { "type": "string", "maxLength": 2000 },
+        "imageUrl": { "type": "string", "maxLength": 1000 },
+        "sellerUid": { "type": "string", "maxLength": 160 },
+        "sellerName": { "type": "string", "maxLength": 140 },
+        "pimpinanName": { "type": "string", "maxLength": 180 },
+        "tingkat": { "type": "string", "enum": ["PC", "PAC", "PK", "PR"] },
+        "banom": { "type": "string", "enum": ["IPNU", "IPPNU", "Bersama"] },
+        "whatsapp": { "type": "string", "maxLength": 30 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "category", "price", "status", "sellerUid", "sellerName", "pimpinanName", "tingkat", "banom", "whatsapp", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -765,6 +807,8 @@
     "/followers/{id}": { "schema": "object", "description": "Koleksi data pengikut" },
     "/typing/{id}": { "schema": "object", "description": "Status sedang mengetik" },
     "/kaderisasi/{id}": { "schema": "object", "description": "Modul pengembangan kader" },
+    "/kaderisasi_linktree/{hubId}": { "schema": "KaderisasiLinktree", "description": "Tautan Linktree resmi kaderisasi yang dapat disinkronkan dan disesuaikan" },
+    "/marketplace_items/{itemId}": { "schema": "MarketplaceItem", "description": "Katalog produk dan jasa unit usaha Marketplace Pimpinan" },
     "/beasiswa/{id}": { "schema": "Beasiswa", "description": "Data program beasiswa" },
     "/beasiswa_pendaftar/{id}": { "schema": "BeasiswaPendaftar", "description": "Daftar peserta pendaftar beasiswa berdasarkan jenis beasiswa dan kampus" },
     "/templates/{id}": { "schema": "LetterTemplate", "description": "Template surat & dokumen" },

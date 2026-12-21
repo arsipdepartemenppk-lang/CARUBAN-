@@ -141,6 +141,7 @@ const doesPkMatchFilters = (
   p: MasterPK,
   filters: {
     searchTerm: string;
+    selectedBanom?: string;
     selectedZona: string;
     selectedKecamatan: string;
     selectedStatus: string;
@@ -158,6 +159,10 @@ const doesPkMatchFilters = (
     struktur.some(
       (s) => s.nama.toLowerCase().includes(term) || s.jabatan.toLowerCase().includes(term)
     );
+  const matchBanom =
+    !filters.selectedBanom ||
+    filters.selectedBanom === 'Semua' ||
+    p.organisasi === filters.selectedBanom;
   const matchZona = filters.selectedZona === 'Semua' || p.zona === filters.selectedZona;
   const matchKecamatan =
     filters.selectedKecamatan === 'Semua' ||
@@ -172,7 +177,7 @@ const doesPkMatchFilters = (
       : 'Arsip Susunan Pengurus');
   const matchKelengkapan =
     filters.selectedKelengkapan === 'Semua' || arsipStatus === filters.selectedKelengkapan;
-  return matchSearch && matchZona && matchKecamatan && matchStatus && matchKelengkapan;
+  return matchSearch && matchBanom && matchZona && matchKecamatan && matchStatus && matchKelengkapan;
 };
 
 export const DataMasterPK: React.FC = () => {
@@ -203,11 +208,15 @@ export const DataMasterPK: React.FC = () => {
   } | null>(null);
   const [memberTierCounts, setMemberTierCounts] = useState({ pr: 0, pk: 0, pac: 0 });
   const [searchTerm, setSearchTerm] = useState(searchParams.get('search') || '');
+  const [selectedBanom, setSelectedBanom] = useState<'Semua' | 'IPNU' | 'IPPNU'>('Semua');
   const [selectedZona, setSelectedZona] = useState<string>('Semua');
   const [selectedKecamatan, setSelectedKecamatan] = useState<string>('Semua');
   const [selectedStatus, setSelectedStatus] = useState<string>('Semua');
   const [selectedKelengkapan, setSelectedKelengkapan] = useState<string>('Semua');
   const [showChartAnalytics, setShowChartAnalytics] = useState(false);
+  const [showZonaPanel, setShowZonaPanel] = useState(false);
+  const [zonaPanelBanom, setZonaPanelBanom] = useState<'IPPNU' | 'IPNU'>('IPPNU');
+  const [chartZonaBanom, setChartZonaBanom] = useState<'IPNU' | 'IPPNU'>('IPPNU');
 
   useEffect(() => {
     const q = searchParams.get('search');
@@ -679,14 +688,22 @@ export const DataMasterPK: React.FC = () => {
       }
     ];
 
-    // Sebaran per 6 Zona Kabupaten Cirebon berdasarkan data aktual
-    const byZona = ['Zona 1', 'Zona 2', 'Zona 3', 'Zona 4', 'Zona 5', 'Zona 6'].map((z) => {
-      const zoneKecamatans = (IPNU_ZONES.find(iz => iz.zona === z)?.kecamatan || []).map(k => k.toLowerCase());
+    // Sebaran zona berdasarkan Banom aktif: IPNU (7 Zona) atau IPPNU (6 Zona)
+    const activeZonesForChart = chartZonaBanom === 'IPPNU' ? IPPNU_ZONES : IPNU_ZONES;
+    const byZona = activeZonesForChart.map((zoneDef) => {
+      const z = zoneDef.zona;
+      const zoneKecamatans = zoneDef.kecamatan.map((k) => k.toLowerCase());
 
-      const pksInZone = pks.filter(p => p.zona === z);
+      const pksInZone = pks.filter((p) => p.organisasi === chartZonaBanom && p.zona === z);
       const pkMasterZoneCount = pksInZone.reduce((sum, p) => sum + (Number(p.jumlahAnggota) || 0), 0);
-      
-      const pkMembersInZone = members.filter(m => {
+
+      const matchesBanom = (m: any) => {
+        const org = String(m.organisasi || m.banom || '').toUpperCase();
+        return !org || org === chartZonaBanom;
+      };
+
+      const pkMembersInZone = members.filter((m) => {
+        if (!matchesBanom(m)) return false;
         const t = (m.statusPimpinan || m.tingkat || m.level || '').toUpperCase();
         if (t !== 'PK' && t !== 'KOMISARIAT') return false;
         if (m.zona === z) return true;
@@ -695,7 +712,8 @@ export const DataMasterPK: React.FC = () => {
       }).length;
       const pkZoneCount = Math.max(pkMasterZoneCount, pkMembersInZone);
 
-      const prZoneCount = members.filter(m => {
+      const prZoneCount = members.filter((m) => {
+        if (!matchesBanom(m)) return false;
         const t = (m.statusPimpinan || m.tingkat || m.level || '').toUpperCase();
         if (t !== 'PR' && t !== 'RANTING') return false;
         if (m.zona === z) return true;
@@ -703,7 +721,8 @@ export const DataMasterPK: React.FC = () => {
         return kec ? zoneKecamatans.includes(kec) : false;
       }).length;
 
-      const pacZoneCount = members.filter(m => {
+      const pacZoneCount = members.filter((m) => {
+        if (!matchesBanom(m)) return false;
         const t = (m.statusPimpinan || m.tingkat || m.level || '').toUpperCase();
         if (t !== 'PAC' && t !== 'ANAK CABANG') return false;
         if (m.zona === z) return true;
@@ -716,7 +735,7 @@ export const DataMasterPK: React.FC = () => {
         'PR (Ranting)': prZoneCount,
         'PK (Komisariat)': pkZoneCount,
         'PAC (Kecamatan)': pacZoneCount,
-        Total: prZoneCount + pkZoneCount + pacZoneCount
+        Total: prZoneCount + pkZoneCount + pacZoneCount,
       };
     });
 
@@ -728,7 +747,7 @@ export const DataMasterPK: React.FC = () => {
       effectivePkCount,
       effectivePacCount
     };
-  }, [members, pks, memberTierCounts]);
+  }, [members, pks, memberTierCounts, chartZonaBanom]);
 
   const isPkInKoorzonScope = (pkZona?: string, pkKecamatan?: string): boolean => {
     if (canManageMasterPk || capability.isWakilAdminInWindow) return true;
@@ -1009,6 +1028,7 @@ export const DataMasterPK: React.FC = () => {
       const targetPks = sourcePks.filter((p) =>
         doesPkMatchFilters(p, {
           searchTerm,
+          selectedBanom,
           selectedZona,
           selectedKecamatan,
           selectedStatus,
@@ -1252,24 +1272,40 @@ export const DataMasterPK: React.FC = () => {
 
   const kecamatanFilterOptions = useMemo(() => {
     const set = new Set<string>();
-    IPNU_ZONES.forEach((z) => z.kecamatan.forEach((k) => set.add(k)));
+    if (selectedBanom === 'IPPNU') {
+      IPPNU_ZONES.forEach((z) => z.kecamatan.forEach((k) => set.add(k)));
+    } else if (selectedBanom === 'IPNU') {
+      IPNU_ZONES.forEach((z) => z.kecamatan.forEach((k) => set.add(k)));
+    } else {
+      IPNU_ZONES.forEach((z) => z.kecamatan.forEach((k) => set.add(k)));
+      IPPNU_ZONES.forEach((z) => z.kecamatan.forEach((k) => set.add(k)));
+    }
     pks.forEach((p) => {
-      if (p.kecamatan) set.add(p.kecamatan);
+      if (p.kecamatan && (selectedBanom === 'Semua' || p.organisasi === selectedBanom)) {
+        set.add(p.kecamatan);
+      }
     });
     return Array.from(set).sort((a, b) => a.localeCompare(b));
-  }, [pks]);
+  }, [pks, selectedBanom]);
+
+  const activeZonaDropdownOptions = useMemo(() => {
+    if (selectedBanom === 'IPPNU') return IPPNU_ZONES;
+    if (selectedBanom === 'IPNU') return IPNU_ZONES;
+    return ALL_MASTER_PK_ZONAS.map((z) => ({ zona: z, koorzon: '' }));
+  }, [selectedBanom]);
 
   const filteredPks = useMemo(() => {
     return pks.filter((p) =>
       doesPkMatchFilters(p, {
         searchTerm,
+        selectedBanom,
         selectedZona,
         selectedKecamatan,
         selectedStatus,
         selectedKelengkapan,
       })
     );
-  }, [pks, searchTerm, selectedZona, selectedKecamatan, selectedStatus, selectedKelengkapan]);
+  }, [pks, searchTerm, selectedBanom, selectedZona, selectedKecamatan, selectedStatus, selectedKelengkapan]);
 
   return (
     <div className="text-[var(--text-main)] space-y-5">
@@ -1474,14 +1510,40 @@ export const DataMasterPK: React.FC = () => {
 
         <div className="flex flex-wrap items-center gap-2">
           <select
+            value={selectedBanom}
+            onChange={(e) => {
+              const next = e.target.value as 'Semua' | 'IPNU' | 'IPPNU';
+              setSelectedBanom(next);
+              if (next === 'IPPNU' && selectedZona === 'Zona 7') {
+                setSelectedZona('Semua');
+              }
+              setChartZonaBanom(next === 'IPPNU' ? 'IPPNU' : 'IPNU');
+            }}
+            aria-label="Filter Banom"
+            className="h-9 bg-[var(--bg-card)] border border-[var(--border-main)] rounded-xl px-2.5 text-xs font-semibold text-[var(--text-main)] focus:outline-none focus:border-teal-500 cursor-pointer"
+          >
+            <option value="Semua">Semua Banom</option>
+            <option value="IPNU">IPNU (7 Zona)</option>
+            <option value="IPPNU">IPPNU (6 Zona)</option>
+          </select>
+
+          <select
             value={selectedZona}
             onChange={(e) => setSelectedZona(e.target.value)}
             aria-label="Filter Zona"
             className="h-9 bg-[var(--bg-card)] border border-[var(--border-main)] rounded-xl px-2.5 text-xs font-semibold text-[var(--text-main)] focus:outline-none focus:border-teal-500 cursor-pointer"
           >
-            <option value="Semua">Semua Zona (1-7)</option>
-            {ALL_MASTER_PK_ZONAS.map((z) => (
-              <option key={z} value={z}>{z}</option>
+            <option value="Semua">
+              {selectedBanom === 'IPPNU'
+                ? 'Semua Zona IPPNU (1-6)'
+                : 'Semua Zona (1-7)'}
+            </option>
+            {activeZonaDropdownOptions.map((item) => (
+              <option key={item.zona} value={item.zona}>
+                {item.koorzon && !item.koorzon.toLowerCase().includes('belum disinkronkan')
+                  ? `${item.zona} · ${item.koorzon}`
+                  : item.zona}
+              </option>
             ))}
           </select>
 
@@ -1522,6 +1584,24 @@ export const DataMasterPK: React.FC = () => {
 
           <button
             type="button"
+            onClick={() => {
+              setZonaPanelBanom('IPPNU');
+              setShowZonaPanel((prev) => !prev);
+            }}
+            aria-expanded={showZonaPanel}
+            className={cn(
+              'h-9 px-3 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap',
+              showZonaPanel
+                ? 'bg-emerald-500/10 border-emerald-500/40 text-emerald-600 dark:text-emerald-400'
+                : 'bg-[var(--bg-card)] border-[var(--border-main)] text-[var(--text-muted)] hover:text-[var(--text-main)]'
+            )}
+          >
+            <Layers size={14} />
+            <span>Zona IPPNU (6)</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setShowChartAnalytics((prev) => !prev)}
             aria-expanded={showChartAnalytics}
             className={cn(
@@ -1536,6 +1616,97 @@ export const DataMasterPK: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {/* Collapsible Zone Directory: 6 Zona IPPNU & 7 Zona IPNU */}
+      {showZonaPanel && (
+        <div className="bg-[var(--bg-card)] p-4 sm:p-5 rounded-2xl border border-[var(--border-main)] shadow-sm space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[var(--border-main)] pb-3">
+            <div>
+              <h2 className="text-sm sm:text-base font-bold text-[var(--text-main)] flex items-center gap-2">
+                <Layers size={16} className="text-emerald-500" />
+                {zonaPanelBanom === 'IPPNU'
+                  ? 'Daftar 6 Zona PC IPPNU Kabupaten Cirebon'
+                  : 'Daftar 7 Zona PC IPNU Kabupaten Cirebon'}
+              </h2>
+              <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
+                Klik salah satu kartu zona untuk memfilter daftar PK secara langsung.
+              </p>
+            </div>
+            <div className="flex items-center gap-1 p-1 bg-[var(--bg-app)] rounded-xl border border-[var(--border-main)] self-start sm:self-auto">
+              <button
+                type="button"
+                onClick={() => setZonaPanelBanom('IPPNU')}
+                className={cn(
+                  'px-3 py-1 rounded-lg text-xs font-bold transition-colors cursor-pointer',
+                  zonaPanelBanom === 'IPPNU'
+                    ? 'bg-emerald-600 text-white'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-main)]'
+                )}
+              >
+                IPPNU (6 Zona)
+              </button>
+              <button
+                type="button"
+                onClick={() => setZonaPanelBanom('IPNU')}
+                className={cn(
+                  'px-3 py-1 rounded-lg text-xs font-bold transition-colors cursor-pointer',
+                  zonaPanelBanom === 'IPNU'
+                    ? 'bg-teal-600 text-white'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-main)]'
+                )}
+              >
+                IPNU (7 Zona)
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+            {(zonaPanelBanom === 'IPPNU' ? IPPNU_ZONES : IPNU_ZONES).map((z) => {
+              const countPk = pks.filter(
+                (p) => p.organisasi === zonaPanelBanom && p.zona === z.zona
+              ).length;
+              const isSelected = selectedBanom === zonaPanelBanom && selectedZona === z.zona;
+              return (
+                <button
+                  key={`${zonaPanelBanom}-${z.zona}`}
+                  type="button"
+                  onClick={() => {
+                    if (isSelected) {
+                      setSelectedBanom('Semua');
+                      setSelectedZona('Semua');
+                    } else {
+                      setSelectedBanom(zonaPanelBanom);
+                      setSelectedZona(z.zona);
+                      setChartZonaBanom(zonaPanelBanom);
+                    }
+                  }}
+                  className={cn(
+                    'text-left p-3.5 rounded-xl border transition-all space-y-1.5 cursor-pointer',
+                    isSelected
+                      ? 'bg-emerald-500/10 border-emerald-500/50 ring-1 ring-emerald-500/30'
+                      : 'bg-[var(--bg-app)]/50 border-[var(--border-main)] hover:border-emerald-500/40'
+                  )}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-black text-[var(--text-main)]">
+                      {z.zona} · {zonaPanelBanom}
+                    </span>
+                    <span className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 tabular-nums">
+                      {countPk} PK
+                    </span>
+                  </div>
+                  <p className="text-[11px] font-semibold text-[var(--text-main)]/85 truncate">
+                    Koorzon: {z.koorzon}
+                  </p>
+                  <p className="text-[11px] text-[var(--text-muted)] line-clamp-2">
+                    {z.kecamatan.join(', ')}
+                  </p>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* Collapsible Recharts Visualization: Distribusi Kader PR / PK / PAC */}
       {showChartAnalytics && (
@@ -1591,6 +1762,40 @@ export const DataMasterPK: React.FC = () => {
               </button>
             </div>
           </div>
+
+          {chartView === 'zona' && (
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <span className="text-xs font-semibold text-[var(--text-muted)]">
+                Skema Zona: {chartZonaBanom === 'IPPNU' ? 'IPPNU (6 Zona)' : 'IPNU (7 Zona)'}
+              </span>
+              <div className="inline-flex items-center gap-1 p-0.5 rounded-lg bg-[var(--bg-app)] border border-[var(--border-main)]">
+                <button
+                  type="button"
+                  onClick={() => setChartZonaBanom('IPNU')}
+                  className={cn(
+                    'px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors cursor-pointer',
+                    chartZonaBanom === 'IPNU'
+                      ? 'bg-teal-600 text-white'
+                      : 'text-[var(--text-muted)] hover:text-[var(--text-main)]'
+                  )}
+                >
+                  IPNU (7)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setChartZonaBanom('IPPNU')}
+                  className={cn(
+                    'px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors cursor-pointer',
+                    chartZonaBanom === 'IPPNU'
+                      ? 'bg-emerald-600 text-white'
+                      : 'text-[var(--text-muted)] hover:text-[var(--text-main)]'
+                  )}
+                >
+                  IPPNU (6)
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* 3-Column Hairline Breakdown Strip */}
           <div className="grid grid-cols-1 sm:grid-cols-3 border border-[var(--border-main)] rounded-xl divide-y sm:divide-y-0 sm:divide-x divide-[var(--border-main)] bg-[var(--bg-app)]/50">

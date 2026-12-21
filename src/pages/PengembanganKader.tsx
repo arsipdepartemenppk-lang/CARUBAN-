@@ -20,7 +20,9 @@ import {
   Edit2,
   GraduationCap,
   FileDown,
+  Link2,
 } from 'lucide-react';
+import { KaderisasiLinktreeTab } from '../components/kaderisasi/KaderisasiLinktreeTab';
 import {
   PageHeaderToolbar,
   HeaderIconLink,
@@ -65,7 +67,7 @@ import {
   generateBatchSyahadahPDF,
 } from '../utils/syahadahPdf';
 
-type SubMenuTab = 'statistik' | 'diklat' | 'syahadah' | 'penugasan';
+type SubMenuTab = 'statistik' | 'diklat' | 'syahadah' | 'penugasan' | 'linktree';
 type StatusDiklat = 'Akan Datang' | 'Berlangsung' | 'Selesai';
 type StatusKelulusan = 'Lulus' | 'Belum Lulus' | 'Mengulang';
 type StatusPenugasan = 'Belum Ditugaskan' | 'Dalam Pendampingan' | 'Aktif Ditugaskan';
@@ -1015,6 +1017,7 @@ const PengembanganKader: React.FC = () => {
     { id: 'diklat', label: 'Manajemen Diklat & Pelatihan', shortLabel: 'Manajemen Diklat', icon: Calendar },
     { id: 'syahadah', label: 'Kelulusan & Syahadah', shortLabel: 'Syahadah', icon: Award },
     { id: 'penugasan', label: 'Penugasan & Follow-Up Kader', shortLabel: 'Follow-Up Kader', icon: Compass },
+    { id: 'linktree', label: 'Linktree Kaderisasi', shortLabel: 'Linktree', icon: Link2 },
   ];
 
   return (
@@ -1965,6 +1968,11 @@ const PengembanganKader: React.FC = () => {
               </div>
             </div>
           </div>
+        )}
+
+        {/* SUB-MENU 5: LINKTREE KADERISASI */}
+        {activeTab === 'linktree' && (
+          <KaderisasiLinktreeTab canEdit={canEditDatabase} userUid={user?.uid} />
         )}
       </div>
 

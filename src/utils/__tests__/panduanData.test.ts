@@ -32,7 +32,7 @@ describe('panduanData completeness & integrity', () => {
       '/perpustakaan',
       '/kaderisasi',
       '/beasiswa',
-      '/donasi',
+      '/marketplace',
       '/agenda',
       '/presensi',
       '/templates',

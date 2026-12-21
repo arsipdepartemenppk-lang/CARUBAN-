@@ -1014,15 +1014,15 @@ export default function ProfilPengguna() {
             </Link>
 
             <Link
-              to="/donasi"
+              to="/marketplace"
               className="p-4 flex items-center justify-between hover:bg-[var(--bg-app)]/50 transition-colors"
             >
               <div className="flex items-center gap-3 min-w-0">
-                <HeartHandshake size={18} className="text-rose-500 shrink-0" />
+                <HeartHandshake size={18} className="text-emerald-500 shrink-0" />
                 <div className="min-w-0">
-                  <p className="text-sm font-bold text-[var(--text-main)]">Donasi &amp; Kas Organisasi</p>
+                  <p className="text-sm font-bold text-[var(--text-main)]">Marketplace Pimpinan</p>
                   <p className="text-[11px] text-[var(--text-muted)] truncate">
-                    Dukung operasional PC IPNU IPPNU Kab. Cirebon
+                    Etalase produk &amp; jasa unit usaha PC, PAC, PK, dan PR
                   </p>
                 </div>
               </div>

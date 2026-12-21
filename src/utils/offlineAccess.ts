@@ -6,6 +6,7 @@ export const OFFLINE_GENERAL_PATHS = [
   '/panduan',
   '/kaderisasi',
   '/beasiswa',
+  '/marketplace',
   '/donasi',
 ] as const;
 

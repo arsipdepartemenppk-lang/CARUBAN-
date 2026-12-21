@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "tsx server.ts",
     "start": "node dist/server.js",
-    "build": "rm -rf dist && NODE_ENV=production NODE_OPTIONS='--max-old-space-size=512' vite build && esbuild server.ts --bundle --platform=node --outfile=dist/server.js --format=esm --packages=external",
+    "build": "rm -rf dist && NODE_ENV=production NODE_OPTIONS='--max-old-space-size=1536' vite build && esbuild server.ts --bundle --platform=node --outfile=dist/server.js --format=esm --packages=external",
     "preview": "vite preview",
     "clean": "rm -rf dist",
     "lint": "NODE_OPTIONS='--max-old-space-size=1024' tsc --noEmit",
