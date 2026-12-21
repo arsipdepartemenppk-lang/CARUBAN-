@@ -29,6 +29,7 @@ import { AppHeritageBackdrop } from '../AppHeritageBackdrop';
 import { isOfflineGeneralRoute, loadOfflineUserSummary } from '../../utils/offlineAccess';
 import { useWorkspace } from '../workspace/WorkspaceProvider';
 import { WorkspaceSwitcher } from '../workspace/WorkspaceSwitcher';
+import { BiometricLockOverlay } from '../auth/BiometricLockOverlay';
 
 interface NavSubItem {
   name: string;
@@ -966,6 +967,9 @@ export default function AppLayout() {
         isOpen={isGlobalQRScannerOpen}
         onClose={() => setIsGlobalQRScannerOpen(false)}
       />
+
+      {/* Biometric & Face Recognition Lock Overlay + Post-Registration Setup Prompt */}
+      <BiometricLockOverlay />
     </div>
   );
 }

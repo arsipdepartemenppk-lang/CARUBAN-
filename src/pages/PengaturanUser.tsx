@@ -46,6 +46,7 @@ import {
   normalizeWhatsAppNumber,
 } from '../utils/whatsappUtils';
 import { isAdminOrDeveloper } from '../utils/rbac';
+import { BiometricSecurityCard } from '../components/auth/BiometricSecurityCard';
 
 export default function PengaturanUser() {
   const { user, role, userData } = useFirebase();
@@ -921,6 +922,9 @@ export default function PengaturanUser() {
           </div>
         </div>
       </div>
+
+      {/* Section 3b: Keamanan, Biometrik & Pengenalan Wajah */}
+      <BiometricSecurityCard />
 
       {/* Section 4: Pengaturan Tampilan Umum */}
       <div className="space-y-3">

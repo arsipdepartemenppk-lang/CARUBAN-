@@ -291,7 +291,8 @@ service cloud.firestore {
            'lastLogin', 'notificationSettings', 'notificationPreferences', 'phoneNumber',
            'googleCalendarTokens', 'fcmToken', 'lastTokenUpdate', 'uid', 'isAnonymous', 'updatedAt', 'passwordLastChanged',
            'nomorIndukAnggota', 'memberId', 'namaSekolah', 'statusPimpinan',
-           'banom', 'tingkatanPimpinan', 'asalPimpinan', 'linkedAt'
+           'banom', 'tingkatanPimpinan', 'asalPimpinan', 'linkedAt',
+           'biometricPasskeyEnabled', 'biometricFaceEnabled', 'biometricAutoLock', 'biometricUpdatedAt'
          ]) &&
          (!('role' in request.resource.data) || request.resource.data.role == resource.data.role) &&
          (!('uid' in request.resource.data) || request.resource.data.uid == userId) &&
@@ -300,6 +301,10 @@ service cloud.firestore {
          (!('photoURL' in request.resource.data) || request.resource.data.photoURL == null || (request.resource.data.photoURL is string && request.resource.data.photoURL.size() <= 2000)) &&
          (!('memberId' in request.resource.data) || (request.resource.data.memberId is string && request.resource.data.memberId.size() <= 160)) &&
          (!('nomorIndukAnggota' in request.resource.data) || (request.resource.data.nomorIndukAnggota is string && request.resource.data.nomorIndukAnggota.size() <= 80)) &&
+         (!('biometricPasskeyEnabled' in request.resource.data.diff(resource.data).affectedKeys()) || request.resource.data.biometricPasskeyEnabled is bool) &&
+         (!('biometricFaceEnabled' in request.resource.data.diff(resource.data).affectedKeys()) || request.resource.data.biometricFaceEnabled is bool) &&
+         (!('biometricAutoLock' in request.resource.data.diff(resource.data).affectedKeys()) || request.resource.data.biometricAutoLock is bool) &&
+         (!('biometricUpdatedAt' in request.resource.data.diff(resource.data).affectedKeys()) || (request.resource.data.biometricUpdatedAt is string && request.resource.data.biometricUpdatedAt.size() <= 64)) &&
          isImmutableOnceSet('banom') &&
          isImmutableOnceSet('tingkatanPimpinan') &&
          isImmutableOnceSet('asalPimpinan') &&

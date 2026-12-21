@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   signInWithEmailAndPassword,
+  signInWithCustomToken,
   createUserWithEmailAndPassword,
   updateProfile,
   sendPasswordResetEmail,
@@ -32,6 +33,8 @@ import {
   LogIn,
   ChevronUp,
   Share2,
+  Fingerprint,
+  ScanFace,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useTheme } from '../components/ThemeProvider';
@@ -57,6 +60,16 @@ import {
 import { normalizeWhatsAppNumber } from '../utils/whatsappUtils';
 import { safeLocalStorage, safeSessionStorage } from '../utils/safeStorage';
 import { copyToClipboard } from '../utils/clipboardUtils';
+import {
+  BIOMETRIC_SETUP_PROMPT_KEY,
+  BiometricVerifyResult,
+  authenticateBiometricPasskey,
+  fetchBiometricStatusForEmail,
+  isWebAuthnSupported,
+  loadLocalBiometricPrefs,
+  markBiometricSessionUnlocked,
+} from '../utils/biometricAuth';
+import { BiometricFaceModal } from '../components/auth/BiometricFaceModal';
 
 const isOfficialAdmin = (email?: string | null) =>
   isPermanentAdminDeveloperEmail(email);
@@ -98,8 +111,12 @@ export default function Login() {
   const [forgotMessage, setForgotMessage] = useState<React.ReactNode>('');
   const [forgotSuccess, setForgotSuccess] = useState(false);
   const [shareNotice, setShareNotice] = useState<string>('');
+  const [biometricLoading, setBiometricLoading] = useState<'passkey' | 'face' | null>(null);
+  const [biometricNotice, setBiometricNotice] = useState<string>('');
+  const [showFaceVerifyModal, setShowFaceVerifyModal] = useState(false);
 
   const suppressAutoRedirectRef = useRef(false);
+  const passwordInputRef = useRef<HTMLInputElement | null>(null);
   const navigate = useNavigate();
   const location = useLocation();
   const { user: currentUser, loading: authLoading } = useFirebase();
@@ -681,6 +698,11 @@ export default function Login() {
         }).catch(() => {});
       }
 
+      if (!isLogin) {
+        safeSessionStorage.setItem(BIOMETRIC_SETUP_PROMPT_KEY, '1');
+      }
+      markBiometricSessionUnlocked(true);
+
       if (rememberMe) {
         safeLocalStorage.setItem('rememberedEmail', cleanEmail);
       } else {
@@ -990,6 +1012,7 @@ export default function Login() {
                 size={18}
               />
               <input
+                ref={passwordInputRef}
                 type={showPassword ? 'text' : 'password'}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
@@ -1151,14 +1174,125 @@ export default function Login() {
               </motion.div>
             )}
 
+            {biometricNotice && (
+              <motion.div
+                initial={{ opacity: 0, y: -6 }}
+                animate={{ opacity: 1, y: 0 }}
+                className="flex items-start gap-2.5 text-emerald-800 dark:text-emerald-300 text-xs font-medium text-left bg-emerald-50/95 dark:bg-emerald-950/40 p-3.5 rounded-xl border border-emerald-300 dark:border-emerald-900/50 shadow-sm"
+              >
+                <CheckCircle2 size={16} className="shrink-0 mt-0.5 text-emerald-600 dark:text-emerald-400" />
+                <div className="flex-1 leading-relaxed">{biometricNotice}</div>
+              </motion.div>
+            )}
+
             <button
               type="submit"
-              disabled={loading || lockoutSeconds > 0}
+              disabled={loading || lockoutSeconds > 0 || biometricLoading !== null}
               className="w-full bg-emerald-600 hover:bg-emerald-700 dark:bg-[var(--accent-primary)] dark:hover:opacity-90 text-white py-3.5 rounded-2xl font-bold text-sm tracking-wide shadow-lg shadow-emerald-950/25 active:scale-[0.99] transition-all disabled:opacity-50 flex items-center justify-center gap-2 cursor-pointer"
             >
               {loading && <Loader2 size={16} className="animate-spin" />}
               <span>{loading ? 'Memproses...' : isLogin ? 'Masuk Sekarang' : 'Daftar Akun'}</span>
             </button>
+
+            {isLogin && (
+              <div className="pt-1 space-y-2">
+                <div className="flex items-center gap-2 text-[10px] font-bold uppercase tracking-wider text-slate-700 dark:text-zinc-400">
+                  <span className="h-px flex-1 bg-slate-900/10 dark:bg-white/10" />
+                  <span>Atau Masuk Cepat</span>
+                  <span className="h-px flex-1 bg-slate-900/10 dark:bg-white/10" />
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    disabled={loading || lockoutSeconds > 0 || biometricLoading !== null}
+                    onClick={async () => {
+                      const targetEmail = (email.trim() || loadLocalBiometricPrefs()?.email || '').toLowerCase();
+                      setError('');
+                      setBiometricNotice('');
+                      if (!targetEmail || !targetEmail.includes('@')) {
+                        setError('Masukkan alamat email akun yang sudah terdaftar terlebih dahulu untuk login Sidik Jari / Face ID.');
+                        return;
+                      }
+                      if (!isWebAuthnSupported()) {
+                        setError('Perangkat/browser ini belum mendukung WebAuthn. Gunakan Pengenalan Wajah atau kata sandi.');
+                        return;
+                      }
+                      setEmail(targetEmail);
+                      setBiometricLoading('passkey');
+                      try {
+                        const status = await fetchBiometricStatusForEmail(targetEmail);
+                        if (!status.hasPasskey) {
+                          setError('Login Sidik Jari / Face ID belum diaktifkan untuk akun ini. Masuk dengan kata sandi lalu aktifkan di Pengaturan.');
+                          return;
+                        }
+                        const res = await authenticateBiometricPasskey(targetEmail);
+                        if (!res.ok || !res.verified) {
+                          setError(res.error || 'Verifikasi Sidik Jari / Face ID belum berhasil.');
+                          return;
+                        }
+                        if (res.customToken) {
+                          suppressAutoRedirectRef.current = true;
+                          await signInWithCustomToken(auth, res.customToken);
+                          markBiometricSessionUnlocked(true);
+                          suppressAutoRedirectRef.current = false;
+                          navigate(redirectTarget, { replace: true });
+                        } else {
+                          setBiometricNotice('Identitas Biometrik terverifikasi. Demi keamanan sesi, konfirmasi kata sandi sekali untuk masuk.');
+                          passwordInputRef.current?.focus();
+                        }
+                      } catch (err: any) {
+                        suppressAutoRedirectRef.current = false;
+                        setError(err?.message || 'Gagal memverifikasi login biometrik.');
+                      } finally {
+                        setBiometricLoading(null);
+                      }
+                    }}
+                    className="flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl border border-emerald-600/35 dark:border-emerald-500/35 bg-white/80 dark:bg-zinc-900/70 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 text-xs font-bold transition-colors disabled:opacity-50 cursor-pointer"
+                  >
+                    {biometricLoading === 'passkey' ? (
+                      <Loader2 size={15} className="animate-spin" />
+                    ) : (
+                      <Fingerprint size={15} />
+                    )}
+                    <span className="truncate">Sidik Jari / Face ID</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={loading || lockoutSeconds > 0 || biometricLoading !== null}
+                    onClick={async () => {
+                      const targetEmail = (email.trim() || loadLocalBiometricPrefs()?.email || '').toLowerCase();
+                      setError('');
+                      setBiometricNotice('');
+                      if (!targetEmail || !targetEmail.includes('@')) {
+                        setError('Masukkan alamat email akun yang sudah terdaftar terlebih dahulu untuk login Pengenalan Wajah.');
+                        return;
+                      }
+                      setEmail(targetEmail);
+                      setBiometricLoading('face');
+                      try {
+                        const status = await fetchBiometricStatusForEmail(targetEmail);
+                        if (!status.hasFace) {
+                          setError('Pengenalan Wajah belum diaktifkan untuk akun ini. Masuk dengan kata sandi lalu aktifkan di Pengaturan.');
+                          return;
+                        }
+                        setShowFaceVerifyModal(true);
+                      } finally {
+                        setBiometricLoading(null);
+                      }
+                    }}
+                    className="flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl border border-teal-600/35 dark:border-teal-500/35 bg-white/80 dark:bg-zinc-900/70 hover:bg-teal-50 dark:hover:bg-teal-950/40 text-teal-800 dark:text-teal-300 text-xs font-bold transition-colors disabled:opacity-50 cursor-pointer"
+                  >
+                    {biometricLoading === 'face' ? (
+                      <Loader2 size={15} className="animate-spin" />
+                    ) : (
+                      <ScanFace size={15} />
+                    )}
+                    <span className="truncate">Pengenalan Wajah</span>
+                  </button>
+                </div>
+              </div>
+            )}
           </form>
 
           <div className="mt-4 pt-3.5 border-t border-slate-900/10 dark:border-white/10 flex items-center justify-center">
@@ -1330,6 +1464,32 @@ export default function Login() {
           </div>
         )}
       </AnimatePresence>
+
+      <BiometricFaceModal
+        isOpen={showFaceVerifyModal}
+        mode="verify-face"
+        email={(email.trim() || loadLocalBiometricPrefs()?.email || '').toLowerCase()}
+        onClose={() => setShowFaceVerifyModal(false)}
+        onVerified={async (result: BiometricVerifyResult) => {
+          setShowFaceVerifyModal(false);
+          setError('');
+          if (result.customToken) {
+            try {
+              suppressAutoRedirectRef.current = true;
+              await signInWithCustomToken(auth, result.customToken);
+              markBiometricSessionUnlocked(true);
+              suppressAutoRedirectRef.current = false;
+              navigate(redirectTarget, { replace: true });
+            } catch (err: any) {
+              suppressAutoRedirectRef.current = false;
+              setError(err?.message || 'Gagal menyelesaikan sesi login setelah verifikasi wajah.');
+            }
+          } else {
+            setBiometricNotice('Identitas Pengenalan Wajah terverifikasi. Demi keamanan sesi, konfirmasi kata sandi sekali untuk masuk.');
+            passwordInputRef.current?.focus();
+          }
+        }}
+      />
     </div>
   );
 }

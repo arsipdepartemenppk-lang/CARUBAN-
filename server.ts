@@ -18,6 +18,7 @@ import { createAuthMiddleware, PERMANENT_ADMIN_EMAILS } from './src/server/authM
 import { registerLibraryProxyRoutes } from './src/server/libraryProxyRoutes';
 import { registerSkDriveParserRoutes } from './src/server/skDriveParser';
 import { registerMarketplacePaymentRoutes } from './src/server/marketplacePaymentRoutes';
+import { registerBiometricAuthRoutes } from './src/server/biometricAuthRoutes';
 import {
   NOTIFICATION_PRIVILEGED_ROLES,
   encryptMemberWebhookPayload,
@@ -2913,6 +2914,7 @@ Aturan:
   registerLibraryProxyRoutes(app);
   registerSkDriveParserRoutes(app, requireAuth);
   registerMarketplacePaymentRoutes(app, requireAuth, db);
+  registerBiometricAuthRoutes(app, requireAuth, db, () => firebaseApp);
 
   app.use('/api/*', (req, res) => {
     res.status(404).json({ error: `API route not found: ${req.originalUrl}` });
