@@ -510,7 +510,7 @@ const MapPicker: React.FC<MapPickerProps> = ({
         </div>
       )}
 
-      <div className={`${heightClassName} w-full rounded-2xl overflow-hidden border border-[var(--border-main)] relative z-0`}>
+      <div className={`${heightClassName} w-full rounded-2xl overflow-hidden border border-[var(--border-main)] relative isolate z-0`}>
         <MapComponent
           center={position || defaultCenter}
           zoom={initialZoom}
@@ -527,7 +527,7 @@ const MapPicker: React.FC<MapPickerProps> = ({
         </MapComponent>
 
         {position && (
-          <div className="pointer-events-none absolute top-2 left-2 flex flex-wrap items-center gap-1.5 z-[450]">
+          <div className="pointer-events-none absolute top-2 left-2 flex flex-wrap items-center gap-1.5 z-20">
             <div className="px-2.5 py-1 rounded-lg bg-white/90 dark:bg-zinc-950/90 backdrop-blur-md text-[10px] font-mono font-bold text-emerald-700 dark:text-emerald-300 border border-slate-200/80 dark:border-white/15 shadow-sm flex items-center gap-1.5">
               {isResolvingAddress && <Loader2 size={11} className="animate-spin" />}
               <span>{position[0].toFixed(5)}, {position[1].toFixed(5)}</span>
@@ -545,7 +545,7 @@ const MapPicker: React.FC<MapPickerProps> = ({
           </div>
         )}
 
-        <div className="pointer-events-none absolute bottom-2 left-1/2 -translate-x-1/2 px-3 py-1 rounded-full bg-white/85 dark:bg-zinc-950/85 backdrop-blur-md text-[10px] font-bold text-slate-600 dark:text-zinc-300 border border-slate-200/80 dark:border-white/15 shadow-md z-[450] whitespace-nowrap">
+        <div className="pointer-events-none absolute bottom-2 left-1/2 -translate-x-1/2 px-3 py-1 rounded-full bg-white/85 dark:bg-zinc-950/85 backdrop-blur-md text-[10px] font-bold text-slate-600 dark:text-zinc-300 border border-slate-200/80 dark:border-white/15 shadow-md z-20 whitespace-nowrap">
           {isResolvingAddress ? 'Menyesuaikan alamat otomatis...' : 'Klik pada peta atau cari tempat untuk menyesuaikan pin lokasi'}
         </div>
       </div>

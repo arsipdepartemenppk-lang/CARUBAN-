@@ -13,6 +13,10 @@ import {
   CheckCircle2,
   Clock,
   AlertCircle,
+  ShoppingBag,
+  Receipt,
+  Settings,
+  Inbox,
 } from 'lucide-react';
 import {
   collection,
@@ -20,49 +24,37 @@ import {
   query,
   orderBy,
   limit,
+  where,
   addDoc,
   updateDoc,
   deleteDoc,
   doc,
+  getDoc,
 } from 'firebase/firestore';
+import { useSearchParams } from 'react-router-dom';
 import { db, auth } from '../firebase';
 import { handleFirestoreError, OperationType } from '../utils/firebaseUtils';
 import { useFirebase } from '../components/FirebaseProvider';
 import { useToast } from '../components/Toast';
 import { isAdminOrDeveloper, isPROrAbove } from '../utils/rbac';
+import { authFetch } from '../utils/authFetch';
 import { cn } from '../lib/utils';
-
-type MarketplaceCategory =
-  | 'Atribut & Seragam'
-  | 'Buku & Modul'
-  | 'Jasa Desain & Media'
-  | 'Merchandise'
-  | 'Konsumsi & Katering'
-  | 'Lainnya';
-
-type MarketplaceStatus = 'Tersedia' | 'Pre-Order' | 'Habis';
-type MarketplaceTingkat = 'PC' | 'PAC' | 'PK' | 'PR';
-type MarketplaceBanom = 'IPNU' | 'IPPNU' | 'Bersama';
-
-interface MarketplaceItem {
-  id: string;
-  title: string;
-  category: MarketplaceCategory;
-  price: number;
-  unit?: string;
-  stock?: number;
-  status: MarketplaceStatus;
-  description?: string;
-  imageUrl?: string;
-  sellerUid: string;
-  sellerName: string;
-  pimpinanName: string;
-  tingkat: MarketplaceTingkat;
-  banom: MarketplaceBanom;
-  whatsapp: string;
-  createdAt: string;
-  updatedAt: string;
-}
+import { MarketplaceCheckoutModal } from '../components/marketplace/MarketplaceCheckoutModal';
+import { MarketplacePaymentSettingsModal } from '../components/marketplace/MarketplacePaymentSettingsModal';
+import { MarketplaceOrdersPanel } from '../components/marketplace/MarketplaceOrdersPanel';
+import {
+  formatRupiah,
+  isSafeHttpUrl,
+  normalizeWhatsApp,
+  type GatewayConfigStatus,
+  type MarketplaceBanom,
+  type MarketplaceCategory,
+  type MarketplaceItem,
+  type MarketplaceOrder,
+  type MarketplacePaymentConfig,
+  type MarketplaceStatus,
+  type MarketplaceTingkat,
+} from '../types/marketplacePayment';
 
 const CATEGORIES: MarketplaceCategory[] = [
   'Atribut & Seragam',
@@ -93,34 +85,10 @@ const EMPTY_FORM = {
   whatsapp: '',
 };
 
-function formatRupiah(value: number): string {
-  return new Intl.NumberFormat('id-ID', {
-    style: 'currency',
-    currency: 'IDR',
-    maximumFractionDigits: 0,
-  }).format(Number.isFinite(value) ? value : 0);
-}
-
-function normalizeWhatsApp(raw: string): string {
-  const digits = String(raw || '').replace(/[^\d]/g, '');
-  if (!digits) return '';
-  if (digits.startsWith('0')) return `62${digits.slice(1)}`;
-  if (digits.startsWith('8')) return `62${digits}`;
-  return digits;
-}
-
-function isSafeImageUrl(url?: string): boolean {
-  const s = (url || '').trim();
-  if (!s) return false;
-  try {
-    const parsed = new URL(s);
-    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
-  } catch {
-    return false;
-  }
-}
+const isSafeImageUrl = isSafeHttpUrl;
 
 export default function MarketplacePimpinan() {
+  const [searchParams, setSearchParams] = useSearchParams();
   const { user, userData, role } = useFirebase();
   const { showToast } = useToast();
   const isAdmin = isAdminOrDeveloper(role);
@@ -140,6 +108,25 @@ export default function MarketplacePimpinan() {
   const [form, setForm] = useState(EMPTY_FORM);
   const [isSaving, setIsSaving] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<MarketplaceItem | null>(null);
+
+  // Payment Gateway & Orders State
+  const [activeTab, setActiveTab] = useState<'katalog' | 'pesanan_saya' | 'pesanan_masuk'>('katalog');
+  const [paymentConfig, setPaymentConfig] = useState<MarketplacePaymentConfig | null>(null);
+  const [gatewayStatus, setGatewayStatus] = useState<GatewayConfigStatus>({
+    activeProvider: 'manual',
+    providers: {
+      midtrans: { configured: false, isProduction: false },
+      xendit: { configured: false },
+    },
+  });
+  const [myOrders, setMyOrders] = useState<MarketplaceOrder[]>([]);
+  const [myOrdersLoading, setMyOrdersLoading] = useState(false);
+  const [incomingOrders, setIncomingOrders] = useState<MarketplaceOrder[]>([]);
+  const [incomingOrdersLoading, setIncomingOrdersLoading] = useState(false);
+  const [checkoutItem, setCheckoutItem] = useState<MarketplaceItem | null>(null);
+  const [invoiceOrder, setInvoiceOrder] = useState<MarketplaceOrder | null>(null);
+  const [isCheckoutOpen, setIsCheckoutOpen] = useState(false);
+  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
 
   useEffect(() => {
     if (!user) {
@@ -168,6 +155,160 @@ export default function MarketplacePimpinan() {
     );
     return () => unsub();
   }, [user]);
+
+  // Load merchant payment config + server gateway capability status
+  useEffect(() => {
+    if (!user) return;
+    let active = true;
+    getDoc(doc(db, 'marketplace_payment_config', 'official'))
+      .then((snap) => {
+        if (active && snap.exists()) {
+          setPaymentConfig(snap.data() as MarketplacePaymentConfig);
+        }
+      })
+      .catch(() => {
+        // Ignore if not yet created
+      });
+
+    authFetch('/api/marketplace/payment/config-status')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (active && data?.ok && data.providers) {
+          setGatewayStatus({
+            activeProvider: data.activeProvider || 'manual',
+            providers: data.providers,
+          });
+        }
+      })
+      .catch(() => {
+        // Keep manual fallback if unreachable
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [user]);
+
+  // Buyer orders listener
+  useEffect(() => {
+    if (!user) {
+      setMyOrders([]);
+      return;
+    }
+    setMyOrdersLoading(true);
+    const q = query(
+      collection(db, 'marketplace_orders'),
+      where('buyerUid', '==', user.uid),
+      limit(100)
+    );
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        const rows: MarketplaceOrder[] = snap.docs
+          .map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<MarketplaceOrder, 'id'>),
+          }))
+          .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+        setMyOrders(rows);
+        setMyOrdersLoading(false);
+      },
+      (err) => {
+        console.warn('Buyer orders listener notice:', err);
+        setMyOrdersLoading(false);
+      }
+    );
+    return () => unsub();
+  }, [user]);
+
+  // Seller / Admin incoming orders listener
+  useEffect(() => {
+    if (!user || (!canSell && !isAdmin)) {
+      setIncomingOrders([]);
+      return;
+    }
+    setIncomingOrdersLoading(true);
+    const q = isAdmin
+      ? query(collection(db, 'marketplace_orders'), limit(150))
+      : query(
+          collection(db, 'marketplace_orders'),
+          where('sellerUid', '==', user.uid),
+          limit(150)
+        );
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        const rows: MarketplaceOrder[] = snap.docs
+          .map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<MarketplaceOrder, 'id'>),
+          }))
+          .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+        setIncomingOrders(rows);
+        setIncomingOrdersLoading(false);
+      },
+      (err) => {
+        console.warn('Seller orders listener notice:', err);
+        setIncomingOrdersLoading(false);
+      }
+    );
+    return () => unsub();
+  }, [user, canSell, isAdmin]);
+
+  // Handle redirect return from Midtrans/Xendit (?order=CC-MKT-...)
+  useEffect(() => {
+    const orderParam = searchParams.get('order');
+    if (!orderParam || myOrders.length === 0) return;
+    const found = myOrders.find((o) => o.orderId === orderParam);
+    if (found) {
+      setActiveTab('pesanan_saya');
+      setCheckoutItem(null);
+      setInvoiceOrder(found);
+      setIsCheckoutOpen(true);
+      const nextParams = new URLSearchParams(searchParams);
+      nextParams.delete('order');
+      setSearchParams(nextParams, { replace: true });
+    }
+  }, [searchParams, myOrders, setSearchParams]);
+
+  const openCheckoutForItem = (item: MarketplaceItem) => {
+    if (!user) {
+      showToast('Silakan masuk terlebih dahulu untuk melakukan pembelian.', 'info');
+      return;
+    }
+    if (item.status === 'Habis') {
+      showToast('Produk ini sedang habis.', 'info');
+      return;
+    }
+    setSelectedDetail(null);
+    setInvoiceOrder(null);
+    setCheckoutItem(item);
+    setIsCheckoutOpen(true);
+  };
+
+  const openInvoiceForOrder = (order: MarketplaceOrder) => {
+    setCheckoutItem(null);
+    setInvoiceOrder(order);
+    setIsCheckoutOpen(true);
+  };
+
+  const patchLocalOrder = (orderId: string, patch: Partial<MarketplaceOrder>) => {
+    setMyOrders((prev) => prev.map((o) => (o.orderId === orderId ? { ...o, ...patch } : o)));
+    setIncomingOrders((prev) => prev.map((o) => (o.orderId === orderId ? { ...o, ...patch } : o)));
+  };
+
+  const pendingBuyerCount = useMemo(
+    () => myOrders.filter((o) => o.status === 'menunggu_pembayaran').length,
+    [myOrders]
+  );
+
+  const pendingIncomingCount = useMemo(
+    () =>
+      incomingOrders.filter(
+        (o) => o.status === 'menunggu_pembayaran' || o.status === 'menunggu_verifikasi'
+      ).length,
+    [incomingOrders]
+  );
 
   const filteredItems = useMemo(() => {
     const term = searchTerm.trim().toLowerCase();
@@ -383,7 +524,18 @@ export default function MarketplacePimpinan() {
           </p>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={() => setIsSettingsOpen(true)}
+              className="h-10 px-3.5 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] hover:border-emerald-500/40 text-xs font-bold inline-flex items-center gap-2 cursor-pointer transition-colors"
+              title="Pengaturan Gateway Pembayaran"
+            >
+              <Settings size={15} className="text-emerald-500" />
+              <span className="hidden sm:inline">Pembayaran</span>
+            </button>
+          )}
           {canSell && (
             <button
               type="button"
@@ -412,6 +564,96 @@ export default function MarketplacePimpinan() {
           <p className="text-xl sm:text-2xl font-black tabular-nums mt-0.5">{stats.pimpinanCount}</p>
         </div>
       </div>
+
+      {/* Navigation Tabs */}
+      {user && (
+        <div className="flex items-center gap-1.5 p-1 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-main)] w-fit max-w-full overflow-x-auto">
+          <button
+            type="button"
+            onClick={() => setActiveTab('katalog')}
+            className={cn(
+              'h-9 px-3.5 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors',
+              activeTab === 'katalog'
+                ? 'bg-emerald-600 text-white'
+                : 'text-[var(--text-muted)] hover:text-[var(--text-main)]'
+            )}
+          >
+            <Store size={14} />
+            <span>Katalog Produk</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('pesanan_saya')}
+            className={cn(
+              'h-9 px-3.5 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors',
+              activeTab === 'pesanan_saya'
+                ? 'bg-emerald-600 text-white'
+                : 'text-[var(--text-muted)] hover:text-[var(--text-main)]'
+            )}
+          >
+            <Receipt size={14} />
+            <span>Pesanan Saya</span>
+            {pendingBuyerCount > 0 && (
+              <span
+                className={cn(
+                  'px-1.5 py-0.5 rounded-md text-[10px] font-black tabular-nums',
+                  activeTab === 'pesanan_saya'
+                    ? 'bg-white/20 text-white'
+                    : 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                )}
+              >
+                {pendingBuyerCount}
+              </span>
+            )}
+          </button>
+          {(canSell || isAdmin) && (
+            <button
+              type="button"
+              onClick={() => setActiveTab('pesanan_masuk')}
+              className={cn(
+                'h-9 px-3.5 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors',
+                activeTab === 'pesanan_masuk'
+                  ? 'bg-emerald-600 text-white'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text-main)]'
+              )}
+            >
+              <Inbox size={14} />
+              <span>Pesanan Masuk</span>
+              {pendingIncomingCount > 0 && (
+                <span
+                  className={cn(
+                    'px-1.5 py-0.5 rounded-md text-[10px] font-black tabular-nums',
+                    activeTab === 'pesanan_masuk'
+                      ? 'bg-white/20 text-white'
+                      : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                  )}
+                >
+                  {pendingIncomingCount}
+                </span>
+              )}
+            </button>
+          )}
+        </div>
+      )}
+
+      {activeTab === 'pesanan_saya' && user ? (
+        <MarketplaceOrdersPanel
+          mode="buyer"
+          orders={myOrders}
+          loading={myOrdersLoading}
+          onOpenInvoice={openInvoiceForOrder}
+          onOrderUpdated={patchLocalOrder}
+        />
+      ) : activeTab === 'pesanan_masuk' && (canSell || isAdmin) ? (
+        <MarketplaceOrdersPanel
+          mode="seller"
+          orders={incomingOrders}
+          loading={incomingOrdersLoading}
+          onOpenInvoice={openInvoiceForOrder}
+          onOrderUpdated={patchLocalOrder}
+        />
+      ) : (
+        <>
 
       {/* Filter Bar */}
       <div className="flex flex-col lg:flex-row gap-2.5 lg:items-center">
@@ -578,20 +820,20 @@ export default function MarketplacePimpinan() {
                   </div>
 
                   <div className="mt-auto pt-2.5 border-t border-[var(--border-main)] flex items-center gap-1.5">
-                    <a
-                      href={buildOrderUrl(item)}
-                      target="_blank"
-                      rel="noopener noreferrer"
+                    <button
+                      type="button"
+                      disabled={item.status === 'Habis'}
+                      onClick={() => openCheckoutForItem(item)}
                       className={cn(
-                        'flex-1 h-8 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors',
+                        'flex-1 h-8 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer',
                         item.status === 'Habis'
-                          ? 'bg-[var(--bg-app)] text-[var(--text-muted)] pointer-events-none opacity-60'
+                          ? 'bg-[var(--bg-app)] text-[var(--text-muted)] cursor-not-allowed opacity-60'
                           : 'bg-emerald-600 hover:bg-emerald-500 text-white'
                       )}
                     >
-                      <MessageCircle size={13} />
-                      <span>Pesan</span>
-                    </a>
+                      <ShoppingBag size={13} />
+                      <span>{item.status === 'Habis' ? 'Habis' : 'Beli'}</span>
+                    </button>
                     {canManage && (
                       <>
                         <button
@@ -618,6 +860,8 @@ export default function MarketplacePimpinan() {
             );
           })}
         </div>
+      )}
+        </>
       )}
 
       {/* Detail Modal */}
@@ -676,15 +920,31 @@ export default function MarketplacePimpinan() {
                   <p className="text-[var(--text-muted)]">Stok: {selectedDetail.stock}</p>
                 )}
               </div>
-              <a
-                href={buildOrderUrl(selectedDetail)}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="w-full h-10 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center justify-center gap-2"
-              >
-                <MessageCircle size={15} />
-                Pesan via WhatsApp
-              </a>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={selectedDetail.status === 'Habis'}
+                  onClick={() => openCheckoutForItem(selectedDetail)}
+                  className={cn(
+                    'flex-1 h-10 rounded-xl text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors',
+                    selectedDetail.status === 'Habis'
+                      ? 'bg-[var(--bg-app)] text-[var(--text-muted)] cursor-not-allowed opacity-60'
+                      : 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                  )}
+                >
+                  <ShoppingBag size={15} />
+                  <span>{selectedDetail.status === 'Habis' ? 'Stok Habis' : 'Beli & Bayar Sekarang'}</span>
+                </button>
+                <a
+                  href={buildOrderUrl(selectedDetail)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="h-10 px-4 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] hover:border-emerald-500/40 text-xs font-bold inline-flex items-center justify-center gap-1.5"
+                >
+                  <MessageCircle size={15} className="text-emerald-500" />
+                  <span>Chat WA</span>
+                </a>
+              </div>
             </div>
           </div>
         </div>
@@ -926,6 +1186,33 @@ export default function MarketplacePimpinan() {
             </div>
           </div>
         </div>
+      )}
+      {/* Checkout & Payment Gateway Modal */}
+      <MarketplaceCheckoutModal
+        isOpen={isCheckoutOpen}
+        onClose={() => setIsCheckoutOpen(false)}
+        item={checkoutItem}
+        existingOrder={invoiceOrder}
+        user={user}
+        userData={userData}
+        paymentConfig={paymentConfig}
+        gatewayStatus={gatewayStatus}
+        onOrderCreated={(newOrder) => {
+          setMyOrders((prev) => [newOrder, ...prev.filter((o) => o.orderId !== newOrder.orderId)]);
+        }}
+        onOrderUpdated={patchLocalOrder}
+      />
+
+      {/* Admin Payment Gateway Settings Modal */}
+      {isAdmin && user && (
+        <MarketplacePaymentSettingsModal
+          isOpen={isSettingsOpen}
+          onClose={() => setIsSettingsOpen(false)}
+          userUid={user.uid}
+          currentConfig={paymentConfig}
+          gatewayStatus={gatewayStatus}
+          onSaved={(cfg) => setPaymentConfig(cfg)}
+        />
       )}
     </div>
   );

@@ -1,0 +1,362 @@
+import React, { useEffect, useState } from 'react';
+import { X, Plus, Trash2, ShieldCheck, CheckCircle2, AlertCircle, Save } from 'lucide-react';
+import { doc, setDoc } from 'firebase/firestore';
+import { db, auth } from '../../firebase';
+import { handleFirestoreError, OperationType } from '../../utils/firebaseUtils';
+import { useToast } from '../Toast';
+import {
+  DEFAULT_PAYMENT_CONFIG,
+  type BankAccountEntry,
+  type EWalletEntry,
+  type GatewayConfigStatus,
+  type MarketplacePaymentConfig,
+} from '../../types/marketplacePayment';
+
+interface MarketplacePaymentSettingsModalProps {
+  isOpen: boolean;
+  onClose: () => void;
+  userUid: string;
+  currentConfig: MarketplacePaymentConfig | null;
+  gatewayStatus: GatewayConfigStatus;
+  onSaved: (config: MarketplacePaymentConfig) => void;
+}
+
+export const MarketplacePaymentSettingsModal: React.FC<MarketplacePaymentSettingsModalProps> = ({
+  isOpen,
+  onClose,
+  userUid,
+  currentConfig,
+  gatewayStatus,
+  onSaved,
+}) => {
+  const { showToast } = useToast();
+  const [qrisMerchantName, setQrisMerchantName] = useState('');
+  const [qrisPayload, setQrisPayload] = useState('');
+  const [bankAccounts, setBankAccounts] = useState<BankAccountEntry[]>([]);
+  const [eWallets, setEWallets] = useState<EWalletEntry[]>([]);
+  const [codEnabled, setCodEnabled] = useState(true);
+  const [instructions, setInstructions] = useState('');
+  const [isSaving, setIsSaving] = useState(false);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setQrisMerchantName(currentConfig?.qrisMerchantName ?? DEFAULT_PAYMENT_CONFIG.qrisMerchantName ?? '');
+    setQrisPayload(currentConfig?.qrisPayload ?? '');
+    setBankAccounts(currentConfig?.bankAccounts ? currentConfig.bankAccounts.map((b) => ({ ...b })) : []);
+    setEWallets(currentConfig?.eWallets ? currentConfig.eWallets.map((w) => ({ ...w })) : []);
+    setCodEnabled(currentConfig?.codEnabled ?? true);
+    setInstructions(currentConfig?.instructions ?? DEFAULT_PAYMENT_CONFIG.instructions ?? '');
+  }, [isOpen, currentConfig]);
+
+  if (!isOpen) return null;
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setIsSaving(true);
+    try {
+      const cleanedBanks = bankAccounts
+        .map((b) => ({
+          bank: b.bank.trim().slice(0, 40),
+          accountNumber: b.accountNumber.trim().slice(0, 40),
+          accountName: b.accountName.trim().slice(0, 100),
+        }))
+        .filter((b) => b.bank && b.accountNumber && b.accountName)
+        .slice(0, 10);
+
+      const cleanedWallets = eWallets
+        .map((w) => ({
+          provider: w.provider.trim().slice(0, 40),
+          number: w.number.trim().slice(0, 30),
+          accountName: w.accountName.trim().slice(0, 100),
+        }))
+        .filter((w) => w.provider && w.number && w.accountName)
+        .slice(0, 10);
+
+      const payload: MarketplacePaymentConfig = {
+        qrisMerchantName: qrisMerchantName.trim().slice(0, 120),
+        qrisPayload: qrisPayload.trim().slice(0, 1500),
+        bankAccounts: cleanedBanks,
+        eWallets: cleanedWallets,
+        codEnabled,
+        instructions: instructions.trim().slice(0, 1500),
+        updatedAt: new Date().toISOString(),
+        updatedBy: userUid,
+      };
+
+      await setDoc(doc(db, 'marketplace_payment_config', 'official'), payload);
+      onSaved(payload);
+      showToast('Pengaturan pembayaran Marketplace Pimpinan berhasil disimpan.', 'success');
+      onClose();
+    } catch (error) {
+      try {
+        handleFirestoreError(
+          error,
+          OperationType.UPDATE,
+          'marketplace_payment_config/official',
+          auth
+        );
+      } catch {
+        showToast('Gagal menyimpan pengaturan pembayaran.', 'error');
+      }
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-[1050] bg-black/65 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-2xl bg-[var(--bg-card)] border border-[var(--border-main)] rounded-3xl shadow-2xl max-h-[92dvh] flex flex-col overflow-hidden text-[var(--text-main)]"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="px-5 py-4 border-b border-[var(--border-main)] flex items-center justify-between bg-[var(--bg-app)] shrink-0">
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-xl bg-emerald-600/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
+              <ShieldCheck size={18} />
+            </div>
+            <div>
+              <h2 className="text-base font-black">Pengaturan Gateway Pembayaran</h2>
+              <p className="text-[11px] text-[var(--text-muted)]">
+                Kelola saluran pembayaran resmi Marketplace Pimpinan
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1.5 rounded-lg hover:bg-[var(--bg-card)] text-[var(--text-muted)] cursor-pointer"
+          >
+            <X size={18} />
+          </button>
+        </div>
+
+        <form onSubmit={handleSave} className="p-5 overflow-y-auto space-y-5 text-xs">
+          {/* Read-only server gateway status */}
+          <div className="p-3.5 rounded-2xl bg-[var(--bg-app)] border border-[var(--border-main)] space-y-2">
+            <p className="font-bold text-[var(--text-main)]">Status Gateway Otomatis (Server)</p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div className="flex items-center justify-between p-2.5 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)]">
+                <span className="font-semibold">Midtrans Snap</span>
+                {gatewayStatus.providers.midtrans.configured ? (
+                  <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-600 dark:text-emerald-400">
+                    <CheckCircle2 size={12} />
+                    {gatewayStatus.providers.midtrans.isProduction ? 'Terhubung (Live)' : 'Terhubung (Sandbox)'}
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-[var(--text-muted)]">
+                    <AlertCircle size={12} /> Belum aktif
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center justify-between p-2.5 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)]">
+                <span className="font-semibold">Xendit Invoice</span>
+                {gatewayStatus.providers.xendit.configured ? (
+                  <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-600 dark:text-emerald-400">
+                    <CheckCircle2 size={12} /> Terhubung
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-[var(--text-muted)]">
+                    <AlertCircle size={12} /> Belum aktif
+                  </span>
+                )}
+              </div>
+            </div>
+            <p className="text-[10px] text-[var(--text-muted)] leading-relaxed">
+              Kredensial gateway otomatis (Midtrans / Xendit) disimpan aman melalui variabel lingkungan server — bukan di formulir aplikasi. Pembayaran langsung QRIS, Transfer Bank, E-Wallet, dan COD di bawah ini langsung aktif untuk seluruh pengguna.
+            </p>
+          </div>
+
+          {/* QRIS */}
+          <div className="space-y-2">
+            <p className="font-bold text-[var(--text-main)]">Saluran QRIS</p>
+            <input
+              type="text"
+              value={qrisMerchantName}
+              onChange={(e) => setQrisMerchantName(e.target.value)}
+              placeholder="Nama Merchant QRIS"
+              className="w-full h-9 px-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-[var(--text-main)]"
+            />
+            <textarea
+              rows={2}
+              value={qrisPayload}
+              onChange={(e) => setQrisPayload(e.target.value)}
+              placeholder="Tempel string payload QRIS (EMVCo) atau tautan pembayaran resmi (https://...)"
+              className="w-full px-3 py-2 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-[var(--text-main)] font-mono text-[11px]"
+            />
+          </div>
+
+          {/* Bank Accounts */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <p className="font-bold text-[var(--text-main)]">Rekening Bank Transfer</p>
+              <button
+                type="button"
+                onClick={() =>
+                  setBankAccounts((prev) =>
+                    prev.length >= 10
+                      ? prev
+                      : [...prev, { bank: 'BRI', accountNumber: '', accountName: '' }]
+                  )
+                }
+                className="h-7 px-2.5 rounded-lg bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-bold inline-flex items-center gap-1 cursor-pointer"
+              >
+                <Plus size={12} /> Tambah Rekening
+              </button>
+            </div>
+            {bankAccounts.map((acc, idx) => (
+              <div key={idx} className="grid grid-cols-1 sm:grid-cols-[1fr_1.4fr_1.4fr_auto] gap-2">
+                <input
+                  type="text"
+                  value={acc.bank}
+                  onChange={(e) =>
+                    setBankAccounts((prev) =>
+                      prev.map((row, i) => (i === idx ? { ...row, bank: e.target.value } : row))
+                    )
+                  }
+                  placeholder="Nama Bank"
+                  className="h-9 px-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)]"
+                />
+                <input
+                  type="text"
+                  value={acc.accountNumber}
+                  onChange={(e) =>
+                    setBankAccounts((prev) =>
+                      prev.map((row, i) => (i === idx ? { ...row, accountNumber: e.target.value } : row))
+                    )
+                  }
+                  placeholder="No. Rekening"
+                  className="h-9 px-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] font-mono"
+                />
+                <input
+                  type="text"
+                  value={acc.accountName}
+                  onChange={(e) =>
+                    setBankAccounts((prev) =>
+                      prev.map((row, i) => (i === idx ? { ...row, accountName: e.target.value } : row))
+                    )
+                  }
+                  placeholder="Atas Nama"
+                  className="h-9 px-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)]"
+                />
+                <button
+                  type="button"
+                  onClick={() => setBankAccounts((prev) => prev.filter((_, i) => i !== idx))}
+                  className="h-9 w-9 rounded-xl bg-rose-500/10 text-rose-500 flex items-center justify-center cursor-pointer"
+                  aria-label="Hapus rekening"
+                >
+                  <Trash2 size={14} />
+                </button>
+              </div>
+            ))}
+          </div>
+
+          {/* E-Wallets */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <p className="font-bold text-[var(--text-main)]">Akun E-Wallet</p>
+              <button
+                type="button"
+                onClick={() =>
+                  setEWallets((prev) =>
+                    prev.length >= 10
+                      ? prev
+                      : [...prev, { provider: 'DANA', number: '', accountName: '' }]
+                  )
+                }
+                className="h-7 px-2.5 rounded-lg bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-bold inline-flex items-center gap-1 cursor-pointer"
+              >
+                <Plus size={12} /> Tambah E-Wallet
+              </button>
+            </div>
+            {eWallets.map((w, idx) => (
+              <div key={idx} className="grid grid-cols-1 sm:grid-cols-[1fr_1.4fr_1.4fr_auto] gap-2">
+                <input
+                  type="text"
+                  value={w.provider}
+                  onChange={(e) =>
+                    setEWallets((prev) =>
+                      prev.map((row, i) => (i === idx ? { ...row, provider: e.target.value } : row))
+                    )
+                  }
+                  placeholder="DANA / GoPay / OVO"
+                  className="h-9 px-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)]"
+                />
+                <input
+                  type="text"
+                  value={w.number}
+                  onChange={(e) =>
+                    setEWallets((prev) =>
+                      prev.map((row, i) => (i === idx ? { ...row, number: e.target.value } : row))
+                    )
+                  }
+                  placeholder="No. HP / ID"
+                  className="h-9 px-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] font-mono"
+                />
+                <input
+                  type="text"
+                  value={w.accountName}
+                  onChange={(e) =>
+                    setEWallets((prev) =>
+                      prev.map((row, i) => (i === idx ? { ...row, accountName: e.target.value } : row))
+                    )
+                  }
+                  placeholder="Atas Nama"
+                  className="h-9 px-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)]"
+                />
+                <button
+                  type="button"
+                  onClick={() => setEWallets((prev) => prev.filter((_, i) => i !== idx))}
+                  className="h-9 w-9 rounded-xl bg-rose-500/10 text-rose-500 flex items-center justify-center cursor-pointer"
+                  aria-label="Hapus e-wallet"
+                >
+                  <Trash2 size={14} />
+                </button>
+              </div>
+            ))}
+          </div>
+
+          {/* COD & Instructions */}
+          <div className="space-y-2.5">
+            <label className="flex items-center gap-2.5 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={codEnabled}
+                onChange={(e) => setCodEnabled(e.target.checked)}
+                className="w-4 h-4 accent-emerald-600 rounded"
+              />
+              <span className="font-bold">Aktifkan Bayar di Tempat (COD)</span>
+            </label>
+            <textarea
+              rows={2}
+              value={instructions}
+              onChange={(e) => setInstructions(e.target.value)}
+              placeholder="Petunjuk pembayaran umum untuk pembeli..."
+              className="w-full px-3 py-2 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)]"
+            />
+          </div>
+
+          <div className="flex justify-end gap-2 pt-3 border-t border-[var(--border-main)]">
+            <button
+              type="button"
+              onClick={onClose}
+              className="h-9 px-4 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] font-semibold cursor-pointer"
+            >
+              Batal
+            </button>
+            <button
+              type="submit"
+              disabled={isSaving}
+              className="h-9 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+            >
+              <Save size={14} />
+              <span>{isSaving ? 'Menyimpan...' : 'Simpan Pengaturan'}</span>
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+};

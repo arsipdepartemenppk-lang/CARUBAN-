@@ -17,6 +17,7 @@ import { waf } from './src/server/waf';
 import { createAuthMiddleware, PERMANENT_ADMIN_EMAILS } from './src/server/authMiddleware';
 import { registerLibraryProxyRoutes } from './src/server/libraryProxyRoutes';
 import { registerSkDriveParserRoutes } from './src/server/skDriveParser';
+import { registerMarketplacePaymentRoutes } from './src/server/marketplacePaymentRoutes';
 import {
   NOTIFICATION_PRIVILEGED_ROLES,
   encryptMemberWebhookPayload,
@@ -2875,6 +2876,7 @@ Aturan:
   // Register modular library proxy routes (Google Drive public shelves + Archive.org PDF/OCR proxies)
   registerLibraryProxyRoutes(app);
   registerSkDriveParserRoutes(app, requireAuth);
+  registerMarketplacePaymentRoutes(app, requireAuth, db);
 
   app.use('/api/*', (req, res) => {
     res.status(404).json({ error: `API route not found: ${req.originalUrl}` });

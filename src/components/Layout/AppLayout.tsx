@@ -870,7 +870,7 @@ export default function AppLayout() {
                 animate={{ opacity: 1 }}
                 exit={{ opacity: 0 }}
                 onClick={() => setIsSideNavOpen(false)}
-                className="fixed inset-0 bg-black/60 z-50 lg:hidden"
+                className="fixed inset-0 bg-black/60 z-[900] lg:hidden"
               />
               
               <motion.div 
@@ -878,7 +878,7 @@ export default function AppLayout() {
                 animate={{ x: 0 }}
                 exit={{ x: '-100%' }}
                 transition={{ duration: 0.2, ease: 'easeOut' }}
-                className="fixed inset-y-0 left-0 w-72 max-w-[82vw] border-r z-[60] flex flex-col lg:hidden bg-[var(--bg-sidebar)] border-[var(--border-main)]"
+                className="fixed inset-y-0 left-0 w-72 max-w-[82vw] border-r z-[910] flex flex-col lg:hidden bg-[var(--bg-sidebar)] border-[var(--border-main)]"
               >
                 <div className="px-4 py-3.5 border-b border-[var(--border-main)] flex items-center justify-between shrink-0">
                   <div className="flex items-center gap-2.5 min-w-0">

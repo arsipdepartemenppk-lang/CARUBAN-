@@ -425,12 +425,12 @@ const MapComponent: React.FC<MapComponentProps> = ({
 
   return (
     <MapLibreContext.Provider value={ctxValue}>
-      <div className="relative w-full h-full select-none">
+      <div className="relative isolate z-0 overflow-hidden w-full h-full select-none">
         <div ref={containerRef} className="w-full h-full" />
 
         {/* Floating Glassmorphism Controls (Top-Right) */}
         {showControls && (
-          <div className="absolute top-3 right-3 z-[450] flex flex-col items-end gap-2 pointer-events-none">
+          <div className="absolute top-3 right-3 z-20 flex flex-col items-end gap-2 pointer-events-none">
             {/* Style Switcher Pill Dock */}
             <div className="pointer-events-auto flex items-center gap-0.5 p-1 rounded-2xl bg-white/80 dark:bg-zinc-950/80 backdrop-blur-md border border-slate-200/80 dark:border-white/15 shadow-lg">
               {(

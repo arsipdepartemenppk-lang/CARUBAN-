@@ -2690,7 +2690,7 @@ const Maps: React.FC = () => {
       </div>
 
       {/* Unified Map-First Control Bar */}
-      <div className="mb-3 bg-[var(--bg-card)] border border-[var(--border-main)] rounded-2xl shadow-sm">
+      <div className="relative z-20 mb-3 bg-[var(--bg-card)] border border-[var(--border-main)] rounded-2xl shadow-sm">
         {/* Row 1: Primary Scope, Search & Zona */}
         <div className="p-2.5 sm:px-3.5 sm:py-2.5 flex flex-col lg:flex-row lg:items-center gap-2.5">
           {/* Segmented PC Switcher */}
@@ -2722,7 +2722,7 @@ const Maps: React.FC = () => {
           </div>
 
           {/* Search Input + Direct OSM Location & Entity Dropdown */}
-          <div className="relative flex-1 min-w-[200px] z-[520]">
+          <div className="relative flex-1 min-w-[200px] z-20">
             <div className="flex items-center gap-1.5">
               <div className="relative flex-1">
                 <Search
@@ -2778,7 +2778,7 @@ const Maps: React.FC = () => {
             </div>
 
             {isSearchDropdownOpen && searchTerm.trim().length >= 2 && (
-              <div className="absolute left-0 right-0 top-[40px] bg-[var(--bg-card)] border border-[var(--border-main)] rounded-2xl shadow-2xl overflow-hidden max-h-[360px] overflow-y-auto divide-y divide-[var(--border-main)] z-[600]">
+              <div className="absolute left-0 right-0 top-[40px] bg-[var(--bg-card)] border border-[var(--border-main)] rounded-2xl shadow-2xl overflow-hidden max-h-[360px] overflow-y-auto divide-y divide-[var(--border-main)] z-30">
                 <div className="px-3 py-1.5 bg-[var(--bg-app)] flex items-center justify-between text-[10px] font-bold text-[var(--text-muted)]">
                   <span>Hasil Pencarian Pimpinan, Anggota &amp; Alamat Peta</span>
                   <button
@@ -3738,7 +3738,7 @@ const Maps: React.FC = () => {
               'bg-[var(--bg-card)] overflow-hidden transition-all duration-300',
               isMapFullscreen
                 ? 'fixed inset-0 z-[850] w-screen h-[100dvh]'
-                : 'relative h-[68vh] lg:h-[75vh] rounded-2xl lg:rounded-3xl border border-[var(--border-main)] shadow-lg'
+                : 'relative isolate z-0 h-[68vh] lg:h-[75vh] rounded-2xl lg:rounded-3xl border border-[var(--border-main)] shadow-lg'
             )}
           >
             <MapComponent
@@ -3776,7 +3776,7 @@ const Maps: React.FC = () => {
 
             {/* Floating Searched Location Card */}
             {searchedLocationPin && (
-              <div className="absolute top-14 left-3 z-[455] max-w-xs w-[calc(100%-24px)] sm:w-80 bg-zinc-950/92 text-white backdrop-blur-md border border-rose-500/40 rounded-2xl p-3 shadow-2xl space-y-2">
+              <div className="absolute top-14 left-3 z-20 max-w-xs w-[calc(100%-24px)] sm:w-80 bg-zinc-950/92 text-white backdrop-blur-md border border-rose-500/40 rounded-2xl p-3 shadow-2xl space-y-2">
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
                     <span
@@ -3865,7 +3865,7 @@ const Maps: React.FC = () => {
                   initial={{ opacity: 0, y: 12 }}
                   animate={{ opacity: 1, y: 0 }}
                   exit={{ opacity: 0, y: 12 }}
-                  className="absolute bottom-3 left-3 right-3 sm:left-auto sm:right-3 z-[460] w-auto sm:w-[340px] max-h-[55vh] flex flex-col bg-zinc-950/92 text-white backdrop-blur-md border border-white/15 rounded-2xl shadow-2xl overflow-hidden"
+                  className="absolute bottom-3 left-3 right-3 sm:left-auto sm:right-3 z-20 w-auto sm:w-[340px] max-h-[55vh] flex flex-col bg-zinc-950/92 text-white backdrop-blur-md border border-white/15 rounded-2xl shadow-2xl overflow-hidden"
                 >
                   {/* Expandable Turn-by-Turn Steps (placed above compact bar when opened) */}
                   {showRouteSteps && routeData && routeDestination && !isCalculatingRoute && !isLocatingGps && (
@@ -4261,7 +4261,7 @@ const Maps: React.FC = () => {
             </AnimatePresence>
 
             {/* Floating Fullscreen Toggle + Fullscreen Quick Cluster Controls */}
-            <div className="absolute top-3 left-3 max-w-[calc(100%-220px)] sm:max-w-none z-[450] flex flex-wrap items-center gap-2 pointer-events-none">
+            <div className="absolute top-3 left-3 max-w-[calc(100%-220px)] sm:max-w-none z-20 flex flex-wrap items-center gap-2 pointer-events-none">
               <button
                 type="button"
                 onClick={() => setIsMapFullscreen((prev) => !prev)}
@@ -4335,7 +4335,7 @@ const Maps: React.FC = () => {
             {/* Interactive Map Legend Overlay */}
             <div
               className={cn(
-                'absolute bottom-4 left-4 z-[400] bg-zinc-950/90 backdrop-blur-md border border-zinc-800 rounded-2xl p-3 shadow-2xl max-w-xs space-y-2.5',
+                'absolute bottom-4 left-4 z-10 bg-zinc-950/90 backdrop-blur-md border border-zinc-800 rounded-2xl p-3 shadow-2xl max-w-xs space-y-2.5',
                 showRouteHud && 'hidden md:block'
               )}
             >

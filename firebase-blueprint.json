@@ -777,6 +777,63 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["title", "category", "price", "status", "sellerUid", "sellerName", "pimpinanName", "tingkat", "banom", "whatsapp", "createdAt", "updatedAt"]
+    },
+    "MarketplacePaymentConfig": {
+      "title": "MarketplacePaymentConfig",
+      "description": "Pengaturan metode pembayaran resmi (QRIS, rekening bank, e-wallet, COD) untuk Marketplace Pimpinan",
+      "type": "object",
+      "properties": {
+        "qrisPayload": { "type": "string", "maxLength": 1500 },
+        "qrisMerchantName": { "type": "string", "maxLength": 120 },
+        "bankAccounts": { "type": "array" },
+        "eWallets": { "type": "array" },
+        "codEnabled": { "type": "boolean" },
+        "instructions": { "type": "string", "maxLength": 1500 },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedBy": { "type": "string", "maxLength": 160 }
+      },
+      "required": ["codEnabled", "bankAccounts", "eWallets", "updatedAt", "updatedBy"]
+    },
+    "MarketplaceOrder": {
+      "title": "MarketplaceOrder",
+      "description": "Transaksi pesanan dan status pembayaran Marketplace Pimpinan",
+      "type": "object",
+      "properties": {
+        "orderId": { "type": "string", "maxLength": 80 },
+        "itemId": { "type": "string", "maxLength": 160 },
+        "itemTitle": { "type": "string", "maxLength": 160 },
+        "itemImageUrl": { "type": "string", "maxLength": 1000 },
+        "sellerUid": { "type": "string", "maxLength": 160 },
+        "sellerName": { "type": "string", "maxLength": 140 },
+        "sellerPimpinan": { "type": "string", "maxLength": 180 },
+        "sellerWhatsapp": { "type": "string", "maxLength": 30 },
+        "buyerUid": { "type": "string", "maxLength": 160 },
+        "buyerName": { "type": "string", "maxLength": 140 },
+        "buyerEmail": { "type": "string", "maxLength": 160 },
+        "buyerPhone": { "type": "string", "maxLength": 30 },
+        "shippingMethod": { "type": "string", "enum": ["Ambil di Sekretariat", "Kurir Lokal", "Ekspedisi", "Layanan Digital"] },
+        "shippingAddress": { "type": "string", "maxLength": 500 },
+        "notes": { "type": "string", "maxLength": 600 },
+        "unitPrice": { "type": "integer" },
+        "quantity": { "type": "integer" },
+        "subtotal": { "type": "integer" },
+        "shippingFee": { "type": "integer" },
+        "uniqueCode": { "type": "integer" },
+        "totalAmount": { "type": "integer" },
+        "paymentMethod": { "type": "string", "enum": ["midtrans", "xendit", "qris", "bank_transfer", "ewallet", "cod"] },
+        "paymentProvider": { "type": "string", "enum": ["midtrans", "xendit", "manual"] },
+        "paymentUrl": { "type": "string", "maxLength": 1000 },
+        "status": { "type": "string", "enum": ["menunggu_pembayaran", "menunggu_verifikasi", "lunas", "diproses", "selesai", "kedaluwarsa", "dibatalkan"] },
+        "paymentRef": { "type": "string", "maxLength": 160 },
+        "proofUrl": { "type": "string", "maxLength": 1000 },
+        "proofNote": { "type": "string", "maxLength": 500 },
+        "sellerNote": { "type": "string", "maxLength": 500 },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "paidAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orderId", "itemId", "itemTitle", "sellerUid", "sellerName", "sellerPimpinan", "sellerWhatsapp", "buyerUid", "buyerName", "buyerPhone", "shippingMethod", "unitPrice", "quantity", "subtotal", "shippingFee", "uniqueCode", "totalAmount", "paymentMethod", "paymentProvider", "status", "expiresAt", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -809,6 +866,8 @@
     "/kaderisasi/{id}": { "schema": "object", "description": "Modul pengembangan kader" },
     "/kaderisasi_linktree/{hubId}": { "schema": "KaderisasiLinktree", "description": "Tautan Linktree resmi kaderisasi yang dapat disinkronkan dan disesuaikan" },
     "/marketplace_items/{itemId}": { "schema": "MarketplaceItem", "description": "Katalog produk dan jasa unit usaha Marketplace Pimpinan" },
+    "/marketplace_orders/{orderId}": { "schema": "MarketplaceOrder", "description": "Transaksi pesanan dan pembayaran gateway Marketplace Pimpinan" },
+    "/marketplace_payment_config/{configId}": { "schema": "MarketplacePaymentConfig", "description": "Konfigurasi saluran pembayaran resmi Marketplace Pimpinan" },
     "/beasiswa/{id}": { "schema": "Beasiswa", "description": "Data program beasiswa" },
     "/beasiswa_pendaftar/{id}": { "schema": "BeasiswaPendaftar", "description": "Daftar peserta pendaftar beasiswa berdasarkan jenis beasiswa dan kampus" },
     "/templates/{id}": { "schema": "LetterTemplate", "description": "Template surat & dokumen" },

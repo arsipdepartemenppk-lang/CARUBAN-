@@ -2050,5 +2050,143 @@ service cloud.firestore {
         (isSignedIn() && resource.data.sellerUid == request.auth.uid)
       );
     }
+
+    // ===============================================================
+    // Marketplace Pimpinan - Payment Config & Orders Gateway
+    // ===============================================================
+    function isValidMarketplacePaymentConfig(data) {
+      return data.keys().hasAll(['codEnabled', 'bankAccounts', 'eWallets', 'updatedAt', 'updatedBy']) &&
+             data.keys().hasOnly([
+               'qrisPayload', 'qrisMerchantName', 'bankAccounts', 'eWallets',
+               'codEnabled', 'instructions', 'updatedAt', 'updatedBy'
+             ]) &&
+             (!('qrisPayload' in data) || (data.qrisPayload is string && data.qrisPayload.size() <= 1500)) &&
+             (!('qrisMerchantName' in data) || (data.qrisMerchantName is string && data.qrisMerchantName.size() <= 120)) &&
+             data.bankAccounts is list && data.bankAccounts.size() <= 10 &&
+             (data.bankAccounts.size() == 0 || data.bankAccounts[0] is map) &&
+             data.eWallets is list && data.eWallets.size() <= 10 &&
+             (data.eWallets.size() == 0 || data.eWallets[0] is map) &&
+             data.codEnabled is bool &&
+             (!('instructions' in data) || (data.instructions is string && data.instructions.size() <= 1500)) &&
+             data.updatedAt is string && data.updatedAt.size() <= 64 &&
+             data.updatedBy is string && data.updatedBy == request.auth.uid &&
+             data.size() <= 8;
+    }
+
+    match /marketplace_payment_config/{configId} {
+      allow get: if isValidId(configId) && isSignedIn();
+      allow list: if isAdmin();
+      allow create, update: if isValidId(configId) && isAdmin() && isValidMarketplacePaymentConfig(request.resource.data);
+      allow delete: if isValidId(configId) && isAdmin();
+    }
+
+    function isValidMarketplaceOrder(data) {
+      return data.keys().hasAll([
+               'orderId', 'itemId', 'itemTitle',
+               'sellerUid', 'sellerName', 'sellerPimpinan', 'sellerWhatsapp',
+               'buyerUid', 'buyerName', 'buyerPhone',
+               'shippingMethod', 'unitPrice', 'quantity', 'subtotal',
+               'shippingFee', 'uniqueCode', 'totalAmount',
+               'paymentMethod', 'paymentProvider', 'status',
+               'expiresAt', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'orderId', 'itemId', 'itemTitle', 'itemImageUrl',
+               'sellerUid', 'sellerName', 'sellerPimpinan', 'sellerWhatsapp',
+               'buyerUid', 'buyerName', 'buyerEmail', 'buyerPhone',
+               'shippingMethod', 'shippingAddress', 'notes',
+               'unitPrice', 'quantity', 'subtotal', 'shippingFee', 'uniqueCode', 'totalAmount',
+               'paymentMethod', 'paymentProvider', 'paymentUrl', 'status',
+               'paymentRef', 'proofUrl', 'proofNote', 'sellerNote',
+               'expiresAt', 'paidAt', 'createdAt', 'updatedAt'
+             ]) &&
+             data.orderId is string && isValidId(data.orderId) &&
+             data.itemId is string && data.itemId.size() > 0 && data.itemId.size() <= 160 &&
+             data.itemTitle is string && data.itemTitle.size() > 0 && data.itemTitle.size() <= 160 &&
+             (!('itemImageUrl' in data) || (data.itemImageUrl is string && data.itemImageUrl.size() <= 1000)) &&
+             data.sellerUid is string && data.sellerUid.size() > 0 && data.sellerUid.size() <= 160 &&
+             data.sellerName is string && data.sellerName.size() > 0 && data.sellerName.size() <= 140 &&
+             data.sellerPimpinan is string && data.sellerPimpinan.size() > 0 && data.sellerPimpinan.size() <= 180 &&
+             data.sellerWhatsapp is string && data.sellerWhatsapp.size() >= 6 && data.sellerWhatsapp.size() <= 30 &&
+             data.buyerUid is string && data.buyerUid.size() > 0 && data.buyerUid.size() <= 160 &&
+             data.buyerName is string && data.buyerName.size() > 0 && data.buyerName.size() <= 140 &&
+             (!('buyerEmail' in data) || (data.buyerEmail is string && data.buyerEmail.size() <= 160)) &&
+             data.buyerPhone is string && data.buyerPhone.size() >= 6 && data.buyerPhone.size() <= 30 &&
+             data.shippingMethod in ['Ambil di Sekretariat', 'Kurir Lokal', 'Ekspedisi', 'Layanan Digital'] &&
+             (!('shippingAddress' in data) || (data.shippingAddress is string && data.shippingAddress.size() <= 500)) &&
+             (!('notes' in data) || (data.notes is string && data.notes.size() <= 600)) &&
+             data.unitPrice is number && data.unitPrice >= 0 && data.unitPrice <= 1000000000 &&
+             data.quantity is int && data.quantity >= 1 && data.quantity <= 1000 &&
+             data.subtotal is number && data.subtotal == data.unitPrice * data.quantity &&
+             data.shippingFee is number && data.shippingFee >= 0 && data.shippingFee <= 50000000 &&
+             data.uniqueCode is int && data.uniqueCode >= 0 && data.uniqueCode <= 999 &&
+             data.totalAmount is number && data.totalAmount == data.subtotal + data.shippingFee + data.uniqueCode &&
+             data.paymentMethod in ['midtrans', 'xendit', 'qris', 'bank_transfer', 'ewallet', 'cod'] &&
+             data.paymentProvider in ['midtrans', 'xendit', 'manual'] &&
+             (!('paymentUrl' in data) || (data.paymentUrl is string && data.paymentUrl.size() <= 1000)) &&
+             data.status in ['menunggu_pembayaran', 'menunggu_verifikasi', 'lunas', 'diproses', 'selesai', 'kedaluwarsa', 'dibatalkan'] &&
+             (!('paymentRef' in data) || (data.paymentRef is string && data.paymentRef.size() <= 160)) &&
+             (!('proofUrl' in data) || (data.proofUrl is string && data.proofUrl.size() <= 1000)) &&
+             (!('proofNote' in data) || (data.proofNote is string && data.proofNote.size() <= 500)) &&
+             (!('sellerNote' in data) || (data.sellerNote is string && data.sellerNote.size() <= 500)) &&
+             data.expiresAt is string && data.expiresAt.size() <= 64 &&
+             (!('paidAt' in data) || (data.paidAt is string && data.paidAt.size() <= 64)) &&
+             data.createdAt is string && data.createdAt.size() <= 64 &&
+             data.updatedAt is string && data.updatedAt.size() <= 64 &&
+             data.size() <= 34;
+    }
+
+    match /marketplace_orders/{orderId} {
+      allow get: if isValidId(orderId) && isSignedIn() && (
+        isAdmin() ||
+        resource.data.buyerUid == request.auth.uid ||
+        resource.data.sellerUid == request.auth.uid
+      );
+      allow list: if isSignedIn() && (
+        isAdmin() ||
+        resource.data.buyerUid == request.auth.uid ||
+        resource.data.sellerUid == request.auth.uid
+      );
+      allow create: if isValidId(orderId) &&
+                       isSignedIn() &&
+                       isValidMarketplaceOrder(request.resource.data) &&
+                       request.resource.data.orderId == orderId &&
+                       request.resource.data.buyerUid == request.auth.uid &&
+                       request.resource.data.status == 'menunggu_pembayaran';
+      allow update: if isValidId(orderId) &&
+                       isSignedIn() &&
+                       isValidMarketplaceOrder(request.resource.data) &&
+                       request.resource.data.orderId == resource.data.orderId &&
+                       request.resource.data.itemId == resource.data.itemId &&
+                       request.resource.data.buyerUid == resource.data.buyerUid &&
+                       request.resource.data.sellerUid == resource.data.sellerUid &&
+                       request.resource.data.unitPrice == resource.data.unitPrice &&
+                       request.resource.data.quantity == resource.data.quantity &&
+                       request.resource.data.subtotal == resource.data.subtotal &&
+                       request.resource.data.shippingFee == resource.data.shippingFee &&
+                       request.resource.data.uniqueCode == resource.data.uniqueCode &&
+                       request.resource.data.totalAmount == resource.data.totalAmount &&
+                       request.resource.data.createdAt == resource.data.createdAt &&
+                       (
+                         isAdmin() ||
+                         (
+                           resource.data.sellerUid == request.auth.uid &&
+                           request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'sellerNote', 'paidAt', 'updatedAt'])
+                         ) ||
+                         (
+                           resource.data.buyerUid == request.auth.uid &&
+                           resource.data.status in ['menunggu_pembayaran', 'menunggu_verifikasi'] &&
+                           request.resource.data.status == 'menunggu_verifikasi' &&
+                           request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'paymentRef', 'proofUrl', 'proofNote', 'updatedAt'])
+                         ) ||
+                         (
+                           resource.data.buyerUid == request.auth.uid &&
+                           resource.data.status == 'menunggu_pembayaran' &&
+                           request.resource.data.status == 'dibatalkan' &&
+                           request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt'])
+                         )
+                       );
+      allow delete: if isValidId(orderId) && isAdmin();
+    }
   }
 }
