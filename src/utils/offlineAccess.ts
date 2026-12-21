@@ -4,7 +4,6 @@ export const OFFLINE_GENERAL_PATHS = [
   '/perpustakaan',
   '/core-rules',
   '/panduan',
-  '/kaderisasi',
   '/beasiswa',
   '/marketplace',
   '/donasi',

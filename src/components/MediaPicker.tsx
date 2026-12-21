@@ -14,31 +14,36 @@ export default function MediaPicker({ onSelect, onClose }: MediaPickerProps) {
   const [mediaType, setMediaType] = useState<'image' | 'video' | 'audio' | null>(null);
   const [showMusicPicker, setShowMusicPicker] = useState(false);
   const [selectedMusic, setSelectedMusic] = useState<{ title: string; artist: string; previewUrl: string } | null>(null);
+  const [pickerError, setPickerError] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const cameraInputRef = useRef<HTMLInputElement>(null);
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (file) {
+      setPickerError(null);
+      const mime = String(file.type || '').toLowerCase();
+      const name = file.name || '';
       let type: 'image' | 'video' | 'audio' | null = null;
-      if (file.type.startsWith('image/')) type = 'image';
-      else if (file.type.startsWith('video/')) type = 'video';
-      else if (file.type.startsWith('audio/')) type = 'audio';
-      
+      if (mime.startsWith('image/') || /\.(jpe?g|png|gif|webp|avif|heic|heif|bmp)$/i.test(name)) type = 'image';
+      else if (mime.startsWith('video/') || /\.(mp4|webm|mov|m4v|3gp)$/i.test(name)) type = 'video';
+      else if (mime.startsWith('audio/') || /\.(mp3|wav|ogg|m4a)$/i.test(name)) type = 'audio';
+
       if (!type) {
-        alert('Format file tidak didukung');
+        setPickerError('Format file tidak didukung');
         return;
       }
-      
+
       setSelectedFile(file);
       setMediaType(type);
       setSelectedMusic(null);
-      
+
       if (previewUrl) {
         URL.revokeObjectURL(previewUrl);
       }
-      
+
       setPreviewUrl(URL.createObjectURL(file));
     }
   };
@@ -53,13 +58,14 @@ export default function MediaPicker({ onSelect, onClose }: MediaPickerProps) {
 
   const handleConfirm = async () => {
     if (!mediaType) {
-      alert('Pilih media terlebih dahulu');
+      setPickerError('Pilih media terlebih dahulu');
       return;
     }
     try {
       await onSelect(selectedFile, mediaType, selectedMusic || undefined);
     } catch (error) {
       console.error('Media selection error:', error);
+      setPickerError('Gagal memproses media terpilih');
     }
   };
 
@@ -92,6 +98,12 @@ export default function MediaPicker({ onSelect, onClose }: MediaPickerProps) {
         <h2 className="text-sm font-black uppercase tracking-widest">Kirim Media</h2>
         <div className="w-10" />
       </div>
+
+      {pickerError && (
+        <div role="alert" className="px-4 py-2.5 bg-rose-500/15 border-b border-rose-500/30 text-rose-300 text-xs font-semibold text-center">
+          {pickerError}
+        </div>
+      )}
 
       <div className="flex-1 relative bg-zinc-950 flex items-center justify-center overflow-hidden">
         {previewUrl ? (

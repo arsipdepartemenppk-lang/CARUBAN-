@@ -163,18 +163,40 @@ export async function uploadDocumentFile(
   onProgress?: (progress: number) => void
 ): Promise<UploadedFileResult> {
   let fileToUpload: File | Blob = file;
-  const originalName =
-    file instanceof File
+  const rawType = String(file.type || '').toLowerCase();
+  const inferExtFromMime = (mime: string) => {
+    if (mime.includes('pdf')) return 'pdf';
+    if (mime.includes('png')) return 'png';
+    if (mime.includes('webp')) return 'webp';
+    if (mime.includes('gif')) return 'gif';
+    if (mime.includes('heic')) return 'heic';
+    if (mime.includes('heif')) return 'heif';
+    return 'jpg';
+  };
+  let originalName =
+    file instanceof File && file.name && file.name !== 'blob'
       ? file.name
-      : `scan_${Date.now()}.${file.type?.includes('pdf') ? 'pdf' : 'jpg'}`;
-  const originalType = file.type || 'application/octet-stream';
+      : `foto_${Date.now()}.${inferExtFromMime(rawType)}`;
+  const originalType = rawType || 'application/octet-stream';
 
-  if (file.type && file.type.startsWith('image/') && file.type !== 'image/gif') {
+  const isCompressibleImage =
+    rawType.startsWith('image/') &&
+    rawType !== 'image/gif' &&
+    rawType !== 'image/svg+xml' &&
+    rawType !== 'image/heic' &&
+    rawType !== 'image/heif';
+
+  const shouldSkipRecompress =
+    file.size <= 350 * 1024 &&
+    (rawType === 'image/jpeg' || rawType === 'image/jpg' || rawType === 'image/png' || rawType === 'image/webp');
+
+  if (isCompressibleImage && !shouldSkipRecompress) {
     try {
       const options = {
-        maxSizeMB: 1.2,
+        maxSizeMB: 1.0,
         maxWidthOrHeight: 1600,
-        useWebWorker: true,
+        initialQuality: 0.82,
+        useWebWorker: false,
       };
       if (file instanceof File) {
         fileToUpload = await imageCompression(file, options);
@@ -182,6 +204,11 @@ export async function uploadDocumentFile(
     } catch (error) {
       console.warn('Image compression failed, uploading original:', error);
     }
+  }
+
+  // Ensure uploaded filename keeps an extension matching the resulting blob MIME
+  if (!/\.[a-z0-9]{2,5}$/i.test(originalName)) {
+    originalName = `${originalName}.${inferExtFromMime(String(fileToUpload.type || rawType).toLowerCase())}`;
   }
 
   let idToken = await getFirebaseIdToken();

@@ -318,40 +318,67 @@ export default function ProfilPengguna() {
   const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file || !user) return;
-    
-    const validTypes = ['image/jpeg', 'image/png', 'image/jpg', 'image/webp'];
-    if (!validTypes.includes(file.type)) {
-      showToast('Hanya file JPG, PNG, atau WebP yang diperbolehkan', 'error');
+
+    const mimeLower = String(file.type || '').toLowerCase();
+    const isImageFile =
+      mimeLower.startsWith('image/') ||
+      /\.(jpe?g|png|gif|webp|avif|heic|heif|bmp)$/i.test(file.name || '');
+    if (!isImageFile) {
+      showToast('Pilih file foto (JPG, PNG, WebP, atau HEIC)', 'error');
       e.target.value = '';
       return;
     }
-    if (file.size > 2 * 1024 * 1024) {
-      showToast('Ukuran file maksimal 2MB', 'error');
+    if (file.size > 15 * 1024 * 1024) {
+      showToast('Ukuran file maksimal 15MB', 'error');
+      e.target.value = '';
       return;
     }
     setIsUploadingPhoto(true);
-    
+
     const reader = new FileReader();
     reader.onloadend = () => {
-      setPhotoPreview(reader.result as string);
+      if (typeof reader.result === 'string') setPhotoPreview(reader.result);
     };
     reader.readAsDataURL(file);
     try {
-      const options = {
-        maxSizeMB: 0.1,
-        maxWidthOrHeight: 512,
-        useWebWorker: true
-      };
-      const compressedFile = await imageCompression(file, options);
-      const url = await uploadMedia(compressedFile, 'profiles', user.uid);
-      
-      const photoUpdates: Promise<any>[] = [
-        updateProfile(user, { photoURL: url }),
-        updateDoc(doc(db, 'users', user.uid), { photoURL: url, updatedAt: new Date().toISOString() })
+      let fileToUpload: File | Blob = file;
+      const canCompress =
+        mimeLower.startsWith('image/') &&
+        mimeLower !== 'image/gif' &&
+        mimeLower !== 'image/heic' &&
+        mimeLower !== 'image/heif';
+      if (canCompress) {
+        try {
+          fileToUpload = await imageCompression(file, {
+            maxSizeMB: 0.25,
+            maxWidthOrHeight: 720,
+            initialQuality: 0.82,
+            useWebWorker: false,
+          });
+        } catch (compErr) {
+          console.warn('Profil photo compression fallback:', compErr);
+          fileToUpload = file;
+        }
+      }
+      const url = await uploadMedia(fileToUpload, 'profiles', user.uid);
+      const absolutePhotoUrl =
+        url.startsWith('/') && typeof window !== 'undefined'
+          ? `${window.location.origin}${url}`
+          : url;
+
+      await updateDoc(doc(db, 'users', user.uid), {
+        photoURL: url,
+        updatedAt: new Date().toISOString(),
+      });
+
+      const secondaryUpdates: Promise<any>[] = [
+        updateProfile(user, { photoURL: absolutePhotoUrl }).catch((err) =>
+          console.warn('Auth updateProfile photoURL notice:', err)
+        ),
       ];
       const targetMemberId = linkedMemberId || userData?.memberId;
       if (targetMemberId && memberData?.userId === user.uid) {
-        photoUpdates.push(
+        secondaryUpdates.push(
           syncUserToLinkedMember({
             uid: user.uid,
             memberId: targetMemberId,
@@ -360,14 +387,14 @@ export default function ProfilPengguna() {
           }).catch((err) => console.warn('Member photo sync notice:', err))
         );
       }
-      await Promise.all(photoUpdates);
-      
+      await Promise.all(secondaryUpdates);
+
       setPhotoPreview(url);
       showToast('Foto profil berhasil diperbarui & disinkronkan', 'success');
     } catch (error: any) {
       console.error('Photo upload failed:', error);
       setPhotoPreview(userData?.photoURL || user?.photoURL || null);
-      showToast(error.message || 'Gagal memperbarui foto profil', 'error');
+      showToast(error?.message || 'Gagal memperbarui foto profil', 'error');
     } finally {
       setIsUploadingPhoto(false);
       e.target.value = '';

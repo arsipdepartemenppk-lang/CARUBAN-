@@ -987,10 +987,23 @@ async function startServer() {
       cb(null, uploadsDir);
     },
     filename: (_req, file, cb) => {
-      const sanitizedFilename = `${Date.now()}_${file.originalname.replace(/[^a-zA-Z0-9.]/g, '_')}`;
+      const safeOriginal = (file.originalname || 'upload').replace(/[^a-zA-Z0-9._-]/g, '_');
+      const sanitizedFilename = `${Date.now()}_${uuidv4().slice(0, 8)}_${safeOriginal}`;
       cb(null, sanitizedFilename);
     },
   });
+
+  const IMAGE_MIME_BY_EXT: Record<string, string> = {
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.png': 'image/png',
+    '.gif': 'image/gif',
+    '.webp': 'image/webp',
+    '.avif': 'image/avif',
+    '.heic': 'image/heic',
+    '.heif': 'image/heif',
+    '.bmp': 'image/bmp',
+  };
 
   const upload = multer({
     storage,
@@ -1001,12 +1014,16 @@ async function startServer() {
       const allowedTypes = [
         'image/jpeg',
         'image/jpg',
+        'image/pjpeg',
         'image/png',
+        'image/x-png',
         'image/gif',
         'image/webp',
         'image/avif',
         'image/heic',
         'image/heif',
+        'image/bmp',
+        'image/x-ms-bmp',
         'image/svg+xml',
         'video/mp4',
         'video/webm',
@@ -1026,12 +1043,18 @@ async function startServer() {
         'text/plain',
         'application/octet-stream',
       ];
-      const allowedExtensions = /\.(jpe?g|png|gif|webp|avif|heic|heif|mp4|webm|mov|m4v|3gp|mp3|wav|ogg|pdf|docx?|xlsx?|txt)$/i;
+      const allowedExtensions = /\.(jpe?g|png|gif|webp|avif|heic|heif|bmp|mp4|webm|mov|m4v|3gp|mp3|wav|ogg|pdf|docx?|xlsx?|txt)$/i;
+      const mimeLower = String(file.mimetype || '').toLowerCase();
 
-      if (allowedTypes.includes(file.mimetype) || allowedExtensions.test(file.originalname || '')) {
+      if (
+        !mimeLower ||
+        allowedTypes.includes(mimeLower) ||
+        mimeLower.startsWith('image/') ||
+        allowedExtensions.test(file.originalname || '')
+      ) {
         cb(null, true);
       } else {
-        cb(new Error('Tipe file tidak didukung! Gunakan JPG/PNG/WEBP, MP4, PDF, atau DOC/DOCX.'));
+        cb(new Error('Tipe file tidak didukung! Gunakan JPG/PNG/WEBP/HEIC, MP4, PDF, atau DOC/DOCX.'));
       }
     },
   });
@@ -1040,6 +1063,9 @@ async function startServer() {
     res.setHeader('Cache-Control', 'no-store');
     upload.single('file')(req, res, async (uploadErr: any) => {
       if (uploadErr) {
+        if (uploadErr.code === 'LIMIT_FILE_SIZE') {
+          return res.status(400).json({ error: 'Ukuran file melebihi batas maksimal 50MB.' });
+        }
         return res.status(400).json({ error: uploadErr.message || 'Gagal memproses file unggahan' });
       }
       if (!req.file) {
@@ -1050,13 +1076,23 @@ async function startServer() {
       const filename = req.file.filename;
       const originalName = req.file.originalname || filename;
       const ext = path.extname(originalName).toLowerCase();
-      let resolvedMime = req.file.mimetype;
-      if ((!resolvedMime || resolvedMime === 'application/octet-stream') && ext === '.pdf') {
-        resolvedMime = 'application/pdf';
-      } else if ((!resolvedMime || resolvedMime === 'application/octet-stream') && ext === '.docx') {
-        resolvedMime = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
-      } else if ((!resolvedMime || resolvedMime === 'application/octet-stream') && ext === '.doc') {
-        resolvedMime = 'application/msword';
+      let resolvedMime = String(req.file.mimetype || '').toLowerCase();
+      if (!resolvedMime || resolvedMime === 'application/octet-stream') {
+        if (IMAGE_MIME_BY_EXT[ext]) {
+          resolvedMime = IMAGE_MIME_BY_EXT[ext];
+        } else if (ext === '.pdf') {
+          resolvedMime = 'application/pdf';
+        } else if (ext === '.docx') {
+          resolvedMime = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+        } else if (ext === '.doc') {
+          resolvedMime = 'application/msword';
+        } else {
+          resolvedMime = 'application/octet-stream';
+        }
+      } else if (resolvedMime === 'image/jpg' || resolvedMime === 'image/pjpeg') {
+        resolvedMime = 'image/jpeg';
+      } else if (resolvedMime === 'image/x-png') {
+        resolvedMime = 'image/png';
       }
       const localPath = `/uploads/${filename}`;
       const apiMediaUrl = `/api/media/${mediaId}`;
@@ -2667,8 +2703,8 @@ Aturan:
     }
   });
 
-  // SSRF-safe Linktree Importer for Kaderisasi Linktree Tab
-  app.post('/api/linktree/fetch', requireAuth, async (req, res) => {
+  // SSRF-safe Linktree Importer for Kaderisasi Linktree Tab (Admin/Developer only)
+  app.post('/api/linktree/fetch', requireAdmin, async (req, res) => {
     try {
       const rawUrl = String(req.body?.url || '').trim();
       if (!rawUrl) {

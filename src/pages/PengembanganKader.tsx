@@ -83,6 +83,7 @@ interface MemberRecord {
   statusKelulusan?: string;
   waktuKaderisasi?: string;
   tempatKaderisasi?: string;
+  isEncrypted?: boolean;
 }
 
 interface DiklatEvent {
@@ -188,6 +189,7 @@ const decryptMemberRecord = (id: string, raw: any): MemberRecord => {
     statusKelulusan: copy.statusKelulusan || '',
     waktuKaderisasi: copy.waktuKaderisasi || '',
     tempatKaderisasi: copy.tempatKaderisasi || '',
+    isEncrypted: Boolean(raw._isEncrypted),
   };
 };
 
@@ -763,6 +765,11 @@ const PengembanganKader: React.FC = () => {
   const handleSaveKelulusan = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!canEditDatabase || !editingKelulusan) return;
+    if (editingKelulusan.id.startsWith('member-')) {
+      showToast('Data anggota ini belum terdaftar sebagai peserta diklat. Tambahkan melalui tab Manajemen Diklat terlebih dahulu.', 'info');
+      setEditingKelulusan(null);
+      return;
+    }
     setIsSaving(true);
     try {
       const issuedDate = new Date().toISOString().slice(0, 10);
@@ -786,12 +793,15 @@ const PengembanganKader: React.FC = () => {
         const placeText = diklat
           ? `${diklat.namaDiklat} (${diklat.lokasi})`
           : editingKelulusan.diklatNama;
-        const encryptedPlace = encryptData(placeText).encrypted;
+        const targetMember = members.find((m) => m.id === editingKelulusan.memberId);
+        const placeValue = targetMember?.isEncrypted
+          ? encryptData(placeText).encrypted
+          : placeText;
 
         await updateDoc(doc(db, 'members', editingKelulusan.memberId), {
           jenjangKaderisasi: editingKelulusan.jenjang,
           waktuKaderisasi: diklat?.tanggal || issuedDate,
-          tempatKaderisasi: encryptedPlace,
+          tempatKaderisasi: placeValue,
           [`riwayatKaderisasi.${keyLower}`]: {
             diikuti: true,
             waktu: diklat?.tanggal || issuedDate,
@@ -843,13 +853,16 @@ const PengembanganKader: React.FC = () => {
       lokasiDiklat: diklat?.lokasi || 'Kabupaten Cirebon',
       predikat: peserta.predikat || 'Baik',
       instruktur: diklat?.instruktur || 'Tim Instruktur PC IPNU-IPPNU',
-      tanggalTerbit: peserta.tanggalSyahadah
-        ? new Date(peserta.tanggalSyahadah).toLocaleDateString('id-ID', {
-            day: 'numeric',
-            month: 'long',
-            year: 'numeric',
-          })
-        : undefined,
+      tanggalTerbit: (() => {
+        if (!peserta.tanggalSyahadah) return undefined;
+        const parsed = new Date(peserta.tanggalSyahadah);
+        if (Number.isNaN(parsed.getTime())) return undefined;
+        return parsed.toLocaleDateString('id-ID', {
+          day: 'numeric',
+          month: 'long',
+          year: 'numeric',
+        });
+      })(),
     };
   };
 
@@ -863,67 +876,76 @@ const PengembanganKader: React.FC = () => {
   const handleExportAllGraduatedSyahadah = async () => {
     setIsExportingBatch(true);
     try {
-      const kaderisasiSnap = await getDocs(
-        query(collection(db, 'kaderisasi'), where('statusKelulusan', '==', 'Lulus'), limit(500))
-      );
+      let combinedGraduates: DiklatPeserta[] = [];
 
-      const graduatesFromKaderisasi: DiklatPeserta[] = kaderisasiSnap.docs.map((d) => {
-        const data = d.data() as any;
-        const normJenjang = normalizeMemberJenjang({ jenjangKaderisasi: data.jenjang });
-        return {
-          id: d.id,
-          type: 'peserta',
-          diklatId: data.diklatId || '',
-          diklatNama: data.diklatNama || data.namaDiklat || 'Diklat Kaderisasi',
-          jenjang: normJenjang === 'Belum Kaderisasi' ? 'MAKESTA' : normJenjang,
-          memberId: data.memberId || '',
-          namaPeserta: data.namaPeserta || data.namaLengkap || data.nama || 'Tanpa Nama',
-          nia: data.nia || data.nomorIndukAnggota || '-',
-          organisasi: data.organisasi === 'IPPNU' ? 'IPPNU' : 'IPNU',
-          asalPimpinan: data.asalPimpinan || data.pimpinan || 'Utusan Pimpinan',
-          hadir: data.hadir ?? true,
-          statusKelulusan: 'Lulus',
-          predikat: data.predikat || 'Baik',
-          nomorSyahadah: data.nomorSyahadah || '',
-          tanggalSyahadah: data.tanggalSyahadah || '',
-          statusPenugasan: data.statusPenugasan || 'Belum Ditugaskan',
-        };
-      });
+      if (isPKOrAbove(role)) {
+        const kaderisasiSnap = await getDocs(
+          query(collection(db, 'kaderisasi'), where('statusKelulusan', '==', 'Lulus'), limit(500))
+        );
 
-      const coveredMemberIds = new Set(
-        graduatesFromKaderisasi.map((p) => p.memberId).filter(Boolean) as string[]
-      );
-
-      const membersSnap = await getDocs(
-        query(collection(db, 'members'), where('statusKelulusan', '==', 'Lulus'), limit(500))
-      );
-
-      const graduatesFromMembers: DiklatPeserta[] = membersSnap.docs
-        .filter((d) => !coveredMemberIds.has(d.id))
-        .map((d) => {
-          const m = decryptMemberRecord(d.id, d.data());
+        const graduatesFromKaderisasi: DiklatPeserta[] = kaderisasiSnap.docs.map((d) => {
+          const data = d.data() as any;
+          const normJenjang = normalizeMemberJenjang({ jenjangKaderisasi: data.jenjang });
           return {
-            id: `member-${m.id}`,
+            id: d.id,
             type: 'peserta',
-            diklatId: '',
-            diklatNama: m.tempatKaderisasi || 'Diklat Kaderisasi Resmi',
-            jenjang:
-              m.jenjangKaderisasi === 'Belum Kaderisasi' ? 'MAKESTA' : m.jenjangKaderisasi,
-            memberId: m.id,
-            namaPeserta: m.namaLengkap,
-            nia: m.nomorIndukAnggota,
-            organisasi: m.organisasi,
-            asalPimpinan: m.namaSekolah || m.statusPimpinan,
-            hadir: true,
+            diklatId: data.diklatId || '',
+            diklatNama: data.diklatNama || data.namaDiklat || 'Diklat Kaderisasi',
+            jenjang: normJenjang === 'Belum Kaderisasi' ? 'MAKESTA' : normJenjang,
+            memberId: data.memberId || '',
+            namaPeserta: data.namaPeserta || data.namaLengkap || data.nama || 'Tanpa Nama',
+            nia: data.nia || data.nomorIndukAnggota || '-',
+            organisasi: data.organisasi === 'IPPNU' ? 'IPPNU' : 'IPNU',
+            asalPimpinan: data.asalPimpinan || data.pimpinan || 'Utusan Pimpinan',
+            hadir: data.hadir ?? true,
             statusKelulusan: 'Lulus',
-            predikat: 'Baik',
-            nomorSyahadah: '',
-            tanggalSyahadah: m.waktuKaderisasi || '',
-            statusPenugasan: 'Belum Ditugaskan',
+            predikat: data.predikat || 'Baik',
+            nomorSyahadah: data.nomorSyahadah || '',
+            tanggalSyahadah: data.tanggalSyahadah || '',
+            statusPenugasan: data.statusPenugasan || 'Belum Ditugaskan',
           };
         });
 
-      const combinedGraduates = [...graduatesFromKaderisasi, ...graduatesFromMembers]
+        const coveredMemberIds = new Set(
+          graduatesFromKaderisasi.map((p) => p.memberId).filter(Boolean) as string[]
+        );
+
+        const membersSnap = await getDocs(
+          query(collection(db, 'members'), where('statusKelulusan', '==', 'Lulus'), limit(500))
+        );
+
+        const graduatesFromMembers: DiklatPeserta[] = membersSnap.docs
+          .filter((d) => !coveredMemberIds.has(d.id))
+          .map((d) => {
+            const m = decryptMemberRecord(d.id, d.data());
+            return {
+              id: `member-${m.id}`,
+              type: 'peserta',
+              diklatId: '',
+              diklatNama: m.tempatKaderisasi || 'Diklat Kaderisasi Resmi',
+              jenjang:
+                m.jenjangKaderisasi === 'Belum Kaderisasi' ? 'MAKESTA' : m.jenjangKaderisasi,
+              memberId: m.id,
+              namaPeserta: m.namaLengkap,
+              nia: m.nomorIndukAnggota,
+              organisasi: m.organisasi,
+              asalPimpinan: m.namaSekolah || m.statusPimpinan,
+              hadir: true,
+              statusKelulusan: 'Lulus',
+              predikat: 'Baik',
+              nomorSyahadah: '',
+              tanggalSyahadah: m.waktuKaderisasi || '',
+              statusPenugasan: 'Belum Ditugaskan',
+            };
+          });
+
+        combinedGraduates = [...graduatesFromKaderisasi, ...graduatesFromMembers];
+      } else {
+        // Non-PK roles only export their own authorized graduate records already loaded in memory
+        combinedGraduates = syahadahCandidates.filter((p) => p.statusKelulusan === 'Lulus');
+      }
+
+      combinedGraduates = combinedGraduates
         .filter(
           (p) => syahadahFilterDiklat === 'Semua' || p.diklatId === syahadahFilterDiklat
         )

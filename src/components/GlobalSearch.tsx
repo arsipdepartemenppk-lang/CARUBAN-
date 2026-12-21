@@ -28,6 +28,11 @@ export const GlobalSearch: React.FC = () => {
   useEffect(() => {
     if (isOpen) {
       setTimeout(() => inputRef.current?.focus(), 100);
+      const handleKeyDown = (e: KeyboardEvent) => {
+        if (e.key === 'Escape') setIsOpen(false);
+      };
+      window.addEventListener('keydown', handleKeyDown);
+      return () => window.removeEventListener('keydown', handleKeyDown);
     } else {
       sessionCacheRef.current = null;
     }
@@ -199,10 +204,10 @@ export const GlobalSearch: React.FC = () => {
                   )}
                 </div>
                 
-                <div className="flex gap-2">
-                  <input type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} className="bg-zinc-900 border border-zinc-800 rounded-xl p-2 text-xs text-zinc-400" />
-                  <input type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)} className="bg-zinc-900 border border-zinc-800 rounded-xl p-2 text-xs text-zinc-400" />
-                  <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} className="bg-zinc-900 border border-zinc-800 rounded-xl p-2 text-xs text-zinc-400">
+                <div className="flex flex-wrap gap-2">
+                  <input type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} className="bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl p-2 text-xs text-[var(--text-main)]" />
+                  <input type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)} className="bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl p-2 text-xs text-[var(--text-main)]" />
+                  <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} className="bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl p-2 text-xs text-[var(--text-main)]">
                     <option value="Semua">Semua Status</option>
                     <option value="Aktif">Aktif</option>
                     <option value="Masa Tenggang">Masa Tenggang</option>
@@ -246,7 +251,7 @@ export const GlobalSearch: React.FC = () => {
                 <div className="space-y-2">
                   {results.map(res => (
                     <button 
-                      key={res.id}
+                      key={`${res.collection}-${res.id}`}
                       onClick={() => {
                         setIsOpen(false);
                         const supportsSearch = res.route === 'anggota' || res.route === 'master-pk';

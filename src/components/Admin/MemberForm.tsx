@@ -7,19 +7,23 @@ import { auth } from '../../firebase';
 export default function MemberForm() {
   const { db, user } = useFirebase();
   const [namaLengkap, setNamaLengkap] = useState('');
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!user) return;
+    if (!user || !namaLengkap.trim()) return;
+    setStatusMessage(null);
     try {
       await addDoc(collection(db, 'members'), {
-        uid: user.uid,
-        namaLengkap,
+        userId: user.uid,
+        namaLengkap: namaLengkap.trim(),
         createdAt: new Date().toISOString()
       });
-      alert('Anggota berhasil disimpan');
+      setNamaLengkap('');
+      setStatusMessage('Anggota berhasil disimpan');
     } catch (error) {
       handleFirestoreError(error, OperationType.CREATE, 'members', auth);
+      setStatusMessage('Gagal menyimpan anggota');
     }
   };
 
@@ -34,6 +38,9 @@ export default function MemberForm() {
           placeholder="Nama Lengkap" 
           className="w-full p-2 border rounded" 
         />
+        {statusMessage && (
+          <p className="text-sm font-medium text-emerald-600">{statusMessage}</p>
+        )}
         <button type="submit" className="w-full bg-emerald-600 text-white p-2 rounded">Simpan</button>
       </form>
     </div>

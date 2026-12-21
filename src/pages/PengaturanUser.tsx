@@ -114,35 +114,60 @@ export default function PengaturanUser() {
     const file = e.target.files?.[0];
     if (!file || !user) return;
 
-    const validTypes = ['image/jpeg', 'image/png', 'image/jpg'];
-    if (!validTypes.includes(file.type)) {
-      showToast('Hanya file JPG atau PNG yang diperbolehkan', 'error');
+    const mimeLower = String(file.type || '').toLowerCase();
+    const isImageFile =
+      mimeLower.startsWith('image/') ||
+      /\.(jpe?g|png|gif|webp|avif|heic|heif|bmp)$/i.test(file.name || '');
+    if (!isImageFile) {
+      showToast('Pilih file foto (JPG, PNG, WebP, atau HEIC)', 'error');
+      e.target.value = '';
       return;
     }
-    if (file.size > 2 * 1024 * 1024) {
-      showToast('Ukuran file maksimal 2MB', 'error');
+    if (file.size > 15 * 1024 * 1024) {
+      showToast('Ukuran file maksimal 15MB', 'error');
+      e.target.value = '';
       return;
     }
 
     const reader = new FileReader();
     reader.onloadend = () => {
-      setPhotoPreview(reader.result as string);
+      if (typeof reader.result === 'string') setPhotoPreview(reader.result);
     };
     reader.readAsDataURL(file);
     setIsUploadingPhoto(true);
     try {
-      const compressedFile = await imageCompression(file, {
-        maxSizeMB: 0.1,
-        maxWidthOrHeight: 512,
-        useWebWorker: true,
-      });
-      const downloadURL = await uploadMedia(compressedFile, 'profile_pictures', user.uid);
+      let fileToUpload: File | Blob = file;
+      const canCompress =
+        mimeLower.startsWith('image/') &&
+        mimeLower !== 'image/gif' &&
+        mimeLower !== 'image/heic' &&
+        mimeLower !== 'image/heif';
+      if (canCompress) {
+        try {
+          fileToUpload = await imageCompression(file, {
+            maxSizeMB: 0.25,
+            maxWidthOrHeight: 720,
+            initialQuality: 0.82,
+            useWebWorker: false,
+          });
+        } catch (compErr) {
+          console.warn('Settings photo compression fallback:', compErr);
+          fileToUpload = file;
+        }
+      }
+      const downloadURL = await uploadMedia(fileToUpload, 'profile_pictures', user.uid);
+      const absolutePhotoUrl =
+        downloadURL.startsWith('/') && typeof window !== 'undefined'
+          ? `${window.location.origin}${downloadURL}`
+          : downloadURL;
 
-      await updateProfile(user, { photoURL: downloadURL });
       await setDoc(
         doc(db, 'users', user.uid),
         { photoURL: downloadURL, updatedAt: new Date().toISOString() },
         { merge: true }
+      );
+      await updateProfile(user, { photoURL: absolutePhotoUrl }).catch((err) =>
+        console.warn('Auth updateProfile photoURL notice:', err)
       );
       if (userData?.memberId) {
         syncUserToLinkedMember({
@@ -153,17 +178,18 @@ export default function PengaturanUser() {
       }
       await logActivity(user.uid, user.email, 'UPDATE_PROFILE_PHOTO', 'Settings', user.uid, {
         photoURL: downloadURL,
-      });
+      }).catch(() => {});
 
       setProfileForm((prev) => ({ ...prev, photoURL: downloadURL }));
       setPhotoPreview(downloadURL);
       showToast('Foto profil berhasil diperbarui', 'success');
     } catch (error: any) {
       console.error('Photo upload failed:', error);
-      setPhotoPreview(user?.photoURL || null);
-      showToast(error.message || 'Gagal mengunggah foto profil', 'error');
+      setPhotoPreview(userData?.photoURL || user?.photoURL || null);
+      showToast(error?.message || 'Gagal mengunggah foto profil', 'error');
     } finally {
       setIsUploadingPhoto(false);
+      e.target.value = '';
     }
   };
 

@@ -444,8 +444,16 @@ export const Beranda: React.FC = () => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    if (!file.type.startsWith('image/')) {
-      showToast('Pilih file foto (JPG, PNG, WEBP) untuk lampiran karya.', 'error');
+    const mimeLower = String(file.type || '').toLowerCase();
+    const isImage =
+      mimeLower.startsWith('image/') ||
+      /\.(jpe?g|png|gif|webp|avif|heic|heif|bmp)$/i.test(file.name || '');
+    if (!isImage) {
+      showToast('Pilih file foto (JPG, PNG, WEBP, atau HEIC) untuk lampiran karya.', 'error');
+      return;
+    }
+    if (file.size > 15 * 1024 * 1024) {
+      showToast('Ukuran foto maksimal 15MB.', 'error');
       return;
     }
     if (postMediaPreview) URL.revokeObjectURL(postMediaPreview);

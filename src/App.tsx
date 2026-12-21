@@ -13,6 +13,7 @@ import {
   ADMIN_ONLY_ROLES,
   ADMINISTRATION_ROLES,
   CORE_REPORTING_ROLES,
+  NON_USER_ROLES,
   PIMPINAN_DIRECTORY_ROLES,
 } from './utils/rbac';
 
@@ -143,7 +144,11 @@ export default function App() {
 
 
                     {/* Kaderisasi & Beasiswa */}
-                    <Route path="/kaderisasi" element={<PengembanganKader />} />
+                    <Route path="/kaderisasi" element={
+                      <ProtectedRoute allowedRoles={NON_USER_ROLES}>
+                        <PengembanganKader />
+                      </ProtectedRoute>
+                    } />
                     <Route path="/beasiswa" element={<Beasiswa />} />
                     <Route path="/marketplace" element={<MarketplacePimpinan />} />
                     <Route path="/donasi" element={<RedirectWithQuery to="/marketplace" />} />

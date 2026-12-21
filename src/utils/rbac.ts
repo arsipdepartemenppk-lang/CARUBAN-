@@ -26,7 +26,7 @@ export const PC_OR_ABOVE_ROLES: Role[] = ['admin', 'developer', 'PC'];
 export const CORE_REPORTING_ROLES: Role[] = ['admin', 'developer', 'PC', 'PAC', 'PK'];
 export const ADMINISTRATION_ROLES: Role[] = ['admin', 'developer', 'PC', 'PAC', 'PK', 'PR'];
 export const PIMPINAN_DIRECTORY_ROLES: Role[] = ['admin', 'developer', 'PC', 'PAC', 'PK', 'PR', 'Pengurus'];
-export const ALL_AUTHENTICATED_ROLES: Role[] = [
+export const NON_USER_ROLES: Role[] = [
   'admin',
   'developer',
   'PC',
@@ -35,6 +35,9 @@ export const ALL_AUTHENTICATED_ROLES: Role[] = [
   'PR',
   'Pengurus',
   'Anggota',
+];
+export const ALL_AUTHENTICATED_ROLES: Role[] = [
+  ...NON_USER_ROLES,
   'user',
 ];
 
@@ -94,6 +97,10 @@ export function isPROrAbove(role?: string | null): boolean {
 
 export function isPengurusOrAbove(role?: string | null): boolean {
   return getRoleRank(role) >= ROLE_LEVEL_RANK.Pengurus;
+}
+
+export function isNonUserRole(role?: string | null): boolean {
+  return getRoleRank(role) >= ROLE_LEVEL_RANK.Anggota;
 }
 
 export function getAllowedOrgTiers(role?: string | null): OrgTier[] {

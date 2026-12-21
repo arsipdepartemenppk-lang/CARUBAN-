@@ -174,6 +174,7 @@ export const MemberForm: React.FC<MemberFormProps> = ({
         showToast('Gagal memproses foto: ' + (err.message || 'Format tidak didukung'), 'error');
       } finally {
         setIsPhotoProcessing(false);
+        e.target.value = '';
       }
     }
   };

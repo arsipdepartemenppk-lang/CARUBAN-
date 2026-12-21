@@ -114,6 +114,15 @@ service cloud.firestore {
       );
     }
 
+    // Tier 7: Semua peran terdaftar selain 'user' biasa (Admin, Developer, PC, PAC, PK, PR, Pengurus, Anggota)
+    function isNonUser() {
+      return isSystemAdmin() || (
+        isSignedIn() &&
+        hasUserDoc() &&
+        getUserRole() in ['admin', 'developer', 'PC', 'PAC', 'PK', 'PR', 'Pengurus', 'Anggota']
+      );
+    }
+
     // Validasi tingkatan organisasi saat pembuatan Agenda / Template Surat (PC/PAC/PK/PR)
     function isValidTierCreate(tier) {
       return (
@@ -1329,7 +1338,7 @@ service cloud.firestore {
       allow write: if isAdmin();
     }
     match /kaderisasi/{id} {
-      allow read: if isPK() || (isSignedIn() && 'userId' in resource.data && resource.data.userId == request.auth.uid);
+      allow read: if isNonUser() && (isPK() || ('userId' in resource.data && resource.data.userId == request.auth.uid));
       allow write: if isAdmin();
     }
     match /kader_logs/{id} {
@@ -1382,7 +1391,7 @@ service cloud.firestore {
              data.keys().hasOnly([
                'authorUid', 'authorName', 'authorPhoto', 'authorRole', 'authorInstitution', 'authorZona',
                'isVerified', 'title', 'content', 'threadParts', 'tags', 'quotedPost',
-               'mediaUrl', 'mediaType', 'category', 'likes', 'favorites', 'comments',
+               'mediaUrl', 'mediaType', 'category', 'subGenre', 'likes', 'favorites', 'comments',
                'upvotes', 'downvotes', 'citationCount', 'readCount',
                'status', 'scheduledAt', 'createdAt', 'updatedAt'
              ]) &&
@@ -1401,6 +1410,7 @@ service cloud.firestore {
              (!('mediaUrl' in data) || (data.mediaUrl is string && data.mediaUrl.size() <= 2000)) &&
              (!('mediaType' in data) || data.mediaType in ['image', 'video', 'audio']) &&
              (!('category' in data) || (data.category is string && data.category.size() <= 80)) &&
+             (!('subGenre' in data) || (data.subGenre is string && data.subGenre.size() <= 80)) &&
              (!('likes' in data) || (data.likes is list && data.likes.size() <= 2000)) &&
              (!('favorites' in data) || (data.favorites is list && data.favorites.size() <= 2000)) &&
              (!('comments' in data) || (data.comments is list && data.comments.size() <= 2000)) &&
@@ -1431,7 +1441,7 @@ service cloud.firestore {
           request.resource.data.authorUid == resource.data.authorUid &&
           (!('createdAt' in resource.data) || request.resource.data.createdAt == resource.data.createdAt) &&
           request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-            'title', 'content', 'threadParts', 'tags', 'category',
+            'title', 'content', 'threadParts', 'tags', 'category', 'subGenre',
             'authorInstitution', 'authorZona', 'mediaUrl', 'mediaType',
             'status', 'scheduledAt', 'updatedAt'
           ]) &&
@@ -1440,6 +1450,9 @@ service cloud.firestore {
           (!('threadParts' in request.resource.data) || (request.resource.data.threadParts is list && request.resource.data.threadParts.size() <= 12)) &&
           (!('tags' in request.resource.data) || (request.resource.data.tags is list && request.resource.data.tags.size() <= 8)) &&
           (!('category' in request.resource.data) || (request.resource.data.category is string && request.resource.data.category.size() <= 80)) &&
+          (!('subGenre' in request.resource.data) || (request.resource.data.subGenre is string && request.resource.data.subGenre.size() <= 80)) &&
+          (!('mediaUrl' in request.resource.data) || (request.resource.data.mediaUrl is string && request.resource.data.mediaUrl.size() <= 2000)) &&
+          (!('mediaType' in request.resource.data) || request.resource.data.mediaType in ['image', 'video', 'audio']) &&
           (!('updatedAt' in request.resource.data) || (request.resource.data.updatedAt is string && request.resource.data.updatedAt.size() <= 64))
         ) ||
         (
@@ -1987,8 +2000,8 @@ service cloud.firestore {
     }
 
     match /kaderisasi_linktree/{hubId} {
-      allow get: if isValidId(hubId);
-      allow list: if isSignedIn();
+      allow get: if isValidId(hubId) && isNonUser();
+      allow list: if isNonUser();
       allow create, update: if isValidId(hubId) && isAdmin() && isValidKaderisasiLinktree(request.resource.data);
       allow delete: if isValidId(hubId) && isAdmin();
     }

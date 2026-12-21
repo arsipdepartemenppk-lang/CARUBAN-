@@ -193,7 +193,8 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
       );
       setStep('checkout');
     }
-  }, [isOpen, existingOrder, item, user, userData, gatewayStatus]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, existingOrder?.orderId, item?.id, user?.uid]);
 
   useEffect(() => {
     if (!isOpen || step !== 'invoice' || !activeOrder) return;

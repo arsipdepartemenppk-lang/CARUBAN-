@@ -80,6 +80,15 @@ export function dataURLtoBlob(dataurl: string): Blob {
   return new Blob([u8arr], { type: mime });
 }
 
+export function isSupportedImageFile(file: File | Blob): boolean {
+  const mime = String(file.type || '').toLowerCase();
+  if (mime.startsWith('image/')) return true;
+  if (file instanceof File && /\.(jpe?g|png|gif|webp|avif|heic|heif|bmp)$/i.test(file.name || '')) {
+    return true;
+  }
+  return false;
+}
+
 /**
  * Memproses dan mengunggah foto profil
  * Mengutamakan kompresi ringan dan mencoba upload ke /api/media/upload
@@ -88,25 +97,34 @@ export async function processAndUploadMemberPhoto(
   file: File | Blob, 
   memberIdentifier: string = 'member'
 ): Promise<ProcessedPhotoResult> {
-  // 1. Kompres gambar di browser terlebih dahulu
-  const compressedBase64 = await compressImage(file, 600, 600, 0.85);
+  // 1. Kompres gambar di browser terlebih dahulu (pastikan muat di batas Firestore bila offline)
+  let compressedBase64 = await compressImage(file, 600, 600, 0.85);
+  if (compressedBase64.length > 420_000) {
+    compressedBase64 = await compressImage(file, 480, 480, 0.72);
+  }
+  if (compressedBase64.length > 450_000) {
+    compressedBase64 = await compressImage(file, 360, 360, 0.65);
+  }
 
   // 2. Coba upload ke server jika online
   if (navigator.onLine) {
     try {
       const blob = dataURLtoBlob(compressedBase64);
       const formData = new FormData();
-      const filename = `foto_${memberIdentifier}_${Date.now()}.jpg`;
+      const safeId = String(memberIdentifier || 'member').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 40) || 'member';
+      const filename = `foto_${safeId}_${Date.now()}.jpg`;
       formData.append('file', blob, filename);
 
       const response = await authFetch('/api/media/upload', {
         method: 'POST',
+        headers: { Accept: 'application/json' },
         body: formData
       });
 
-      if (response.ok) {
+      const contentType = String(response.headers.get('content-type') || '').toLowerCase();
+      if (response.ok && contentType.includes('application/json')) {
         const data = await response.json();
-        if (data.url) {
+        if (data?.url && typeof data.url === 'string') {
           return {
             url: data.url,
             base64: compressedBase64,

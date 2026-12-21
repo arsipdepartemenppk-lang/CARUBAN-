@@ -24,7 +24,7 @@ import { GlobalQRScannerModal } from '../GlobalQRScannerModal';
 import { PasswordRotationReminder } from '../PasswordRotationReminder';
 import { useNotifications } from '../NotificationProvider';
 import { isWithinQuietHours } from '../../utils/adminNotificationService';
-import { isPermanentAdminDeveloperEmail } from '../../utils/rbac';
+import { isPermanentAdminDeveloperEmail, NON_USER_ROLES } from '../../utils/rbac';
 import { AppHeritageBackdrop } from '../AppHeritageBackdrop';
 import { isOfflineGeneralRoute, loadOfflineUserSummary } from '../../utils/offlineAccess';
 import { useWorkspace } from '../workspace/WorkspaceProvider';
@@ -284,7 +284,7 @@ export default function AppLayout() {
         { name: 'Al-Quran', icon: BookOpen, path: '/alquran' },
         { name: 'Amaliah', icon: Book, path: '/amaliah' },
         { name: 'Perpustakaan Digital', icon: Search, path: '/perpustakaan' },
-        { name: 'Kaderisasi', icon: GraduationCap, path: '/kaderisasi' },
+        { name: 'Kaderisasi', icon: GraduationCap, path: '/kaderisasi', roles: NON_USER_ROLES },
         { name: 'Beasiswa', icon: FileCheck, path: '/beasiswa' },
         { name: 'Marketplace Pimpinan', icon: Store, path: '/marketplace' }
       ] as NavSubItem[]
@@ -397,7 +397,6 @@ export default function AppLayout() {
                 { label: 'Amaliah & Tahlil', to: '/amaliah' },
                 { label: 'Perpustakaan', to: '/perpustakaan' },
                 { label: 'Tata Aturan CORE', to: '/core-rules' },
-                { label: 'Kaderisasi', to: '/kaderisasi' },
                 { label: 'Panduan Aplikasi', to: '/panduan' },
               ].map((item) => (
                 <Link

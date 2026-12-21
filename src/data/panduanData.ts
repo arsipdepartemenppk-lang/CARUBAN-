@@ -4,6 +4,7 @@ import {
   ADMIN_ONLY_ROLES,
   ALL_AUTHENTICATED_ROLES,
   CORE_REPORTING_ROLES,
+  NON_USER_ROLES,
   PIMPINAN_DIRECTORY_ROLES,
 } from '../utils/rbac';
 
@@ -218,7 +219,7 @@ export const ROLE_GUIDES: RoleGuideItem[] = [
       'Kader terdaftar maupun pengguna yang baru mendaftar akun sebelum dinaikkan rolenya oleh Admin.',
     menus: [
       'Beranda (/), Data Anggota (/anggota), Master PK (/master-pk), Peta Zona (/maps)',
-      'Layanan & Ibadah (Al-Qur\'an, Amaliah, Perpustakaan AI, Kaderisasi, Beasiswa, Donasi)',
+      'Layanan & Ibadah (Al-Qur\'an, Amaliah, Perpustakaan AI, Kaderisasi khusus selain User, Beasiswa, Marketplace Pimpinan)',
       'Agenda (/agenda), Presensi QR (/presensi), Pindai QR Cepat',
       'Tata Aturan CORE, Leaderboard CORE, Profil Pengguna (/profile), Pengaturan (/pengaturan), Panduan (/panduan)',
     ],
@@ -748,8 +749,8 @@ export const MENU_GUIDES: MenuGuideItem[] = [
     title: 'Pengembangan Kader',
     route: '/kaderisasi',
     category: 'ibadah',
-    rolesLabel: 'Semua Role',
-    allowedRoles: ALL_AUTHENTICATED_ROLES,
+    rolesLabel: 'Selain User (Anggota–Admin)',
+    allowedRoles: NON_USER_ROLES,
     summary:
       'Pusat pengembangan kaderisasi berjenjang dengan 4 tab terstruktur (Statistik, Diklat & Kurikulum, Syahadah/Sertifikat, serta Penugasan Pasca-Diklat/RTL) dan akumulasi poin keaktifan.',
     overview:
