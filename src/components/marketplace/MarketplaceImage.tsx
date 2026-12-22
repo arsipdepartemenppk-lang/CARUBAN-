@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ExternalLink,
   Globe,
@@ -10,6 +10,7 @@ import {
   Sparkles,
   Store,
 } from 'lucide-react';
+import { auth } from '../../firebase';
 import { authFetch } from '../../utils/authFetch';
 import { isSafeHttpUrl } from '../../types/marketplacePayment';
 import { cn } from '../../lib/utils';
@@ -95,8 +96,102 @@ export interface StorePreviewData {
   iframeAllowed: boolean;
 }
 
+const PREVIEW_STORAGE_KEY = 'caruban_store_preview_cache_v1';
+const PREVIEW_STORAGE_TTL_MS = 60 * 60 * 1000;
+const MAX_PERSISTED_PREVIEWS = 40;
+
 const previewCache = new Map<string, StorePreviewData>();
 const inflightRequests = new Map<string, Promise<StorePreviewData | null>>();
+
+function readPersistedPreviewMap(): Record<string, { ts: number; data: StorePreviewData }> {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return {};
+    const raw = window.localStorage.getItem(PREVIEW_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function getPreviewFromCache(normalizedUrl: string): StorePreviewData | null {
+  const mem = previewCache.get(normalizedUrl);
+  if (mem) return mem;
+  const map = readPersistedPreviewMap();
+  const entry = map[normalizedUrl];
+  if (!entry || !entry.data || typeof entry.ts !== 'number') return null;
+  if (Date.now() - entry.ts > PREVIEW_STORAGE_TTL_MS) return null;
+  const d = entry.data;
+  const sanitized: StorePreviewData = {
+    sourceUrl: isSafeHttpUrl(d.sourceUrl) ? d.sourceUrl : normalizedUrl,
+    imageUrl: isSafeHttpUrl(d.imageUrl) ? d.imageUrl : '',
+    proxiedImageUrl:
+      typeof d.proxiedImageUrl === 'string' && d.proxiedImageUrl.startsWith('/api/marketplace/image-proxy')
+        ? d.proxiedImageUrl
+        : '',
+    iconUrl: isSafeHttpUrl(d.iconUrl) ? d.iconUrl : '',
+    faviconUrl: isSafeHttpUrl(d.faviconUrl) ? d.faviconUrl : '',
+    host: String(d.host || ''),
+    siteName: String(d.siteName || ''),
+    storeName: typeof d.storeName === 'string' ? d.storeName : undefined,
+    platformName: String(d.platformName || 'Website Toko'),
+    title: String(d.title || ''),
+    description: String(d.description || ''),
+    price: typeof d.price === 'number' ? d.price : undefined,
+    whatsapp: typeof d.whatsapp === 'string' ? d.whatsapp : undefined,
+    storeAddress: typeof d.storeAddress === 'string' ? d.storeAddress : undefined,
+    storeHours: typeof d.storeHours === 'string' ? d.storeHours : undefined,
+    suggestedCategory: typeof d.suggestedCategory === 'string' ? d.suggestedCategory : undefined,
+    suggestedUnit: typeof d.suggestedUnit === 'string' ? d.suggestedUnit : undefined,
+    suggestedStatus: d.suggestedStatus === 'Pre-Order' ? 'Pre-Order' : 'Tersedia',
+    homepageLinks: Array.isArray(d.homepageLinks)
+      ? d.homepageLinks.filter(
+          (item) => item && typeof item.label === 'string' && typeof item.url === 'string' && isSafeHttpUrl(item.url)
+        ).slice(0, 6)
+      : [],
+    detectedProducts: Array.isArray(d.detectedProducts) ? d.detectedProducts.slice(0, 20) : [],
+    iframeAllowed: Boolean(d.iframeAllowed),
+  };
+  previewCache.set(normalizedUrl, sanitized);
+  return sanitized;
+}
+
+function persistPreviewToCache(normalizedUrl: string, data: StorePreviewData): void {
+  previewCache.set(normalizedUrl, data);
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    const map = readPersistedPreviewMap();
+    map[normalizedUrl] = { ts: Date.now(), data };
+    const entries = Object.entries(map)
+      .filter(([, v]) => v && typeof v.ts === 'number' && Date.now() - v.ts <= PREVIEW_STORAGE_TTL_MS)
+      .sort((a, b) => b[1].ts - a[1].ts)
+      .slice(0, MAX_PERSISTED_PREVIEWS);
+    window.localStorage.setItem(PREVIEW_STORAGE_KEY, JSON.stringify(Object.fromEntries(entries)));
+  } catch {
+    // ignore quota / storage errors
+  }
+}
+
+async function waitForAuthReadyBrief(timeoutMs = 1800): Promise<void> {
+  try {
+    if (auth.currentUser) return;
+    const ready = (auth as { authStateReady?: () => Promise<void> }).authStateReady;
+    if (typeof ready !== 'function') return;
+    await Promise.race([
+      ready.call(auth),
+      new Promise<void>((resolve) => {
+        if (typeof window !== 'undefined') {
+          window.setTimeout(resolve, timeoutMs);
+        } else {
+          setTimeout(resolve, timeoutMs);
+        }
+      }),
+    ]);
+  } catch {
+    // ignore
+  }
+}
 
 export function normalizeStoreInputUrl(raw?: string): string {
   const s = (raw || '').trim();
@@ -190,7 +285,7 @@ export function isLikelyIframeEmbeddable(raw?: string): boolean {
 export function primeStorePreviewCache(url: string, data: StorePreviewData): void {
   const normalized = normalizeStoreInputUrl(url);
   if (!normalized || normalized.startsWith('/')) return;
-  previewCache.set(normalized, data);
+  persistPreviewToCache(normalized, data);
 }
 
 export async function fetchStorePreviewCached(
@@ -200,8 +295,11 @@ export async function fetchStorePreviewCached(
   const normalized = normalizeStoreInputUrl(rawUrl);
   if (!normalized || normalized.startsWith('/')) return null;
 
-  if (!forceRefresh && previewCache.has(normalized)) {
-    return previewCache.get(normalized)!;
+  if (!forceRefresh) {
+    const cached = getPreviewFromCache(normalized);
+    if (cached && (cached.imageUrl || cached.title || cached.description)) {
+      return cached;
+    }
   }
 
   if (!forceRefresh && inflightRequests.has(normalized)) {
@@ -210,54 +308,56 @@ export async function fetchStorePreviewCached(
 
   const fallbackHost = extractHostname(normalized);
 
-  const reqPromise = authFetch('/api/marketplace/link-preview', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ url: normalized }),
-  })
-    .then((res) => (res.ok ? res.json() : null))
-    .then((data) => {
-      const p = data?.ok ? data.preview : null;
-      if (!p) return null;
-      const links: HomepageLinkItem[] = Array.isArray(p.homepageLinks)
-        ? p.homepageLinks
-            .filter(
-              (item: any) =>
-                item &&
-                typeof item.label === 'string' &&
-                typeof item.url === 'string' &&
-                isSafeHttpUrl(item.url)
-            )
-            .slice(0, 6)
-        : [];
-      const host = String(p.host || fallbackHost);
-      const entry: StorePreviewData = {
-        sourceUrl: isSafeHttpUrl(p.sourceUrl) ? p.sourceUrl : normalized,
-        imageUrl: isSafeHttpUrl(p.imageUrl) ? p.imageUrl : '',
-        proxiedImageUrl: typeof p.proxiedImageUrl === 'string' ? p.proxiedImageUrl : '',
-        iconUrl: isSafeHttpUrl(p.iconUrl) ? p.iconUrl : '',
-        faviconUrl: isSafeHttpUrl(p.faviconUrl) ? p.faviconUrl : '',
-        host,
-        siteName: String(p.siteName || host),
-        storeName: typeof p.storeName === 'string' ? p.storeName : undefined,
-        platformName: String(p.platformName || detectStorePlatformLabel(host)),
-        title: String(p.title || ''),
-        description: String(p.description || ''),
-        price: typeof p.price === 'number' ? p.price : undefined,
-        whatsapp: typeof p.whatsapp === 'string' ? p.whatsapp : undefined,
-        storeAddress: typeof p.storeAddress === 'string' ? p.storeAddress : undefined,
-        storeHours: typeof p.storeHours === 'string' ? p.storeHours : undefined,
-        suggestedCategory: typeof p.suggestedCategory === 'string' ? p.suggestedCategory : undefined,
-        suggestedUnit: typeof p.suggestedUnit === 'string' ? p.suggestedUnit : undefined,
-        suggestedStatus: p.suggestedStatus === 'Pre-Order' ? 'Pre-Order' : 'Tersedia',
-        homepageLinks: links,
-        detectedProducts: Array.isArray(p.detectedProducts) ? p.detectedProducts.slice(0, 20) : [],
-        iframeAllowed: Boolean(p.iframeAllowed),
-      };
-      previewCache.set(normalized, entry);
-      return entry;
-    })
-    .catch(() => null)
+  const reqPromise = (async () => {
+    await waitForAuthReadyBrief();
+    const res = await authFetch('/api/marketplace/link-preview', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: normalized, forceRefresh }),
+    });
+    if (!res.ok) return getPreviewFromCache(normalized);
+    const data = await res.json();
+    const p = data?.ok ? data.preview : null;
+    if (!p) return getPreviewFromCache(normalized);
+    const links: HomepageLinkItem[] = Array.isArray(p.homepageLinks)
+      ? p.homepageLinks
+          .filter(
+            (item: any) =>
+              item &&
+              typeof item.label === 'string' &&
+              typeof item.url === 'string' &&
+              isSafeHttpUrl(item.url)
+          )
+          .slice(0, 6)
+      : [];
+    const host = String(p.host || fallbackHost);
+    const entry: StorePreviewData = {
+      sourceUrl: isSafeHttpUrl(p.sourceUrl) ? p.sourceUrl : normalized,
+      imageUrl: isSafeHttpUrl(p.imageUrl) ? p.imageUrl : '',
+      proxiedImageUrl: typeof p.proxiedImageUrl === 'string' ? p.proxiedImageUrl : '',
+      iconUrl: isSafeHttpUrl(p.iconUrl) ? p.iconUrl : '',
+      faviconUrl: isSafeHttpUrl(p.faviconUrl) ? p.faviconUrl : '',
+      host,
+      siteName: String(p.siteName || host),
+      storeName: typeof p.storeName === 'string' ? p.storeName : undefined,
+      platformName: String(p.platformName || detectStorePlatformLabel(host)),
+      title: String(p.title || ''),
+      description: String(p.description || ''),
+      price: typeof p.price === 'number' ? p.price : undefined,
+      whatsapp: typeof p.whatsapp === 'string' ? p.whatsapp : undefined,
+      storeAddress: typeof p.storeAddress === 'string' ? p.storeAddress : undefined,
+      storeHours: typeof p.storeHours === 'string' ? p.storeHours : undefined,
+      suggestedCategory: typeof p.suggestedCategory === 'string' ? p.suggestedCategory : undefined,
+      suggestedUnit: typeof p.suggestedUnit === 'string' ? p.suggestedUnit : undefined,
+      suggestedStatus: p.suggestedStatus === 'Pre-Order' ? 'Pre-Order' : 'Tersedia',
+      homepageLinks: links,
+      detectedProducts: Array.isArray(p.detectedProducts) ? p.detectedProducts.slice(0, 20) : [],
+      iframeAllowed: Boolean(p.iframeAllowed),
+    };
+    persistPreviewToCache(normalized, entry);
+    return entry;
+  })()
+    .catch(() => getPreviewFromCache(normalized))
     .finally(() => {
       inflightRequests.delete(normalized);
     });
@@ -290,121 +390,49 @@ interface MarketplaceImageProps {
   compact?: boolean;
 }
 
-const VIRTUAL_STOREFRONT_WIDTH = 430;
-
 const StoreFaviconIcon: React.FC<{
   src?: string;
   alt: string;
   className?: string;
   fallbackSize?: number;
 }> = ({ src, alt, className, fallbackSize = 20 }) => {
-  const [failed, setFailed] = useState(false);
+  const [stage, setStage] = useState<'direct' | 'proxy' | 'failed'>('direct');
 
   useEffect(() => {
-    setFailed(false);
+    setStage(src ? 'direct' : 'failed');
   }, [src]);
 
-  if (!src || failed) {
+  if (!src || stage === 'failed') {
     return <Store size={fallbackSize} className="text-emerald-500 shrink-0" />;
   }
 
+  const isGoogleFavicon = src.includes('google.com/s2/favicons');
+  const activeSrc =
+    stage === 'proxy' && src.startsWith('http')
+      ? `/api/marketplace/image-proxy?url=${encodeURIComponent(src)}`
+      : src;
+
   return (
     <img
-      src={src}
+      src={activeSrc}
       alt={alt}
       referrerPolicy="no-referrer"
       onLoad={(e) => {
         const img = e.currentTarget as HTMLImageElement;
         // Google S2 returns a blurry 16x16 generic globe when a domain has no favicon
-        if (src.includes('google.com/s2/favicons') && img.naturalWidth > 0 && img.naturalWidth <= 16) {
-          setFailed(true);
+        if (isGoogleFavicon && img.naturalWidth > 0 && img.naturalWidth <= 16) {
+          setStage('failed');
         }
       }}
-      onError={() => setFailed(true)}
+      onError={() => {
+        if (stage === 'direct' && src.startsWith('http') && !isGoogleFavicon) {
+          setStage('proxy');
+        } else {
+          setStage('failed');
+        }
+      }}
       className={cn('w-full h-full object-contain', className)}
     />
-  );
-};
-
-interface LiveScaledStoreIframeProps {
-  url: string;
-  title: string;
-  onErrorFallback?: () => void;
-  className?: string;
-}
-
-const LiveScaledStoreIframe: React.FC<LiveScaledStoreIframeProps> = ({
-  url,
-  title,
-  onErrorFallback,
-  className,
-}) => {
-  const hostRef = useRef<HTMLDivElement>(null);
-  const frameRef = useRef<HTMLIFrameElement>(null);
-  const [loaded, setLoaded] = useState(false);
-
-  useEffect(() => {
-    setLoaded(false);
-    // Avoid keeping a slow/cross-origin storefront permanently covered by the spinner
-    const timer = window.setTimeout(() => {
-      setLoaded(true);
-    }, 4500);
-    return () => window.clearTimeout(timer);
-  }, [url]);
-
-  useEffect(() => {
-    const container = hostRef.current;
-    const iframe = frameRef.current;
-    if (!container || !iframe) return;
-
-    const applyScale = () => {
-      const cw = container.clientWidth;
-      const ch = container.clientHeight;
-      if (!cw || !ch) return;
-      const scale = cw / VIRTUAL_STOREFRONT_WIDTH;
-      const virtualHeight = Math.max(300, Math.round(ch / scale));
-      iframe.style.width = `${VIRTUAL_STOREFRONT_WIDTH}px`;
-      iframe.style.height = `${virtualHeight}px`;
-      iframe.style.transform = `scale(${scale})`;
-      iframe.style.transformOrigin = 'top left';
-    };
-
-    applyScale();
-    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(applyScale) : null;
-    ro?.observe(container);
-    window.addEventListener('resize', applyScale);
-    return () => {
-      ro?.disconnect();
-      window.removeEventListener('resize', applyScale);
-    };
-  }, [url]);
-
-  return (
-    <div
-      ref={hostRef}
-      className={cn('relative w-full h-full overflow-hidden bg-white dark:bg-zinc-950', className)}
-    >
-      {!loaded && (
-        <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-[var(--bg-app)]/90 backdrop-blur-[2px] pointer-events-none">
-          <div className="w-6 h-6 border-2 border-emerald-500 border-t-transparent rounded-full animate-spin" />
-          <span className="text-[10px] font-semibold text-[var(--text-muted)]">
-            Memuat tampilan toko asli...
-          </span>
-        </div>
-      )}
-      <iframe
-        ref={frameRef}
-        src={url}
-        title={title}
-        sandbox="allow-scripts allow-same-origin allow-forms"
-        referrerPolicy="no-referrer"
-        loading="eager"
-        scrolling="no"
-        onLoad={() => setLoaded(true)}
-        onError={() => onErrorFallback?.()}
-        className="block border-0 pointer-events-none select-none bg-white"
-      />
-    </div>
   );
 };
 
@@ -432,76 +460,65 @@ export const MarketplaceImage: React.FC<MarketplaceImageProps> = ({
   }, [storeUrl, safeDirect]);
 
   const storeHost = useMemo(() => extractHostname(safeStore || safeDirect), [safeStore, safeDirect]);
-  const likelyEmbeddable = useMemo(() => isLikelyIframeEmbeddable(safeStore), [safeStore]);
 
   const initialStage = useMemo<
-    'direct' | 'proxy' | 'resolve' | 'live' | 'resolved-direct' | 'icon' | 'fallback'
+    'direct' | 'proxy' | 'resolve' | 'resolved-direct' | 'icon' | 'fallback'
   >(() => {
     if (safeDirect && !looksLikeWebpageUrl(safeDirect)) return 'direct';
     if (safeStore) {
-      const cached = previewCache.get(safeStore);
+      const cached = getPreviewFromCache(safeStore);
       if (cached) {
-        if (cached.iframeAllowed) return 'live';
         if (cached.imageUrl) return 'resolved-direct';
-        return storeHost ? 'icon' : 'fallback';
+        if (cached.title || cached.description || cached.iconUrl) return 'icon';
       }
-      if (likelyEmbeddable) return 'live';
       return 'resolve';
     }
     if (safeDirect) return 'direct';
     return 'fallback';
-  }, [safeDirect, safeStore, likelyEmbeddable, storeHost]);
+  }, [safeDirect, safeStore]);
 
   const [stage, setStage] = useState<
-    'direct' | 'proxy' | 'resolve' | 'live' | 'resolved-direct' | 'resolved-proxy' | 'icon' | 'fallback'
+    'direct' | 'proxy' | 'resolve' | 'resolved-direct' | 'resolved-proxy' | 'icon' | 'fallback'
   >(initialStage);
   const [resolved, setResolved] = useState<StorePreviewData | null>(() =>
-    safeStore ? previewCache.get(safeStore) || null : null
+    safeStore ? getPreviewFromCache(safeStore) : null
   );
   const [resolving, setResolving] = useState(false);
 
   useEffect(() => {
     setStage(initialStage);
-    setResolved(safeStore ? previewCache.get(safeStore) || null : null);
+    setResolved(safeStore ? getPreviewFromCache(safeStore) : null);
     setResolving(false);
   }, [safeDirect, safeStore, initialStage]);
 
   useEffect(() => {
-    if (!safeStore || (stage !== 'resolve' && stage !== 'live')) return;
-    // Skip redundant fetch if we already resolved this store URL
-    if (stage === 'live' && resolved) return;
+    if (stage !== 'resolve' || !safeStore) return;
     let active = true;
 
     const applyEntry = (entry: StorePreviewData | null) => {
       if (!entry) {
-        // Keep displaying the live storefront iframe if server preview is unavailable
-        if (stage === 'resolve') {
-          setStage(likelyEmbeddable ? 'live' : storeHost ? 'icon' : 'fallback');
-        }
+        setStage(storeHost ? 'icon' : 'fallback');
         return;
       }
       setResolved(entry);
-      if (entry.iframeAllowed) {
-        setStage('live');
-      } else if (entry.imageUrl) {
+      if (entry.imageUrl) {
         setStage('resolved-direct');
-      } else if (entry.iconUrl || entry.faviconUrl || entry.host) {
+      } else if (entry.iconUrl || entry.faviconUrl || entry.title || entry.host) {
         setStage('icon');
       } else {
         setStage('fallback');
       }
     };
 
-    const cached = previewCache.get(safeStore);
-    if (cached) {
+    const cached = getPreviewFromCache(safeStore);
+    if (cached && (cached.imageUrl || cached.title || cached.description)) {
       applyEntry(cached);
       return;
     }
 
-    const delay = stage === 'live' ? 150 : 300;
     const timer = window.setTimeout(() => {
       if (!active) return;
-      if (stage === 'resolve') setResolving(true);
+      setResolving(true);
       fetchStorePreviewCached(safeStore)
         .then((entry) => {
           if (!active) return;
@@ -509,20 +526,18 @@ export const MarketplaceImage: React.FC<MarketplaceImageProps> = ({
         })
         .catch(() => {
           if (!active) return;
-          if (stage === 'resolve') {
-            setStage(likelyEmbeddable ? 'live' : storeHost ? 'icon' : 'fallback');
-          }
+          setStage(storeHost ? 'icon' : 'fallback');
         })
         .finally(() => {
-          if (active && stage === 'resolve') setResolving(false);
+          if (active) setResolving(false);
         });
-    }, delay);
+    }, 100);
 
     return () => {
       active = false;
       window.clearTimeout(timer);
     };
-  }, [stage, safeStore, storeHost, likelyEmbeddable, resolved]);
+  }, [stage, safeStore, storeHost]);
 
   if (stage === 'direct' && safeDirect) {
     return (
@@ -565,40 +580,30 @@ export const MarketplaceImage: React.FC<MarketplaceImageProps> = ({
     );
   }
 
-  if (stage === 'live' && safeStore) {
-    return (
-      <LiveScaledStoreIframe
-        url={resolved?.sourceUrl || safeStore}
-        title={resolved?.title || resolved?.siteName || alt}
-        onErrorFallback={() => {
-          if (resolved?.imageUrl) {
-            setStage('resolved-direct');
-          } else if (resolved?.iconUrl || resolved?.faviconUrl || storeHost) {
-            setStage('icon');
-          } else {
-            setStage('fallback');
-          }
-        }}
-        className={className}
-      />
-    );
-  }
-
   if (
     (stage === 'resolved-direct' && resolved?.imageUrl) ||
-    (stage === 'resolved-proxy' && resolved?.proxiedImageUrl)
+    (stage === 'resolved-proxy' && (resolved?.proxiedImageUrl || resolved?.imageUrl))
   ) {
     const imgSrc =
-      stage === 'resolved-direct' ? resolved!.imageUrl : resolved!.proxiedImageUrl;
+      stage === 'resolved-direct'
+        ? resolved!.imageUrl
+        : resolved!.proxiedImageUrl || `/api/marketplace/image-proxy?url=${encodeURIComponent(resolved!.imageUrl)}`;
+    const platform = resolved?.platformName || detectStorePlatformLabel(storeHost);
+    const displayBrand = resolved?.storeName || resolved?.siteName || storeName || storeHost;
+    const displayIcon =
+      resolved?.iconUrl ||
+      resolved?.faviconUrl ||
+      (storeHost ? `https://www.google.com/s2/favicons?domain=${encodeURIComponent(storeHost)}&sz=128` : '');
+
     return (
       <div className={cn('relative w-full h-full overflow-hidden bg-[var(--bg-app)]', className)}>
         <img
           src={imgSrc}
-          alt={alt}
+          alt={displayBrand || alt}
           referrerPolicy="no-referrer"
           loading="lazy"
           onError={() => {
-            if (stage === 'resolved-direct' && resolved?.proxiedImageUrl) {
+            if (stage === 'resolved-direct' && resolved?.imageUrl.startsWith('http')) {
               setStage('resolved-proxy');
             } else if (resolved?.iconUrl || resolved?.faviconUrl || storeHost) {
               setStage('icon');
@@ -609,23 +614,17 @@ export const MarketplaceImage: React.FC<MarketplaceImageProps> = ({
           className="w-full h-full object-cover"
         />
         {!compact && storeHost && (
-          <div className="absolute inset-x-0 bottom-0 px-2.5 py-2 bg-gradient-to-t from-black/85 via-black/55 to-transparent flex items-center gap-2 text-left">
-            {(resolved?.iconUrl || resolved?.faviconUrl) && (
-              <img
-                src={resolved.iconUrl || resolved.faviconUrl}
-                alt={resolved?.siteName || storeHost}
-                referrerPolicy="no-referrer"
-                onError={(e) => {
-                  (e.currentTarget as HTMLImageElement).style.display = 'none';
-                }}
-                className="w-5 h-5 rounded-md bg-white p-0.5 object-contain shrink-0"
-              />
-            )}
+          <div className="absolute inset-x-0 bottom-0 px-3 pt-6 pb-2.5 bg-gradient-to-t from-black/90 via-black/60 to-transparent flex items-center gap-2.5 text-left">
+            <div className="w-8 h-8 rounded-xl bg-white/95 p-1 shadow-sm flex items-center justify-center overflow-hidden shrink-0">
+              <StoreFaviconIcon src={displayIcon} alt={displayBrand} fallbackSize={16} />
+            </div>
             <div className="min-w-0 flex-1">
-              <p className="text-[10px] font-bold text-white truncate">
-                {resolved?.siteName || storeHost}
+              <p className="text-[11px] font-bold text-white truncate leading-tight">
+                {displayBrand}
               </p>
-              <p className="text-[9px] text-white/80 truncate">{storeHost}</p>
+              <p className="text-[9px] text-white/80 truncate leading-tight mt-0.5">
+                {resolved?.description || `${storeHost} · ${platform}`}
+              </p>
             </div>
           </div>
         )}
@@ -634,12 +633,13 @@ export const MarketplaceImage: React.FC<MarketplaceImageProps> = ({
   }
 
   if (stage === 'resolve' && resolving) {
+    const displayBrand = storeName || alt || storeHost;
     return (
-      <div className="w-full h-full flex flex-col items-center justify-center gap-2 bg-gradient-to-br from-emerald-500/10 via-[var(--bg-app)] to-teal-500/10">
+      <div className="w-full h-full flex flex-col items-center justify-center gap-2 px-4 text-center bg-gradient-to-br from-emerald-500/10 via-[var(--bg-app)] to-teal-500/10">
         <div className="w-6 h-6 border-2 border-emerald-500 border-t-transparent rounded-full animate-spin" />
-        {!compact && storeHost && (
+        {!compact && (
           <span className="text-[10px] font-semibold text-[var(--text-muted)] truncate max-w-[85%]">
-            Memuat halaman {storeHost}...
+            Memuat etalase {displayBrand}...
           </span>
         )}
       </div>
@@ -652,10 +652,11 @@ export const MarketplaceImage: React.FC<MarketplaceImageProps> = ({
       resolved?.faviconUrl ||
       `https://www.google.com/s2/favicons?domain=${encodeURIComponent(storeHost)}&sz=128`;
     const platform = resolved?.platformName || detectStorePlatformLabel(storeHost);
-    const displayTitle = resolved?.title || resolved?.siteName || storeName || alt || storeHost;
+    const displayTitle = resolved?.storeName || resolved?.siteName || storeName || alt || storeHost;
+    const displaySubtitle = resolved?.title && resolved.title !== displayTitle ? resolved.title : resolved?.description;
     return (
-      <div className="w-full h-full flex flex-col bg-gradient-to-br from-emerald-500/10 via-[var(--bg-card)] to-teal-500/10 text-left overflow-hidden">
-        <div className="flex-1 flex flex-col items-center justify-center gap-2 px-3 pt-4 pb-2 text-center min-h-0">
+      <div className="w-full h-full flex flex-col bg-gradient-to-br from-emerald-500/12 via-[var(--bg-card)] to-teal-500/10 text-left overflow-hidden">
+        <div className="flex-1 flex flex-col items-center justify-center gap-2 px-4 py-3 text-center min-h-0">
           <div className="w-12 h-12 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-main)] shadow-sm flex items-center justify-center overflow-hidden p-1.5 shrink-0">
             <StoreFaviconIcon
               src={iconSrc}
@@ -664,16 +665,16 @@ export const MarketplaceImage: React.FC<MarketplaceImageProps> = ({
             />
           </div>
           {!compact && (
-            <div className="min-w-0 max-w-full space-y-0.5">
-              <p className="text-[11px] font-black text-[var(--text-main)] truncate max-w-[220px]">
+            <div className="min-w-0 max-w-full space-y-1">
+              <p className="text-xs font-black text-[var(--text-main)] line-clamp-1">
                 {displayTitle}
               </p>
-              {resolved?.description ? (
-                <p className="text-[10px] text-[var(--text-muted)] line-clamp-2 leading-tight max-w-[235px]">
-                  {resolved.description}
+              {displaySubtitle ? (
+                <p className="text-[10px] text-[var(--text-muted)] line-clamp-2 leading-snug max-w-[240px] mx-auto">
+                  {displaySubtitle}
                 </p>
               ) : (
-                <p className="text-[10px] text-[var(--text-muted)] inline-flex items-center gap-1">
+                <p className="text-[10px] text-[var(--text-muted)] inline-flex items-center justify-center gap-1">
                   <Store size={10} className="text-emerald-500 shrink-0" />
                   <span>{platform} · Halaman Utama Toko</span>
                 </p>
@@ -740,34 +741,29 @@ export const StorefrontHomepagePreview: React.FC<StorefrontHomepagePreviewProps>
   const host = useMemo(() => extractHostname(normalizedStore), [normalizedStore]);
   const canTryLive = useMemo(() => isLikelyIframeEmbeddable(normalizedStore), [normalizedStore]);
   const [preview, setPreview] = useState<StorePreviewData | null>(() =>
-    normalizedStore ? previewCache.get(normalizedStore) || null : null
+    normalizedStore ? getPreviewFromCache(normalizedStore) : null
   );
   const [loading, setLoading] = useState(false);
-  const [viewMode, setViewMode] = useState<'storefront' | 'live'>(() => {
-    const cached = normalizedStore ? previewCache.get(normalizedStore) : null;
-    if (cached) return cached.iframeAllowed ? 'live' : 'storefront';
-    return canTryLive ? 'live' : 'storefront';
-  });
+  // Default to the 100%-stable storefront card; let users switch to Web Live on demand
+  const [viewMode, setViewMode] = useState<'storefront' | 'live'>('storefront');
   const [heroImgStage, setHeroImgStage] = useState<'direct' | 'proxy' | 'none'>('direct');
 
   useEffect(() => {
     setHeroImgStage('direct');
+    setViewMode('storefront');
     if (!normalizedStore) {
       setPreview(null);
-      setViewMode('storefront');
       setLoading(false);
       return;
     }
 
-    const cached = previewCache.get(normalizedStore);
-    if (cached) {
+    const cached = getPreviewFromCache(normalizedStore);
+    if (cached && (cached.imageUrl || cached.title || cached.description)) {
       setPreview(cached);
-      setViewMode(cached.iframeAllowed ? 'live' : 'storefront');
       setLoading(false);
       return;
     }
 
-    setViewMode(canTryLive ? 'live' : 'storefront');
     let active = true;
     const timer = window.setTimeout(() => {
       if (!active) return;
@@ -776,18 +772,17 @@ export const StorefrontHomepagePreview: React.FC<StorefrontHomepagePreviewProps>
         .then((data) => {
           if (!active || !data) return;
           setPreview(data);
-          setViewMode(data.iframeAllowed ? 'live' : 'storefront');
         })
         .finally(() => {
           if (active) setLoading(false);
         });
-    }, 200);
+    }, 100);
 
     return () => {
       active = false;
       window.clearTimeout(timer);
     };
-  }, [normalizedStore, canTryLive]);
+  }, [normalizedStore]);
 
   const handleRefresh = async () => {
     if (!normalizedStore || loading) return;
@@ -797,9 +792,6 @@ export const StorefrontHomepagePreview: React.FC<StorefrontHomepagePreviewProps>
       const data = await fetchStorePreviewCached(normalizedStore, true);
       if (data) {
         setPreview(data);
-        setViewMode(data.iframeAllowed ? 'live' : 'storefront');
-      } else if (canTryLive) {
-        setViewMode('live');
       }
     } finally {
       setLoading(false);
@@ -883,17 +875,31 @@ export const StorefrontHomepagePreview: React.FC<StorefrontHomepagePreviewProps>
         </div>
       </div>
 
-      {/* Live Website Frame matching the actual store page */}
+      {/* Live Website Frame matching the actual store page (opt-in for stability on mobile/WebView) */}
       {viewMode === 'live' && (preview ? preview.iframeAllowed : canTryLive) ? (
-        <div className={cn('relative bg-white dark:bg-zinc-950 w-full', compact ? 'h-72 sm:h-80' : 'h-[400px] sm:h-[460px]')}>
-          <iframe
-            src={preview?.sourceUrl || normalizedStore}
-            title={`Halaman Utama ${displaySiteName}`}
-            sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
-            referrerPolicy="no-referrer"
-            loading="eager"
-            className="w-full h-full border-0"
-          />
+        <div className="bg-[var(--bg-card)]">
+          <div className="px-3 py-1.5 bg-amber-500/10 border-b border-amber-500/20 flex items-center justify-between gap-2 text-[10px] text-amber-700 dark:text-amber-300">
+            <span className="truncate">
+              Jika tampilan live gagal dimuat di perangkat ini, klik Ringkasan atau Buka.
+            </span>
+            <button
+              type="button"
+              onClick={() => setViewMode('storefront')}
+              className="font-bold underline shrink-0 cursor-pointer"
+            >
+              Ringkasan
+            </button>
+          </div>
+          <div className={cn('relative bg-white dark:bg-zinc-950 w-full', compact ? 'h-72 sm:h-80' : 'h-[400px] sm:h-[460px]')}>
+            <iframe
+              src={preview?.sourceUrl || normalizedStore}
+              title={`Halaman Utama ${displaySiteName}`}
+              sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
+              referrerPolicy="no-referrer"
+              loading="eager"
+              className="w-full h-full border-0"
+            />
+          </div>
         </div>
       ) : (
         /* Storefront Homepage Preview */
@@ -923,9 +929,9 @@ export const StorefrontHomepagePreview: React.FC<StorefrontHomepagePreviewProps>
             </span>
           </div>
 
-          {/* Storefront Hero Banner */}
-          <div className={cn('relative overflow-hidden bg-gradient-to-br from-emerald-950 via-teal-900 to-slate-900', compact ? 'h-32' : 'h-44 sm:h-48')}>
-            {activeHeroSrc && heroImgStage !== 'none' ? (
+          {/* Storefront Hero Banner (separate layouts so fallback text never overlaps) */}
+          {activeHeroSrc && heroImgStage !== 'none' ? (
+            <div className={cn('relative overflow-hidden bg-gradient-to-br from-emerald-950 via-teal-900 to-slate-900', compact ? 'h-36' : 'h-48 sm:h-52')}>
               <img
                 src={activeHeroSrc}
                 alt={displayHeadline}
@@ -939,31 +945,48 @@ export const StorefrontHomepagePreview: React.FC<StorefrontHomepagePreviewProps>
                 }}
                 className="w-full h-full object-cover"
               />
-            ) : (
-              <div className="w-full h-full flex flex-col items-center justify-center text-white/85 px-4 text-center">
-                <Store size={30} className="text-emerald-300 mb-1.5" />
-                <p className="text-xs font-black tracking-tight">{displaySiteName}</p>
-                <p className="text-[10px] text-white/70">{host}</p>
+              <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/40 to-transparent flex flex-col justify-end p-3.5 text-white">
+                <div className="flex items-center gap-1.5 mb-1">
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/90 text-white text-[9px] font-bold">
+                    <Sparkles size={9} /> Halaman Utama Toko
+                  </span>
+                  {loading && (
+                    <span className="text-[10px] text-white/80">Memuat pratinjau...</span>
+                  )}
+                </div>
+                <h4 className="text-xs sm:text-sm font-black line-clamp-1 leading-snug">
+                  {displayHeadline}
+                </h4>
+                <p className="text-[11px] text-white/85 line-clamp-2 mt-0.5 leading-snug">
+                  {displayDesc}
+                </p>
               </div>
-            )}
-
-            <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/35 to-transparent flex flex-col justify-end p-3.5 text-white">
-              <div className="flex items-center gap-1.5 mb-1">
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/90 text-white text-[9px] font-bold">
-                  <Sparkles size={9} /> Halaman Utama Toko
-                </span>
-                {loading && (
-                  <span className="text-[10px] text-white/80">Memuat pratinjau...</span>
-                )}
-              </div>
-              <h4 className="text-xs sm:text-sm font-black line-clamp-1 leading-snug">
-                {displayHeadline}
-              </h4>
-              <p className="text-[11px] text-white/85 line-clamp-2 mt-0.5 leading-snug">
-                {displayDesc}
-              </p>
             </div>
-          </div>
+          ) : (
+            <div className="flex flex-col justify-between gap-4 p-4 bg-gradient-to-br from-emerald-950 via-teal-900 to-slate-900 text-white">
+              <div className="flex items-center justify-between gap-2">
+                <div className="w-10 h-10 rounded-xl bg-white/10 border border-white/15 flex items-center justify-center overflow-hidden p-1.5 shrink-0">
+                  <StoreFaviconIcon src={iconSrc} alt={displaySiteName} fallbackSize={20} />
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/90 text-white text-[9px] font-bold">
+                    <Sparkles size={9} /> Halaman Utama Toko
+                  </span>
+                  {loading && (
+                    <span className="text-[10px] text-white/80">Memuat...</span>
+                  )}
+                </div>
+              </div>
+              <div className="space-y-1">
+                <h4 className="text-sm font-black leading-snug">
+                  {displayHeadline}
+                </h4>
+                <p className="text-[11px] text-white/80 line-clamp-3 leading-relaxed">
+                  {displayDesc}
+                </p>
+              </div>
+            </div>
+          )}
 
           {/* Storefront Homepage Navigation / Featured Sections */}
           <div className="p-3 space-y-2.5 bg-[var(--bg-card)]">

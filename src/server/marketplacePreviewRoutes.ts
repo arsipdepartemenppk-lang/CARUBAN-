@@ -7,6 +7,41 @@ const PROXY_TIMEOUT_MS = 7000;
 const MAX_HTML_BYTES = 1_500_000;
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const MAX_REDIRECTS = 3;
+const PREVIEW_CACHE_TTL_MS = 15 * 60 * 1000;
+const PREVIEW_PARTIAL_CACHE_TTL_MS = 60 * 1000;
+const MAX_PREVIEW_CACHE_ENTRIES = 100;
+
+interface ServerPreviewCacheEntry {
+  expiresAt: number;
+  payload: Record<string, any>;
+}
+
+const serverPreviewCache = new Map<string, ServerPreviewCacheEntry>();
+
+function getCachedPreviewResponse(normalizedUrl: string): Record<string, any> | null {
+  const entry = serverPreviewCache.get(normalizedUrl);
+  if (!entry) return null;
+  if (Date.now() > entry.expiresAt) {
+    serverPreviewCache.delete(normalizedUrl);
+    return null;
+  }
+  return entry.payload;
+}
+
+function setCachedPreviewResponse(
+  normalizedUrl: string,
+  payload: Record<string, any>,
+  isPartial: boolean
+): void {
+  if (serverPreviewCache.size >= MAX_PREVIEW_CACHE_ENTRIES) {
+    const oldestKey = serverPreviewCache.keys().next().value;
+    if (oldestKey) serverPreviewCache.delete(oldestKey);
+  }
+  serverPreviewCache.set(normalizedUrl, {
+    expiresAt: Date.now() + (isPartial ? PREVIEW_PARTIAL_CACHE_TTL_MS : PREVIEW_CACHE_TTL_MS),
+    payload,
+  });
+}
 
 const IMAGE_EXT_RE = /\.(jpe?g|png|webp|gif|avif|svg|bmp|ico)(\?|#|$)/i;
 
@@ -769,6 +804,14 @@ export function registerMarketplacePreviewRoutes(
         });
       }
 
+      const forceRefresh = Boolean(req.body?.forceRefresh);
+      if (!forceRefresh) {
+        const cachedPayload = getCachedPreviewResponse(normalized);
+        if (cachedPayload) {
+          return res.json(cachedPayload);
+        }
+      }
+
       const host = new URL(normalized).hostname.replace(/^www\./i, '');
       const platformName = detectPlatformName(host);
       const defaultFavicon = `https://www.google.com/s2/favicons?domain=${encodeURIComponent(host)}&sz=128`;
@@ -1014,7 +1057,7 @@ export function registerMarketplacePreviewRoutes(
           : bestExtracted.suggestedCategory;
       const bestUnit = firstDetected?.unit || bestExtracted.suggestedUnit;
 
-      return res.json({
+      const responsePayload = {
         ok: true,
         partial: !bestImage && detectedProducts.length === 0,
         warning:
@@ -1040,7 +1083,10 @@ export function registerMarketplacePreviewRoutes(
           iframeAllowed: bestIframeAllowed,
           isDirectImage: false,
         },
-      });
+      };
+
+      setCachedPreviewResponse(normalized, responsePayload, responsePayload.partial);
+      return res.json(responsePayload);
     } catch (err: any) {
       console.error('Marketplace link preview error:', err?.message || err);
       return res.status(500).json({ ok: false, error: 'Gagal memuat pratinjau link toko.' });
