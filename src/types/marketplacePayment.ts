@@ -111,8 +111,8 @@ export interface MarketplacePaymentConfig {
 export interface GatewayConfigStatus {
   activeProvider: PaymentProvider;
   providers: {
+    xendit: { configured: boolean; isProduction?: boolean };
     midtrans: { configured: boolean; isProduction: boolean };
-    xendit: { configured: boolean };
   };
 }
 
@@ -170,8 +170,8 @@ export const SHIPPING_OPTIONS: { id: ShippingMethod; desc: string }[] = [
 ];
 
 export const PAYMENT_METHOD_LABELS: Record<PaymentMethodId, string> = {
+  xendit: 'Xendit (Gateway Utama Sementara)',
   midtrans: 'Gateway Otomatis (Midtrans)',
-  xendit: 'Gateway Otomatis (Xendit)',
   qris: 'QRIS',
   bank_transfer: 'Transfer Bank',
   ewallet: 'E-Wallet',
@@ -247,6 +247,25 @@ export function isSafeHttpUrl(url?: string): boolean {
   } catch {
     return false;
   }
+}
+
+export function isStrictHttpsUrl(url?: string): boolean {
+  const s = (url || '').trim();
+  if (!s) return false;
+  try {
+    const parsed = new URL(s);
+    return parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+export function isOrderExpired(order?: Pick<MarketplaceOrder, 'expiresAt' | 'status'> | null): boolean {
+  if (!order) return false;
+  if (order.status === 'kedaluwarsa') return true;
+  if (order.status !== 'menunggu_pembayaran') return false;
+  const ts = new Date(order.expiresAt).getTime();
+  return Number.isFinite(ts) && ts <= Date.now();
 }
 
 export function generateOrderId(): string {

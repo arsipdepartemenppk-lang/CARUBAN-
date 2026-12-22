@@ -138,8 +138,29 @@ export const MarketplacePaymentSettingsModal: React.FC<MarketplacePaymentSetting
           <div className="p-3.5 rounded-2xl bg-[var(--bg-app)] border border-[var(--border-main)] space-y-2">
             <p className="font-bold text-[var(--text-main)]">Status Gateway Otomatis (Server)</p>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div className="flex items-center justify-between p-2.5 rounded-xl bg-[var(--bg-card)] border border-emerald-500/35">
+                <div>
+                  <span className="font-semibold block">Xendit Invoice</span>
+                  <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-semibold">
+                    Jalur utama sementara
+                  </span>
+                </div>
+                {gatewayStatus.providers.xendit.configured ? (
+                  <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-600 dark:text-emerald-400">
+                    <CheckCircle2 size={12} />
+                    {gatewayStatus.providers.xendit.isProduction ? 'Terhubung (Live)' : 'Terhubung (Sandbox)'}
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-amber-600 dark:text-amber-400">
+                    <AlertCircle size={12} /> Belum aktif
+                  </span>
+                )}
+              </div>
               <div className="flex items-center justify-between p-2.5 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)]">
-                <span className="font-semibold">Midtrans Snap</span>
+                <div>
+                  <span className="font-semibold block">Midtrans Snap</span>
+                  <span className="text-[10px] text-[var(--text-muted)]">Cadangan sekunder</span>
+                </div>
                 {gatewayStatus.providers.midtrans.configured ? (
                   <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-600 dark:text-emerald-400">
                     <CheckCircle2 size={12} />
@@ -151,21 +172,9 @@ export const MarketplacePaymentSettingsModal: React.FC<MarketplacePaymentSetting
                   </span>
                 )}
               </div>
-              <div className="flex items-center justify-between p-2.5 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)]">
-                <span className="font-semibold">Xendit Invoice</span>
-                {gatewayStatus.providers.xendit.configured ? (
-                  <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-600 dark:text-emerald-400">
-                    <CheckCircle2 size={12} /> Terhubung
-                  </span>
-                ) : (
-                  <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-[var(--text-muted)]">
-                    <AlertCircle size={12} /> Belum aktif
-                  </span>
-                )}
-              </div>
             </div>
             <p className="text-[10px] text-[var(--text-muted)] leading-relaxed">
-              Kredensial gateway otomatis (Midtrans / Xendit) disimpan aman melalui variabel lingkungan server — bukan di formulir aplikasi. Pembayaran langsung QRIS, Transfer Bank, E-Wallet, dan COD di bawah ini langsung aktif untuk seluruh pengguna.
+              Pembayaran otomatis sementara diprioritaskan melalui <strong>Xendit</strong>. Kredensial server (kunci rahasia dan token callback) disimpan aman di variabel lingkungan server — bukan di formulir aplikasi.
             </p>
           </div>
 

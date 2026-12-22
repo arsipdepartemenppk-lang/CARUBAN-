@@ -2185,7 +2185,7 @@ service cloud.firestore {
              data.totalAmount is number && data.totalAmount == data.subtotal + data.shippingFee + data.uniqueCode &&
              data.paymentMethod in ['midtrans', 'xendit', 'qris', 'bank_transfer', 'ewallet', 'cod'] &&
              data.paymentProvider in ['midtrans', 'xendit', 'manual'] &&
-             (!('paymentUrl' in data) || (data.paymentUrl is string && data.paymentUrl.size() <= 1000)) &&
+             (!('paymentUrl' in data) || (data.paymentUrl is string && data.paymentUrl.size() <= 1000 && (data.paymentUrl == '' || data.paymentUrl.matches('^https://.*')))) &&
              data.status in ['menunggu_pembayaran', 'menunggu_verifikasi', 'lunas', 'diproses', 'selesai', 'kedaluwarsa', 'dibatalkan'] &&
              (!('paymentRef' in data) || (data.paymentRef is string && data.paymentRef.size() <= 160)) &&
              (!('proofUrl' in data) || (data.proofUrl is string && data.proofUrl.size() <= 1000)) &&
@@ -2228,17 +2228,36 @@ service cloud.firestore {
                        request.resource.data.shippingFee == resource.data.shippingFee &&
                        request.resource.data.uniqueCode == resource.data.uniqueCode &&
                        request.resource.data.totalAmount == resource.data.totalAmount &&
+                       request.resource.data.paymentMethod == resource.data.paymentMethod &&
+                       request.resource.data.paymentProvider == resource.data.paymentProvider &&
+                       request.resource.data.expiresAt == resource.data.expiresAt &&
                        request.resource.data.createdAt == resource.data.createdAt &&
                        (
                          isAdmin() ||
                          (
                            resource.data.sellerUid == request.auth.uid &&
-                           request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'sellerNote', 'paidAt', 'updatedAt'])
+                           !(resource.data.status in ['selesai', 'kedaluwarsa', 'dibatalkan']) &&
+                           request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'sellerNote', 'paidAt', 'updatedAt']) &&
+                           (
+                             request.resource.data.status == resource.data.status ||
+                             (resource.data.paymentProvider == 'manual' && resource.data.paymentMethod != 'cod' && resource.data.status == 'menunggu_verifikasi' && request.resource.data.status == 'lunas') ||
+                             (resource.data.paymentMethod == 'cod' && resource.data.status in ['menunggu_pembayaran', 'diproses'] && request.resource.data.status == 'lunas') ||
+                             (resource.data.paymentMethod == 'cod' && resource.data.status == 'menunggu_pembayaran' && request.resource.data.status == 'diproses') ||
+                             (resource.data.status == 'lunas' && request.resource.data.status == 'diproses') ||
+                             (resource.data.status == 'diproses' && request.resource.data.status == 'selesai') ||
+                             (resource.data.status in ['menunggu_pembayaran', 'menunggu_verifikasi'] && request.resource.data.status == 'dibatalkan')
+                           )
                          ) ||
                          (
                            resource.data.buyerUid == request.auth.uid &&
+                           resource.data.paymentProvider == 'manual' &&
+                           resource.data.paymentMethod != 'cod' &&
                            resource.data.status in ['menunggu_pembayaran', 'menunggu_verifikasi'] &&
                            request.resource.data.status == 'menunggu_verifikasi' &&
+                           (
+                             ('paymentRef' in request.resource.data && request.resource.data.paymentRef is string && request.resource.data.paymentRef.size() >= 4) ||
+                             ('proofUrl' in request.resource.data && request.resource.data.proofUrl is string && request.resource.data.proofUrl.size() >= 8)
+                           ) &&
                            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'paymentRef', 'proofUrl', 'proofNote', 'updatedAt'])
                          ) ||
                          (

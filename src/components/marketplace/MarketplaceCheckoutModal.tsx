@@ -21,6 +21,7 @@ import {
   Send,
   Upload,
   MapPin,
+  XCircle,
 } from 'lucide-react';
 import QRCode from 'react-qr-code';
 import { doc, setDoc, updateDoc } from 'firebase/firestore';
@@ -34,7 +35,9 @@ import {
   formatOrderDate,
   formatRupiah,
   generateOrderId,
+  isOrderExpired,
   isSafeHttpUrl,
+  isStrictHttpsUrl,
   normalizeWhatsApp,
   ORDER_STATUS_META,
   PAYMENT_METHOD_LABELS,
@@ -91,6 +94,7 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
 
   const [isCreating, setIsCreating] = useState(false);
   const [isCheckingStatus, setIsCheckingStatus] = useState(false);
+  const [isCanceling, setIsCanceling] = useState(false);
   const [isConfirming, setIsConfirming] = useState(false);
   const [isUploadingProof, setIsUploadingProof] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -108,24 +112,32 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
       desc: string;
       icon: React.ElementType;
       badge?: string;
+      disabled?: boolean;
     }[] = [];
+
+    // Temporary primary automated gateway: Xendit
+    list.push({
+      id: 'xendit',
+      title: 'Pembayaran Otomatis (Xendit)',
+      desc: gatewayStatus.providers.xendit.configured
+        ? 'Invoice resmi Xendit: VA Bank, QRIS, E-Wallet & verifikasi otomatis'
+        : 'Jalur utama sementara sedang menunggu konfigurasi kunci server Xendit',
+      icon: CreditCard,
+      badge: gatewayStatus.providers.xendit.configured
+        ? gatewayStatus.providers.xendit.isProduction
+          ? 'Utama · Live'
+          : 'Utama · Sandbox'
+        : 'Belum aktif',
+      disabled: !gatewayStatus.providers.xendit.configured,
+    });
 
     if (gatewayStatus.providers.midtrans.configured) {
       list.push({
         id: 'midtrans',
         title: 'Pembayaran Otomatis (Midtrans)',
-        desc: 'QRIS, Virtual Account, GoPay, ShopeePay & verifikasi otomatis',
+        desc: 'Cadangan sekunder: QRIS, Virtual Account, GoPay, ShopeePay',
         icon: CreditCard,
         badge: gatewayStatus.providers.midtrans.isProduction ? 'Live' : 'Sandbox',
-      });
-    }
-    if (gatewayStatus.providers.xendit.configured) {
-      list.push({
-        id: 'xendit',
-        title: 'Pembayaran Otomatis (Xendit)',
-        desc: 'Invoice resmi: VA Bank, QRIS, E-Wallet & verifikasi otomatis',
-        icon: CreditCard,
-        badge: 'Otomatis',
       });
     }
 
@@ -195,10 +207,10 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
       setProofUrl('');
       setProofNote('');
       setSelectedMethod(
-        gatewayStatus.providers.midtrans.configured
-          ? 'midtrans'
-          : gatewayStatus.providers.xendit.configured
-            ? 'xendit'
+        gatewayStatus.providers.xendit.configured
+          ? 'xendit'
+          : gatewayStatus.providers.midtrans.configured
+            ? 'midtrans'
             : 'qris'
       );
       setStep('checkout');
@@ -206,10 +218,49 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, existingOrder?.orderId, item?.id, initialVariant?.name, user?.uid]);
 
+  // One-time status sync when opening an unpaid automated gateway order (Xendit/Midtrans)
+  useEffect(() => {
+    if (!isOpen || step !== 'invoice' || !activeOrder) return;
+    if (
+      (activeOrder.paymentProvider !== 'xendit' && activeOrder.paymentProvider !== 'midtrans') ||
+      activeOrder.status !== 'menunggu_pembayaran'
+    ) {
+      return;
+    }
+    let cancelled = false;
+    authFetch(`/api/marketplace/payment/status/${encodeURIComponent(activeOrder.orderId)}`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (cancelled || !data?.ok || !data.status || data.status === activeOrder.status) return;
+        const nextStatus = data.status as MarketplaceOrder['status'];
+        setActiveOrder((prev) =>
+          prev
+            ? { ...prev, status: nextStatus, paidAt: data.paidAt || prev.paidAt }
+            : prev
+        );
+        onOrderUpdated?.(activeOrder.orderId, {
+          status: nextStatus,
+          ...(data.paidAt ? { paidAt: data.paidAt } : {}),
+        });
+      })
+      .catch(() => {
+        // Keep current view if check fails silently
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, step, activeOrder?.orderId]);
+
   useEffect(() => {
     if (!isOpen || step !== 'invoice' || !activeOrder) return;
     const updateCountdown = () => {
-      if (activeOrder.status === 'lunas' || activeOrder.status === 'selesai' || activeOrder.status === 'dibatalkan') {
+      if (
+        activeOrder.status === 'lunas' ||
+        activeOrder.status === 'selesai' ||
+        activeOrder.status === 'dibatalkan' ||
+        activeOrder.status === 'kedaluwarsa'
+      ) {
         setRemainingText('');
         return;
       }
@@ -251,11 +302,11 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
 
   const handleCreateOrder = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!user || !item) return;
+    if (!user || !item || isCreating) return;
     const nameClean = buyerName.trim();
     const phoneClean = normalizeWhatsApp(buyerPhone);
 
-    if (!nameClean || phoneClean.length < 6 || phoneClean.length > 30) {
+    if (nameClean.length < 2 || phoneClean.length < 6 || phoneClean.length > 30) {
       showToast('Nama lengkap dan nomor WhatsApp pembeli wajib diisi dengan benar.', 'error');
       return;
     }
@@ -264,6 +315,14 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
       shippingAddress.trim().length < 5
     ) {
       showToast('Mohon isi alamat pengiriman lengkap.', 'error');
+      return;
+    }
+    if (selectedMethod === 'xendit' && !gatewayStatus.providers.xendit.configured) {
+      showToast('Gateway Xendit belum aktif di server. Pilih metode lain sementara.', 'error');
+      return;
+    }
+    if (selectedMethod === 'xendit' && subtotalPreview < 1000) {
+      showToast('Pembayaran Xendit membutuhkan minimal nominal Rp 1.000.', 'error');
       return;
     }
 
@@ -280,6 +339,7 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
           orderId,
           itemId: item.id,
           itemTitle: selectedVariant ? `${item.title} (${selectedVariant.name})` : item.title,
+          sellerUid: item.sellerUid,
           unitPrice: effectiveUnitPrice,
           quantity,
           shippingFee: 0,
@@ -306,6 +366,15 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
           item.imageUrl.startsWith('/api/media/'))
           ? item.imageUrl.trim().slice(0, 1000)
           : '';
+
+      const verifiedPaymentUrl = isStrictHttpsUrl(gwData.paymentUrl)
+        ? String(gwData.paymentUrl).slice(0, 1000)
+        : '';
+
+      if ((gwData.provider === 'xendit' || gwData.provider === 'midtrans') && !verifiedPaymentUrl) {
+        showToast('Tautan pembayaran resmi tidak valid (harus HTTPS).', 'error');
+        return;
+      }
 
       const nowIso = new Date().toISOString();
       const orderPayload: Omit<MarketplaceOrder, 'id'> = {
@@ -339,7 +408,7 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
         totalAmount: gwData.totalAmount,
         paymentMethod: selectedMethod,
         paymentProvider: gwData.provider || 'manual',
-        paymentUrl: isSafeHttpUrl(gwData.paymentUrl) ? String(gwData.paymentUrl).slice(0, 1000) : '',
+        paymentUrl: verifiedPaymentUrl,
         status: 'menunggu_pembayaran',
         expiresAt: gwData.expiresAt || new Date(Date.now() + 86400000).toISOString(),
         createdAt: nowIso,
@@ -373,7 +442,7 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
   };
 
   const handleCheckGatewayStatus = async () => {
-    if (!activeOrder) return;
+    if (!activeOrder || isCheckingStatus) return;
     setIsCheckingStatus(true);
     try {
       const res = await authFetch(
@@ -392,7 +461,10 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
           ...(data.paidAt ? { paidAt: data.paidAt } : {}),
         });
         if (nextStatus === 'lunas') {
-          showToast('Pembayaran terkonfirmasi LUNAS oleh gateway!', 'success');
+          showToast(
+            `Pembayaran terkonfirmasi LUNAS oleh ${activeOrder.paymentProvider === 'xendit' ? 'Xendit' : 'gateway'}!`,
+            'success'
+          );
         } else {
           showToast(`Status pembayaran: ${ORDER_STATUS_META[nextStatus]?.label || nextStatus}`, 'info');
         }
@@ -406,6 +478,46 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
       showToast('Gagal menghubungi server pembayaran.', 'error');
     } finally {
       setIsCheckingStatus(false);
+    }
+  };
+
+  const handleCancelActiveOrder = async () => {
+    if (!activeOrder || isCanceling) return;
+    setIsCanceling(true);
+    try {
+      const gwRes = await authFetch(
+        `/api/marketplace/payment/cancel/${encodeURIComponent(activeOrder.orderId)}`,
+        { method: 'POST' }
+      );
+      const gwData = await gwRes.json().catch(() => ({}));
+      if (gwRes.status === 409 && gwData.status === 'lunas') {
+        setActiveOrder((prev) => (prev ? { ...prev, status: 'lunas', paidAt: new Date().toISOString() } : prev));
+        onOrderUpdated?.(activeOrder.orderId, { status: 'lunas', paidAt: new Date().toISOString() });
+        showToast('Invoice sudah dibayar LUNAS dan tidak dapat dibatalkan.', 'info');
+        return;
+      }
+      if (!gwRes.ok && gwRes.status !== 404) {
+        showToast(gwData.error || 'Pembatalan ditolak oleh server pembayaran.', 'error');
+        return;
+      }
+      const patch = { status: 'dibatalkan' as const, updatedAt: new Date().toISOString() };
+      await updateDoc(doc(db, 'marketplace_orders', activeOrder.orderId), patch);
+      setActiveOrder((prev) => (prev ? { ...prev, ...patch } : prev));
+      onOrderUpdated?.(activeOrder.orderId, patch);
+      showToast('Tagihan berhasil dibatalkan.', 'success');
+    } catch (error) {
+      try {
+        handleFirestoreError(
+          error,
+          OperationType.UPDATE,
+          `marketplace_orders/${activeOrder.orderId}`,
+          auth
+        );
+      } catch {
+        showToast('Gagal membatalkan tagihan.', 'error');
+      }
+    } finally {
+      setIsCanceling(false);
     }
   };
 
@@ -427,16 +539,30 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
 
   const handleSubmitConfirmation = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeOrder || !user) return;
+    if (!activeOrder || !user || isConfirming) return;
+    if (activeOrder.paymentProvider === 'xendit' || activeOrder.paymentProvider === 'midtrans') {
+      showToast('Pembayaran gateway diverifikasi otomatis oleh sistem.', 'info');
+      return;
+    }
+    if (isOrderExpired(activeOrder)) {
+      showToast('Waktu pembayaran sudah kedaluwarsa. Silakan buat pesanan baru.', 'error');
+      return;
+    }
+
+    const trimmedRef = paymentRef.trim();
     const trimmedProof = proofUrl.trim();
     const cleanProofUrl =
-      isSafeHttpUrl(trimmedProof) ||
+      isStrictHttpsUrl(trimmedProof) ||
       trimmedProof.startsWith('/uploads/') ||
       trimmedProof.startsWith('/api/media/')
         ? trimmedProof.slice(0, 1000)
         : '';
     if (trimmedProof && !cleanProofUrl) {
-      showToast('URL bukti transfer tidak valid.', 'error');
+      showToast('URL bukti transfer harus diawali https:// atau hasil unggah foto.', 'error');
+      return;
+    }
+    if (trimmedRef.length < 4 && !cleanProofUrl) {
+      showToast('Wajib isi nomor referensi (min. 4 karakter) atau unggah foto bukti pembayaran.', 'error');
       return;
     }
 
@@ -445,7 +571,7 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
       const nowIso = new Date().toISOString();
       const patch = {
         status: 'menunggu_verifikasi' as const,
-        paymentRef: paymentRef.trim().slice(0, 160),
+        paymentRef: trimmedRef.slice(0, 160),
         proofUrl: cleanProofUrl,
         proofNote: proofNote.trim().slice(0, 500),
         updatedAt: nowIso,
@@ -485,9 +611,19 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
     return `https://wa.me/${wa}?text=${encodeURIComponent(lines.join('\n'))}`;
   };
 
-  const statusMeta = activeOrder
-    ? ORDER_STATUS_META[activeOrder.status]
-    : ORDER_STATUS_META.menunggu_pembayaran;
+  const activeOrderExpired = isOrderExpired(activeOrder);
+  const displayOrderStatus = activeOrder
+    ? activeOrderExpired && activeOrder.status === 'menunggu_pembayaran'
+      ? 'kedaluwarsa'
+      : activeOrder.status
+    : 'menunggu_pembayaran';
+  const isAutomatedGatewayOrder = Boolean(
+    activeOrder && (activeOrder.paymentProvider === 'xendit' || activeOrder.paymentProvider === 'midtrans')
+  );
+  const isPayableInvoice = Boolean(
+    activeOrder && activeOrder.status === 'menunggu_pembayaran' && !activeOrderExpired
+  );
+  const statusMeta = ORDER_STATUS_META[displayOrderStatus];
 
   return (
     <div
@@ -698,26 +834,33 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
             <div className="space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <label className="font-bold text-[var(--text-muted)]">Metode Pembayaran</label>
-                {gatewayStatus.activeProvider !== 'manual' && (
+                {gatewayStatus.providers.xendit.configured ? (
                   <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400">
-                    Gateway otomatis aktif
+                    Xendit aktif (sementara)
+                  </span>
+                ) : (
+                  <span className="text-[10px] font-semibold text-amber-600 dark:text-amber-400">
+                    Xendit belum dikonfigurasi di server
                   </span>
                 )}
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 {availableMethods.map((m) => {
                   const Icon = m.icon;
-                  const active = selectedMethod === m.id;
+                  const active = selectedMethod === m.id && !m.disabled;
                   return (
                     <button
                       type="button"
                       key={m.id}
-                      onClick={() => setSelectedMethod(m.id)}
+                      disabled={m.disabled}
+                      onClick={() => !m.disabled && setSelectedMethod(m.id)}
                       className={cn(
-                        'p-3 rounded-xl border text-left transition-all flex items-start gap-2.5 cursor-pointer',
-                        active
-                          ? 'bg-emerald-500/10 border-emerald-500 ring-1 ring-emerald-500/30'
-                          : 'bg-[var(--bg-app)] border-[var(--border-main)] hover:border-emerald-500/40'
+                        'p-3 rounded-xl border text-left transition-all flex items-start gap-2.5',
+                        m.disabled
+                          ? 'bg-[var(--bg-app)] border-[var(--border-main)] opacity-55 cursor-not-allowed'
+                          : active
+                            ? 'bg-emerald-500/10 border-emerald-500 ring-1 ring-emerald-500/30 cursor-pointer'
+                            : 'bg-[var(--bg-app)] border-[var(--border-main)] hover:border-emerald-500/40 cursor-pointer'
                       )}
                     >
                       <div
@@ -732,7 +875,14 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
                         <div className="flex items-center gap-1.5 flex-wrap">
                           <span className="font-bold text-xs text-[var(--text-main)]">{m.title}</span>
                           {m.badge && (
-                            <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[9px] font-bold">
+                            <span
+                              className={cn(
+                                'px-1.5 py-0.5 rounded text-[9px] font-bold',
+                                m.disabled
+                                  ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                                  : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                              )}
+                            >
                               {m.badge}
                             </span>
                           )}
@@ -850,23 +1000,40 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
               </div>
             </div>
 
-            {/* Automated Gateway Link (Midtrans / Xendit) */}
-            {activeOrder.paymentUrl && isSafeHttpUrl(activeOrder.paymentUrl) && (
+            {/* Automated Gateway Link (Xendit primary / Midtrans secondary) */}
+            {isAutomatedGatewayOrder && (
               <div className="p-4 rounded-2xl bg-[var(--bg-app)] border border-[var(--border-main)] space-y-3 text-center">
-                <p className="font-bold text-sm">Halaman Pembayaran Resmi Siap</p>
+                <p className="font-bold text-sm flex items-center justify-center gap-1.5">
+                  <ShieldCheck size={16} className="text-emerald-500" />
+                  <span>
+                    {displayOrderStatus === 'lunas' || displayOrderStatus === 'diproses' || displayOrderStatus === 'selesai'
+                      ? 'Pembayaran Terverifikasi Otomatis'
+                      : isPayableInvoice
+                        ? `Halaman Pembayaran Resmi ${activeOrder.paymentProvider === 'xendit' ? 'Xendit' : 'Midtrans'}`
+                        : `Invoice ${activeOrder.paymentProvider === 'xendit' ? 'Xendit' : 'Midtrans'} ${statusMeta.label}`}
+                  </span>
+                </p>
                 <p className="text-[var(--text-muted)]">
-                  Klik tombol di bawah untuk membayar melalui {activeOrder.paymentProvider === 'xendit' ? 'Xendit' : 'Midtrans'} secara aman dan terverifikasi otomatis.
+                  {isPayableInvoice
+                    ? `Selesaikan pembayaran langsung melalui ${activeOrder.paymentProvider === 'xendit' ? 'Xendit' : 'Midtrans'}. Status LUNAS hanya diperbarui otomatis oleh server setelah pembayaran tervalidasi.`
+                    : displayOrderStatus === 'kedaluwarsa'
+                      ? 'Batas waktu pembayaran invoice ini sudah berakhir. Silakan buat pesanan baru untuk membayar.'
+                      : displayOrderStatus === 'dibatalkan'
+                        ? 'Tagihan ini sudah dibatalkan dan tidak dapat dibayar lagi.'
+                        : 'Terima kasih, pembayaran Anda sudah tercatat terverifikasi di server.'}
                 </p>
                 <div className="flex flex-wrap justify-center gap-2">
-                  <a
-                    href={activeOrder.paymentUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="h-10 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold inline-flex items-center gap-2"
-                  >
-                    <ExternalLink size={15} />
-                    <span>Buka Halaman Bayar</span>
-                  </a>
+                  {isPayableInvoice && isStrictHttpsUrl(activeOrder.paymentUrl) && (
+                    <a
+                      href={activeOrder.paymentUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="h-10 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold inline-flex items-center gap-2"
+                    >
+                      <ExternalLink size={15} />
+                      <span>Bayar via {activeOrder.paymentProvider === 'xendit' ? 'Xendit' : 'Midtrans'}</span>
+                    </a>
+                  )}
                   <button
                     type="button"
                     onClick={handleCheckGatewayStatus}
@@ -874,8 +1041,19 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
                     className="h-10 px-4 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] font-bold inline-flex items-center gap-2 cursor-pointer"
                   >
                     <RefreshCw size={14} className={cn(isCheckingStatus && 'animate-spin')} />
-                    <span>Cek Status</span>
+                    <span>Cek Status Otomatis</span>
                   </button>
+                  {user && activeOrder.buyerUid === user.uid && isPayableInvoice && (
+                    <button
+                      type="button"
+                      onClick={handleCancelActiveOrder}
+                      disabled={isCanceling}
+                      className="h-10 px-4 rounded-xl bg-rose-500/10 border border-rose-500/25 text-rose-600 dark:text-rose-400 font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      <XCircle size={14} />
+                      <span>{isCanceling ? 'Membatalkan...' : 'Batalkan'}</span>
+                    </button>
+                  )}
                 </div>
               </div>
             )}
@@ -997,9 +1175,11 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
               </p>
             )}
 
-            {/* Manual Payment Confirmation Form (only for buyer on unpaid/pending orders) */}
+            {/* Manual Payment Confirmation Form (STRICT: only for non-gateway, non-COD, non-expired orders) */}
             {user &&
               activeOrder.buyerUid === user.uid &&
+              !isAutomatedGatewayOrder &&
+              !activeOrderExpired &&
               (activeOrder.status === 'menunggu_pembayaran' || activeOrder.status === 'menunggu_verifikasi') &&
               activeOrder.paymentMethod !== 'cod' && (
                 <form
@@ -1008,14 +1188,17 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
                 >
                   <p className="font-black text-xs flex items-center gap-1.5">
                     <CheckCircle2 size={15} className="text-emerald-500" />
-                    Konfirmasi Sudah Membayar
+                    Konfirmasi Sudah Membayar (Manual)
+                  </p>
+                  <p className="text-[11px] text-[var(--text-muted)]">
+                    Wajib isi <strong>No. Referensi (min. 4 karakter)</strong> atau unggah <strong>foto bukti transfer</strong> agar penjual dapat memverifikasi.
                   </p>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     <input
                       type="text"
                       value={paymentRef}
                       onChange={(e) => setPaymentRef(e.target.value)}
-                      placeholder="No. referensi / nama pengirim"
+                      placeholder="No. referensi / nama pengirim *"
                       className="h-9 px-3 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-main)]"
                     />
                     <div className="flex gap-1.5">
@@ -1023,7 +1206,7 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
                         type="text"
                         value={proofUrl}
                         onChange={(e) => setProofUrl(e.target.value)}
-                        placeholder="Link / foto bukti bayar"
+                        placeholder="Link https:// atau upload foto"
                         className="flex-1 min-w-0 h-9 px-3 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-main)]"
                       />
                       <label className="h-9 px-2.5 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] hover:border-emerald-500/40 font-bold inline-flex items-center gap-1 shrink-0 cursor-pointer">
@@ -1049,23 +1232,12 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
                   <div className="flex flex-wrap gap-2 pt-1">
                     <button
                       type="submit"
-                      disabled={isConfirming}
+                      disabled={isConfirming || isUploadingProof}
                       className="h-9 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
                     >
                       {isConfirming ? <Loader2 size={13} className="animate-spin" /> : <Send size={13} />}
-                      <span>Saya Sudah Bayar</span>
+                      <span>Kirim Bukti Pembayaran</span>
                     </button>
-                    {activeOrder.paymentProvider !== 'manual' && (
-                      <button
-                        type="button"
-                        onClick={handleCheckGatewayStatus}
-                        disabled={isCheckingStatus}
-                        className="h-9 px-3.5 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] font-bold inline-flex items-center gap-1.5 cursor-pointer"
-                      >
-                        <RefreshCw size={13} className={cn(isCheckingStatus && 'animate-spin')} />
-                        <span>Cek Status Otomatis</span>
-                      </button>
-                    )}
                   </div>
                 </form>
               )}

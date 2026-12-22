@@ -111,8 +111,8 @@ export default function MarketplacePimpinan() {
   const [gatewayStatus, setGatewayStatus] = useState<GatewayConfigStatus>({
     activeProvider: 'manual',
     providers: {
+      xendit: { configured: false, isProduction: false },
       midtrans: { configured: false, isProduction: false },
-      xendit: { configured: false },
     },
   });
   const [myOrders, setMyOrders] = useState<MarketplaceOrder[]>([]);
