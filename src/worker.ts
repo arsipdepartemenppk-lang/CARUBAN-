@@ -71,6 +71,31 @@ interface PaymentRow {
   updated_at: string;
 }
 
+interface DetectedVariant {
+  name: string;
+  priceDelta: number;
+  stock?: number;
+}
+
+interface DetectedStoreProduct {
+  title: string;
+  price?: number;
+  unit?: string;
+  category?: string;
+  status?: 'Tersedia' | 'Pre-Order' | 'Habis';
+  description?: string;
+  imageUrl?: string;
+  promoBadge?: string;
+  variants?: DetectedVariant[];
+  stock?: number;
+  minOrder?: number;
+}
+
+interface ServerPreviewCacheEntry {
+  expiresAt: number;
+  payload: Record<string, unknown>;
+}
+
 const PERMANENT_ADMIN_EMAILS = new Set([
   'arsipdepartemenppk@gmail.com',
   'syifaudina15@gmail.com',
@@ -82,6 +107,40 @@ const XENDIT_MIN_IDR_AMOUNT = 1000;
 const FIREBASE_JWKS_URL =
   'https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com';
 
+const PREVIEW_TIMEOUT_MS = 9000;
+const PROXY_TIMEOUT_MS = 7000;
+const MAX_HTML_BYTES = 1_500_000;
+const MAX_BUNDLE_BYTES = 2_500_000;
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+const MAX_REDIRECTS = 4;
+const MAX_DETECTED_PRODUCTS = 60;
+const PREVIEW_CACHE_TTL_MS = 10 * 60 * 1000;
+const PREVIEW_PARTIAL_CACHE_TTL_MS = 60 * 1000;
+const MAX_PREVIEW_CACHE_ENTRIES = 80;
+
+const IMAGE_EXT_RE = /\.(jpe?g|png|webp|gif|avif|svg|bmp|ico)(\?|#|$)/i;
+const FOOD_KEYWORDS_RE =
+  /\b(rice\s*bowl|ayam|nasi|mie|bakso|soto|sate|geprek|katsu|teriyaki|sambal|kopi|teh|es\s+|jus|minuman|makanan|kuliner|katering|catering|snack|kue|roti|puding|pisang|salad|lauk|bento|prasmanan|warung|resto|cafe|kedai|dapur|cemilan|jajanan|telur|tahu|tempe|beef|sapi|udang|ikan|crispy|paket\s*kenyang|paket\s*hemat|bowl)\b/i;
+
+const BLOCKED_IFRAME_DOMAINS = [
+  'shopee.co.id',
+  'shopee.com',
+  's.shopee.co.id',
+  'shp.ee',
+  'tokopedia.com',
+  'lazada.co.id',
+  'bukalapak.com',
+  'blibli.com',
+  'tiktok.com',
+  'vt.tiktok.com',
+  'instagram.com',
+  'facebook.com',
+  'fb.com',
+  'linktr.ee',
+  'wa.me',
+  'wa.link',
+];
+
 const ALLOWED_PAYMENT_TRANSITIONS: Record<GatewayOrderStatus, readonly GatewayOrderStatus[]> = {
   menunggu_pembayaran: ['menunggu_verifikasi', 'lunas', 'kedaluwarsa', 'dibatalkan'],
   menunggu_verifikasi: ['lunas', 'kedaluwarsa', 'dibatalkan'],
@@ -90,8 +149,12 @@ const ALLOWED_PAYMENT_TRANSITIONS: Record<GatewayOrderStatus, readonly GatewayOr
   dibatalkan: [],
 };
 
+const JUNK_PRODUCT_TITLE_RE =
+  /^(default|primary|secondary|success|error|warning|info|danger|loading|button|modal|header|footer|navbar|sidebar|card|badge|label|title|subtitle|placeholder|anonymous|unknown|undefined|null|true|false|none|auto|center|left|right|flex|grid|block|inline|hidden|visible|ongkos\s*kirim|ongkir|diskon|potongan|voucher|biaya\s*layanan|biaya\s*admin|pajak|ppn|subtotal|total(\s*bayar|\s*harga)?|grand\s*total|login|masuk|daftar|register|home|beranda|menu|kontak|tentang)$/i;
+
 let jwksCache: { keys: JsonWebKey[]; expiresAt: number } | null = null;
 let tableReady = false;
+const serverPreviewCache = new Map<string, ServerPreviewCacheEntry>();
 
 function jsonResponse(body: Record<string, unknown>, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -172,7 +235,7 @@ function toBasicAuth(username: string): string {
 }
 
 function randomUniqueCode(): number {
-  const limit = 899; // [100, 998]
+  const limit = 899;
   const maxValid = Math.floor(0x100000000 / limit) * limit;
   const arr = new Uint32Array(1);
   do {
@@ -395,6 +458,10 @@ async function requireAuth(
     };
   }
 }
+
+/* ============================================================
+ * PAYMENT HELPERS & D1
+ * ============================================================ */
 
 function mapMidtransStatus(transactionStatus: string, fraudStatus?: string): GatewayOrderStatus {
   const tx = (transactionStatus || '').toLowerCase();
@@ -653,701 +720,376 @@ function dbMissingResponse(): Response {
   );
 }
 
-export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
-    const url = new URL(request.url);
-    const { pathname } = url;
-    const method = request.method.toUpperCase();
+/* ============================================================
+ * LINK PREVIEW & DEEP WEBSITE SCRAPER (WORKERS-NATIVE)
+ * ============================================================ */
 
-    // 1. GET /api/marketplace/payment/config-status
-    if (pathname === '/api/marketplace/payment/config-status' && method === 'GET') {
-      const auth = await requireAuth(request, env);
-      if ('response' in auth) return auth.response;
+function getCachedPreview(normalizedUrl: string): Record<string, unknown> | null {
+  const entry = serverPreviewCache.get(normalizedUrl);
+  if (!entry) return null;
+  if (Date.now() > entry.expiresAt) {
+    serverPreviewCache.delete(normalizedUrl);
+    return null;
+  }
+  return entry.payload;
+}
 
-      const gw = getGatewayEnv(env);
-      const callerIsDev = isCallerDeveloper(auth.user);
-      const appBase = (isSafeRedirectBaseUrl(env.APP_URL) || url.origin).replace(/\/+$/, '');
-      const xenditWebhookUrl =
-        callerIsDev && appBase ? `${appBase}/api/marketplace/payment/webhook/xendit` : '';
+function setCachedPreview(
+  normalizedUrl: string,
+  payload: Record<string, unknown>,
+  isPartial: boolean
+): void {
+  if (serverPreviewCache.size >= MAX_PREVIEW_CACHE_ENTRIES) {
+    const oldestKey = serverPreviewCache.keys().next().value;
+    if (oldestKey) serverPreviewCache.delete(oldestKey);
+  }
+  serverPreviewCache.set(normalizedUrl, {
+    expiresAt: Date.now() + (isPartial ? PREVIEW_PARTIAL_CACHE_TTL_MS : PREVIEW_CACHE_TTL_MS),
+    payload,
+  });
+}
 
-      return jsonResponse({
-        ok: true,
-        activeProvider: gw.activeProvider,
-        providers: {
-          xendit: {
-            configured: gw.xenditConfigured,
-            isProduction: gw.xenditIsProd,
-            ...(callerIsDev
-              ? {
-                  webhookConfigured: Boolean(gw.xenditCallbackToken),
-                  webhookUrl: xenditWebhookUrl,
-                }
-              : {}),
-          },
-          midtrans: {
-            configured: gw.midtransConfigured,
-            isProduction: gw.midtransIsProd,
-          },
+function isPrivateOrReservedHostLiteral(hostRaw: string): boolean {
+  const host = hostRaw.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host) return true;
+  if (
+    host === 'localhost' ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    host.endsWith('.localhost') ||
+    host === 'metadata.google.internal'
+  ) {
+    return true;
+  }
+  if (host.startsWith('::ffff:')) {
+    return isPrivateOrReservedHostLiteral(host.slice(7));
+  }
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host)) {
+    const parts = host.split('.').map(Number);
+    if (parts.length !== 4 || parts.some((n) => !Number.isFinite(n) || n < 0 || n > 255)) return true;
+    const [a, b] = parts;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a >= 224) return true;
+    return false;
+  }
+  if (host.includes(':')) {
+    if (host === '::' || host === '::1') return true;
+    if (
+      host.startsWith('fc') ||
+      host.startsWith('fd') ||
+      host.startsWith('fe8') ||
+      host.startsWith('fe9') ||
+      host.startsWith('fea') ||
+      host.startsWith('feb') ||
+      host.startsWith('ff')
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function normalizeExternalUrl(raw: string): string | null {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed || trimmed.length > 1000) return null;
+  if (/^(javascript|data|vbscript|file):/i.test(trimmed)) return null;
+  const withScheme = /^https?:\/\//i.test(trimmed)
+    ? trimmed
+    : `https://${trimmed.replace(/^\/+/, '')}`;
+  try {
+    const parsed = new URL(withScheme);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    if (parsed.username || parsed.password) return null;
+    if (!parsed.hostname || !parsed.hostname.includes('.')) return null;
+    if (isPrivateOrReservedHostLiteral(parsed.hostname)) return null;
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+async function safeFetchWithRedirects(
+  startUrl: string,
+  opts: {
+    timeoutMs: number;
+    accept: string;
+    method?: 'GET' | 'HEAD';
+    headers?: Record<string, string>;
+    userAgent?: string;
+  }
+): Promise<{ response: Response; finalUrl: string; clearTimer: () => void }> {
+  let currentUrl = startUrl;
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    let checkedUrl: URL;
+    try {
+      checkedUrl = new URL(currentUrl);
+    } catch {
+      throw new Error('URL tujuan tidak valid.');
+    }
+    if (checkedUrl.protocol !== 'http:' && checkedUrl.protocol !== 'https:') {
+      throw new Error('Hanya tautan http/https yang diizinkan.');
+    }
+    if (isPrivateOrReservedHostLiteral(checkedUrl.hostname)) {
+      throw new Error('Alamat lokal atau internal tidak diizinkan.');
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), opts.timeoutMs);
+    const clearTimer = () => clearTimeout(timer);
+    let response: Response;
+    try {
+      response = await fetch(checkedUrl.toString(), {
+        method: opts.method || 'GET',
+        signal: controller.signal,
+        redirect: 'manual',
+        headers: {
+          'User-Agent':
+            opts.userAgent ||
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+          Accept: opts.accept,
+          'Accept-Language': 'id-ID,id;q=0.9,en-US;q=0.8,en;q=0.7',
+          ...(opts.headers || {}),
         },
       });
+    } catch (err) {
+      clearTimer();
+      throw err;
     }
 
-    // 2. POST /api/marketplace/payment/create
-    if (pathname === '/api/marketplace/payment/create' && method === 'POST') {
-      const auth = await requireAuth(request, env);
-      if ('response' in auth) return auth.response;
-      if (!env.DB) return dbMissingResponse();
-
-      const body = await readJsonBody(request);
-      if (!body) {
-        return jsonResponse({ ok: false, error: 'Payload JSON tidak valid.' }, 400);
+    if (response.status >= 300 && response.status < 400) {
+      response.body?.cancel?.().catch(() => {});
+      clearTimer();
+      const location = response.headers.get('location');
+      if (!location) {
+        return { response, finalUrl: checkedUrl.toString(), clearTimer: () => {} };
       }
+      currentUrl = new URL(location, checkedUrl).toString();
+      continue;
+    }
+    return { response, finalUrl: checkedUrl.toString(), clearTimer };
+  }
+  throw new Error('Terlalu banyak pengalihan (redirect) pada tautan toko.');
+}
 
-      try {
-        const user = auth.user;
-        const orderId = sanitizeText(body.orderId, 80);
-        const itemId = sanitizeText(body.itemId, 160);
-        const itemTitle = sanitizeText(body.itemTitle, 160);
-        const sellerUid = sanitizeText(body.sellerUid || '', 160) || null;
-        const methodRaw = sanitizeText(body.method, 40) as PaymentMethodId;
-        const buyerName = sanitizeText(body.buyerName || user.email || 'Pembeli Caruban Core', 120);
-        const buyerEmail = normalizeEmailOrEmpty(body.buyerEmail || user.email || '');
-        const buyerPhone = sanitizeText(body.buyerPhone || '', 30).replace(/[^\d+]/g, '');
-
-        const allowedMethods: PaymentMethodId[] = [
-          'xendit',
-          'midtrans',
-          'qris',
-          'bank_transfer',
-          'ewallet',
-          'cod',
-        ];
-        if (!VALID_ID_RE.test(orderId)) {
-          return jsonResponse({ ok: false, error: 'Format Order ID tidak valid.' }, 400);
-        }
-        if (!itemId || !itemTitle) {
-          return jsonResponse({ ok: false, error: 'Data produk tidak lengkap.' }, 400);
-        }
-        if (!allowedMethods.includes(methodRaw)) {
-          return jsonResponse({ ok: false, error: 'Metode pembayaran tidak didukung.' }, 400);
-        }
-        if (buyerName.length < 2) {
-          return jsonResponse({ ok: false, error: 'Nama pembeli minimal 2 karakter.' }, 400);
-        }
-        if (buyerPhone.replace(/[^\d]/g, '').length < 6) {
-          return jsonResponse({ ok: false, error: 'Nomor WhatsApp pembeli tidak valid.' }, 400);
-        }
-
-        const existing = await getPaymentRow(env.DB, orderId);
-        if (existing) {
-          return jsonResponse(
-            { ok: false, error: 'Order ID sudah terdaftar. Silakan buat ulang tagihan baru.' },
-            409
-          );
-        }
-
-        const unitPrice = parseStrictNonNegativeInt(body.unitPrice);
-        const quantity = parseStrictNonNegativeInt(body.quantity);
-        const shippingFee = parseStrictNonNegativeInt(body.shippingFee ?? 0);
-
-        if (unitPrice === null || unitPrice > 1_000_000_000) {
-          return jsonResponse(
-            { ok: false, error: 'Harga satuan tidak valid (harus bilangan bulat).' },
-            400
-          );
-        }
-        if (quantity === null || quantity < 1 || quantity > 1000) {
-          return jsonResponse({ ok: false, error: 'Jumlah pembelian harus 1 - 1000.' }, 400);
-        }
-        if (shippingFee === null || shippingFee > 50_000_000) {
-          return jsonResponse({ ok: false, error: 'Biaya pengiriman tidak valid.' }, 400);
-        }
-
-        const subtotal = unitPrice * quantity;
-        const needsUniqueCode =
-          subtotal > 0 && (methodRaw === 'bank_transfer' || methodRaw === 'ewallet');
-        const uniqueCode = needsUniqueCode ? randomUniqueCode() : 0;
-        const totalAmount = subtotal + shippingFee + uniqueCode;
-
-        if (methodRaw === 'xendit' && totalAmount < XENDIT_MIN_IDR_AMOUNT) {
-          return jsonResponse(
-            {
-              ok: false,
-              error: `Pembayaran Xendit membutuhkan minimal nominal Rp ${XENDIT_MIN_IDR_AMOUNT.toLocaleString('id-ID')}.`,
-            },
-            400
-          );
-        }
-        if (methodRaw === 'midtrans' && totalAmount <= 0) {
-          return jsonResponse(
-            { ok: false, error: 'Pembayaran otomatis membutuhkan nominal lebih dari Rp 0.' },
-            400
-          );
-        }
-
-        const now = new Date();
-        const nowIso = now.toISOString();
-        const expiresAt = new Date(now.getTime() + 24 * 60 * 60 * 1000).toISOString();
-
-        const gw = getGatewayEnv(env);
-        const appUrl = isSafeRedirectBaseUrl(env.APP_URL) || url.origin;
-
-        let provider: 'xendit' | 'midtrans' | 'manual' = 'manual';
-        let paymentUrl = '';
-        let snapToken = '';
-        let externalId = '';
-        let warningMessage = '';
-
-        if (methodRaw === 'xendit') {
-          if (!gw.xenditConfigured) {
-            return jsonResponse(
-              {
-                ok: false,
-                error:
-                  'Gateway Xendit belum aktif di server. Minta Admin mengatur XENDIT_SECRET_KEY dan XENDIT_CALLBACK_TOKEN terlebih dahulu, atau pilih metode pembayaran manual sementara.',
-              },
-              503
-            );
-          }
-
-          const xenditPayload = buildXenditInvoicePayload({
-            orderId,
-            itemTitle,
-            unitPrice,
-            quantity,
-            shippingFee,
-            totalAmount,
-            buyerName,
-            buyerEmail,
-            buyerPhone,
-            appUrl,
-          });
-
-          try {
-            const gwRes = await fetchWithTimeout(
-              'https://api.xendit.co/v2/invoices',
-              {
-                method: 'POST',
-                headers: {
-                  Accept: 'application/json',
-                  'Content-Type': 'application/json',
-                  Authorization: toBasicAuth(gw.xenditSecretKey),
-                  'Idempotency-Key': orderId,
-                },
-                body: JSON.stringify(xenditPayload),
-              },
-              12000
-            );
-            const gwJson: any = await gwRes.json().catch(() => ({}));
-            const verifiedUrl = isStrictHttpsUrl(gwJson?.invoice_url);
-            if (gwRes.ok && verifiedUrl && gwJson?.id) {
-              provider = 'xendit';
-              paymentUrl = verifiedUrl;
-              externalId = sanitizeText(gwJson.id, 160);
-            } else {
-              return jsonResponse(
-                {
-                  ok: false,
-                  error:
-                    sanitizeText(gwJson?.message, 200) ||
-                    'Gateway Xendit menolak pembuatan invoice. Periksa data pesanan atau coba lagi.',
-                },
-                502
-              );
-            }
-          } catch {
-            return jsonResponse(
-              {
-                ok: false,
-                error: 'Koneksi ke Xendit gagal atau timeout. Silakan coba beberapa saat lagi.',
-              },
-              502
-            );
-          }
-        }
-
-        if (methodRaw === 'midtrans') {
-          if (!gw.midtransConfigured) {
-            return jsonResponse(
-              {
-                ok: false,
-                error:
-                  'Gateway Midtrans belum aktif di server. Gunakan Xendit sebagai gateway utama sementara atau metode pembayaran manual.',
-              },
-              503
-            );
-          }
-          const baseApi = gw.midtransIsProd
-            ? 'https://app.midtrans.com/snap/v1/transactions'
-            : 'https://app.sandbox.midtrans.com/snap/v1/transactions';
-
-          const midtransPayload: Record<string, any> = {
-            transaction_details: {
-              order_id: orderId,
-              gross_amount: totalAmount,
-            },
-            item_details: [
-              {
-                id: itemId.slice(0, 50),
-                price: unitPrice,
-                quantity,
-                name: itemTitle.slice(0, 50),
-              },
-            ],
-            customer_details: {
-              first_name: buyerName.slice(0, 50),
-              ...(buyerEmail ? { email: buyerEmail } : {}),
-              ...(buyerPhone ? { phone: buyerPhone } : {}),
-            },
-            expiry: { unit: 'hours', duration: 24 },
-          };
-          if (shippingFee > 0) {
-            midtransPayload.item_details.push({
-              id: 'SHIPPING',
-              price: shippingFee,
-              quantity: 1,
-              name: 'Ongkos Kirim',
-            });
-          }
-          if (appUrl) {
-            midtransPayload.callbacks = {
-              finish: `${appUrl.replace(/\/+$/, '')}/marketplace?order=${encodeURIComponent(orderId)}`,
-            };
-          }
-
-          try {
-            const gwRes = await fetchWithTimeout(
-              baseApi,
-              {
-                method: 'POST',
-                headers: {
-                  Accept: 'application/json',
-                  'Content-Type': 'application/json',
-                  Authorization: toBasicAuth(gw.midtransServerKey),
-                },
-                body: JSON.stringify(midtransPayload),
-              },
-              12000
-            );
-            const gwJson: any = await gwRes.json().catch(() => ({}));
-            const verifiedUrl = isStrictHttpsUrl(gwJson?.redirect_url);
-            if (gwRes.ok && verifiedUrl) {
-              provider = 'midtrans';
-              paymentUrl = verifiedUrl;
-              snapToken = String(gwJson.token || '').slice(0, 200);
-              externalId = orderId;
-            } else {
-              return jsonResponse(
-                {
-                  ok: false,
-                  error:
-                    sanitizeText(gwJson?.error_messages?.[0], 200) ||
-                    'Gateway Midtrans sedang tidak merespons. Silakan gunakan Xendit atau metode manual.',
-                },
-                502
-              );
-            }
-          } catch {
-            return jsonResponse(
-              {
-                ok: false,
-                error: 'Koneksi ke Midtrans gagal atau timeout. Silakan gunakan Xendit atau coba lagi.',
-              },
-              502
-            );
-          }
-        }
-
-        if (provider === 'manual' && gw.xenditConfigured && methodRaw !== 'cod') {
-          warningMessage =
-            'Pembayaran manual memerlukan unggah bukti bayar dan verifikasi penjual. Untuk verifikasi otomatis, pilih Xendit.';
-        }
-
-        const initialStatus: GatewayOrderStatus = 'menunggu_pembayaran';
-        await insertPaymentRow(env.DB, {
-          order_id: orderId,
-          buyer_uid: user.uid,
-          seller_uid: sellerUid,
-          item_id: itemId,
-          item_title: itemTitle,
-          provider,
-          method: methodRaw,
-          subtotal,
-          shipping_fee: shippingFee,
-          unique_code: uniqueCode,
-          total_amount: totalAmount,
-          status: initialStatus,
-          payment_url: paymentUrl || null,
-          external_id: externalId || null,
-          snap_token: snapToken || null,
-          expires_at: expiresAt,
-          paid_at: null,
-          created_at: nowIso,
-          updated_at: nowIso,
-        });
-
-        return jsonResponse(
-          {
-            ok: true,
-            orderId,
-            provider,
-            method: methodRaw,
-            subtotal,
-            shippingFee,
-            uniqueCode,
-            totalAmount,
-            status: initialStatus,
-            paymentUrl: paymentUrl || '',
-            snapToken: snapToken || '',
-            externalId: externalId || '',
-            expiresAt,
-            ...(warningMessage ? { warning: warningMessage } : {}),
-          },
-          201
-        );
-      } catch (err: any) {
-        if (String(err?.message || '').includes('UNIQUE constraint')) {
-          return jsonResponse(
-            { ok: false, error: 'Order ID sudah digunakan. Silakan buat ulang pesanan.' },
-            409
-          );
-        }
-        return jsonResponse(
-          { ok: false, error: 'Gagal membuat transaksi pembayaran. Silakan coba kembali.' },
-          500
-        );
+async function readLimitedText(
+  resp: Response,
+  clearTimer: () => void,
+  maxBytes: number,
+  stopOnHtmlClose = false
+): Promise<string> {
+  try {
+    const reader = resp.body?.getReader();
+    if (!reader) return (await resp.text()).slice(0, maxBytes);
+    const decoder = new TextDecoder('utf-8');
+    let out = '';
+    let bytes = 0;
+    while (bytes < maxBytes) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      bytes += value.byteLength;
+      out += decoder.decode(value, { stream: true });
+      if (stopOnHtmlClose && bytes > 900_000 && /<\/html>/i.test(out)) {
+        break;
       }
     }
+    out += decoder.decode();
+    reader.cancel().catch(() => {});
+    return out;
+  } finally {
+    clearTimer();
+  }
+}
 
-    // 3. GET /api/marketplace/payment/status/:orderId
-    const statusMatch = pathname.match(/^\/api\/marketplace\/payment\/status\/([^/]+)$/);
-    if (statusMatch && method === 'GET') {
-      const auth = await requireAuth(request, env);
-      if ('response' in auth) return auth.response;
-      if (!env.DB) return dbMissingResponse();
+function decodeHtmlEntities(input: string): string {
+  return input
+    .replace(/&amp;/gi, '&')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&ndash;/gi, '–')
+    .replace(/&mdash;/gi, '—')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&#(\d+);/g, (_, n) => {
+      const code = Number(n);
+      return Number.isFinite(code) && code > 0 && code < 1114112 ? String.fromCodePoint(code) : '';
+    });
+}
 
-      let rawId: string;
-      try {
-        rawId = decodeURIComponent(statusMatch[1]);
-      } catch {
-        return jsonResponse({ ok: false, error: 'Order ID tidak valid.' }, 400);
-      }
-      const orderId = sanitizeText(rawId, 80);
-      if (!VALID_ID_RE.test(orderId)) {
-        return jsonResponse({ ok: false, error: 'Order ID tidak valid.' }, 400);
-      }
-
-      try {
-        const row = await getPaymentRow(env.DB, orderId);
-        if (!row) {
-          return jsonResponse({ ok: false, error: 'Transaksi tidak ditemukan di server.' }, 404);
-        }
-
-        const isBuyer = row.buyer_uid === auth.user.uid;
-        const isSeller = Boolean(row.seller_uid && row.seller_uid === auth.user.uid);
-        if (!isBuyer && !isSeller && !isCallerAdmin(auth.user)) {
-          return jsonResponse(
-            { ok: false, error: 'Anda tidak berwenang melihat transaksi ini.' },
-            403
-          );
-        }
-
-        const gw = getGatewayEnv(env);
-        let currentStatus = row.status as GatewayOrderStatus;
-        let paidAt = row.paid_at;
-
-        if (row.provider === 'xendit' && gw.xenditConfigured && row.external_id) {
-          try {
-            const gwRes = await fetchWithTimeout(
-              `https://api.xendit.co/v2/invoices/${encodeURIComponent(row.external_id)}`,
-              {
-                method: 'GET',
-                headers: {
-                  Accept: 'application/json',
-                  Authorization: toBasicAuth(gw.xenditSecretKey),
-                },
-              },
-              10000
-            );
-            if (gwRes.ok) {
-              const gwJson: any = await gwRes.json();
-              const match = verifyXenditWebhookMatch(row, gwJson);
-              if (match.ok) {
-                const updated = await updatePaymentStatusStrict(env.DB, row, match.mappedStatus);
-                currentStatus = updated.status;
-                paidAt = updated.paidAt;
-              }
-            }
-          } catch {
-            // Keep verified server state if upstream unreachable
-          }
-        } else if (row.provider === 'midtrans' && gw.midtransConfigured) {
-          const baseApi = gw.midtransIsProd
-            ? `https://api.midtrans.com/v2/${encodeURIComponent(orderId)}/status`
-            : `https://api.sandbox.midtrans.com/v2/${encodeURIComponent(orderId)}/status`;
-          try {
-            const gwRes = await fetchWithTimeout(
-              baseApi,
-              {
-                method: 'GET',
-                headers: {
-                  Accept: 'application/json',
-                  Authorization: toBasicAuth(gw.midtransServerKey),
-                },
-              },
-              10000
-            );
-            if (gwRes.ok) {
-              const gwJson: any = await gwRes.json();
-              const match = verifyMidtransWebhookMatch(row, gwJson);
-              if (match.ok) {
-                const updated = await updatePaymentStatusStrict(env.DB, row, match.mappedStatus);
-                currentStatus = updated.status;
-                paidAt = updated.paidAt;
-              }
-            }
-          } catch {
-            // Keep verified server state if upstream unreachable
-          }
-        }
-
-        if (
-          currentStatus === 'menunggu_pembayaran' &&
-          Number.isFinite(new Date(row.expires_at).getTime()) &&
-          new Date(row.expires_at).getTime() <= Date.now()
-        ) {
-          const updated = await updatePaymentStatusStrict(
-            env.DB,
-            { ...row, status: currentStatus },
-            'kedaluwarsa'
-          );
-          currentStatus = updated.status;
-        }
-
-        return jsonResponse({
-          ok: true,
-          orderId: row.order_id,
-          provider: row.provider,
-          method: row.method,
-          totalAmount: row.total_amount,
-          uniqueCode: row.unique_code,
-          status: currentStatus,
-          paymentUrl: row.payment_url || '',
-          expiresAt: row.expires_at,
-          paidAt: paidAt || null,
-          updatedAt: new Date().toISOString(),
-        });
-      } catch {
-        return jsonResponse({ ok: false, error: 'Gagal memeriksa status pembayaran.' }, 500);
-      }
+function resolveSafeCandidateUrl(raw: string | null | undefined, baseUrl: string): string {
+  if (!raw) return '';
+  const cleaned = decodeHtmlEntities(String(raw).trim());
+  if (!cleaned || /^(javascript|data|vbscript|file):/i.test(cleaned)) return '';
+  if (cleaned.includes('${')) return '';
+  try {
+    if (/^(?:assets|images|img|media|static|uploads)\//i.test(cleaned)) {
+      const origin = new URL(baseUrl).origin;
+      return new URL(`/${cleaned}`, origin).toString().slice(0, 1000);
     }
+    const abs = new URL(cleaned, baseUrl);
+    if (abs.protocol !== 'http:' && abs.protocol !== 'https:') return '';
+    return abs.toString().slice(0, 1000);
+  } catch {
+    return '';
+  }
+}
 
-    // 4. POST /api/marketplace/payment/cancel/:orderId
-    const cancelMatch = pathname.match(/^\/api\/marketplace\/payment\/cancel\/([^/]+)$/);
-    if (cancelMatch && method === 'POST') {
-      const auth = await requireAuth(request, env);
-      if ('response' in auth) return auth.response;
-      if (!env.DB) return dbMissingResponse();
+function stripScriptsAndStyles(html: string): string {
+  return html
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<noscript\b[^>]*>[\s\S]*?<\/noscript>/gi, ' ')
+    .replace(/<svg\b[^>]*>[\s\S]*?<\/svg>/gi, ' ');
+}
 
-      let rawId: string;
-      try {
-        rawId = decodeURIComponent(cancelMatch[1]);
-      } catch {
-        return jsonResponse({ ok: false, error: 'Order ID tidak valid.' }, 400);
-      }
-      const orderId = sanitizeText(rawId, 80);
-      if (!VALID_ID_RE.test(orderId)) {
-        return jsonResponse({ ok: false, error: 'Order ID tidak valid.' }, 400);
-      }
+function stripTags(html: string): string {
+  return decodeHtmlEntities(html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim());
+}
 
-      try {
-        const row = await getPaymentRow(env.DB, orderId);
-        if (!row) {
-          return jsonResponse({ ok: false, error: 'Transaksi tidak ditemukan di server.' }, 404);
-        }
+function extractMetaContent(html: string, attrName: string, attrValue: string): string {
+  const escaped = attrValue.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const reA = new RegExp(
+    `<meta\\b[^>]*?\\b${attrName}\\s*=\\s*(?:"${escaped}"|'${escaped}'|${escaped})[^>]*?\\bcontent\\s*=\\s*(?:"([^"]+)"|'([^']+)'|([^\\s>]+))[^>]*>`,
+    'i'
+  );
+  const reB = new RegExp(
+    `<meta\\b[^>]*?\\bcontent\\s*=\\s*(?:"([^"]+)"|'([^']+)'|([^\\s>]+))[^>]*?\\b${attrName}\\s*=\\s*(?:"${escaped}"|'${escaped}'|${escaped})[^>]*>`,
+    'i'
+  );
+  const m = html.match(reA) || html.match(reB);
+  const val = m?.[1] || m?.[2] || m?.[3] || '';
+  return val ? decodeHtmlEntities(val.trim()) : '';
+}
 
-        const isBuyer = row.buyer_uid === auth.user.uid;
-        const isSeller = Boolean(row.seller_uid && row.seller_uid === auth.user.uid);
-        if (!isBuyer && !isSeller && !isCallerAdmin(auth.user)) {
-          return jsonResponse(
-            { ok: false, error: 'Anda tidak berwenang membatalkan transaksi ini.' },
-            403
-          );
-        }
-
-        if (row.status === 'dibatalkan') {
-          return jsonResponse({ ok: true, orderId, status: 'dibatalkan' });
-        }
-        if (!canTransitionPaymentStatus(row.status as GatewayOrderStatus, 'dibatalkan')) {
-          return jsonResponse(
-            { ok: false, error: `Transaksi dengan status "${row.status}" tidak dapat dibatalkan.` },
-            409
-          );
-        }
-
-        const gw = getGatewayEnv(env);
-        if (row.provider === 'xendit' && gw.xenditConfigured && row.external_id) {
-          try {
-            const checkRes = await fetchWithTimeout(
-              `https://api.xendit.co/v2/invoices/${encodeURIComponent(row.external_id)}`,
-              {
-                method: 'GET',
-                headers: {
-                  Accept: 'application/json',
-                  Authorization: toBasicAuth(gw.xenditSecretKey),
-                },
-              },
-              10000
-            );
-            if (checkRes.ok) {
-              const checkJson: any = await checkRes.json();
-              const match = verifyXenditWebhookMatch(row, checkJson);
-              if (match.ok && match.mappedStatus === 'lunas') {
-                await updatePaymentStatusStrict(env.DB, row, 'lunas');
-                return jsonResponse(
-                  {
-                    ok: false,
-                    status: 'lunas',
-                    error: 'Invoice Xendit sudah dibayar LUNAS dan tidak dapat dibatalkan.',
-                  },
-                  409
-                );
-              }
-            }
-            await fetchWithTimeout(
-              `https://api.xendit.co/invoices/${encodeURIComponent(row.external_id)}/expire!`,
-              {
-                method: 'POST',
-                headers: {
-                  Accept: 'application/json',
-                  Authorization: toBasicAuth(gw.xenditSecretKey),
-                },
-              },
-              10000
-            );
-          } catch {
-            // Proceed with local cancel only if upstream could not be reached
-          }
-        }
-
-        const updated = await updatePaymentStatusStrict(env.DB, row, 'dibatalkan');
-        return jsonResponse({ ok: true, orderId, status: updated.status });
-      } catch {
-        return jsonResponse({ ok: false, error: 'Gagal membatalkan transaksi.' }, 500);
-      }
+function extractLinkHref(html: string, relPattern: RegExp): string {
+  const tags = html.match(/<link\b[^>]*>/gi) || [];
+  for (const tag of tags) {
+    const relMatch = tag.match(/rel\s*=\s*["']([^"']+)["']/i);
+    const hrefMatch = tag.match(/href\s*=\s*["']([^"']+)["']/i);
+    if (relMatch?.[1] && hrefMatch?.[1] && relPattern.test(relMatch[1])) {
+      return decodeHtmlEntities(hrefMatch[1].trim());
     }
+  }
+  return '';
+}
 
-    // 5. POST /api/marketplace/payment/webhook/xendit
-    if (pathname === '/api/marketplace/payment/webhook/xendit' && method === 'POST') {
-      const gw = getGatewayEnv(env);
-      if (!gw.xenditCallbackToken) {
-        return jsonResponse({ ok: false, error: 'Xendit webhook belum dikonfigurasi.' }, 503);
-      }
-      const receivedToken = request.headers.get('x-callback-token') || '';
-      if (!receivedToken || !safeEqual(receivedToken, gw.xenditCallbackToken)) {
-        return jsonResponse({ ok: false, error: 'Callback token tidak valid.' }, 403);
-      }
-      if (!env.DB) return dbMissingResponse();
+function detectPlatformName(host: string): string {
+  const h = host.toLowerCase();
+  if (h.includes('shopee') || h === 'shp.ee') return 'Shopee';
+  if (h.includes('tokopedia')) return 'Tokopedia';
+  if (h.includes('tiktok')) return 'TikTok Shop';
+  if (h.includes('lazada')) return 'Lazada';
+  if (h.includes('bukalapak')) return 'Bukalapak';
+  if (h.includes('blibli')) return 'Blibli';
+  if (h.includes('instagram')) return 'Instagram';
+  if (h.includes('linktr.ee')) return 'Linktree';
+  if (h === 'wa.me' || h === 'wa.link') return 'WhatsApp Store';
+  return 'Website Toko';
+}
 
-      const body = await readJsonBody(request);
-      if (!body) {
-        return jsonResponse({ ok: false, error: 'Payload webhook tidak valid.' }, 400);
-      }
-
-      try {
-        const orderId = sanitizeText(body.external_id, 80);
-        if (!VALID_ID_RE.test(orderId)) {
-          return jsonResponse({ ok: false, error: 'External ID tidak valid.' }, 400);
-        }
-
-        const row = await getPaymentRow(env.DB, orderId);
-        if (!row) {
-          return jsonResponse({ ok: false, error: 'Transaksi tidak ditemukan.' }, 404);
-        }
-
-        const match = verifyXenditWebhookMatch(row, body);
-        if (match.ok === false || 'reason' in match) {
-          return jsonResponse(
-            { ok: false, error: 'reason' in match ? match.reason : 'Data webhook tidak cocok.' },
-            422
-          );
-        }
-
-        const updated = await updatePaymentStatusStrict(env.DB, row, match.mappedStatus);
-        return jsonResponse({
-          ok: true,
-          orderId,
-          status: updated.status,
-          changed: updated.changed,
-        });
-      } catch {
-        return jsonResponse({ ok: false, error: 'Gagal memproses webhook Xendit.' }, 500);
-      }
+function isIframeAllowedByHeaders(headers: Headers | undefined, finalUrl: string): boolean {
+  try {
+    const host = new URL(finalUrl).hostname.toLowerCase().replace(/^www\./, '');
+    if (BLOCKED_IFRAME_DOMAINS.some((d) => host === d || host.endsWith(`.${d}`))) {
+      return false;
     }
+  } catch {
+    return false;
+  }
+  if (!headers) return false;
+  const xfo = String(headers.get('x-frame-options') || '').toUpperCase().trim();
+  if (xfo.includes('DENY') || xfo.includes('SAMEORIGIN')) return false;
+  const csp = String(headers.get('content-security-policy') || '');
+  const faMatch = csp.match(/frame-ancestors\s+([^;]+)/i);
+  if (faMatch?.[1] && faMatch[1].trim() !== '*') return false;
+  return true;
+}
 
-    // 6. POST /api/marketplace/payment/webhook/midtrans
-    if (pathname === '/api/marketplace/payment/webhook/midtrans' && method === 'POST') {
-      const gw = getGatewayEnv(env);
-      if (!gw.midtransServerKey) {
-        return jsonResponse({ ok: false, error: 'Midtrans webhook belum dikonfigurasi.' }, 503);
-      }
-      if (!env.DB) return dbMissingResponse();
+function detectCategoryFromText(text: string): string {
+  const s = text.toLowerCase();
+  if (FOOD_KEYWORDS_RE.test(s)) return 'Konsumsi & Katering';
+  if (
+    /\b(jas|almamater|seragam|batik|baju|kaos|kemeja|peci|kerudung|jilbab|pin|lencana|bendera|bordir|atribut|pdh|pdl)\b/i.test(
+      s
+    )
+  ) {
+    return 'Atribut & Seragam';
+  }
+  if (
+    /\b(buku|modul|kitab|pdprt|makesta|lakmud|lakut|panduan|literasi|majalah|buletin|ebook|materi)\b/i.test(
+      s
+    )
+  ) {
+    return 'Buku & Modul';
+  }
+  if (
+    /\b(desain|design|video|editing|fotografi|undangan|spanduk|banner|poster|feed|logo|cetak|percetakan|website|aplikasi|jasa)\b/i.test(
+      s
+    )
+  ) {
+    return 'Jasa Desain & Media';
+  }
+  if (
+    /\b(gantungan|totebag|tumbler|mug|topi|stiker|merchandise|souvenir|plakat|selempang)\b/i.test(s)
+  ) {
+    return 'Merchandise';
+  }
+  return 'Lainnya';
+}
 
-      const body = await readJsonBody(request);
-      if (!body) {
-        return jsonResponse({ ok: false, error: 'Payload webhook tidak valid.' }, 400);
-      }
+function detectUnitFromProduct(title: string, desc: string, category: string): string {
+  const t = `${title} ${desc}`.toLowerCase();
+  if (/\b(paket|hampers|parcel|combo|bundling)\b/.test(t)) return 'paket';
+  if (/\b(box|kotak|dus)\b/.test(t)) return 'box';
+  if (/\b(cup|gelas|botol|kopi|teh|jus|jeruk|puding|matcha|latte|boba)\b/.test(t)) return 'cup';
+  if (/\b(rice\s*bowl|bowl|porsi|nasi|mie|bakso|soto|sate|ayam|katsu|geprek|bento)\b/.test(t))
+    return 'porsi';
+  if (category === 'Buku & Modul') return 'eksemplar';
+  if (category === 'Jasa Desain & Media') return 'project';
+  return 'pcs';
+}
 
-      try {
-        const orderId = sanitizeText(body.order_id, 80);
-        const statusCode = String(body.status_code ?? '');
-        const grossAmount = String(body.gross_amount ?? '');
-        const signatureKey = String(body.signature_key ?? '');
+function detectStatusFromText(
+  text: string,
+  fallback: 'Tersedia' | 'Pre-Order' = 'Tersedia'
+): 'Tersedia' | 'Pre-Order' | 'Habis' {
+  const s = text.toLowerCase();
+  if (/\b(habis|sold\s*out|stok\s*kosong|kosong|unavailable|out\s*of\s*stock)\b/.test(s)) {
+    return 'Habis';
+  }
+  if (/\b(pre[\s-]*order|sistem\s*po|\(po\)|\bpo\b|indent)\b/.test(s)) {
+    return 'Pre-Order';
+  }
+  return fallback;
+}
 
-        if (!orderId || !statusCode || !grossAmount || !signatureKey) {
-          return jsonResponse({ ok: false, error: 'Payload webhook tidak lengkap.' }, 400);
-        }
+function parseFlexibleIdrPrice(raw: unknown, allowLowCurrency = false): number | undefined {
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw)) return undefined;
+    const rounded = Math.round(raw);
+    if (rounded >= (allowLowCurrency ? 100 : 500) && rounded <= 50_000_000) return rounded;
+    return undefined;
+  }
+  const str = String(raw ?? '').trim();
+  if (!str) return undefined;
 
-        const expectedSig = await sha512Hex(
-          `${orderId}${statusCode}${grossAmount}${gw.midtransServerKey}`
-        );
-        if (!safeEqual(expectedSig.toLowerCase(), signatureKey.toLowerCase())) {
-          return jsonResponse({ ok: false, error: 'Signature webhook tidak valid.' }, 403);
-        }
-
-        const row = await getPaymentRow(env.DB, orderId);
-        if (!row) {
-          return jsonResponse({ ok: false, error: 'Transaksi tidak ditemukan.' }, 404);
-        }
-
-        const match = verifyMidtransWebhookMatch(row, body);
-        if (match.ok === false || 'reason' in match) {
-          return jsonResponse(
-            { ok: false, error: 'reason' in match ? match.reason : 'Data webhook tidak cocok.' },
-            422
-          );
-        }
-
-        const updated = await updatePaymentStatusStrict(env.DB, row, match.mappedStatus);
-        return jsonResponse({
-          ok: true,
-          orderId,
-          status: updated.status,
-          changed: updated.changed,
-        });
-      } catch {
-        return jsonResponse({ ok: false, error: 'Gagal memproses webhook Midtrans.' }, 500);
-      }
+  const hasCurrency = /\b(rp|idr|rb|ribu|k)\b/i.test(str);
+  const kMatch = str.match(/(\d+(?:[.,]\d+)?)\s*(?:rb|ribu|k)\b/i);
+  if (kMatch?.[1]) {
+    const num = Number(kMatch[1].replace(',', '.'));
+    if (Number.isFinite(num) && num > 0 && num <= 50000) {
+      return Math.round(num * 1000);
     }
+  }
 
-    // API lain yang belum dipindahkan dari server.ts
-    if (pathname.startsWith('/api/')) {
-      return jsonResponse(
-        { ok: false, error: `API route not found on Worker: ${pathname}` },
-        404
-      );
-    }
-
-    return env.ASSETS.fetch(request);
-  },
-};
+  // Handle "Rp 15.000", "15.000", "15000", "15,000.00"
+  const numPart = str
+    .replace(/rp\.?|idr/gi, '')
+    .replace(/\/.*$/, '')
+    .replace(/\s+/g, '')
+    .trim();
+  if (!/^[\d.,]+$/.test(num
