@@ -751,9 +751,7 @@ export function extractStorePreviewFromHtml(html: string, finalUrl: string) {
 
   const imageUrl = resolveSafeCandidateUrl(ogImage, finalUrl);
   const extractedIconUrl = resolveSafeCandidateUrl(iconHref, finalUrl);
-  const fallbackFavicon = host
-    ? `https://www.google.com/s2/favicons?domain=${encodeURIComponent(host)}&sz=128`
-    : '';
+  const fallbackFavicon = '';
   const homepageLinks = extractHomepageLinks(html, finalUrl, jsonLd.items);
   const platformName = detectPlatformName(host);
 
@@ -814,7 +812,7 @@ export function registerMarketplacePreviewRoutes(
 
       const host = new URL(normalized).hostname.replace(/^www\./i, '');
       const platformName = detectPlatformName(host);
-      const defaultFavicon = `https://www.google.com/s2/favicons?domain=${encodeURIComponent(host)}&sz=128`;
+      const defaultFavicon = '';
 
       // Short-circuit direct image URLs
       if (IMAGE_EXT_RE.test(normalized)) {
