@@ -39,7 +39,7 @@ import { db, auth } from '../firebase';
 import { handleFirestoreError, OperationType } from '../utils/firebaseUtils';
 import { useFirebase } from '../components/FirebaseProvider';
 import { useToast } from '../components/Toast';
-import { isAdminOrDeveloper, isPROrAbove } from '../utils/rbac';
+import { isAdminOrDeveloper, isDeveloperRole, isPROrAbove } from '../utils/rbac';
 import { authFetch } from '../utils/authFetch';
 import { cn } from '../lib/utils';
 import { MarketplaceCheckoutModal } from '../components/marketplace/MarketplaceCheckoutModal';
@@ -85,6 +85,7 @@ export default function MarketplacePimpinan() {
   const { user, userData, role } = useFirebase();
   const { showToast } = useToast();
   const isAdmin = isAdminOrDeveloper(role);
+  const isDeveloper = isDeveloperRole(role, user?.email);
   const canSell = Boolean(user) && isPROrAbove(role);
 
   const [items, setItems] = useState<MarketplaceItem[]>([]);
@@ -468,12 +469,12 @@ export default function MarketplacePimpinan() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          {isAdmin && (
+          {isDeveloper && (
             <button
               type="button"
               onClick={() => setIsSettingsOpen(true)}
               className="h-10 px-3.5 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] hover:border-emerald-500/40 text-xs font-bold inline-flex items-center gap-2 cursor-pointer transition-colors"
-              title="Pengaturan Gateway Pembayaran"
+              title="Pengaturan Gateway Pembayaran (Khusus Developer)"
             >
               <Settings size={15} className="text-emerald-500" />
               <span className="hidden sm:inline">Pembayaran</span>
@@ -1319,8 +1320,8 @@ export default function MarketplacePimpinan() {
         onOrderUpdated={patchLocalOrder}
       />
 
-      {/* Admin Payment Gateway Settings Modal */}
-      {isAdmin && user && (
+      {/* Developer-Only Payment Gateway Settings Modal */}
+      {isDeveloper && user && (
         <MarketplacePaymentSettingsModal
           isOpen={isSettingsOpen}
           onClose={() => setIsSettingsOpen(false)}

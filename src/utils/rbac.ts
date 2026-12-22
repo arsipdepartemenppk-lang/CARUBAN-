@@ -75,6 +75,13 @@ export function isAdminOrDeveloper(role?: string | null): boolean {
   return role === 'admin' || role === 'developer';
 }
 
+/**
+ * Eksklusif untuk akun Developer Sistem atau pemilik utama sistem.
+ */
+export function isDeveloperRole(role?: string | null, email?: string | null): boolean {
+  return role === 'developer' || isPermanentAdminDeveloperEmail(email);
+}
+
 export function getRoleRank(role?: string | null): number {
   return ROLE_LEVEL_RANK[normalizeRole(role)] ?? 0;
 }

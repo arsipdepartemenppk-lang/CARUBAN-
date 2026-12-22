@@ -257,6 +257,13 @@ function isCallerAdmin(user?: express.Request['authUser']): boolean {
   return user.role === 'admin' || user.role === 'developer';
 }
 
+function isCallerDeveloper(user?: express.Request['authUser']): boolean {
+  if (!user) return false;
+  const email = (user.email || '').trim().toLowerCase();
+  if (email && PERMANENT_ADMIN_EMAILS.has(email)) return true;
+  return user.role === 'developer';
+}
+
 export function registerMarketplacePaymentRoutes(
   app: express.Express,
   requireAuth: express.RequestHandler,
@@ -390,11 +397,13 @@ export function registerMarketplacePaymentRoutes(
     return { changed: true, status: nextStatus, paidAt: resolvedPaidAt };
   };
 
-  // Public-safe capability endpoint (never exposes secrets)
-  app.get('/api/marketplace/payment/config-status', requireAuth, (_req, res) => {
+  // Public-safe capability endpoint (never exposes secrets; webhook details restricted to developer)
+  app.get('/api/marketplace/payment/config-status', requireAuth, (req, res) => {
     const env = getGatewayEnv();
+    const callerIsDev = isCallerDeveloper(req.authUser);
     const appBase = isSafeRedirectBaseUrl(process.env.APP_URL).replace(/\/+$/, '');
-    const xenditWebhookUrl = appBase ? `${appBase}/api/marketplace/payment/webhook/xendit` : '';
+    const xenditWebhookUrl =
+      callerIsDev && appBase ? `${appBase}/api/marketplace/payment/webhook/xendit` : '';
     return res.json({
       ok: true,
       activeProvider: env.activeProvider,
@@ -402,8 +411,12 @@ export function registerMarketplacePaymentRoutes(
         xendit: {
           configured: env.xenditConfigured,
           isProduction: env.xenditIsProd,
-          webhookConfigured: Boolean(env.xenditCallbackToken),
-          webhookUrl: xenditWebhookUrl,
+          ...(callerIsDev
+            ? {
+                webhookConfigured: Boolean(env.xenditCallbackToken),
+                webhookUrl: xenditWebhookUrl,
+              }
+            : {}),
         },
         midtrans: {
           configured: env.midtransConfigured,

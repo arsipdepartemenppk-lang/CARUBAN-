@@ -52,6 +52,14 @@ service cloud.firestore {
       );
     }
 
+    // Tier 0: Developer Sistem & pemilik utama (eksklusif konfigurasi gateway pembayaran)
+    function isDeveloper() {
+      return isSystemAdmin() || (
+        hasUserDoc() &&
+        getUserRole() == 'developer'
+      );
+    }
+
     // Tier 2: Pimpinan Cabang (PC)
     function isPC() {
       return isAdmin() || (
@@ -2136,9 +2144,9 @@ service cloud.firestore {
 
     match /marketplace_payment_config/{configId} {
       allow get: if isValidId(configId) && isSignedIn();
-      allow list: if isAdmin();
-      allow create, update: if isValidId(configId) && isAdmin() && isValidMarketplacePaymentConfig(request.resource.data);
-      allow delete: if isValidId(configId) && isAdmin();
+      allow list: if isDeveloper();
+      allow create, update: if isValidId(configId) && isDeveloper() && isValidMarketplacePaymentConfig(request.resource.data);
+      allow delete: if isValidId(configId) && isDeveloper();
     }
 
     function isValidMarketplaceOrder(data) {
