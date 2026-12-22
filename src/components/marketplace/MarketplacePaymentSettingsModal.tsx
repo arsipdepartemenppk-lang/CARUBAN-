@@ -1,9 +1,22 @@
 import React, { useEffect, useState } from 'react';
-import { X, Plus, Trash2, ShieldCheck, CheckCircle2, AlertCircle, Save } from 'lucide-react';
+import {
+  X,
+  Plus,
+  Trash2,
+  ShieldCheck,
+  CheckCircle2,
+  AlertCircle,
+  Save,
+  Copy,
+  Check,
+  RefreshCw,
+} from 'lucide-react';
 import { doc, setDoc } from 'firebase/firestore';
 import { db, auth } from '../../firebase';
+import { authFetch } from '../../utils/authFetch';
 import { handleFirestoreError, OperationType } from '../../utils/firebaseUtils';
 import { useToast } from '../Toast';
+import { cn } from '../../lib/utils';
 import {
   DEFAULT_PAYMENT_CONFIG,
   type BankAccountEntry,
@@ -19,6 +32,7 @@ interface MarketplacePaymentSettingsModalProps {
   currentConfig: MarketplacePaymentConfig | null;
   gatewayStatus: GatewayConfigStatus;
   onSaved: (config: MarketplacePaymentConfig) => void;
+  onGatewayStatusUpdated?: (status: GatewayConfigStatus) => void;
 }
 
 export const MarketplacePaymentSettingsModal: React.FC<MarketplacePaymentSettingsModalProps> = ({
@@ -28,6 +42,7 @@ export const MarketplacePaymentSettingsModal: React.FC<MarketplacePaymentSetting
   currentConfig,
   gatewayStatus,
   onSaved,
+  onGatewayStatusUpdated,
 }) => {
   const { showToast } = useToast();
   const [qrisMerchantName, setQrisMerchantName] = useState('');
@@ -37,6 +52,48 @@ export const MarketplacePaymentSettingsModal: React.FC<MarketplacePaymentSetting
   const [codEnabled, setCodEnabled] = useState(true);
   const [instructions, setInstructions] = useState('');
   const [isSaving, setIsSaving] = useState(false);
+  const [isRefreshingStatus, setIsRefreshingStatus] = useState(false);
+  const [copiedWebhook, setCopiedWebhook] = useState(false);
+
+  const fallbackWebhookUrl =
+    typeof window !== 'undefined'
+      ? `${window.location.origin}/api/marketplace/payment/webhook/xendit`
+      : '';
+  const xenditWebhookUrl = gatewayStatus.providers.xendit.webhookUrl || fallbackWebhookUrl;
+
+  const handleRefreshGatewayStatus = async () => {
+    if (isRefreshingStatus) return;
+    setIsRefreshingStatus(true);
+    try {
+      const res = await authFetch('/api/marketplace/payment/config-status');
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.ok && data.providers) {
+        onGatewayStatusUpdated?.({
+          activeProvider: data.activeProvider || 'manual',
+          providers: data.providers,
+        });
+        showToast('Status koneksi gateway server diperbarui.', 'success');
+      } else {
+        showToast('Gagal memeriksa status server pembayaran.', 'error');
+      }
+    } catch {
+      showToast('Tidak dapat menghubungi server pembayaran.', 'error');
+    } finally {
+      setIsRefreshingStatus(false);
+    }
+  };
+
+  const handleCopyWebhook = async () => {
+    if (!xenditWebhookUrl) return;
+    try {
+      await navigator.clipboard.writeText(xenditWebhookUrl);
+      setCopiedWebhook(true);
+      showToast('URL webhook Xendit disalin.', 'success');
+      window.setTimeout(() => setCopiedWebhook(false), 2000);
+    } catch {
+      showToast('Gagal menyalin URL webhook.', 'error');
+    }
+  };
 
   useEffect(() => {
     if (!isOpen) return;
@@ -134,9 +191,20 @@ export const MarketplacePaymentSettingsModal: React.FC<MarketplacePaymentSetting
         </div>
 
         <form onSubmit={handleSave} className="p-5 overflow-y-auto space-y-5 text-xs">
-          {/* Read-only server gateway status */}
-          <div className="p-3.5 rounded-2xl bg-[var(--bg-app)] border border-[var(--border-main)] space-y-2">
-            <p className="font-bold text-[var(--text-main)]">Status Gateway Otomatis (Server)</p>
+          {/* Read-only server gateway status & Xendit checklist */}
+          <div className="p-3.5 rounded-2xl bg-[var(--bg-app)] border border-[var(--border-main)] space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <p className="font-bold text-[var(--text-main)]">Status Gateway Otomatis (Server)</p>
+              <button
+                type="button"
+                onClick={handleRefreshGatewayStatus}
+                disabled={isRefreshingStatus}
+                className="h-7 px-2.5 rounded-lg bg-[var(--bg-card)] border border-[var(--border-main)] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw size={11} className={cn(isRefreshingStatus && 'animate-spin')} />
+                <span>Periksa Ulang</span>
+              </button>
+            </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               <div className="flex items-center justify-between p-2.5 rounded-xl bg-[var(--bg-card)] border border-emerald-500/35">
                 <div>
@@ -173,9 +241,59 @@ export const MarketplacePaymentSettingsModal: React.FC<MarketplacePaymentSetting
                 )}
               </div>
             </div>
-            <p className="text-[10px] text-[var(--text-muted)] leading-relaxed">
-              Pembayaran otomatis sementara diprioritaskan melalui <strong>Xendit</strong>. Kredensial server (kunci rahasia dan token callback) disimpan aman di variabel lingkungan server — bukan di formulir aplikasi.
-            </p>
+
+            {/* Xendit Readiness Checklist (no secret inputs in UI) */}
+            <div className="p-3 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] space-y-2">
+              <p className="font-bold text-[11px] text-[var(--text-main)]">
+                Checklist Konfigurasi Xendit (Secrets Server)
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px]">
+                <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[var(--bg-app)]">
+                  <span className="font-mono text-[10px]">XENDIT_SECRET_KEY</span>
+                  {gatewayStatus.providers.xendit.configured ? (
+                    <span className="text-emerald-600 dark:text-emerald-400 font-bold text-[10px]">
+                      Siap ({gatewayStatus.providers.xendit.isProduction ? 'Live' : 'Sandbox'})
+                    </span>
+                  ) : (
+                    <span className="text-amber-600 dark:text-amber-400 font-bold text-[10px]">Belum diatur</span>
+                  )}
+                </div>
+                <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[var(--bg-app)]">
+                  <span className="font-mono text-[10px]">XENDIT_CALLBACK_TOKEN</span>
+                  {gatewayStatus.providers.xendit.webhookConfigured ? (
+                    <span className="text-emerald-600 dark:text-emerald-400 font-bold text-[10px]">Siap</span>
+                  ) : (
+                    <span className="text-amber-600 dark:text-amber-400 font-bold text-[10px]">Belum diatur</span>
+                  )}
+                </div>
+              </div>
+              {xenditWebhookUrl && (
+                <div className="space-y-1">
+                  <span className="text-[10px] font-semibold text-[var(--text-muted)] block">
+                    URL Webhook Invoice Xendit (tempel di Dashboard Xendit → Settings → Webhooks):
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="text"
+                      readOnly
+                      value={xenditWebhookUrl}
+                      className="flex-1 min-w-0 h-8 px-2.5 rounded-lg bg-[var(--bg-app)] border border-[var(--border-main)] font-mono text-[10px] text-[var(--text-main)]"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleCopyWebhook}
+                      className="h-8 px-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/25 text-emerald-600 dark:text-emerald-400 font-bold inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                    >
+                      {copiedWebhook ? <Check size={12} /> : <Copy size={12} />}
+                      <span>{copiedWebhook ? 'Disalin' : 'Salin'}</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+              <p className="text-[10px] text-[var(--text-muted)] leading-relaxed">
+                Kunci rahasia dan token callback wajib disimpan di panel <strong>Secrets / Environment Server</strong>, bukan di formulir aplikasi.
+              </p>
+            </div>
           </div>
 
           {/* QRIS */}

@@ -393,6 +393,8 @@ export function registerMarketplacePaymentRoutes(
   // Public-safe capability endpoint (never exposes secrets)
   app.get('/api/marketplace/payment/config-status', requireAuth, (_req, res) => {
     const env = getGatewayEnv();
+    const appBase = isSafeRedirectBaseUrl(process.env.APP_URL).replace(/\/+$/, '');
+    const xenditWebhookUrl = appBase ? `${appBase}/api/marketplace/payment/webhook/xendit` : '';
     return res.json({
       ok: true,
       activeProvider: env.activeProvider,
@@ -400,6 +402,8 @@ export function registerMarketplacePaymentRoutes(
         xendit: {
           configured: env.xenditConfigured,
           isProduction: env.xenditIsProd,
+          webhookConfigured: Boolean(env.xenditCallbackToken),
+          webhookUrl: xenditWebhookUrl,
         },
         midtrans: {
           configured: env.midtransConfigured,

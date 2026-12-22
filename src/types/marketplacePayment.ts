@@ -111,7 +111,12 @@ export interface MarketplacePaymentConfig {
 export interface GatewayConfigStatus {
   activeProvider: PaymentProvider;
   providers: {
-    xendit: { configured: boolean; isProduction?: boolean };
+    xendit: {
+      configured: boolean;
+      isProduction?: boolean;
+      webhookConfigured?: boolean;
+      webhookUrl?: string;
+    };
     midtrans: { configured: boolean; isProduction: boolean };
   };
 }

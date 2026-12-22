@@ -1328,6 +1328,7 @@ export default function MarketplacePimpinan() {
           currentConfig={paymentConfig}
           gatewayStatus={gatewayStatus}
           onSaved={(cfg) => setPaymentConfig(cfg)}
+          onGatewayStatusUpdated={(nextStatus) => setGatewayStatus(nextStatus)}
         />
       )}
     </div>
