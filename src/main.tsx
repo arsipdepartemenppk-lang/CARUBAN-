@@ -38,6 +38,17 @@ const PRESERVED_CACHE_PREFIXES = [
   'quran-cache-',
 ];
 
+const CHUNK_ERROR_PATTERNS = [
+  'Failed to fetch dynamically imported module',
+  'Importing a module script failed',
+  'Failed to load module script',
+  'error loading dynamically imported module',
+  'Unable to preload CSS',
+];
+
+const isChunkLoadFailure = (msg: string): boolean =>
+  CHUNK_ERROR_PATTERNS.some((pattern) => msg.includes(pattern));
+
 const recoverFromChunkError = () => {
   // Never force reload when offline — reloading offline causes blank/error screens
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
@@ -48,21 +59,31 @@ const recoverFromChunkError = () => {
   const minCooldownMs = 2 * 60 * 1000;
   if (!lastReload || now - parseInt(lastReload, 10) > minCooldownMs) {
     safeSessionStorage.setItem('chunk_load_reload', now.toString());
-    if (typeof caches !== 'undefined') {
-      caches
-        .keys()
-        .then((keys) =>
-          Promise.all(
-            keys
-              .filter((k) => !PRESERVED_CACHE_PREFIXES.some((prefix) => k.startsWith(prefix)))
-              .map((k) => caches.delete(k))
-          )
-        )
-        .catch(() => {})
-        .finally(() => window.location.reload());
-    } else {
+    const clearCachesPromise =
+      typeof caches !== 'undefined'
+        ? caches
+            .keys()
+            .then((keys) =>
+              Promise.all(
+                keys
+                  .filter((k) => !PRESERVED_CACHE_PREFIXES.some((prefix) => k.startsWith(prefix)))
+                  .map((k) => caches.delete(k))
+              )
+            )
+            .catch(() => {})
+        : Promise.resolve();
+
+    const refreshSwPromise =
+      typeof navigator !== 'undefined' && 'serviceWorker' in navigator
+        ? navigator.serviceWorker
+            .getRegistrations()
+            .then((regs) => Promise.all(regs.map((r) => r.unregister().catch(() => false))))
+            .catch(() => {})
+        : Promise.resolve();
+
+    Promise.all([clearCachesPromise, refreshSwPromise]).finally(() => {
       window.location.reload();
-    }
+    });
   }
 };
 
@@ -81,7 +102,7 @@ window.addEventListener('error', (e) => {
     e.stopImmediatePropagation?.();
     return;
   }
-  if (msg.includes('Failed to fetch dynamically imported module') || msg.includes('Importing a module script failed')) {
+  if (isChunkLoadFailure(msg)) {
     console.warn('Chunk load error detected. Attempting to reload...');
     recoverFromChunkError();
   }
@@ -104,19 +125,20 @@ window.addEventListener('unhandledrejection', (e) => {
     e.preventDefault();
     return;
   }
-  if (
-    reason.includes('Failed to fetch dynamically imported module') ||
-    reason.includes('Importing a module script failed')
-  ) {
+  if (isChunkLoadFailure(reason)) {
     e.preventDefault();
     recoverFromChunkError();
   }
 });
 
-ReactDOM.createRoot(document.getElementById('root')!).render(
-  <React.StrictMode>
-    <ErrorBoundary>
-      <App />
-    </ErrorBoundary>
-  </React.StrictMode>
-);
+const rootElement = document.getElementById('root');
+if (rootElement) {
+  (window as any).__CARUBAN_MOUNTED__ = true;
+  ReactDOM.createRoot(rootElement).render(
+    <React.StrictMode>
+      <ErrorBoundary>
+        <App />
+      </ErrorBoundary>
+    </React.StrictMode>
+  );
+}

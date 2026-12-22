@@ -218,7 +218,7 @@ await esbuild.build({
   splitting: true,
   format: 'esm',
   platform: 'browser',
-  target: ['es2022'],
+  target: ['es2020'],
   minify: true,
   treeShaking: true,
   legalComments: 'none',
@@ -303,6 +303,7 @@ export default defineConfig(({ command, mode }) => {
     },
     build: {
       outDir: 'dist',
+      target: 'es2020',
       minify: 'esbuild',
       cssMinify: 'esbuild',
       reportCompressedSize: false,

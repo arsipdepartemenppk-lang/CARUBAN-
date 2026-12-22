@@ -24,6 +24,7 @@ import {
   isAllowedLinktreeUrl,
   isCorsOriginAllowed,
   isDisallowedUploadMimeOrExtension,
+  isStaticAssetOrSpecialPath,
   shouldForceAttachmentDisposition,
 } from './src/server/securityPolicy';
 import {
@@ -3079,6 +3080,10 @@ Aturan:
     const distPath = path.join(process.cwd(), 'dist');
     const distIndexPath = path.join(distPath, 'index.html');
     const sendProdShareHtml = async (req: express.Request, res: express.Response) => {
+      if (isStaticAssetOrSpecialPath(req.path)) {
+        return res.status(404).type('text/plain').send('Not Found');
+      }
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
       try {
         const rawHtml = await fs.promises.readFile(distIndexPath, 'utf-8');
         const origin = resolveShareOrigin({
@@ -3098,7 +3103,19 @@ Aturan:
     };
 
     app.get('/', sendProdShareHtml);
-    app.use(express.static(distPath));
+    app.use(
+      express.static(distPath, {
+        index: false,
+        setHeaders: (res, filePath) => {
+          const normalizedFile = filePath.replace(/\\/g, '/');
+          if (normalizedFile.endsWith('/index.html') || normalizedFile.endsWith('/sw.js')) {
+            res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+          } else if (normalizedFile.includes('/assets/')) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          }
+        },
+      })
+    );
     app.get('*', sendProdShareHtml);
   }
 

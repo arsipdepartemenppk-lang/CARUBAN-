@@ -138,6 +138,84 @@
           }
           origError.apply(console, arguments);
         };
+
+        var clearAppShellCachesAndReload = function(forceReload) {
+          var finish = function() {
+            if (forceReload && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+              window.location.reload();
+            }
+          };
+          try {
+            var swPromise = (typeof navigator !== 'undefined' && 'serviceWorker' in navigator)
+              ? navigator.serviceWorker.getRegistrations().then(function(regs) {
+                  return Promise.all(regs.map(function(r) { return r.unregister(); }));
+                })
+              : Promise.resolve();
+            var cachePromise = (typeof caches !== 'undefined')
+              ? caches.keys().then(function(keys) {
+                  return Promise.all(keys.filter(function(k) {
+                    return k.indexOf('caruban-books-pdf-') !== 0 &&
+                           k.indexOf('caruban-library-data-') !== 0 &&
+                           k.indexOf('caruban-member-data-') !== 0 &&
+                           k.indexOf('map-tiles-') !== 0 &&
+                           k.indexOf('quran-cache-') !== 0;
+                  }).map(function(k) { return caches.delete(k); }));
+                })
+              : Promise.resolve();
+            Promise.all([swPromise, cachePromise]).then(finish, finish);
+          } catch (err) {
+            finish();
+          }
+        };
+
+        var showBootFallback = function() {
+          if (window.__CARUBAN_MOUNTED__) return;
+          var root = document.getElementById('root');
+          if (!root || root.childElementCount > 0) return;
+          root.innerHTML =
+            '<div style="min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;background:#09090b;color:#fafafa;font-family:system-ui,-apple-system,sans-serif;">' +
+              '<div style="max-width:380px;width:100%;background:#18181b;border:1px solid #27272a;border-radius:20px;padding:24px;text-align:center;">' +
+                '<div style="width:48px;height:48px;margin:0 auto 14px;border-radius:14px;background:rgba(16,185,129,0.14);border:1px solid rgba(16,185,129,0.3);display:flex;align-items:center;justify-content:center;color:#10b981;font-weight:800;font-size:20px;">C</div>' +
+                '<h2 style="margin:0 0 8px;font-size:16px;font-weight:700;">Tampilan Caruban Core Gagal Dimuat</h2>' +
+                '<p style="margin:0 0 18px;font-size:12px;line-height:1.5;color:#a1a1aa;">Koneksi terputus atau cache versi lama perlu dibersihkan agar aplikasi dapat tampil kembali.</p>' +
+                '<button id="caruban-boot-retry" type="button" style="width:100%;padding:11px 16px;border:0;border-radius:12px;background:#059669;color:#ffffff;font-size:13px;font-weight:700;cursor:pointer;">Muat Ulang Aplikasi</button>' +
+              '</div>' +
+            '</div>';
+          var btn = document.getElementById('caruban-boot-retry');
+          if (btn) {
+            btn.addEventListener('click', function() {
+              try { sessionStorage.removeItem('caruban_boot_recovery'); } catch (e) {}
+              clearAppShellCachesAndReload(true);
+            });
+          }
+        };
+
+        window.addEventListener('error', function(e) {
+          var target = e && e.target;
+          if (!window.__CARUBAN_MOUNTED__ && target && target.tagName === 'SCRIPT') {
+            var src = target.src || '';
+            if (src.indexOf('/assets/') !== -1 || src.indexOf('/src/main') !== -1) {
+              try {
+                var last = sessionStorage.getItem('caruban_boot_recovery');
+                var now = Date.now();
+                if (!last || now - parseInt(last, 10) > 60000) {
+                  sessionStorage.setItem('caruban_boot_recovery', String(now));
+                  clearAppShellCachesAndReload(true);
+                  return;
+                }
+              } catch (err) {}
+              showBootFallback();
+            }
+          }
+        }, true);
+
+        document.addEventListener('DOMContentLoaded', function() {
+          window.setTimeout(function() {
+            if (!window.__CARUBAN_MOUNTED__) {
+              showBootFallback();
+            }
+          }, 10000);
+        });
       })();
     </script>
   </head>

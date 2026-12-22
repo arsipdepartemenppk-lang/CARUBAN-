@@ -72,9 +72,20 @@ export const db = (() => {
 export const auth = getAuth(app);
 export const authPersistenceReady: Promise<void> = (() => {
   try {
-    return setPersistence(auth, isIframeContext ? inMemoryPersistence : browserLocalPersistence).catch(() =>
-      setPersistence(auth, inMemoryPersistence).catch(() => {})
-    );
+    const persistencePromise = setPersistence(
+      auth,
+      isIframeContext ? inMemoryPersistence : browserLocalPersistence
+    ).catch(() => setPersistence(auth, inMemoryPersistence).catch(() => {}));
+
+    const timeoutPromise = new Promise<void>((resolve) => {
+      if (typeof window !== 'undefined') {
+        window.setTimeout(resolve, 1500);
+      } else {
+        setTimeout(resolve, 1500);
+      }
+    });
+
+    return Promise.race([persistencePromise, timeoutPromise]);
   } catch {
     return Promise.resolve();
   }

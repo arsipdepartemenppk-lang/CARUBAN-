@@ -3,6 +3,7 @@ import {
   isAllowedLinktreeUrl,
   isCorsOriginAllowed,
   isDisallowedUploadMimeOrExtension,
+  isStaticAssetOrSpecialPath,
   isValidWebAuthnOrigin,
   shouldForceAttachmentDisposition,
 } from '../../server/securityPolicy';
@@ -13,12 +14,31 @@ describe('Full-app security & stability audit protections', () => {
     expect(isCorsOriginAllowed('https://ais-dev-example.asia-southeast1.run.app')).toBe(true);
     expect(isCorsOriginAllowed('https://aistudio.google.com')).toBe(true);
     expect(isCorsOriginAllowed('http://localhost:3000')).toBe(true);
+    expect(isCorsOriginAllowed('capacitor://localhost')).toBe(true);
+    expect(isCorsOriginAllowed('ionic://localhost')).toBe(true);
     expect(isCorsOriginAllowed('https://custom.example.org', 'custom.example.org')).toBe(true);
     expect(isCorsOriginAllowed('https://myapp.id', '', 'https://myapp.id')).toBe(true);
 
     expect(isCorsOriginAllowed('https://evil-attacker.com', 'caruban.example.id')).toBe(false);
     expect(isCorsOriginAllowed('https://run.app.evil.com', 'caruban.example.id')).toBe(false);
+    expect(isCorsOriginAllowed('capacitor://evil.com')).toBe(false);
     expect(isCorsOriginAllowed('javascript:alert(1)')).toBe(false);
+  });
+
+  it('prevents SPA HTML fallback from masquerading as missing static JS/CSS/manifest assets', () => {
+    expect(isStaticAssetOrSpecialPath('/assets/index-C6aEVCMR.js')).toBe(true);
+    expect(isStaticAssetOrSpecialPath('/assets/index-DtAF1hgu.css')).toBe(true);
+    expect(isStaticAssetOrSpecialPath('/sw.js')).toBe(true);
+    expect(isStaticAssetOrSpecialPath('/manifest.webmanifest')).toBe(true);
+    expect(isStaticAssetOrSpecialPath('/favicon.ico')).toBe(true);
+    expect(isStaticAssetOrSpecialPath('/books/pedoman.pdf')).toBe(true);
+    expect(isStaticAssetOrSpecialPath('/api/unknown')).toBe(true);
+
+    expect(isStaticAssetOrSpecialPath('/')).toBe(false);
+    expect(isStaticAssetOrSpecialPath('/login')).toBe(false);
+    expect(isStaticAssetOrSpecialPath('/marketplace')).toBe(false);
+    expect(isStaticAssetOrSpecialPath('/ruang-kerja')).toBe(false);
+    expect(isStaticAssetOrSpecialPath('/verify/SK-2026-01')).toBe(false);
   });
 
   it('blocks SVG, HTML, XML, and scriptable uploads while allowing raster/doc files', () => {

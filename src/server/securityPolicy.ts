@@ -10,6 +10,13 @@ export function isCorsOriginAllowed(
   if (!origin) return true; // Non-browser or same-origin requests without Origin header
   try {
     const parsed = new URL(origin);
+    const host = parsed.hostname.toLowerCase();
+
+    // Allow Capacitor / Cordova / Ionic Android & iOS WebView wrapper origins
+    if ((parsed.protocol === 'capacitor:' || parsed.protocol === 'ionic:') && host === 'localhost') {
+      return true;
+    }
+
     if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
       return false;
     }
@@ -19,7 +26,6 @@ export function isCorsOriginAllowed(
       return true;
     }
 
-    const host = parsed.hostname.toLowerCase();
     if (host === 'localhost' || host === '127.0.0.1') {
       return true;
     }
@@ -43,6 +49,27 @@ export function isCorsOriginAllowed(
   } catch {
     return false;
   }
+}
+
+export function isStaticAssetOrSpecialPath(rawPath: string | undefined): boolean {
+  const cleanPath = String(rawPath || '').split('?')[0].split('#')[0].trim();
+  if (!cleanPath || cleanPath === '/') return false;
+  if (
+    cleanPath.startsWith('/api/') ||
+    cleanPath.startsWith('/assets/') ||
+    cleanPath.startsWith('/@') ||
+    cleanPath.startsWith('/src/') ||
+    cleanPath.startsWith('/node_modules/') ||
+    cleanPath.startsWith('/uploads/') ||
+    cleanPath.startsWith('/books/') ||
+    cleanPath.startsWith('/cmaps/') ||
+    cleanPath.startsWith('/standard_fonts/') ||
+    cleanPath.startsWith('/data/')
+  ) {
+    return true;
+  }
+  const lastSegment = cleanPath.split('/').pop() || '';
+  return /\.[a-z0-9]{1,12}$/i.test(lastSegment);
 }
 
 export function isDisallowedUploadMimeOrExtension(
