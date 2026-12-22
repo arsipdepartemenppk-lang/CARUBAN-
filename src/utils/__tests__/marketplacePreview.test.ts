@@ -1,10 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
+  extractImagesFromBundleCode,
   extractProductsFromBundleCode,
   extractStorePreviewFromHtml,
   normalizeExternalUrl,
 } from '../../server/marketplacePreviewRoutes';
-import { looksLikeWebpageUrl } from '../../components/marketplace/MarketplaceImage';
+import {
+  isLikelyIframeEmbeddable,
+  looksLikeWebpageUrl,
+} from '../../components/marketplace/MarketplaceImage';
 
 describe('marketplace store preview helpers', () => {
   it('normalizes valid external store URLs and rejects unsafe schemes', () => {
@@ -85,16 +89,17 @@ describe('marketplace store preview helpers', () => {
     expect(preview.storeAddress).toContain('Palimanan');
   });
 
-  it('extracts menu items including scientific price notation from CSR JS bundles and skips unbundled /src/ images', () => {
+  it('extracts menu items including scientific price notation and valid image paths from CSR JS bundles', () => {
     const jsCode = `
       const menus = [
         { id: 1, name: "Rice Bowl Chicken Katsu", price: 15e3, description: \`Ayam katsu renyah + saus teriyaki\`, badge: "Best Seller", image: "/src/assets/images/katsu.jpg" },
         { id: 2, name: 'Es Kopi Susu Gula Aren', price: 12000, description: 'Segar dingin nikmat', image: '/assets/kopi-123.webp' },
-        { id: 3, name: 'Rice Bowl Chicken Katsu', price: 15000 }
+        { id: 3, name: 'Rice Bowl Chicken Katsu', price: 15000 },
+        { id: 4, name: 'Paket Hemat', price: 18000, image: '/src/assets/images/no-ext-placeholder' }
       ];
     `;
     const items = extractProductsFromBundleCode(jsCode, 'https://rice-bowl.example.workers.dev', 'Pre-Order');
-    expect(items).toHaveLength(2);
+    expect(items).toHaveLength(3);
     expect(items[0]).toMatchObject({
       title: 'Rice Bowl Chicken Katsu',
       price: 15000,
@@ -103,8 +108,8 @@ describe('marketplace store preview helpers', () => {
       status: 'Pre-Order',
       promoBadge: 'Best Seller',
       description: 'Ayam katsu renyah + saus teriyaki',
+      imageUrl: 'https://rice-bowl.example.workers.dev/src/assets/images/katsu.jpg',
     });
-    expect(items[0].imageUrl).toBeUndefined();
     expect(items[1]).toMatchObject({
       title: 'Es Kopi Susu Gula Aren',
       price: 12000,
@@ -112,6 +117,21 @@ describe('marketplace store preview helpers', () => {
       category: 'Konsumsi & Katering',
       imageUrl: 'https://rice-bowl.example.workers.dev/assets/kopi-123.webp',
     });
+    expect(items[2].imageUrl).toBeUndefined();
+  });
+
+  it('extracts hero and logo image URLs from SPA JS bundles while ignoring placeholders', () => {
+    const jsCode = `
+      const cfg = {
+        logo: "/src/assets/images/logo.jpg",
+        hero: "/src/assets/images/hero_bowls.jpg",
+        placeholder: "/src/assets/images/placeholder.png",
+        dynamic: "/src/assets/images/\${name}.jpg"
+      };
+    `;
+    const images = extractImagesFromBundleCode(jsCode, 'https://rice-bowl.example.workers.dev');
+    expect(images.logoUrl).toBe('https://rice-bowl.example.workers.dev/src/assets/images/logo.jpg');
+    expect(images.heroImageUrl).toBe('https://rice-bowl.example.workers.dev/src/assets/images/hero_bowls.jpg');
   });
 
   it('distinguishes store webpage URLs from direct image URLs', () => {
@@ -119,5 +139,17 @@ describe('marketplace store preview helpers', () => {
     expect(looksLikeWebpageUrl('https://www.tokopedia.com/unit-usaha')).toBe(true);
     expect(looksLikeWebpageUrl('https://cdn.example.com/product.jpg')).toBe(false);
     expect(looksLikeWebpageUrl('https://res.cloudinary.com/demo/image/upload/v1/sample')).toBe(false);
+  });
+
+  it('identifies likely iframe-embeddable store websites vs known frame-blocking platforms', () => {
+    expect(isLikelyIframeEmbeddable('https://rice-bowl.arsipdepartemenppk.workers.dev/')).toBe(true);
+    expect(isLikelyIframeEmbeddable('https://toko.pelajarcirebon.id')).toBe(true);
+    expect(isLikelyIframeEmbeddable('https://shopee.co.id/toko-saya')).toBe(false);
+    expect(isLikelyIframeEmbeddable('https://www.tokopedia.com/unit-usaha')).toBe(false);
+    expect(isLikelyIframeEmbeddable('https://instagram.com/tokosaya')).toBe(false);
+    expect(isLikelyIframeEmbeddable('https://linktr.ee/tokosaya')).toBe(false);
+    expect(isLikelyIframeEmbeddable('https://wa.me/628123456789')).toBe(false);
+    expect(isLikelyIframeEmbeddable('https://cdn.example.com/menu.jpg')).toBe(false);
+    expect(isLikelyIframeEmbeddable('javascript:alert(1)')).toBe(false);
   });
 });

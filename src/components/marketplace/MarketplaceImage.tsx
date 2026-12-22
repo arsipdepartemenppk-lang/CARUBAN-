@@ -36,6 +36,25 @@ const KNOWN_STORE_DOMAINS = [
   's.id',
 ];
 
+export const KNOWN_BLOCKED_IFRAME_DOMAINS = [
+  'shopee.co.id',
+  'shopee.com',
+  's.shopee.co.id',
+  'shp.ee',
+  'tokopedia.com',
+  'lazada.co.id',
+  'bukalapak.com',
+  'blibli.com',
+  'tiktok.com',
+  'vt.tiktok.com',
+  'instagram.com',
+  'facebook.com',
+  'fb.com',
+  'linktr.ee',
+  'wa.me',
+  'wa.link',
+];
+
 export interface HomepageLinkItem {
   label: string;
   url: string;
@@ -155,6 +174,19 @@ export function detectStorePlatformLabel(host: string): string {
   return 'Website Toko';
 }
 
+export function isLikelyIframeEmbeddable(raw?: string): boolean {
+  const normalized = normalizeStoreInputUrl(raw);
+  if (!normalized || normalized.startsWith('/')) return false;
+  if (!looksLikeWebpageUrl(normalized)) return false;
+  try {
+    const host = new URL(normalized).hostname.toLowerCase().replace(/^www\./, '');
+    if (!host) return false;
+    return !KNOWN_BLOCKED_IFRAME_DOMAINS.some((d) => host === d || host.endsWith(`.${d}`));
+  } catch {
+    return false;
+  }
+}
+
 export function primeStorePreviewCache(url: string, data: StorePreviewData): void {
   const normalized = normalizeStoreInputUrl(url);
   if (!normalized || normalized.startsWith('/')) return;
@@ -260,6 +292,40 @@ interface MarketplaceImageProps {
 
 const VIRTUAL_STOREFRONT_WIDTH = 430;
 
+const StoreFaviconIcon: React.FC<{
+  src?: string;
+  alt: string;
+  className?: string;
+  fallbackSize?: number;
+}> = ({ src, alt, className, fallbackSize = 20 }) => {
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
+
+  if (!src || failed) {
+    return <Store size={fallbackSize} className="text-emerald-500 shrink-0" />;
+  }
+
+  return (
+    <img
+      src={src}
+      alt={alt}
+      referrerPolicy="no-referrer"
+      onLoad={(e) => {
+        const img = e.currentTarget as HTMLImageElement;
+        // Google S2 returns a blurry 16x16 generic globe when a domain has no favicon
+        if (src.includes('google.com/s2/favicons') && img.naturalWidth > 0 && img.naturalWidth <= 16) {
+          setFailed(true);
+        }
+      }}
+      onError={() => setFailed(true)}
+      className={cn('w-full h-full object-contain', className)}
+    />
+  );
+};
+
 interface LiveScaledStoreIframeProps {
   url: string;
   title: string;
@@ -279,6 +345,11 @@ const LiveScaledStoreIframe: React.FC<LiveScaledStoreIframeProps> = ({
 
   useEffect(() => {
     setLoaded(false);
+    // Avoid keeping a slow/cross-origin storefront permanently covered by the spinner
+    const timer = window.setTimeout(() => {
+      setLoaded(true);
+    }, 4500);
+    return () => window.clearTimeout(timer);
   }, [url]);
 
   useEffect(() => {
@@ -314,7 +385,7 @@ const LiveScaledStoreIframe: React.FC<LiveScaledStoreIframeProps> = ({
       className={cn('relative w-full h-full overflow-hidden bg-white dark:bg-zinc-950', className)}
     >
       {!loaded && (
-        <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-[var(--bg-app)]">
+        <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-[var(--bg-app)]/90 backdrop-blur-[2px] pointer-events-none">
           <div className="w-6 h-6 border-2 border-emerald-500 border-t-transparent rounded-full animate-spin" />
           <span className="text-[10px] font-semibold text-[var(--text-muted)]">
             Memuat tampilan toko asli...
@@ -327,7 +398,7 @@ const LiveScaledStoreIframe: React.FC<LiveScaledStoreIframeProps> = ({
         title={title}
         sandbox="allow-scripts allow-same-origin allow-forms"
         referrerPolicy="no-referrer"
-        loading="lazy"
+        loading="eager"
         scrolling="no"
         onLoad={() => setLoaded(true)}
         onError={() => onErrorFallback?.()}
@@ -361,33 +432,52 @@ export const MarketplaceImage: React.FC<MarketplaceImageProps> = ({
   }, [storeUrl, safeDirect]);
 
   const storeHost = useMemo(() => extractHostname(safeStore || safeDirect), [safeStore, safeDirect]);
+  const likelyEmbeddable = useMemo(() => isLikelyIframeEmbeddable(safeStore), [safeStore]);
 
-  const initialStage = useMemo<'direct' | 'proxy' | 'resolve' | 'live' | 'icon' | 'fallback'>(() => {
+  const initialStage = useMemo<
+    'direct' | 'proxy' | 'resolve' | 'live' | 'resolved-direct' | 'icon' | 'fallback'
+  >(() => {
     if (safeDirect && !looksLikeWebpageUrl(safeDirect)) return 'direct';
-    if (safeStore) return 'resolve';
+    if (safeStore) {
+      const cached = previewCache.get(safeStore);
+      if (cached) {
+        if (cached.iframeAllowed) return 'live';
+        if (cached.imageUrl) return 'resolved-direct';
+        return storeHost ? 'icon' : 'fallback';
+      }
+      if (likelyEmbeddable) return 'live';
+      return 'resolve';
+    }
     if (safeDirect) return 'direct';
     return 'fallback';
-  }, [safeDirect, safeStore]);
+  }, [safeDirect, safeStore, likelyEmbeddable, storeHost]);
 
   const [stage, setStage] = useState<
     'direct' | 'proxy' | 'resolve' | 'live' | 'resolved-direct' | 'resolved-proxy' | 'icon' | 'fallback'
   >(initialStage);
-  const [resolved, setResolved] = useState<StorePreviewData | null>(null);
+  const [resolved, setResolved] = useState<StorePreviewData | null>(() =>
+    safeStore ? previewCache.get(safeStore) || null : null
+  );
   const [resolving, setResolving] = useState(false);
 
   useEffect(() => {
     setStage(initialStage);
-    setResolved(null);
+    setResolved(safeStore ? previewCache.get(safeStore) || null : null);
     setResolving(false);
   }, [safeDirect, safeStore, initialStage]);
 
   useEffect(() => {
-    if (stage !== 'resolve' || !safeStore) return;
+    if (!safeStore || (stage !== 'resolve' && stage !== 'live')) return;
+    // Skip redundant fetch if we already resolved this store URL
+    if (stage === 'live' && resolved) return;
     let active = true;
 
     const applyEntry = (entry: StorePreviewData | null) => {
       if (!entry) {
-        setStage(storeHost ? 'icon' : 'fallback');
+        // Keep displaying the live storefront iframe if server preview is unavailable
+        if (stage === 'resolve') {
+          setStage(likelyEmbeddable ? 'live' : storeHost ? 'icon' : 'fallback');
+        }
         return;
       }
       setResolved(entry);
@@ -408,9 +498,10 @@ export const MarketplaceImage: React.FC<MarketplaceImageProps> = ({
       return;
     }
 
+    const delay = stage === 'live' ? 150 : 300;
     const timer = window.setTimeout(() => {
       if (!active) return;
-      setResolving(true);
+      if (stage === 'resolve') setResolving(true);
       fetchStorePreviewCached(safeStore)
         .then((entry) => {
           if (!active) return;
@@ -418,18 +509,20 @@ export const MarketplaceImage: React.FC<MarketplaceImageProps> = ({
         })
         .catch(() => {
           if (!active) return;
-          setStage(storeHost ? 'icon' : 'fallback');
+          if (stage === 'resolve') {
+            setStage(likelyEmbeddable ? 'live' : storeHost ? 'icon' : 'fallback');
+          }
         })
         .finally(() => {
-          if (active) setResolving(false);
+          if (active && stage === 'resolve') setResolving(false);
         });
-    }, 350);
+    }, delay);
 
     return () => {
       active = false;
       window.clearTimeout(timer);
     };
-  }, [stage, safeStore, storeHost]);
+  }, [stage, safeStore, storeHost, likelyEmbeddable, resolved]);
 
   if (stage === 'direct' && safeDirect) {
     return (
@@ -559,27 +652,24 @@ export const MarketplaceImage: React.FC<MarketplaceImageProps> = ({
       resolved?.faviconUrl ||
       `https://www.google.com/s2/favicons?domain=${encodeURIComponent(storeHost)}&sz=128`;
     const platform = resolved?.platformName || detectStorePlatformLabel(storeHost);
+    const displayTitle = resolved?.title || resolved?.siteName || storeName || alt || storeHost;
     return (
       <div className="w-full h-full flex flex-col bg-gradient-to-br from-emerald-500/10 via-[var(--bg-card)] to-teal-500/10 text-left overflow-hidden">
         <div className="flex-1 flex flex-col items-center justify-center gap-2 px-3 pt-4 pb-2 text-center min-h-0">
           <div className="w-12 h-12 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-main)] shadow-sm flex items-center justify-center overflow-hidden p-1.5 shrink-0">
-            <img
+            <StoreFaviconIcon
               src={iconSrc}
-              alt={resolved?.siteName || storeHost || alt}
-              referrerPolicy="no-referrer"
-              onError={(e) => {
-                (e.currentTarget as HTMLImageElement).style.display = 'none';
-              }}
-              className="w-full h-full object-contain"
+              alt={displayTitle}
+              fallbackSize={22}
             />
           </div>
           {!compact && (
             <div className="min-w-0 max-w-full space-y-0.5">
-              <p className="text-[11px] font-black text-[var(--text-main)] truncate max-w-[210px]">
-                {resolved?.title || resolved?.siteName || storeHost}
+              <p className="text-[11px] font-black text-[var(--text-main)] truncate max-w-[220px]">
+                {displayTitle}
               </p>
               {resolved?.description ? (
-                <p className="text-[10px] text-[var(--text-muted)] line-clamp-2 leading-tight max-w-[225px]">
+                <p className="text-[10px] text-[var(--text-muted)] line-clamp-2 leading-tight max-w-[235px]">
                   {resolved.description}
                 </p>
               ) : (
@@ -648,13 +738,15 @@ export const StorefrontHomepagePreview: React.FC<StorefrontHomepagePreviewProps>
   }, [storeUrl]);
 
   const host = useMemo(() => extractHostname(normalizedStore), [normalizedStore]);
+  const canTryLive = useMemo(() => isLikelyIframeEmbeddable(normalizedStore), [normalizedStore]);
   const [preview, setPreview] = useState<StorePreviewData | null>(() =>
     normalizedStore ? previewCache.get(normalizedStore) || null : null
   );
   const [loading, setLoading] = useState(false);
   const [viewMode, setViewMode] = useState<'storefront' | 'live'>(() => {
     const cached = normalizedStore ? previewCache.get(normalizedStore) : null;
-    return cached?.iframeAllowed ? 'live' : 'storefront';
+    if (cached) return cached.iframeAllowed ? 'live' : 'storefront';
+    return canTryLive ? 'live' : 'storefront';
   });
   const [heroImgStage, setHeroImgStage] = useState<'direct' | 'proxy' | 'none'>('direct');
 
@@ -675,29 +767,27 @@ export const StorefrontHomepagePreview: React.FC<StorefrontHomepagePreviewProps>
       return;
     }
 
-    setViewMode('storefront');
+    setViewMode(canTryLive ? 'live' : 'storefront');
     let active = true;
     const timer = window.setTimeout(() => {
       if (!active) return;
       setLoading(true);
       fetchStorePreviewCached(normalizedStore)
         .then((data) => {
-          if (!active) return;
+          if (!active || !data) return;
           setPreview(data);
-          if (data?.iframeAllowed) {
-            setViewMode('live');
-          }
+          setViewMode(data.iframeAllowed ? 'live' : 'storefront');
         })
         .finally(() => {
           if (active) setLoading(false);
         });
-    }, 350);
+    }, 200);
 
     return () => {
       active = false;
       window.clearTimeout(timer);
     };
-  }, [normalizedStore]);
+  }, [normalizedStore, canTryLive]);
 
   const handleRefresh = async () => {
     if (!normalizedStore || loading) return;
@@ -708,6 +798,8 @@ export const StorefrontHomepagePreview: React.FC<StorefrontHomepagePreviewProps>
       if (data) {
         setPreview(data);
         setViewMode(data.iframeAllowed ? 'live' : 'storefront');
+      } else if (canTryLive) {
+        setViewMode('live');
       }
     } finally {
       setLoading(false);
@@ -754,7 +846,7 @@ export const StorefrontHomepagePreview: React.FC<StorefrontHomepagePreviewProps>
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          {preview?.iframeAllowed && (
+          {(preview ? preview.iframeAllowed : canTryLive) && (
             <button
               type="button"
               onClick={() => setViewMode((m) => (m === 'storefront' ? 'live' : 'storefront'))}
@@ -792,14 +884,14 @@ export const StorefrontHomepagePreview: React.FC<StorefrontHomepagePreviewProps>
       </div>
 
       {/* Live Website Frame matching the actual store page */}
-      {viewMode === 'live' && preview?.iframeAllowed ? (
-        <div className={cn('relative bg-white dark:bg-zinc-950 w-full', compact ? 'h-64 sm:h-72' : 'h-80 sm:h-[420px]')}>
+      {viewMode === 'live' && (preview ? preview.iframeAllowed : canTryLive) ? (
+        <div className={cn('relative bg-white dark:bg-zinc-950 w-full', compact ? 'h-72 sm:h-80' : 'h-[400px] sm:h-[460px]')}>
           <iframe
-            src={preview.sourceUrl || normalizedStore}
+            src={preview?.sourceUrl || normalizedStore}
             title={`Halaman Utama ${displaySiteName}`}
             sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
             referrerPolicy="no-referrer"
-            loading="lazy"
+            loading="eager"
             className="w-full h-full border-0"
           />
         </div>
@@ -810,14 +902,10 @@ export const StorefrontHomepagePreview: React.FC<StorefrontHomepagePreviewProps>
           <div className="px-3.5 py-2.5 border-b border-[var(--border-main)] flex items-center justify-between gap-2 bg-gradient-to-r from-emerald-500/8 via-transparent to-teal-500/8">
             <div className="flex items-center gap-2.5 min-w-0">
               <div className="w-8 h-8 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] flex items-center justify-center overflow-hidden p-1 shrink-0">
-                <img
+                <StoreFaviconIcon
                   src={iconSrc}
                   alt={displaySiteName}
-                  referrerPolicy="no-referrer"
-                  onError={(e) => {
-                    (e.currentTarget as HTMLImageElement).style.display = 'none';
-                  }}
-                  className="w-full h-full object-contain"
+                  fallbackSize={16}
                 />
               </div>
               <div className="min-w-0">

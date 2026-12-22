@@ -94,6 +94,7 @@ async function safeFetchWithRedirects(
   opts: {
     timeoutMs: number;
     accept: string;
+    method?: 'GET' | 'HEAD';
     headers?: Record<string, string>;
     userAgent?: string;
   }
@@ -107,6 +108,7 @@ async function safeFetchWithRedirects(
     let response: Response;
     try {
       response = await fetch(checkedUrl.toString(), {
+        method: opts.method || 'GET',
         signal: controller.signal,
         redirect: 'manual',
         headers: {
@@ -360,7 +362,11 @@ export function extractProductsFromBundleCode(code: string, baseUrl: string, fal
     const rawCat = parseJsStringField(chunk, ['category', 'kategori']) || '';
     const rawImage = parseJsStringField(chunk, ['image', 'imageUrl', 'img', 'photo', 'thumbnail']);
     let imageUrl = '';
-    if (rawImage && !rawImage.startsWith('/src/') && !rawImage.includes('${')) {
+    if (
+      rawImage &&
+      !rawImage.includes('${') &&
+      (IMAGE_EXT_RE.test(rawImage) || /^https?:\/\//i.test(rawImage))
+    ) {
       imageUrl = resolveSafeCandidateUrl(rawImage, baseUrl);
     }
 
@@ -381,6 +387,72 @@ export function extractProductsFromBundleCode(code: string, baseUrl: string, fal
   }
 
   return results;
+}
+
+export function extractImagesFromBundleCode(
+  code: string,
+  baseUrl: string
+): { heroImageUrl: string; logoUrl: string } {
+  const candidateRe = /["'`]((?:https?:\/\/[^"'`\s\\]+|\/(?:src\/)?(?:assets|images|img|media|static|uploads)\/[^"'`\s\\]+)\.(?:jpe?g|png|webp|avif)(?:\?[^"'`\s\\]*)?)["'`]/gi;
+  const seen = new Set<string>();
+  const allCandidates: Array<{ raw: string; abs: string }> = [];
+  let match: RegExpExecArray | null;
+  let scanned = 0;
+
+  while ((match = candidateRe.exec(code)) !== null && scanned < 200) {
+    scanned++;
+    const raw = (match[1] || '').trim();
+    if (!raw || raw.includes('${') || /node_modules|spacer|pixel|1x1|blank|placeholder/i.test(raw)) {
+      continue;
+    }
+    const abs = resolveSafeCandidateUrl(raw, baseUrl);
+    if (!abs || seen.has(abs)) continue;
+    seen.add(abs);
+    allCandidates.push({ raw, abs });
+  }
+
+  const logoCandidate = allCandidates.find((c) => /(?:logo|brand|emblem|avatar|apple-touch|favicon|icon)/i.test(c.raw));
+  const heroCandidate =
+    allCandidates.find((c) => /(?:hero|banner|cover|header|showcase|featured)/i.test(c.raw)) ||
+    allCandidates.find((c) => c.abs !== logoCandidate?.abs && /(?:menu|product|produk|bowl|food|makanan|foto|photo)/i.test(c.raw)) ||
+    allCandidates.find((c) => c.abs !== logoCandidate?.abs) ||
+    allCandidates[0];
+
+  return {
+    heroImageUrl: heroCandidate?.abs || '',
+    logoUrl: logoCandidate?.abs || '',
+  };
+}
+
+async function isReachableImageUrl(candidateUrl: string): Promise<boolean> {
+  if (!candidateUrl) return false;
+  try {
+    const headResult = await safeFetchWithRedirects(candidateUrl, {
+      method: 'HEAD',
+      timeoutMs: 2500,
+      accept: 'image/avif,image/webp,image/*,*/*;q=0.8',
+    });
+    const ct = String(headResult.response.headers.get('content-type') || '').toLowerCase();
+    headResult.clearTimer();
+    if (headResult.response.ok && ct.startsWith('image/')) {
+      return true;
+    }
+    if (headResult.response.status === 405 || headResult.response.status === 403) {
+      const getResult = await safeFetchWithRedirects(candidateUrl, {
+        method: 'GET',
+        timeoutMs: 2500,
+        accept: 'image/avif,image/webp,image/*,*/*;q=0.8',
+        headers: { Range: 'bytes=0-1024' },
+      });
+      const getCt = String(getResult.response.headers.get('content-type') || '').toLowerCase();
+      getResult.response.body?.cancel?.().catch(() => {});
+      getResult.clearTimer();
+      return getResult.response.ok && getCt.startsWith('image/');
+    }
+    return false;
+  } catch {
+    return false;
+  }
 }
 
 function extractSameOriginModuleScriptUrls(html: string, finalUrl: string): string[] {
@@ -858,12 +930,16 @@ export function registerMarketplacePreviewRoutes(
         });
       }
 
-      // If few/no products came from HTML/JSON-LD, safely inspect same-origin SPA JS bundle(s) for menu/product data
+      // Safely inspect same-origin SPA JS bundle(s) for menu/product data, hero/logo images, hours, and WA
       let detectedProducts = [...bestExtracted.detectedProducts];
       let extraHours = bestExtracted.storeHours;
       let extraWhatsapp = bestExtracted.whatsapp;
+      let bundleHeroImage = '';
+      let bundleLogoImage = '';
 
-      if (detectedProducts.length === 0 && bestHtml) {
+      const needsBundleImage =
+        !bestExtracted.imageUrl || bestExtracted.iconUrl === bestExtracted.faviconUrl;
+      if ((detectedProducts.length === 0 || needsBundleImage) && bestHtml) {
         const scriptUrls = extractSameOriginModuleScriptUrls(bestHtml, bestFinalUrl);
         for (const scriptUrl of scriptUrls) {
           try {
@@ -876,13 +952,20 @@ export function registerMarketplacePreviewRoutes(
               continue;
             }
             const jsCode = await readLimitedText(response, clearTimer, 750_000, false);
-            const bundleProducts = extractProductsFromBundleCode(
-              jsCode,
-              bestFinalUrl,
-              bestExtracted.suggestedStatus
-            );
-            if (bundleProducts.length > 0) {
-              detectedProducts = bundleProducts;
+            if (detectedProducts.length === 0) {
+              const bundleProducts = extractProductsFromBundleCode(
+                jsCode,
+                bestFinalUrl,
+                bestExtracted.suggestedStatus
+              );
+              if (bundleProducts.length > 0) {
+                detectedProducts = bundleProducts;
+              }
+            }
+            if (needsBundleImage && (!bundleHeroImage || !bundleLogoImage)) {
+              const imgs = extractImagesFromBundleCode(jsCode, bestFinalUrl);
+              if (!bundleHeroImage && imgs.heroImageUrl) bundleHeroImage = imgs.heroImageUrl;
+              if (!bundleLogoImage && imgs.logoUrl) bundleLogoImage = imgs.logoUrl;
             }
             if (!extraHours) {
               extraHours = extractStoreHoursFromCodeOrHtml(jsCode);
@@ -890,15 +973,40 @@ export function registerMarketplacePreviewRoutes(
             if (!extraWhatsapp) {
               extraWhatsapp = extractIndonesianWhatsapp(jsCode);
             }
-            if (detectedProducts.length > 0) break;
+            if (detectedProducts.length > 0 && (!needsBundleImage || (bundleHeroImage && bundleLogoImage))) {
+              break;
+            }
           } catch {
             // ignore script inspection failures safely
           }
         }
       }
 
+      // Validate candidate /src/ asset paths so standard Vite builds don't emit dead SPA-fallback URLs
+      const sampleSrcProduct = detectedProducts.find((p) => p.imageUrl && /\/src\//i.test(p.imageUrl));
+      const [heroReachable, logoReachable, srcProductsReachable] = await Promise.all([
+        !bestExtracted.imageUrl && bundleHeroImage ? isReachableImageUrl(bundleHeroImage) : Promise.resolve(false),
+        bestExtracted.iconUrl === bestExtracted.faviconUrl && bundleLogoImage
+          ? isReachableImageUrl(bundleLogoImage)
+          : Promise.resolve(false),
+        sampleSrcProduct?.imageUrl ? isReachableImageUrl(sampleSrcProduct.imageUrl) : Promise.resolve(true),
+      ]);
+
+      if (!srcProductsReachable) {
+        detectedProducts = detectedProducts.map((p) =>
+          p.imageUrl && /\/src\//i.test(p.imageUrl) ? { ...p, imageUrl: undefined } : p
+        );
+      }
+
+      const verifiedHero = heroReachable ? bundleHeroImage : '';
+      const verifiedLogo = logoReachable ? bundleLogoImage : '';
       const firstDetected = detectedProducts[0];
-      const bestImage = bestExtracted.imageUrl || firstDetected?.imageUrl || '';
+      const firstProductWithImg = detectedProducts.find((p) => Boolean(p.imageUrl));
+      const bestImage = bestExtracted.imageUrl || verifiedHero || firstProductWithImg?.imageUrl || '';
+      const bestIcon =
+        bestExtracted.iconUrl && bestExtracted.iconUrl !== bestExtracted.faviconUrl
+          ? bestExtracted.iconUrl
+          : verifiedLogo || bestExtracted.faviconUrl;
       const bestPrice = bestExtracted.price ?? firstDetected?.price;
       const bestCategory =
         firstDetected?.category && firstDetected.category !== 'Lainnya'
@@ -924,6 +1032,7 @@ export function registerMarketplacePreviewRoutes(
           suggestedUnit: bestUnit,
           price: bestPrice,
           imageUrl: bestImage,
+          iconUrl: bestIcon,
           proxiedImageUrl: bestImage
             ? `/api/marketplace/image-proxy?url=${encodeURIComponent(bestImage)}`
             : '',
