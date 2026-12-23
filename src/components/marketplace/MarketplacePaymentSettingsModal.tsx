@@ -18,10 +18,13 @@ import { handleFirestoreError, OperationType } from '../../utils/firebaseUtils';
 import { useToast } from '../Toast';
 import { cn } from '../../lib/utils';
 import {
+  DEFAULT_COMMISSION_SETTINGS,
   DEFAULT_PAYMENT_CONFIG,
   type BankAccountEntry,
   type EWalletEntry,
   type GatewayConfigStatus,
+  type GatewayFeePayer,
+  type MarketplaceCommissionSettings,
   type MarketplacePaymentConfig,
 } from '../../types/marketplacePayment';
 
@@ -55,6 +58,12 @@ export const MarketplacePaymentSettingsModal: React.FC<MarketplacePaymentSetting
   const [isRefreshingStatus, setIsRefreshingStatus] = useState(false);
   const [copiedWebhook, setCopiedWebhook] = useState(false);
 
+  // Commission & Kas Aplikasi rules (stored on server marketplace_payment_settings)
+  const [commissionPercent, setCommissionPercent] = useState<string>('2');
+  const [commissionCapRp, setCommissionCapRp] = useState<string>('0');
+  const [exemptPcUnit, setExemptPcUnit] = useState<boolean>(true);
+  const [gatewayFeePayer, setGatewayFeePayer] = useState<GatewayFeePayer>('buyer');
+
   const fallbackWebhookUrl =
     typeof window !== 'undefined'
       ? `${window.location.origin}/api/marketplace/payment/webhook/xendit`
@@ -71,7 +80,14 @@ export const MarketplacePaymentSettingsModal: React.FC<MarketplacePaymentSetting
         onGatewayStatusUpdated?.({
           activeProvider: data.activeProvider || 'manual',
           providers: data.providers,
+          ...(data.commissionSettings ? { commissionSettings: data.commissionSettings } : {}),
         });
+        if (data.commissionSettings) {
+          setCommissionPercent(String(data.commissionSettings.commission_percent ?? 2));
+          setCommissionCapRp(String(data.commissionSettings.commission_cap_rp ?? 0));
+          setExemptPcUnit(Boolean(data.commissionSettings.exempt_pc_unit));
+          setGatewayFeePayer(data.commissionSettings.gateway_fee_payer === 'seller' ? 'seller' : 'buyer');
+        }
         showToast('Status koneksi gateway server diperbarui.', 'success');
       } else {
         showToast('Gagal memeriksa status server pembayaran.', 'error');
@@ -103,7 +119,31 @@ export const MarketplacePaymentSettingsModal: React.FC<MarketplacePaymentSetting
     setEWallets(currentConfig?.eWallets ? currentConfig.eWallets.map((w) => ({ ...w })) : []);
     setCodEnabled(currentConfig?.codEnabled ?? true);
     setInstructions(currentConfig?.instructions ?? DEFAULT_PAYMENT_CONFIG.instructions ?? '');
-  }, [isOpen, currentConfig]);
+
+    const initialComm = gatewayStatus.commissionSettings || DEFAULT_COMMISSION_SETTINGS;
+    setCommissionPercent(String(initialComm.commission_percent ?? 2));
+    setCommissionCapRp(String(initialComm.commission_cap_rp ?? 0));
+    setExemptPcUnit(Boolean(initialComm.exempt_pc_unit ?? true));
+    setGatewayFeePayer(initialComm.gateway_fee_payer === 'seller' ? 'seller' : 'buyer');
+
+    let cancelled = false;
+    authFetch('/api/marketplace/payment/settings')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (cancelled || !data?.ok || !data.settings) return;
+        const s: MarketplaceCommissionSettings = data.settings;
+        setCommissionPercent(String(s.commission_percent ?? 2));
+        setCommissionCapRp(String(s.commission_cap_rp ?? 0));
+        setExemptPcUnit(Boolean(s.exempt_pc_unit));
+        setGatewayFeePayer(s.gateway_fee_payer === 'seller' ? 'seller' : 'buyer');
+      })
+      .catch(() => {
+        // Keep defaults
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, currentConfig, gatewayStatus.commissionSettings]);
 
   if (!isOpen) return null;
 
@@ -140,9 +180,48 @@ export const MarketplacePaymentSettingsModal: React.FC<MarketplacePaymentSetting
         updatedBy: userUid,
       };
 
+      const parsedPct = Number(commissionPercent);
+      const parsedCap = Number(commissionCapRp);
+      if (!Number.isFinite(parsedPct) || parsedPct < 0 || parsedPct > 25) {
+        showToast('Persentase komisi platform harus di antara 0% sampai 25%.', 'error');
+        setIsSaving(false);
+        return;
+      }
+      if (!Number.isFinite(parsedCap) || parsedCap < 0 || parsedCap > 50_000_000) {
+        showToast('Batas maksimal komisi per transaksi tidak valid.', 'error');
+        setIsSaving(false);
+        return;
+      }
+
+      const commRes = await authFetch('/api/marketplace/payment/settings', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          commission_percent: Math.round(parsedPct * 100) / 100,
+          commission_cap_rp: Math.round(parsedCap),
+          exempt_pc_unit: exemptPcUnit,
+          gateway_fee_payer: gatewayFeePayer,
+        }),
+      });
+      const commData = await commRes.json().catch(() => ({}));
+      if (!commRes.ok || !commData?.ok) {
+        showToast(
+          commData?.error || 'Gagal menyimpan aturan komisi di server.',
+          'error'
+        );
+        setIsSaving(false);
+        return;
+      }
+      if (commData.settings) {
+        onGatewayStatusUpdated?.({
+          ...gatewayStatus,
+          commissionSettings: commData.settings,
+        });
+      }
+
       await setDoc(doc(db, 'marketplace_payment_config', 'official'), payload);
       onSaved(payload);
-      showToast('Pengaturan pembayaran Marketplace Pimpinan berhasil disimpan.', 'success');
+      showToast('Pengaturan gateway & aturan komisi berhasil disimpan.', 'success');
       onClose();
     } catch (error) {
       try {
@@ -293,6 +372,86 @@ export const MarketplacePaymentSettingsModal: React.FC<MarketplacePaymentSetting
               <p className="text-[10px] text-[var(--text-muted)] leading-relaxed">
                 Kunci rahasia dan token callback wajib disimpan di panel <strong>Secrets / Environment Server</strong>, bukan di formulir aplikasi.
               </p>
+            </div>
+          </div>
+
+          {/* Aturan Komisi & Kas Aplikasi */}
+          <div className="p-3.5 rounded-2xl bg-[var(--bg-app)] border border-emerald-500/25 space-y-3">
+            <div>
+              <p className="font-bold text-[var(--text-main)]">Aturan Komisi & Kas Aplikasi</p>
+              <p className="text-[10px] text-[var(--text-muted)]">
+                Otomatis memotong komisi dari subtotal produk (tidak termasuk ongkir atau biaya layanan) ke Kas Caruban CORE.
+              </p>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <label className="font-semibold text-[11px] text-[var(--text-muted)] block">
+                  Persentase Komisi Platform (%)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={25}
+                  step={0.1}
+                  value={commissionPercent}
+                  onChange={(e) => setCommissionPercent(e.target.value)}
+                  className="w-full h-9 px-3 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-main)] tabular-nums"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="font-semibold text-[11px] text-[var(--text-muted)] block">
+                  Batas Maksimal Komisi / Transaksi (Rp)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  step={500}
+                  value={commissionCapRp}
+                  onChange={(e) => setCommissionCapRp(e.target.value)}
+                  placeholder="0 = tanpa batas"
+                  className="w-full h-9 px-3 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-main)] tabular-nums"
+                />
+                <span className="text-[10px] text-[var(--text-muted)] block">
+                  Isi 0 jika tanpa batas maksimal.
+                </span>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-start">
+              <label className="flex items-start gap-2.5 p-2.5 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={exemptPcUnit}
+                  onChange={(e) => setExemptPcUnit(e.target.checked)}
+                  className="w-4 h-4 mt-0.5 accent-emerald-600 rounded shrink-0"
+                />
+                <span className="leading-snug">
+                  <strong className="block text-[11px] text-[var(--text-main)]">
+                    Bebaskan Komisi Unit Resmi PC
+                  </strong>
+                  <span className="text-[10px] text-[var(--text-muted)]">
+                    Khusus unit PC = 0%; unit PAC, PK, dan PR tetap kena {commissionPercent || '0'}%.
+                  </span>
+                </span>
+              </label>
+              <div className="space-y-1">
+                <label className="font-semibold text-[11px] text-[var(--text-muted)] block">
+                  Penanggung Biaya Gateway
+                </label>
+                <select
+                  value={gatewayFeePayer}
+                  onChange={(e) =>
+                    setGatewayFeePayer(e.target.value === 'seller' ? 'seller' : 'buyer')
+                  }
+                  className="w-full h-9 px-3 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-main)]"
+                >
+                  <option value="buyer">Pembeli (ditampilkan sebagai Biaya Layanan)</option>
+                  <option value="seller">Ditanggung Penjual / Platform</option>
+                </select>
+                <span className="text-[10px] text-[var(--text-muted)] block">
+                  Jika dibebankan ke pembeli, biaya Xendit/Midtrans tidak memotong komisi {commissionPercent || '0'}%.
+                </span>
+              </div>
             </div>
           </div>
 

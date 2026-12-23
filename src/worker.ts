@@ -8,6 +8,7 @@ interface AssetsFetcher {
 interface D1PreparedStatementLike {
   bind(...values: unknown[]): D1PreparedStatementLike;
   first<T = Record<string, unknown>>(): Promise<T | null>;
+  all<T = Record<string, unknown>>(): Promise<{ results: T[] }>;
   run(): Promise<{ success: boolean; meta?: { changes?: number } }>;
 }
 
@@ -49,10 +50,46 @@ interface AuthenticatedUser {
   role?: string;
 }
 
+type UnitTier = 'PC' | 'PAC' | 'PK' | 'PR';
+type GatewayFeePayer = 'buyer' | 'seller';
+type OrderLedgerStatus = 'NONE' | 'HELD' | 'POSTED' | 'REVERSED';
+
+interface CommissionSettingsRow {
+  commission_percent: number;
+  commission_cap_rp: number;
+  exempt_pc_unit: boolean;
+  gateway_fee_payer: GatewayFeePayer;
+  updated_by?: string | null;
+  updated_at?: string;
+}
+
+const DEFAULT_COMMISSION_SETTINGS_SERVER: CommissionSettingsRow = {
+  commission_percent: 2,
+  commission_cap_rp: 0,
+  exempt_pc_unit: true,
+  gateway_fee_payer: 'buyer',
+};
+
+const GATEWAY_FEE_RATE = 0.007;
+
+interface OrderCommissionSnapshot {
+  unit_tier: UnitTier;
+  subtotal_amount_rp: number;
+  shipping_amount_rp: number;
+  gateway_fee_rp: number;
+  unique_code_rp: number;
+  gross_amount_rp: number;
+  commission_percent_snapshot: number;
+  commission_amount_rp: number;
+  seller_net_amount_rp: number;
+}
+
 interface PaymentRow {
   order_id: string;
   buyer_uid: string;
   seller_uid: string | null;
+  seller_unit_id?: string | null;
+  unit_tier?: string | null;
   item_id: string;
   item_title: string;
   provider: string;
@@ -61,10 +98,21 @@ interface PaymentRow {
   shipping_fee: number;
   unique_code: number;
   total_amount: number;
+  subtotal_amount_rp?: number | null;
+  shipping_amount_rp?: number | null;
+  gateway_fee_rp?: number | null;
+  gross_amount_rp?: number | null;
+  commission_percent_snapshot?: number | null;
+  commission_amount_rp?: number | null;
+  seller_net_amount_rp?: number | null;
+  payment_ref_id?: string | null;
+  ledger_status?: string | null;
   status: string;
   payment_url: string | null;
   external_id: string | null;
   snap_token: string | null;
+  payment_channel?: string | null;
+  fulfillment_status?: string | null;
   expires_at: string;
   paid_at: string | null;
   created_at: string;
@@ -239,6 +287,125 @@ function randomUniqueCode(): number {
     crypto.getRandomValues(arr);
   } while (arr[0] >= maxValid);
   return 100 + (arr[0] % limit);
+}
+
+function randomHexId(prefix: string, byteLen = 10): string {
+  const arr = new Uint8Array(byteLen);
+  crypto.getRandomValues(arr);
+  let hex = '';
+  for (let i = 0; i < arr.length; i++) {
+    hex += arr[i].toString(16).padStart(2, '0');
+  }
+  return `${prefix}_${hex}`;
+}
+
+function normalizeUnitTier(raw: unknown): UnitTier {
+  const s = String(raw || '').trim().toUpperCase();
+  if (s === 'PC' || s === 'PAC' || s === 'PK' || s === 'PR') return s;
+  return 'PAC';
+}
+
+function calculateGatewayFeeRp(input: {
+  method: PaymentMethodId;
+  subtotalAmountRp: number;
+  shippingAmountRp: number;
+  feePayer: GatewayFeePayer;
+}): number {
+  if (input.feePayer !== 'buyer') return 0;
+  if (input.method !== 'xendit' && input.method !== 'midtrans') return 0;
+  const base =
+    Math.max(0, Math.round(input.subtotalAmountRp)) +
+    Math.max(0, Math.round(input.shippingAmountRp));
+  if (base < XENDIT_MIN_IDR_AMOUNT) return 0;
+  return Math.max(0, Math.round(base * GATEWAY_FEE_RATE));
+}
+
+function calculateCommissionSnapshot(input: {
+  subtotalAmountRp: number;
+  shippingAmountRp: number;
+  uniqueCodeRp?: number;
+  method: PaymentMethodId;
+  unitTier: UnitTier;
+  settings: Pick<
+    CommissionSettingsRow,
+    'commission_percent' | 'commission_cap_rp' | 'exempt_pc_unit' | 'gateway_fee_payer'
+  >;
+}): OrderCommissionSnapshot {
+  const subtotal = Math.max(0, Math.round(input.subtotalAmountRp));
+  const shipping = Math.max(0, Math.round(input.shippingAmountRp));
+  const uniqueCode = Math.max(0, Math.round(input.uniqueCodeRp || 0));
+  const tier = normalizeUnitTier(input.unitTier);
+  const pct = Math.max(0, Math.min(25, Number(input.settings.commission_percent) || 0));
+  const cap = Math.max(0, Math.round(Number(input.settings.commission_cap_rp) || 0));
+  const exemptPc = Boolean(input.settings.exempt_pc_unit);
+  const feePayer: GatewayFeePayer =
+    input.settings.gateway_fee_payer === 'seller' ? 'seller' : 'buyer';
+
+  const gatewayFee = calculateGatewayFeeRp({
+    method: input.method,
+    subtotalAmountRp: subtotal,
+    shippingAmountRp: shipping,
+    feePayer,
+  });
+
+  let commissionPercentSnapshot = pct;
+  let commissionAmountRp = 0;
+
+  if (exemptPc && tier === 'PC') {
+    commissionPercentSnapshot = 0;
+    commissionAmountRp = 0;
+  } else {
+    const raw = Math.round((subtotal * pct) / 100);
+    const capped = cap > 0 ? Math.min(raw, cap) : raw;
+    commissionAmountRp = Math.max(0, Math.min(subtotal, capped));
+  }
+
+  const sellerNetAmountRp = Math.max(0, subtotal - commissionAmountRp);
+  const grossAmountRp = subtotal + shipping + uniqueCode + gatewayFee;
+
+  return {
+    unit_tier: tier,
+    subtotal_amount_rp: subtotal,
+    shipping_amount_rp: shipping,
+    gateway_fee_rp: gatewayFee,
+    unique_code_rp: uniqueCode,
+    gross_amount_rp: grossAmountRp,
+    commission_percent_snapshot: commissionPercentSnapshot,
+    commission_amount_rp: commissionAmountRp,
+    seller_net_amount_rp: sellerNetAmountRp,
+  };
+}
+
+function canTransitionFulfillmentStatus(
+  paymentStatus: string,
+  currentFulfillment: string | null | undefined,
+  nextFulfillment: 'diproses' | 'selesai'
+): boolean {
+  if (paymentStatus !== 'lunas') return false;
+  const cur = currentFulfillment || 'menunggu';
+  if (nextFulfillment === 'diproses') return cur === 'menunggu';
+  if (nextFulfillment === 'selesai') return cur === 'diproses';
+  return false;
+}
+
+function computeEffectiveOrderStatus(
+  paymentStatus: string,
+  fulfillmentStatus?: string | null
+): GatewayOrderStatus | 'diproses' | 'selesai' {
+  if (paymentStatus === 'lunas') {
+    if (fulfillmentStatus === 'selesai') return 'selesai';
+    if (fulfillmentStatus === 'diproses') return 'diproses';
+  }
+  return paymentStatus as GatewayOrderStatus;
+}
+
+function extractXenditPaymentChannel(payload: Record<string, any>): string {
+  const channel = sanitizeText(payload.payment_channel, 40);
+  const method = sanitizeText(payload.payment_method, 40).replace(/_/g, ' ');
+  if (channel && method && channel.toUpperCase() !== method.toUpperCase()) {
+    return `${channel} · ${method}`.slice(0, 80);
+  }
+  return (channel || method || '').slice(0, 80);
 }
 
 async function sha512Hex(input: string): Promise<string> {
@@ -484,7 +651,9 @@ function verifyXenditWebhookMatch(
     total_amount: number;
   },
   payload: Record<string, any>
-): { ok: true; mappedStatus: GatewayOrderStatus } | { ok: false; reason: string } {
+):
+  | { ok: true; mappedStatus: GatewayOrderStatus; paidAt?: string | null; paymentChannel?: string }
+  | { ok: false; reason: string } {
   if (stored.provider !== 'xendit') {
     return { ok: false, reason: 'Transaksi ini tidak menggunakan gateway Xendit.' };
   }
@@ -512,7 +681,16 @@ function verifyXenditWebhookMatch(
       return { ok: false, reason: 'Nominal invoice tidak sesuai dengan total tagihan server.' };
     }
   }
-  return { ok: true, mappedStatus };
+  const paidAtRaw = typeof payload.paid_at === 'string' ? payload.paid_at.trim() : '';
+  const paidAt =
+    paidAtRaw && Number.isFinite(Date.parse(paidAtRaw)) ? new Date(paidAtRaw).toISOString() : null;
+  const paymentChannel = extractXenditPaymentChannel(payload);
+  return {
+    ok: true,
+    mappedStatus,
+    ...(paidAt ? { paidAt } : {}),
+    ...(paymentChannel ? { paymentChannel } : {}),
+  };
 }
 
 function verifyMidtransWebhookMatch(
@@ -545,6 +723,7 @@ function buildXenditInvoicePayload(input: {
   unitPrice: number;
   quantity: number;
   shippingFee: number;
+  gatewayFeeRp?: number;
   totalAmount: number;
   buyerName: string;
   buyerEmail?: string;
@@ -556,6 +735,9 @@ function buildXenditInvoicePayload(input: {
   ];
   if (input.shippingFee > 0) {
     items.push({ name: 'Ongkos Kirim', quantity: 1, price: input.shippingFee });
+  }
+  if (input.gatewayFeeRp && input.gatewayFeeRp > 0) {
+    items.push({ name: 'Biaya Layanan', quantity: 1, price: Math.round(input.gatewayFeeRp) });
   }
   const payload: Record<string, any> = {
     external_id: input.orderId,
@@ -572,10 +754,55 @@ function buildXenditInvoicePayload(input: {
   };
   if (input.appUrl) {
     const cleanBase = input.appUrl.replace(/\/+$/, '');
-    payload.success_redirect_url = `${cleanBase}/marketplace?order=${encodeURIComponent(input.orderId)}`;
-    payload.failure_redirect_url = `${cleanBase}/marketplace?order=${encodeURIComponent(input.orderId)}`;
+    const orderEnc = encodeURIComponent(input.orderId);
+    payload.success_redirect_url = `${cleanBase}/marketplace?order=${orderEnc}&payment=success`;
+    payload.failure_redirect_url = `${cleanBase}/marketplace?order=${orderEnc}&payment=failed`;
   }
   return payload;
+}
+
+function serializeOrderSnapshot(
+  row: PaymentRow,
+  overrides?: {
+    paymentStatus?: GatewayOrderStatus;
+    ledgerStatus?: OrderLedgerStatus;
+    paidAt?: string | null;
+    paymentChannel?: string | null;
+  }
+) {
+  const paymentStatus = (overrides?.paymentStatus ?? row.status) as GatewayOrderStatus;
+  const ledgerStatus = (overrides?.ledgerStatus ?? row.ledger_status ?? 'NONE') as OrderLedgerStatus;
+  const paidAt = overrides?.paidAt !== undefined ? overrides.paidAt : row.paid_at;
+  const paymentChannel =
+    overrides?.paymentChannel !== undefined ? overrides.paymentChannel : row.payment_channel || null;
+  const effectiveStatus = computeEffectiveOrderStatus(paymentStatus, row.fulfillment_status);
+  return {
+    orderId: row.order_id,
+    provider: row.provider,
+    method: row.method,
+    status: effectiveStatus,
+    paymentStatus,
+    fulfillmentStatus: row.fulfillment_status || 'menunggu',
+    totalAmount: row.total_amount,
+    uniqueCode: row.unique_code,
+    paymentUrl: row.payment_url || '',
+    paymentChannel,
+    expiresAt: row.expires_at,
+    paidAt: paidAt || null,
+    updatedAt: row.updated_at || new Date().toISOString(),
+    gatewayVerified: paymentStatus === 'lunas' && (row.provider === 'xendit' || row.provider === 'midtrans'),
+    unit_tier: normalizeUnitTier(row.unit_tier),
+    subtotal_amount_rp: Number(row.subtotal_amount_rp ?? row.subtotal ?? 0),
+    shipping_amount_rp: Number(row.shipping_amount_rp ?? row.shipping_fee ?? 0),
+    gateway_fee_rp: Number(row.gateway_fee_rp ?? 0),
+    gross_amount_rp: Number(row.gross_amount_rp ?? row.total_amount ?? 0),
+    commission_percent_snapshot: Number(row.commission_percent_snapshot ?? 0),
+    commission_amount_rp: Number(row.commission_amount_rp ?? 0),
+    seller_net_amount_rp: Number(row.seller_net_amount_rp ?? row.subtotal ?? 0),
+    payment_channel: paymentChannel || row.method,
+    payment_ref_id: row.payment_ref_id || row.external_id || null,
+    ledger_status: ledgerStatus,
+  };
 }
 
 async function ensurePaymentsTable(db: D1DatabaseLike): Promise<void> {
@@ -587,6 +814,8 @@ async function ensurePaymentsTable(db: D1DatabaseLike): Promise<void> {
           order_id TEXT PRIMARY KEY,
           buyer_uid TEXT NOT NULL,
           seller_uid TEXT,
+          seller_unit_id TEXT,
+          unit_tier TEXT,
           item_id TEXT NOT NULL,
           item_title TEXT NOT NULL,
           provider TEXT NOT NULL,
@@ -595,10 +824,21 @@ async function ensurePaymentsTable(db: D1DatabaseLike): Promise<void> {
           shipping_fee INTEGER NOT NULL,
           unique_code INTEGER NOT NULL,
           total_amount INTEGER NOT NULL,
+          subtotal_amount_rp INTEGER,
+          shipping_amount_rp INTEGER,
+          gateway_fee_rp INTEGER DEFAULT 0,
+          gross_amount_rp INTEGER,
+          commission_percent_snapshot REAL DEFAULT 0,
+          commission_amount_rp INTEGER DEFAULT 0,
+          seller_net_amount_rp INTEGER,
+          payment_ref_id TEXT,
+          ledger_status TEXT DEFAULT 'NONE',
           status TEXT NOT NULL,
           payment_url TEXT,
           external_id TEXT,
           snap_token TEXT,
+          payment_channel TEXT,
+          fulfillment_status TEXT,
           expires_at TEXT NOT NULL,
           paid_at TEXT,
           created_at TEXT NOT NULL,
@@ -606,11 +846,145 @@ async function ensurePaymentsTable(db: D1DatabaseLike): Promise<void> {
         )`
       )
       .run();
+
+    const migrations = [
+      `ALTER TABLE marketplace_payments ADD COLUMN seller_unit_id TEXT`,
+      `ALTER TABLE marketplace_payments ADD COLUMN unit_tier TEXT`,
+      `ALTER TABLE marketplace_payments ADD COLUMN subtotal_amount_rp INTEGER`,
+      `ALTER TABLE marketplace_payments ADD COLUMN shipping_amount_rp INTEGER`,
+      `ALTER TABLE marketplace_payments ADD COLUMN gateway_fee_rp INTEGER DEFAULT 0`,
+      `ALTER TABLE marketplace_payments ADD COLUMN gross_amount_rp INTEGER`,
+      `ALTER TABLE marketplace_payments ADD COLUMN commission_percent_snapshot REAL DEFAULT 0`,
+      `ALTER TABLE marketplace_payments ADD COLUMN commission_amount_rp INTEGER DEFAULT 0`,
+      `ALTER TABLE marketplace_payments ADD COLUMN seller_net_amount_rp INTEGER`,
+      `ALTER TABLE marketplace_payments ADD COLUMN payment_ref_id TEXT`,
+      `ALTER TABLE marketplace_payments ADD COLUMN ledger_status TEXT DEFAULT 'NONE'`,
+      `ALTER TABLE marketplace_payments ADD COLUMN payment_channel TEXT`,
+      `ALTER TABLE marketplace_payments ADD COLUMN fulfillment_status TEXT`,
+    ];
+    for (const sql of migrations) {
+      await db.prepare(sql).run().catch(() => {});
+    }
+    await db
+      .prepare(
+        `CREATE UNIQUE INDEX IF NOT EXISTS idx_mp_payment_ref_id ON marketplace_payments(payment_ref_id) WHERE payment_ref_id IS NOT NULL AND payment_ref_id != ''`
+      )
+      .run()
+      .catch(() => {});
+
+    await db
+      .prepare(
+        `CREATE TABLE IF NOT EXISTS marketplace_payment_settings (
+          id TEXT PRIMARY KEY,
+          commission_percent REAL NOT NULL DEFAULT 2,
+          commission_cap_rp INTEGER NOT NULL DEFAULT 0,
+          exempt_pc_unit INTEGER NOT NULL DEFAULT 1,
+          gateway_fee_payer TEXT NOT NULL DEFAULT 'buyer',
+          updated_by TEXT,
+          updated_at TEXT NOT NULL
+        )`
+      )
+      .run();
+
+    await db
+      .prepare(
+        `INSERT OR IGNORE INTO marketplace_payment_settings (
+          id, commission_percent, commission_cap_rp, exempt_pc_unit, gateway_fee_payer, updated_by, updated_at
+        ) VALUES ('official', 2, 0, 1, 'buyer', 'system', ?)`
+      )
+      .bind(new Date().toISOString())
+      .run()
+      .catch(() => {});
+
+    await db
+      .prepare(
+        `CREATE TABLE IF NOT EXISTS platform_cash_ledger (
+          id TEXT PRIMARY KEY,
+          order_id TEXT NOT NULL,
+          payment_ref_id TEXT,
+          entry_type TEXT NOT NULL,
+          amount_rp INTEGER NOT NULL,
+          status TEXT NOT NULL,
+          source_unit_id TEXT,
+          source_unit_tier TEXT,
+          description TEXT,
+          created_by TEXT,
+          created_at TEXT NOT NULL
+        )`
+      )
+      .run();
+
+    await db
+      .prepare(
+        `CREATE TABLE IF NOT EXISTS seller_wallets (
+          unit_id TEXT PRIMARY KEY,
+          unit_tier TEXT NOT NULL,
+          pending_balance_rp INTEGER NOT NULL DEFAULT 0,
+          available_balance_rp INTEGER NOT NULL DEFAULT 0,
+          total_withdrawn_rp INTEGER NOT NULL DEFAULT 0,
+          updated_at TEXT NOT NULL
+        )`
+      )
+      .run();
+
+    await db
+      .prepare(
+        `CREATE TABLE IF NOT EXISTS seller_wallet_mutations (
+          id TEXT PRIMARY KEY,
+          unit_id TEXT NOT NULL,
+          order_id TEXT,
+          bucket TEXT NOT NULL,
+          direction TEXT NOT NULL,
+          amount_rp INTEGER NOT NULL,
+          note TEXT,
+          created_at TEXT NOT NULL
+        )`
+      )
+      .run();
+
+    await db
+      .prepare(
+        `CREATE TABLE IF NOT EXISTS seller_payouts (
+          id TEXT PRIMARY KEY,
+          unit_id TEXT NOT NULL,
+          amount_rp INTEGER NOT NULL,
+          bank_name TEXT NOT NULL,
+          account_number TEXT NOT NULL,
+          account_holder TEXT NOT NULL,
+          status TEXT NOT NULL,
+          transfer_proof_url TEXT,
+          processed_by TEXT,
+          processed_at TEXT,
+          created_at TEXT NOT NULL
+        )`
+      )
+      .run();
+
     tableReady = true;
   } catch (err) {
     tableReady = false;
     throw err;
   }
+}
+
+async function getCommissionSettings(db: D1DatabaseLike): Promise<CommissionSettingsRow> {
+  await ensurePaymentsTable(db);
+  const row = await db
+    .prepare(
+      `SELECT commission_percent, commission_cap_rp, exempt_pc_unit, gateway_fee_payer, updated_by, updated_at
+       FROM marketplace_payment_settings WHERE id = 'official'`
+    )
+    .first<Record<string, any>>()
+    .catch(() => null);
+  if (!row) return { ...DEFAULT_COMMISSION_SETTINGS_SERVER };
+  return {
+    commission_percent: Math.max(0, Math.min(25, Number(row.commission_percent ?? 2))),
+    commission_cap_rp: Math.max(0, Math.round(Number(row.commission_cap_rp ?? 0))),
+    exempt_pc_unit: Boolean(row.exempt_pc_unit),
+    gateway_fee_payer: row.gateway_fee_payer === 'seller' ? 'seller' : 'buyer',
+    updated_by: row.updated_by || null,
+    updated_at: row.updated_at || undefined,
+  };
 }
 
 async function getPaymentRow(db: D1DatabaseLike, orderId: string): Promise<PaymentRow | null> {
@@ -626,16 +1000,21 @@ async function insertPaymentRow(db: D1DatabaseLike, row: PaymentRow): Promise<vo
   await db
     .prepare(
       `INSERT INTO marketplace_payments (
-        order_id, buyer_uid, seller_uid, item_id, item_title, provider, method,
-        subtotal, shipping_fee, unique_code, total_amount, status,
-        payment_url, external_id, snap_token, expires_at, paid_at,
-        created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        order_id, buyer_uid, seller_uid, seller_unit_id, unit_tier, item_id, item_title, provider, method,
+        subtotal, shipping_fee, unique_code, total_amount,
+        subtotal_amount_rp, shipping_amount_rp, gateway_fee_rp, gross_amount_rp,
+        commission_percent_snapshot, commission_amount_rp, seller_net_amount_rp,
+        payment_ref_id, ledger_status, status,
+        payment_url, external_id, snap_token, payment_channel, fulfillment_status,
+        expires_at, paid_at, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .bind(
       row.order_id,
       row.buyer_uid,
       row.seller_uid,
+      row.seller_unit_id || row.seller_uid || null,
+      normalizeUnitTier(row.unit_tier),
       row.item_id,
       row.item_title,
       row.provider,
@@ -644,10 +1023,21 @@ async function insertPaymentRow(db: D1DatabaseLike, row: PaymentRow): Promise<vo
       row.shipping_fee,
       row.unique_code,
       row.total_amount,
+      row.subtotal_amount_rp ?? row.subtotal,
+      row.shipping_amount_rp ?? row.shipping_fee,
+      row.gateway_fee_rp ?? 0,
+      row.gross_amount_rp ?? row.total_amount,
+      row.commission_percent_snapshot ?? 0,
+      row.commission_amount_rp ?? 0,
+      row.seller_net_amount_rp ?? row.subtotal,
+      row.payment_ref_id || null,
+      row.ledger_status || 'NONE',
       row.status,
       row.payment_url,
       row.external_id,
       row.snap_token,
+      row.payment_channel || null,
+      row.fulfillment_status || null,
       row.expires_at,
       row.paid_at,
       row.created_at,
@@ -656,34 +1046,469 @@ async function insertPaymentRow(db: D1DatabaseLike, row: PaymentRow): Promise<vo
     .run();
 }
 
+async function ensureSellerWalletRow(
+  db: D1DatabaseLike,
+  unitId: string,
+  unitTier: string,
+  nowIso: string
+): Promise<void> {
+  await db
+    .prepare(
+      `INSERT OR IGNORE INTO seller_wallets (
+        unit_id, unit_tier, pending_balance_rp, available_balance_rp, total_withdrawn_rp, updated_at
+      ) VALUES (?, ?, 0, 0, 0, ?)`
+    )
+    .bind(unitId, normalizeUnitTier(unitTier), nowIso)
+    .run();
+}
+
+async function finalizeOrderPaid(
+  db: D1DatabaseLike,
+  orderId: string,
+  channel: string | null | undefined,
+  paymentRefId: string | null | undefined,
+  actorId: string,
+  paidAt?: string | null
+): Promise<{
+  ok: boolean;
+  idempotent: boolean;
+  ledgerStatus: OrderLedgerStatus;
+  status: GatewayOrderStatus;
+  paidAt: string | null;
+  paymentChannel: string | null;
+}> {
+  const row = await getPaymentRow(db, orderId);
+  if (!row) throw new Error('ORDER_NOT_FOUND');
+
+  const existingLedger = (row.ledger_status || 'NONE') as OrderLedgerStatus;
+  const cleanChannel = channel ? sanitizeText(channel, 80) : null;
+  const cleanRef = paymentRefId
+    ? sanitizeText(paymentRefId, 160)
+    : row.payment_ref_id || row.external_id || row.order_id;
+  const nowIso = new Date().toISOString();
+  const resolvedPaidAt = paidAt || row.paid_at || nowIso;
+
+  if (existingLedger !== 'NONE') {
+    if (cleanChannel && !row.payment_channel) {
+      await db
+        .prepare(`UPDATE marketplace_payments SET payment_channel = ?, updated_at = ? WHERE order_id = ?`)
+        .bind(cleanChannel, nowIso, orderId)
+        .run();
+    }
+    return {
+      ok: true,
+      idempotent: true,
+      ledgerStatus: existingLedger,
+      status: row.status as GatewayOrderStatus,
+      paidAt: row.paid_at || resolvedPaidAt,
+      paymentChannel: cleanChannel || row.payment_channel || null,
+    };
+  }
+
+  const settings = await getCommissionSettings(db);
+  const unitTier = normalizeUnitTier(row.unit_tier);
+  const subtotalRp =
+    row.subtotal_amount_rp !== null && row.subtotal_amount_rp !== undefined
+      ? Number(row.subtotal_amount_rp)
+      : Number(row.subtotal || 0);
+  let commissionPct = Number(row.commission_percent_snapshot ?? 0);
+  let commissionRp = Number(row.commission_amount_rp ?? 0);
+  let sellerNetRp =
+    row.seller_net_amount_rp !== null && row.seller_net_amount_rp !== undefined
+      ? Number(row.seller_net_amount_rp)
+      : subtotalRp;
+
+  if (row.seller_net_amount_rp === null || row.seller_net_amount_rp === undefined) {
+    const snap = calculateCommissionSnapshot({
+      subtotalAmountRp: subtotalRp,
+      shippingAmountRp: Number(row.shipping_amount_rp ?? row.shipping_fee ?? 0),
+      uniqueCodeRp: Number(row.unique_code || 0),
+      method: (row.method || 'qris') as PaymentMethodId,
+      unitTier,
+      settings,
+    });
+    commissionPct = snap.commission_percent_snapshot;
+    commissionRp = snap.commission_amount_rp;
+    sellerNetRp = snap.seller_net_amount_rp;
+  }
+
+  const upd = await db
+    .prepare(
+      `UPDATE marketplace_payments
+       SET status = 'lunas',
+           ledger_status = 'HELD',
+           paid_at = COALESCE(?, paid_at),
+           payment_channel = COALESCE(?, payment_channel),
+           payment_ref_id = COALESCE(NULLIF(payment_ref_id, ''), ?),
+           commission_percent_snapshot = ?,
+           commission_amount_rp = ?,
+           seller_net_amount_rp = ?,
+           subtotal_amount_rp = COALESCE(subtotal_amount_rp, ?),
+           shipping_amount_rp = COALESCE(shipping_amount_rp, ?),
+           gross_amount_rp = COALESCE(gross_amount_rp, ?),
+           updated_at = ?
+       WHERE order_id = ? AND COALESCE(ledger_status, 'NONE') = 'NONE'`
+    )
+    .bind(
+      resolvedPaidAt,
+      cleanChannel,
+      cleanRef,
+      commissionPct,
+      commissionRp,
+      sellerNetRp,
+      subtotalRp,
+      Number(row.shipping_amount_rp ?? row.shipping_fee ?? 0),
+      Number(row.gross_amount_rp ?? row.total_amount ?? subtotalRp),
+      nowIso,
+      orderId
+    )
+    .run();
+
+  if (upd.meta?.changes === 0) {
+    const latest = await getPaymentRow(db, orderId);
+    return {
+      ok: true,
+      idempotent: true,
+      ledgerStatus: (latest?.ledger_status || 'HELD') as OrderLedgerStatus,
+      status: (latest?.status || 'lunas') as GatewayOrderStatus,
+      paidAt: latest?.paid_at || resolvedPaidAt,
+      paymentChannel: latest?.payment_channel || cleanChannel || null,
+    };
+  }
+
+  const unitId = row.seller_unit_id || row.seller_uid || 'unknown_unit';
+  if (commissionRp > 0) {
+    await db
+      .prepare(
+        `INSERT INTO platform_cash_ledger (
+          id, order_id, payment_ref_id, entry_type, amount_rp, status,
+          source_unit_id, source_unit_tier, description, created_by, created_at
+        ) VALUES (?, ?, ?, 'COMMISSION_CREDIT', ?, 'PENDING', ?, ?, ?, ?, ?)`
+      )
+      .bind(
+        randomHexId('pcl'),
+        orderId,
+        cleanRef,
+        commissionRp,
+        unitId,
+        unitTier,
+        `Komisi ${commissionPct}% pesanan ${orderId} (${row.item_title})`,
+        sanitizeText(actorId, 160),
+        nowIso
+      )
+      .run();
+  }
+
+  if (unitId && unitId !== 'unknown_unit' && sellerNetRp > 0) {
+    await ensureSellerWalletRow(db, unitId, unitTier, nowIso);
+    await db
+      .prepare(
+        `UPDATE seller_wallets
+         SET pending_balance_rp = pending_balance_rp + ?,
+             unit_tier = ?,
+             updated_at = ?
+         WHERE unit_id = ?`
+      )
+      .bind(sellerNetRp, unitTier, nowIso, unitId)
+      .run();
+    await db
+      .prepare(
+        `INSERT INTO seller_wallet_mutations (
+          id, unit_id, order_id, bucket, direction, amount_rp, note, created_at
+        ) VALUES (?, ?, ?, 'PENDING', 'CREDIT', ?, ?, ?)`
+      )
+      .bind(
+        randomHexId('wm'),
+        unitId,
+        orderId,
+        sellerNetRp,
+        `Dana tertahan pesanan ${orderId} (bersih setelah komisi ${commissionPct}%)`,
+        nowIso
+      )
+      .run();
+  }
+
+  return {
+    ok: true,
+    idempotent: false,
+    ledgerStatus: 'HELD',
+    status: 'lunas',
+    paidAt: resolvedPaidAt,
+    paymentChannel: cleanChannel || row.payment_channel || null,
+  };
+}
+
+async function releaseOrderFunds(
+  db: D1DatabaseLike,
+  orderId: string,
+  actorId: string
+): Promise<{ ok: boolean; idempotent: boolean; ledgerStatus: OrderLedgerStatus }> {
+  const row = await getPaymentRow(db, orderId);
+  if (!row) throw new Error('ORDER_NOT_FOUND');
+
+  const currentLedger = (row.ledger_status || 'NONE') as OrderLedgerStatus;
+  if (currentLedger !== 'HELD') {
+    return { ok: true, idempotent: true, ledgerStatus: currentLedger };
+  }
+
+  const nowIso = new Date().toISOString();
+  const upd = await db
+    .prepare(
+      `UPDATE marketplace_payments
+       SET fulfillment_status = 'selesai',
+           ledger_status = 'POSTED',
+           updated_at = ?
+       WHERE order_id = ? AND ledger_status = 'HELD'`
+    )
+    .bind(nowIso, orderId)
+    .run();
+
+  if (upd.meta?.changes === 0) {
+    const latest = await getPaymentRow(db, orderId);
+    return {
+      ok: true,
+      idempotent: true,
+      ledgerStatus: (latest?.ledger_status || currentLedger) as OrderLedgerStatus,
+    };
+  }
+
+  await db
+    .prepare(
+      `UPDATE platform_cash_ledger
+       SET status = 'POSTED'
+       WHERE order_id = ? AND entry_type = 'COMMISSION_CREDIT' AND status = 'PENDING'`
+    )
+    .bind(orderId)
+    .run();
+
+  const unitId = row.seller_unit_id || row.seller_uid || '';
+  const unitTier = normalizeUnitTier(row.unit_tier);
+  const sellerNetRp = Math.max(
+    0,
+    Number(row.seller_net_amount_rp ?? row.subtotal_amount_rp ?? row.subtotal ?? 0)
+  );
+  if (unitId && sellerNetRp > 0) {
+    await ensureSellerWalletRow(db, unitId, unitTier, nowIso);
+    await db
+      .prepare(
+        `UPDATE seller_wallets
+         SET pending_balance_rp = MAX(0, pending_balance_rp - ?),
+             available_balance_rp = available_balance_rp + ?,
+             updated_at = ?
+         WHERE unit_id = ?`
+      )
+      .bind(sellerNetRp, sellerNetRp, nowIso, unitId)
+      .run();
+    await db
+      .prepare(
+        `INSERT INTO seller_wallet_mutations (
+          id, unit_id, order_id, bucket, direction, amount_rp, note, created_at
+        ) VALUES (?, ?, ?, 'PENDING', 'DEBIT', ?, ?, ?)`
+      )
+      .bind(
+        randomHexId('wm'),
+        unitId,
+        orderId,
+        sellerNetRp,
+        `Pelepasan dana tertahan pesanan ${orderId} (oleh ${sanitizeText(actorId, 60)})`,
+        nowIso
+      )
+      .run();
+    await db
+      .prepare(
+        `INSERT INTO seller_wallet_mutations (
+          id, unit_id, order_id, bucket, direction, amount_rp, note, created_at
+        ) VALUES (?, ?, ?, 'AVAILABLE', 'CREDIT', ?, ?, ?)`
+      )
+      .bind(
+        randomHexId('wm'),
+        unitId,
+        orderId,
+        sellerNetRp,
+        `Saldo siap cair dari pesanan selesai ${orderId}`,
+        nowIso
+      )
+      .run();
+  }
+
+  return { ok: true, idempotent: false, ledgerStatus: 'POSTED' };
+}
+
+async function reverseOrderFunds(
+  db: D1DatabaseLike,
+  orderId: string,
+  reason: string,
+  actorId: string
+): Promise<{ ok: boolean; idempotent: boolean; ledgerStatus: OrderLedgerStatus }> {
+  const row = await getPaymentRow(db, orderId);
+  if (!row) throw new Error('ORDER_NOT_FOUND');
+
+  const currentLedger = (row.ledger_status || 'NONE') as OrderLedgerStatus;
+  if (currentLedger !== 'HELD') {
+    return { ok: true, idempotent: true, ledgerStatus: currentLedger };
+  }
+
+  const nowIso = new Date().toISOString();
+  const cleanReason = sanitizeText(reason || 'Pesanan dibatalkan / direfund sebelum selesai', 240);
+  const upd = await db
+    .prepare(
+      `UPDATE marketplace_payments
+       SET ledger_status = 'REVERSED',
+           status = 'dibatalkan',
+           updated_at = ?
+       WHERE order_id = ? AND ledger_status = 'HELD'`
+    )
+    .bind(nowIso, orderId)
+    .run();
+
+  if (upd.meta?.changes === 0) {
+    const latest = await getPaymentRow(db, orderId);
+    return {
+      ok: true,
+      idempotent: true,
+      ledgerStatus: (latest?.ledger_status || currentLedger) as OrderLedgerStatus,
+    };
+  }
+
+  await db
+    .prepare(
+      `UPDATE platform_cash_ledger
+       SET status = 'VOID'
+       WHERE order_id = ? AND entry_type = 'COMMISSION_CREDIT' AND status = 'PENDING'`
+    )
+    .bind(orderId)
+    .run();
+
+  const unitId = row.seller_unit_id || row.seller_uid || 'unknown_unit';
+  const unitTier = normalizeUnitTier(row.unit_tier);
+  const commissionRp = Math.max(0, Number(row.commission_amount_rp || 0));
+  if (commissionRp > 0) {
+    await db
+      .prepare(
+        `INSERT INTO platform_cash_ledger (
+          id, order_id, payment_ref_id, entry_type, amount_rp, status,
+          source_unit_id, source_unit_tier, description, created_by, created_at
+        ) VALUES (?, ?, ?, 'COMMISSION_REVERSAL', ?, 'VOID', ?, ?, ?, ?, ?)`
+      )
+      .bind(
+        randomHexId('pcl'),
+        orderId,
+        row.payment_ref_id || row.external_id || orderId,
+        commissionRp,
+        unitId,
+        unitTier,
+        `Pembatalan komisi pesanan ${orderId}: ${cleanReason}`,
+        sanitizeText(actorId, 160),
+        nowIso
+      )
+      .run();
+  }
+
+  const sellerNetRp = Math.max(
+    0,
+    Number(row.seller_net_amount_rp ?? row.subtotal_amount_rp ?? row.subtotal ?? 0)
+  );
+  if (unitId && unitId !== 'unknown_unit' && sellerNetRp > 0) {
+    await ensureSellerWalletRow(db, unitId, unitTier, nowIso);
+    await db
+      .prepare(
+        `UPDATE seller_wallets
+         SET pending_balance_rp = MAX(0, pending_balance_rp - ?),
+             updated_at = ?
+         WHERE unit_id = ?`
+      )
+      .bind(sellerNetRp, nowIso, unitId)
+      .run();
+    await db
+      .prepare(
+        `INSERT INTO seller_wallet_mutations (
+          id, unit_id, order_id, bucket, direction, amount_rp, note, created_at
+        ) VALUES (?, ?, ?, 'PENDING', 'DEBIT', ?, ?, ?)`
+      )
+      .bind(
+        randomHexId('wm'),
+        unitId,
+        orderId,
+        sellerNetRp,
+        `Reversal dana tertahan (${cleanReason})`,
+        nowIso
+      )
+      .run();
+  }
+
+  return { ok: true, idempotent: false, ledgerStatus: 'REVERSED' };
+}
+
 async function updatePaymentStatusStrict(
   db: D1DatabaseLike,
   row: PaymentRow,
   nextStatus: GatewayOrderStatus,
-  paidAt?: string | null
-): Promise<{ changed: boolean; status: GatewayOrderStatus; paidAt: string | null }> {
+  paidAt?: string | null,
+  paymentChannel?: string | null,
+  actorId = 'gateway_webhook'
+): Promise<{
+  changed: boolean;
+  status: GatewayOrderStatus;
+  paidAt: string | null;
+  paymentChannel: string | null;
+  ledgerStatus: OrderLedgerStatus;
+}> {
+  if (nextStatus === 'lunas') {
+    const fin = await finalizeOrderPaid(
+      db,
+      row.order_id,
+      paymentChannel,
+      row.external_id || row.order_id,
+      actorId,
+      paidAt
+    );
+    return {
+      changed: !fin.idempotent,
+      status: fin.status,
+      paidAt: fin.paidAt,
+      paymentChannel: fin.paymentChannel,
+      ledgerStatus: fin.ledgerStatus,
+    };
+  }
   const currentStatus = row.status as GatewayOrderStatus;
   if (!canTransitionPaymentStatus(currentStatus, nextStatus)) {
-    return { changed: false, status: currentStatus, paidAt: row.paid_at };
+    return {
+      changed: false,
+      status: currentStatus,
+      paidAt: row.paid_at,
+      paymentChannel: row.payment_channel || null,
+      ledgerStatus: (row.ledger_status || 'NONE') as OrderLedgerStatus,
+    };
   }
   const now = new Date().toISOString();
-  const resolvedPaidAt = nextStatus === 'lunas' ? paidAt || now : row.paid_at;
   const result = await db
     .prepare(
       `UPDATE marketplace_payments
-       SET status = ?, paid_at = COALESCE(?, paid_at), updated_at = ?
+       SET status = ?, payment_channel = COALESCE(?, payment_channel), updated_at = ?
        WHERE order_id = ? AND status = ?`
     )
-    .bind(nextStatus, nextStatus === 'lunas' ? resolvedPaidAt : null, now, row.order_id, currentStatus)
+    .bind(nextStatus, paymentChannel || null, now, row.order_id, currentStatus)
     .run();
 
   if (result.meta?.changes === 0) {
     const latest = await getPaymentRow(db, row.order_id);
     if (latest) {
-      return { changed: false, status: latest.status as GatewayOrderStatus, paidAt: latest.paid_at };
+      return {
+        changed: false,
+        status: latest.status as GatewayOrderStatus,
+        paidAt: latest.paid_at,
+        paymentChannel: latest.payment_channel || null,
+        ledgerStatus: (latest.ledger_status || 'NONE') as OrderLedgerStatus,
+      };
     }
   }
-  return { changed: true, status: nextStatus, paidAt: resolvedPaidAt };
+  return {
+    changed: true,
+    status: nextStatus,
+    paidAt: row.paid_at,
+    paymentChannel: paymentChannel || row.payment_channel || null,
+    ledgerStatus: (row.ledger_status || 'NONE') as OrderLedgerStatus,
+  };
 }
 
 function dbMissingResponse(): Response {
@@ -2471,6 +3296,9 @@ export default {
       const appBase = (isSafeRedirectBaseUrl(env.APP_URL) || url.origin).replace(/\/+$/, '');
       const xenditWebhookUrl =
         callerIsDev && appBase ? `${appBase}/api/marketplace/payment/webhook/xendit` : '';
+      const commissionSettings = env.DB
+        ? await getCommissionSettings(env.DB).catch(() => ({ ...DEFAULT_COMMISSION_SETTINGS_SERVER }))
+        : { ...DEFAULT_COMMISSION_SETTINGS_SERVER };
 
       return jsonResponse({
         ok: true,
@@ -2491,7 +3319,82 @@ export default {
             isProduction: gw.midtransIsProd,
           },
         },
+        commissionSettings,
       });
+    }
+
+    // 1b. GET /api/marketplace/payment/settings
+    if (pathname === '/api/marketplace/payment/settings' && method === 'GET') {
+      const auth = await requireAuth(request, env);
+      if ('response' in auth) return auth.response;
+      const settings = env.DB
+        ? await getCommissionSettings(env.DB).catch(() => ({ ...DEFAULT_COMMISSION_SETTINGS_SERVER }))
+        : { ...DEFAULT_COMMISSION_SETTINGS_SERVER };
+      return jsonResponse({ ok: true, settings });
+    }
+
+    // 1c. PUT /api/marketplace/payment/settings (Developer / Super Admin only)
+    if (pathname === '/api/marketplace/payment/settings' && method === 'PUT') {
+      const auth = await requireAuth(request, env);
+      if ('response' in auth) return auth.response;
+      if (!isCallerDeveloper(auth.user)) {
+        return jsonResponse(
+          {
+            ok: false,
+            error: 'Hanya akun Developer / Admin Utama yang dapat mengubah aturan komisi.',
+          },
+          403
+        );
+      }
+      if (!env.DB) return dbMissingResponse();
+
+      const body = await readJsonBody(request);
+      if (!body) return jsonResponse({ ok: false, error: 'Payload JSON tidak valid.' }, 400);
+
+      try {
+        await ensurePaymentsTable(env.DB);
+        const pct = Number(body.commission_percent);
+        const cap = Number(body.commission_cap_rp);
+        if (!Number.isFinite(pct) || pct < 0 || pct > 25) {
+          return jsonResponse(
+            { ok: false, error: 'Persentase komisi harus di antara 0% sampai 25%.' },
+            400
+          );
+        }
+        if (!Number.isFinite(cap) || cap < 0 || cap > 50_000_000) {
+          return jsonResponse(
+            { ok: false, error: 'Batas maksimal komisi tidak valid.' },
+            400
+          );
+        }
+        const exemptPc = body.exempt_pc_unit !== false;
+        const feePayer: GatewayFeePayer =
+          body.gateway_fee_payer === 'seller' ? 'seller' : 'buyer';
+        const nowIso = new Date().toISOString();
+        const roundedPct = Math.round(pct * 100) / 100;
+        const roundedCap = Math.round(cap);
+
+        await env.DB
+          .prepare(
+            `INSERT INTO marketplace_payment_settings (
+              id, commission_percent, commission_cap_rp, exempt_pc_unit, gateway_fee_payer, updated_by, updated_at
+            ) VALUES ('official', ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+              commission_percent = excluded.commission_percent,
+              commission_cap_rp = excluded.commission_cap_rp,
+              exempt_pc_unit = excluded.exempt_pc_unit,
+              gateway_fee_payer = excluded.gateway_fee_payer,
+              updated_by = excluded.updated_by,
+              updated_at = excluded.updated_at`
+          )
+          .bind(roundedPct, roundedCap, exemptPc ? 1 : 0, feePayer, auth.user.uid, nowIso)
+          .run();
+
+        const saved = await getCommissionSettings(env.DB);
+        return jsonResponse({ ok: true, settings: saved });
+      } catch {
+        return jsonResponse({ ok: false, error: 'Gagal menyimpan aturan komisi.' }, 500);
+      }
     }
 
     // 2. POST /api/marketplace/payment/create
@@ -2509,6 +3412,8 @@ export default {
         const itemId = sanitizeText(body.itemId, 160);
         const itemTitle = sanitizeText(body.itemTitle, 160);
         const sellerUid = sanitizeText(body.sellerUid || '', 160) || null;
+        const sellerUnitId = sanitizeText(body.sellerUnitId || body.sellerUid || '', 160) || sellerUid;
+        const unitTier = normalizeUnitTier(body.unitTier || body.unit_tier || 'PAC');
         const methodRaw = sanitizeText(body.method, 40) as PaymentMethodId;
         const buyerName = sanitizeText(body.buyerName || user.email || 'Pembeli Caruban Core', 120);
         const buyerEmail = normalizeEmailOrEmpty(body.buyerEmail || user.email || '');
@@ -2567,7 +3472,17 @@ export default {
         const needsUniqueCode =
           subtotal > 0 && (methodRaw === 'bank_transfer' || methodRaw === 'ewallet');
         const uniqueCode = needsUniqueCode ? randomUniqueCode() : 0;
-        const totalAmount = subtotal + shippingFee + uniqueCode;
+
+        const commissionSettings = await getCommissionSettings(env.DB);
+        const snapshot = calculateCommissionSnapshot({
+          subtotalAmountRp: subtotal,
+          shippingAmountRp: shippingFee,
+          uniqueCodeRp: uniqueCode,
+          method: methodRaw,
+          unitTier,
+          settings: commissionSettings,
+        });
+        const totalAmount = snapshot.gross_amount_rp;
 
         if (methodRaw === 'xendit' && totalAmount < XENDIT_MIN_IDR_AMOUNT) {
           return jsonResponse(
@@ -2614,6 +3529,7 @@ export default {
             unitPrice,
             quantity,
             shippingFee,
+            gatewayFeeRp: snapshot.gateway_fee_rp,
             totalAmount,
             buyerName,
             buyerEmail,
@@ -2690,6 +3606,14 @@ export default {
               name: 'Ongkos Kirim',
             });
           }
+          if (snapshot.gateway_fee_rp > 0) {
+            midtransPayload.item_details.push({
+              id: 'SERVICE_FEE',
+              price: snapshot.gateway_fee_rp,
+              quantity: 1,
+              name: 'Biaya Layanan',
+            });
+          }
           if (appUrl) {
             midtransPayload.callbacks = {
               finish: `${appUrl.replace(/\/+$/, '')}/marketplace?order=${encodeURIComponent(orderId)}`,
@@ -2737,7 +3661,7 @@ export default {
 
         if (provider === 'manual' && gw.xenditConfigured && methodRaw !== 'cod') {
           warningMessage =
-            'Pembayaran manual memerlukan unggah bukti bayar dan verifikasi penjual. Untuk verifikasi otomatis, pilih Xendit.';
+            'Pembayaran manual memerlukan unggah bukti bayar dan verifikasi admin. Untuk verifikasi otomatis, pilih Xendit.';
         }
 
         const initialStatus: GatewayOrderStatus = 'menunggu_pembayaran';
@@ -2745,18 +3669,31 @@ export default {
           order_id: orderId,
           buyer_uid: user.uid,
           seller_uid: sellerUid,
+          seller_unit_id: sellerUnitId,
+          unit_tier: snapshot.unit_tier,
           item_id: itemId,
           item_title: itemTitle,
           provider,
           method: methodRaw,
-          subtotal,
-          shipping_fee: shippingFee,
+          subtotal: snapshot.subtotal_amount_rp,
+          shipping_fee: snapshot.shipping_amount_rp,
           unique_code: uniqueCode,
-          total_amount: totalAmount,
+          total_amount: snapshot.gross_amount_rp,
+          subtotal_amount_rp: snapshot.subtotal_amount_rp,
+          shipping_amount_rp: snapshot.shipping_amount_rp,
+          gateway_fee_rp: snapshot.gateway_fee_rp,
+          gross_amount_rp: snapshot.gross_amount_rp,
+          commission_percent_snapshot: snapshot.commission_percent_snapshot,
+          commission_amount_rp: snapshot.commission_amount_rp,
+          seller_net_amount_rp: snapshot.seller_net_amount_rp,
+          payment_ref_id: externalId || null,
+          ledger_status: 'NONE',
           status: initialStatus,
           payment_url: paymentUrl || null,
           external_id: externalId || null,
           snap_token: snapToken || null,
+          payment_channel: methodRaw,
+          fulfillment_status: 'menunggu',
           expires_at: expiresAt,
           paid_at: null,
           created_at: nowIso,
@@ -2769,10 +3706,21 @@ export default {
             orderId,
             provider,
             method: methodRaw,
-            subtotal,
-            shippingFee,
+            subtotal: snapshot.subtotal_amount_rp,
+            shippingFee: snapshot.shipping_amount_rp,
             uniqueCode,
-            totalAmount,
+            totalAmount: snapshot.gross_amount_rp,
+            unit_tier: snapshot.unit_tier,
+            subtotal_amount_rp: snapshot.subtotal_amount_rp,
+            shipping_amount_rp: snapshot.shipping_amount_rp,
+            gateway_fee_rp: snapshot.gateway_fee_rp,
+            gross_amount_rp: snapshot.gross_amount_rp,
+            commission_percent_snapshot: snapshot.commission_percent_snapshot,
+            commission_amount_rp: snapshot.commission_amount_rp,
+            seller_net_amount_rp: snapshot.seller_net_amount_rp,
+            payment_channel: methodRaw,
+            payment_ref_id: externalId || null,
+            ledger_status: 'NONE',
             status: initialStatus,
             paymentUrl: paymentUrl || '',
             snapToken: snapToken || '',
@@ -2785,7 +3733,7 @@ export default {
       } catch (err: any) {
         if (String(err?.message || '').includes('UNIQUE constraint')) {
           return jsonResponse(
-            { ok: false, error: 'Order ID sudah digunakan. Silakan buat ulang pesanan.' },
+            { ok: false, error: 'Order ID atau referensi pembayaran sudah digunakan.' },
             409
           );
         }
@@ -2831,6 +3779,8 @@ export default {
         const gw = getGatewayEnv(env);
         let currentStatus = row.status as GatewayOrderStatus;
         let paidAt = row.paid_at;
+        let paymentChannel = row.payment_channel || null;
+        let ledgerStatus = (row.ledger_status || 'NONE') as OrderLedgerStatus;
 
         if (row.provider === 'xendit' && gw.xenditConfigured && row.external_id) {
           try {
@@ -2849,9 +3799,18 @@ export default {
               const gwJson: any = await gwRes.json();
               const match = verifyXenditWebhookMatch(row, gwJson);
               if (match.ok) {
-                const updated = await updatePaymentStatusStrict(env.DB, row, match.mappedStatus);
+                const updated = await updatePaymentStatusStrict(
+                  env.DB,
+                  row,
+                  match.mappedStatus,
+                  match.paidAt || null,
+                  match.paymentChannel || null,
+                  'xendit_status_sync'
+                );
                 currentStatus = updated.status;
                 paidAt = updated.paidAt;
+                paymentChannel = updated.paymentChannel;
+                ledgerStatus = updated.ledgerStatus;
               }
             }
           } catch {
@@ -2877,9 +3836,18 @@ export default {
               const gwJson: any = await gwRes.json();
               const match = verifyMidtransWebhookMatch(row, gwJson);
               if (match.ok) {
-                const updated = await updatePaymentStatusStrict(env.DB, row, match.mappedStatus);
+                const updated = await updatePaymentStatusStrict(
+                  env.DB,
+                  row,
+                  match.mappedStatus,
+                  null,
+                  sanitizeText(gwJson.payment_type || 'midtrans', 80),
+                  'midtrans_status_sync'
+                );
                 currentStatus = updated.status;
                 paidAt = updated.paidAt;
+                paymentChannel = updated.paymentChannel;
+                ledgerStatus = updated.ledgerStatus;
               }
             }
           } catch {
@@ -2898,23 +3866,206 @@ export default {
             'kedaluwarsa'
           );
           currentStatus = updated.status;
+          ledgerStatus = updated.ledgerStatus;
         }
 
         return jsonResponse({
           ok: true,
-          orderId: row.order_id,
-          provider: row.provider,
-          method: row.method,
-          totalAmount: row.total_amount,
-          uniqueCode: row.unique_code,
-          status: currentStatus,
-          paymentUrl: row.payment_url || '',
-          expiresAt: row.expires_at,
-          paidAt: paidAt || null,
-          updatedAt: new Date().toISOString(),
+          ...serializeOrderSnapshot(row, {
+            paymentStatus: currentStatus,
+            ledgerStatus,
+            paidAt,
+            paymentChannel,
+          }),
         });
       } catch {
         return jsonResponse({ ok: false, error: 'Gagal memeriksa status pembayaran.' }, 500);
+      }
+    }
+
+    // 3b. POST /api/marketplace/payment/reconcile
+    if (pathname === '/api/marketplace/payment/reconcile' && method === 'POST') {
+      const auth = await requireAuth(request, env);
+      if ('response' in auth) return auth.response;
+      if (!env.DB) return dbMissingResponse();
+
+      const body = await readJsonBody(request);
+      const rawIds: unknown[] = Array.isArray(body?.orderIds) ? body.orderIds : [];
+      const orderIds = Array.from(
+        new Set(rawIds.map((id) => sanitizeText(id, 80)).filter((id) => VALID_ID_RE.test(id)))
+      ).slice(0, 50);
+      if (orderIds.length === 0) {
+        return jsonResponse({ ok: true, orders: {} });
+      }
+
+      try {
+        await ensurePaymentsTable(env.DB);
+        const placeholders = orderIds.map(() => '?').join(',');
+        const resRows = await env.DB
+          .prepare(`SELECT * FROM marketplace_payments WHERE order_id IN (${placeholders})`)
+          .bind(...orderIds)
+          .all<PaymentRow>();
+        const rows = resRows.results || [];
+        const gw = getGatewayEnv(env);
+        const callerIsAdmin = isCallerAdmin(auth.user);
+        let gatewayChecksRemaining = body?.refreshGateway ? 5 : 0;
+
+        const orders: Record<string, any> = {};
+        for (const row of rows) {
+          const isBuyer = row.buyer_uid === auth.user.uid;
+          const isSeller = Boolean(row.seller_uid && row.seller_uid === auth.user.uid);
+          if (!isBuyer && !isSeller && !callerIsAdmin) continue;
+
+          let paymentStatus = row.status as GatewayOrderStatus;
+          let paidAt = row.paid_at;
+          let paymentChannel = row.payment_channel || null;
+          let ledgerStatus = (row.ledger_status || 'NONE') as OrderLedgerStatus;
+
+          if (
+            row.provider === 'xendit' &&
+            gw.xenditConfigured &&
+            row.external_id &&
+            paymentStatus === 'menunggu_pembayaran' &&
+            gatewayChecksRemaining > 0
+          ) {
+            gatewayChecksRemaining--;
+            try {
+              const gwRes = await fetchWithTimeout(
+                `https://api.xendit.co/v2/invoices/${encodeURIComponent(row.external_id)}`,
+                {
+                  method: 'GET',
+                  headers: { Accept: 'application/json', Authorization: toBasicAuth(gw.xenditSecretKey) },
+                },
+                8000
+              );
+              if (gwRes.ok) {
+                const gwJson: any = await gwRes.json();
+                const match = verifyXenditWebhookMatch(row, gwJson);
+                if (match.ok) {
+                  const updated = await updatePaymentStatusStrict(
+                    env.DB,
+                    row,
+                    match.mappedStatus,
+                    match.paidAt || null,
+                    match.paymentChannel || null,
+                    'xendit_reconcile'
+                  );
+                  paymentStatus = updated.status;
+                  paidAt = updated.paidAt;
+                  paymentChannel = updated.paymentChannel;
+                  ledgerStatus = updated.ledgerStatus;
+                }
+              }
+            } catch {
+              // Keep server state
+            }
+          } else if (
+            paymentStatus === 'menunggu_pembayaran' &&
+            Number.isFinite(new Date(row.expires_at).getTime()) &&
+            new Date(row.expires_at).getTime() <= Date.now()
+          ) {
+            const expired = await updatePaymentStatusStrict(env.DB, row, 'kedaluwarsa');
+            paymentStatus = expired.status;
+            ledgerStatus = expired.ledgerStatus;
+          }
+
+          orders[row.order_id] = serializeOrderSnapshot(row, {
+            paymentStatus,
+            ledgerStatus,
+            paidAt,
+            paymentChannel,
+          });
+        }
+        return jsonResponse({ ok: true, orders });
+      } catch {
+        return jsonResponse({ ok: false, error: 'Gagal menyinkronkan status pembayaran.' }, 500);
+      }
+    }
+
+    // 3c. POST /api/marketplace/payment/fulfill/:orderId
+    const fulfillMatch = pathname.match(/^\/api\/marketplace\/payment\/fulfill\/([^/]+)$/);
+    if (fulfillMatch && method === 'POST') {
+      const auth = await requireAuth(request, env);
+      if ('response' in auth) return auth.response;
+      if (!env.DB) return dbMissingResponse();
+
+      let rawId: string;
+      try {
+        rawId = decodeURIComponent(fulfillMatch[1]);
+      } catch {
+        return jsonResponse({ ok: false, error: 'Order ID tidak valid.' }, 400);
+      }
+      const orderId = sanitizeText(rawId, 80);
+      const body = await readJsonBody(request);
+      const nextFulfillment = sanitizeText(body?.status, 30) as 'diproses' | 'selesai';
+      if (!VALID_ID_RE.test(orderId)) {
+        return jsonResponse({ ok: false, error: 'Order ID tidak valid.' }, 400);
+      }
+      if (nextFulfillment !== 'diproses' && nextFulfillment !== 'selesai') {
+        return jsonResponse({ ok: false, error: 'Status pemrosesan tidak valid.' }, 400);
+      }
+
+      try {
+        const row = await getPaymentRow(env.DB, orderId);
+        if (!row) {
+          return jsonResponse({ ok: false, error: 'Transaksi tidak ditemukan di server.' }, 404);
+        }
+        const isBuyer = row.buyer_uid === auth.user.uid;
+        const isSeller = Boolean(row.seller_uid && row.seller_uid === auth.user.uid);
+        const allowActor =
+          nextFulfillment === 'selesai'
+            ? isBuyer || isSeller || isCallerAdmin(auth.user)
+            : isSeller || isCallerAdmin(auth.user);
+        if (!allowActor) {
+          return jsonResponse(
+            { ok: false, error: 'Anda tidak berwenang memproses status pesanan ini.' },
+            403
+          );
+        }
+        if (row.status !== 'lunas') {
+          return jsonResponse(
+            { ok: false, error: 'Pesanan belum terverifikasi LUNAS di server.' },
+            409
+          );
+        }
+
+        const curFulfill = row.fulfillment_status || 'menunggu';
+        const canBuyerFinish =
+          nextFulfillment === 'selesai' &&
+          isBuyer &&
+          (curFulfill === 'diproses' || curFulfill === 'menunggu');
+        if (!canBuyerFinish && !canTransitionFulfillmentStatus(row.status, row.fulfillment_status, nextFulfillment)) {
+          return jsonResponse(
+            { ok: false, error: `Perubahan status ke "${nextFulfillment}" tidak sesuai urutan.` },
+            409
+          );
+        }
+
+        const nowIso = new Date().toISOString();
+        await env.DB
+          .prepare(
+            `UPDATE marketplace_payments SET fulfillment_status = ?, updated_at = ? WHERE order_id = ? AND status = 'lunas'`
+          )
+          .bind(nextFulfillment, nowIso, orderId)
+          .run();
+
+        let ledgerStatus = (row.ledger_status || 'NONE') as OrderLedgerStatus;
+        if (nextFulfillment === 'selesai') {
+          const released = await releaseOrderFunds(env.DB, orderId, auth.user.uid);
+          ledgerStatus = released.ledgerStatus;
+        }
+
+        return jsonResponse({
+          ok: true,
+          orderId,
+          status: nextFulfillment,
+          fulfillmentStatus: nextFulfillment,
+          paymentStatus: 'lunas',
+          ledger_status: ledgerStatus,
+          updatedAt: nowIso,
+        });
+      } catch {
+        return jsonResponse({ ok: false, error: 'Gagal memperbarui status pemrosesan.' }, 500);
       }
     }
 
@@ -2977,7 +4128,14 @@ export default {
               const checkJson: any = await checkRes.json();
               const match = verifyXenditWebhookMatch(row, checkJson);
               if (match.ok && match.mappedStatus === 'lunas') {
-                await updatePaymentStatusStrict(env.DB, row, 'lunas');
+                await finalizeOrderPaid(
+                  env.DB,
+                  row.order_id,
+                  match.paymentChannel || null,
+                  row.external_id || row.order_id,
+                  'xendit_cancel_guard',
+                  match.paidAt || null
+                );
                 return jsonResponse(
                   {
                     ok: false,
@@ -3041,8 +4199,21 @@ export default {
             422
           );
         }
-        const updated = await updatePaymentStatusStrict(env.DB, row, match.mappedStatus);
-        return jsonResponse({ ok: true, orderId, status: updated.status, changed: updated.changed });
+        const updated = await updatePaymentStatusStrict(
+          env.DB,
+          row,
+          match.mappedStatus,
+          match.paidAt || null,
+          match.paymentChannel || null,
+          'xendit_webhook'
+        );
+        return jsonResponse({
+          ok: true,
+          orderId,
+          status: updated.status,
+          ledger_status: updated.ledgerStatus,
+          changed: updated.changed,
+        });
       } catch {
         return jsonResponse({ ok: false, error: 'Gagal memproses webhook Xendit.' }, 500);
       }
@@ -3083,10 +4254,479 @@ export default {
             422
           );
         }
-        const updated = await updatePaymentStatusStrict(env.DB, row, match.mappedStatus);
-        return jsonResponse({ ok: true, orderId, status: updated.status, changed: updated.changed });
+        const updated = await updatePaymentStatusStrict(
+          env.DB,
+          row,
+          match.mappedStatus,
+          null,
+          sanitizeText(body.payment_type || 'midtrans', 80),
+          'midtrans_webhook'
+        );
+        return jsonResponse({
+          ok: true,
+          orderId,
+          status: updated.status,
+          ledger_status: updated.ledgerStatus,
+          changed: updated.changed,
+        });
       } catch {
         return jsonResponse({ ok: false, error: 'Gagal memproses webhook Midtrans.' }, 500);
+      }
+    }
+
+    // 7. POST /api/marketplace/payment/verify-manual/:orderId (Admin/Dev only)
+    const verifyManualMatch = pathname.match(/^\/api\/marketplace\/payment\/verify-manual\/([^/]+)$/);
+    if (verifyManualMatch && method === 'POST') {
+      const auth = await requireAuth(request, env);
+      if ('response' in auth) return auth.response;
+      if (!isCallerAdmin(auth.user)) {
+        return jsonResponse(
+          { ok: false, error: 'Hanya Admin atau Developer yang berwenang memverifikasi pembayaran manual.' },
+          403
+        );
+      }
+      if (!env.DB) return dbMissingResponse();
+
+      let rawId: string;
+      try {
+        rawId = decodeURIComponent(verifyManualMatch[1]);
+      } catch {
+        return jsonResponse({ ok: false, error: 'Order ID tidak valid.' }, 400);
+      }
+      const orderId = sanitizeText(rawId, 80);
+      if (!VALID_ID_RE.test(orderId)) {
+        return jsonResponse({ ok: false, error: 'Order ID tidak valid.' }, 400);
+      }
+      const body = (await readJsonBody(request)) || {};
+
+      try {
+        let row = await getPaymentRow(env.DB, orderId);
+        if (!row) {
+          const subtotal = parseStrictNonNegativeInt(body.subtotal);
+          const sellerUid = sanitizeText(body.sellerUid || '', 160);
+          if (subtotal === null || !sellerUid) {
+            return jsonResponse({ ok: false, error: 'Transaksi tidak ditemukan di server.' }, 404);
+          }
+          const shippingFee = parseStrictNonNegativeInt(body.shippingFee ?? 0) ?? 0;
+          const uniqueCode = parseStrictNonNegativeInt(body.uniqueCode ?? 0) ?? 0;
+          const payMethod = sanitizeText(body.method || 'qris', 40) as PaymentMethodId;
+          const unitTier = normalizeUnitTier(body.unitTier || body.unit_tier || 'PAC');
+          const settings = await getCommissionSettings(env.DB);
+          const snap = calculateCommissionSnapshot({
+            subtotalAmountRp: subtotal,
+            shippingAmountRp: shippingFee,
+            uniqueCodeRp: uniqueCode,
+            method: payMethod,
+            unitTier,
+            settings,
+          });
+          const nowIso = new Date().toISOString();
+          await insertPaymentRow(env.DB, {
+            order_id: orderId,
+            buyer_uid: sanitizeText(body.buyerUid || auth.user.uid, 160),
+            seller_uid: sellerUid,
+            seller_unit_id: sanitizeText(body.sellerUnitId || sellerUid, 160),
+            unit_tier: unitTier,
+            item_id: sanitizeText(body.itemId || 'manual', 160),
+            item_title: sanitizeText(body.itemTitle || orderId, 160),
+            provider: 'manual',
+            method: payMethod,
+            subtotal,
+            shipping_fee: shippingFee,
+            unique_code: uniqueCode,
+            total_amount: snap.gross_amount_rp,
+            subtotal_amount_rp: snap.subtotal_amount_rp,
+            shipping_amount_rp: snap.shipping_amount_rp,
+            gateway_fee_rp: snap.gateway_fee_rp,
+            gross_amount_rp: snap.gross_amount_rp,
+            commission_percent_snapshot: snap.commission_percent_snapshot,
+            commission_amount_rp: snap.commission_amount_rp,
+            seller_net_amount_rp: snap.seller_net_amount_rp,
+            payment_ref_id: null,
+            ledger_status: 'NONE',
+            status: 'menunggu_verifikasi',
+            payment_url: null,
+            external_id: null,
+            snap_token: null,
+            payment_channel: null,
+            fulfillment_status: 'menunggu',
+            expires_at: new Date(Date.now() + 86400000).toISOString(),
+            paid_at: null,
+            created_at: nowIso,
+            updated_at: nowIso,
+          });
+          row = await getPaymentRow(env.DB, orderId);
+        }
+        if (!row) return jsonResponse({ ok: false, error: 'Transaksi tidak ditemukan.' }, 404);
+        if (row.provider === 'xendit' || row.provider === 'midtrans') {
+          return jsonResponse(
+            { ok: false, error: 'Pesanan gateway otomatis wajib diverifikasi melalui webhook/API gateway.' },
+            409
+          );
+        }
+        const channel = sanitizeText(body.paymentChannel || row.method || 'MANUAL', 80);
+        const refId = sanitizeText(body.paymentRef || `MANUAL-${orderId}`, 160);
+        const fin = await finalizeOrderPaid(env.DB, orderId, channel, refId, auth.user.uid);
+        const latest = await getPaymentRow(env.DB, orderId);
+        return jsonResponse({
+          ok: true,
+          idempotent: fin.idempotent,
+          ...(latest ? serializeOrderSnapshot(latest) : { orderId, status: fin.status, ledger_status: fin.ledgerStatus }),
+        });
+      } catch {
+        return jsonResponse({ ok: false, error: 'Gagal memverifikasi pembayaran manual.' }, 500);
+      }
+    }
+
+    // 8. POST /api/marketplace/payment/reverse/:orderId (Admin/Dev only)
+    const reverseMatch = pathname.match(/^\/api\/marketplace\/payment\/reverse\/([^/]+)$/);
+    if (reverseMatch && method === 'POST') {
+      const auth = await requireAuth(request, env);
+      if ('response' in auth) return auth.response;
+      if (!isCallerAdmin(auth.user)) {
+        return jsonResponse(
+          { ok: false, error: 'Hanya Admin atau Developer yang berwenang membatalkan dana tertahan.' },
+          403
+        );
+      }
+      if (!env.DB) return dbMissingResponse();
+
+      let rawId: string;
+      try {
+        rawId = decodeURIComponent(reverseMatch[1]);
+      } catch {
+        return jsonResponse({ ok: false, error: 'Order ID tidak valid.' }, 400);
+      }
+      const orderId = sanitizeText(rawId, 80);
+      if (!VALID_ID_RE.test(orderId)) {
+        return jsonResponse({ ok: false, error: 'Order ID tidak valid.' }, 400);
+      }
+      const body = (await readJsonBody(request)) || {};
+      const reason = sanitizeText(body.reason || 'Dibatalkan/direfund oleh admin', 240);
+
+      try {
+        const rev = await reverseOrderFunds(env.DB, orderId, reason, auth.user.uid);
+        return jsonResponse({
+          ok: true,
+          orderId,
+          idempotent: rev.idempotent,
+          status: 'dibatalkan',
+          ledger_status: rev.ledgerStatus,
+        });
+      } catch (err: any) {
+        if (err?.message === 'ORDER_NOT_FOUND') {
+          return jsonResponse({ ok: false, error: 'Transaksi tidak ditemukan.' }, 404);
+        }
+        return jsonResponse({ ok: false, error: 'Gagal membalikkan dana pesanan.' }, 500);
+      }
+    }
+
+    // 9. GET /api/marketplace/cash-ledger (Admin/Dev only)
+    if (pathname === '/api/marketplace/cash-ledger' && method === 'GET') {
+      const auth = await requireAuth(request, env);
+      if ('response' in auth) return auth.response;
+      if (!isCallerAdmin(auth.user)) {
+        return jsonResponse(
+          { ok: false, error: 'Hanya Admin atau Developer yang dapat melihat Kas Caruban CORE.' },
+          403
+        );
+      }
+      if (!env.DB) return dbMissingResponse();
+
+      try {
+        await ensurePaymentsTable(env.DB);
+        const entriesRes = await env.DB
+          .prepare(`SELECT * FROM platform_cash_ledger ORDER BY created_at DESC LIMIT 300`)
+          .all<Record<string, any>>();
+        const summaryRow = await env.DB
+          .prepare(
+            `SELECT
+               COALESCE(SUM(CASE WHEN entry_type = 'COMMISSION_CREDIT' AND status = 'PENDING' THEN amount_rp ELSE 0 END), 0) AS pending_rp,
+               COALESCE(SUM(CASE WHEN entry_type = 'COMMISSION_CREDIT' AND status = 'POSTED' THEN amount_rp ELSE 0 END), 0) AS posted_rp,
+               COALESCE(SUM(CASE WHEN entry_type = 'COMMISSION_CREDIT' AND status = 'VOID' THEN amount_rp ELSE 0 END), 0) AS void_rp,
+               COALESCE(SUM(CASE WHEN entry_type = 'COMMISSION_REVERSAL' THEN amount_rp ELSE 0 END), 0) AS reversed_rp,
+               COUNT(*) AS entries_count
+             FROM platform_cash_ledger`
+          )
+          .first<Record<string, any>>();
+
+        return jsonResponse({
+          ok: true,
+          summary: {
+            pending_rp: Number(summaryRow?.pending_rp || 0),
+            posted_rp: Number(summaryRow?.posted_rp || 0),
+            void_rp: Number(summaryRow?.void_rp || 0),
+            reversed_rp: Number(summaryRow?.reversed_rp || 0),
+            entries_count: Number(summaryRow?.entries_count || 0),
+          },
+          entries: entriesRes.results || [],
+        });
+      } catch {
+        return jsonResponse({ ok: false, error: 'Gagal memuat buku besar kas aplikasi.' }, 500);
+      }
+    }
+
+    // 10. GET /api/marketplace/wallet
+    if (pathname === '/api/marketplace/wallet' && method === 'GET') {
+      const auth = await requireAuth(request, env);
+      if ('response' in auth) return auth.response;
+      if (!env.DB) return dbMissingResponse();
+
+      try {
+        await ensurePaymentsTable(env.DB);
+        const requestedUnitId = sanitizeText(url.searchParams.get('unitId') || '', 160);
+        const targetUnitId =
+          requestedUnitId && isCallerAdmin(auth.user) ? requestedUnitId : auth.user.uid;
+
+        const wallet = await env.DB
+          .prepare(`SELECT * FROM seller_wallets WHERE unit_id = ?`)
+          .bind(targetUnitId)
+          .first<Record<string, any>>();
+        const mutationsRes = await env.DB
+          .prepare(`SELECT * FROM seller_wallet_mutations WHERE unit_id = ? ORDER BY created_at DESC LIMIT 100`)
+          .bind(targetUnitId)
+          .all<Record<string, any>>();
+        const payoutsRes = await env.DB
+          .prepare(`SELECT * FROM seller_payouts WHERE unit_id = ? ORDER BY created_at DESC LIMIT 50`)
+          .bind(targetUnitId)
+          .all<Record<string, any>>();
+
+        return jsonResponse({
+          ok: true,
+          wallet: wallet || {
+            unit_id: targetUnitId,
+            unit_tier: 'PAC',
+            pending_balance_rp: 0,
+            available_balance_rp: 0,
+            total_withdrawn_rp: 0,
+            updated_at: new Date().toISOString(),
+          },
+          mutations: mutationsRes.results || [],
+          payouts: payoutsRes.results || [],
+        });
+      } catch {
+        return jsonResponse({ ok: false, error: 'Gagal memuat data dompet unit.' }, 500);
+      }
+    }
+
+    // 11. POST /api/marketplace/wallet/payouts
+    if (pathname === '/api/marketplace/wallet/payouts' && method === 'POST') {
+      const auth = await requireAuth(request, env);
+      if ('response' in auth) return auth.response;
+      if (!env.DB) return dbMissingResponse();
+
+      const body = await readJsonBody(request);
+      if (!body) return jsonResponse({ ok: false, error: 'Payload JSON tidak valid.' }, 400);
+
+      try {
+        await ensurePaymentsTable(env.DB);
+        const amountRp = parseStrictNonNegativeInt(body.amount_rp);
+        const bankName = sanitizeText(body.bank_name, 60);
+        const accountNumber = sanitizeText(body.account_number, 60).replace(/[^\dA-Za-z-]/g, '');
+        const accountHolder = sanitizeText(body.account_holder, 120);
+
+        if (amountRp === null || amountRp < 10_000) {
+          return jsonResponse({ ok: false, error: 'Minimal pengajuan tarik saldo adalah Rp 10.000.' }, 400);
+        }
+        if (bankName.length < 2 || accountNumber.length < 5 || accountHolder.length < 2) {
+          return jsonResponse(
+            { ok: false, error: 'Nama bank, nomor rekening, dan nama pemilik rekening wajib diisi lengkap.' },
+            400
+          );
+        }
+
+        const wallet = await env.DB
+          .prepare(`SELECT * FROM seller_wallets WHERE unit_id = ?`)
+          .bind(auth.user.uid)
+          .first<Record<string, any>>();
+        const available = Number(wallet?.available_balance_rp || 0);
+        const reservedRow = await env.DB
+          .prepare(
+            `SELECT COALESCE(SUM(amount_rp), 0) AS reserved_rp FROM seller_payouts WHERE unit_id = ? AND status IN ('REQUESTED', 'APPROVED')`
+          )
+          .bind(auth.user.uid)
+          .first<Record<string, any>>();
+        const reserved = Number(reservedRow?.reserved_rp || 0);
+
+        if (amountRp > available - reserved) {
+          return jsonResponse(
+            { ok: false, error: 'Saldo siap cair tidak mencukupi (memperhitungkan pengajuan yang sedang diproses).' },
+            409
+          );
+        }
+
+        const payoutId = randomHexId('pay');
+        const nowIso = new Date().toISOString();
+        await env.DB
+          .prepare(
+            `INSERT INTO seller_payouts (
+              id, unit_id, amount_rp, bank_name, account_number, account_holder,
+              status, transfer_proof_url, processed_by, processed_at, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, 'REQUESTED', NULL, NULL, NULL, ?)`
+          )
+          .bind(payoutId, auth.user.uid, amountRp, bankName, accountNumber, accountHolder, nowIso)
+          .run();
+
+        return jsonResponse(
+          {
+            ok: true,
+            payout: {
+              id: payoutId,
+              unit_id: auth.user.uid,
+              amount_rp: amountRp,
+              bank_name: bankName,
+              account_number: accountNumber,
+              account_holder: accountHolder,
+              status: 'REQUESTED',
+              transfer_proof_url: null,
+              processed_by: null,
+              processed_at: null,
+              created_at: nowIso,
+            },
+          },
+          201
+        );
+      } catch {
+        return jsonResponse({ ok: false, error: 'Gagal mengajukan penarikan saldo.' }, 500);
+      }
+    }
+
+    // 12. GET /api/marketplace/payouts (Admin/Dev only)
+    if (pathname === '/api/marketplace/payouts' && method === 'GET') {
+      const auth = await requireAuth(request, env);
+      if ('response' in auth) return auth.response;
+      if (!isCallerAdmin(auth.user)) {
+        return jsonResponse(
+          { ok: false, error: 'Hanya Admin atau Developer yang berwenang melihat daftar penarikan saldo.' },
+          403
+        );
+      }
+      if (!env.DB) return dbMissingResponse();
+
+      try {
+        await ensurePaymentsTable(env.DB);
+        const payoutsRes = await env.DB
+          .prepare(`SELECT * FROM seller_payouts ORDER BY created_at DESC LIMIT 200`)
+          .all<Record<string, any>>();
+        return jsonResponse({ ok: true, payouts: payoutsRes.results || [] });
+      } catch {
+        return jsonResponse({ ok: false, error: 'Gagal memuat daftar penarikan saldo.' }, 500);
+      }
+    }
+
+    // 13. POST /api/marketplace/payouts/:id/process (Admin/Dev only)
+    const processPayoutMatch = pathname.match(/^\/api\/marketplace\/payouts\/([^/]+)\/process$/);
+    if (processPayoutMatch && method === 'POST') {
+      const auth = await requireAuth(request, env);
+      if ('response' in auth) return auth.response;
+      if (!isCallerAdmin(auth.user)) {
+        return jsonResponse(
+          { ok: false, error: 'Hanya Admin atau Developer yang berwenang memverifikasi penarikan saldo.' },
+          403
+        );
+      }
+      if (!env.DB) return dbMissingResponse();
+
+      const payoutId = sanitizeText(decodeURIComponent(processPayoutMatch[1]), 80);
+      if (!VALID_ID_RE.test(payoutId)) {
+        return jsonResponse({ ok: false, error: 'ID penarikan tidak valid.' }, 400);
+      }
+      const body = (await readJsonBody(request)) || {};
+      const nextStatus = sanitizeText(body.status, 20).toUpperCase();
+      if (nextStatus !== 'APPROVED' && nextStatus !== 'PAID' && nextStatus !== 'REJECTED') {
+        return jsonResponse({ ok: false, error: 'Status verifikasi tidak valid.' }, 400);
+      }
+      const rawProof = String(body.transfer_proof_url || '').trim();
+      const transferProofUrl = rawProof ? isStrictHttpsUrl(rawProof) : '';
+      if (rawProof && !transferProofUrl) {
+        return jsonResponse({ ok: false, error: 'Tautan bukti transfer harus menggunakan https://.' }, 400);
+      }
+
+      try {
+        await ensurePaymentsTable(env.DB);
+        const payout = await env.DB
+          .prepare(`SELECT * FROM seller_payouts WHERE id = ?`)
+          .bind(payoutId)
+          .first<Record<string, any>>();
+        if (!payout) {
+          return jsonResponse({ ok: false, error: 'Pengajuan penarikan tidak ditemukan.' }, 404);
+        }
+        if (payout.status === 'PAID' || payout.status === 'REJECTED') {
+          return jsonResponse({ ok: false, error: `Pengajuan sudah berstatus ${payout.status}.` }, 409);
+        }
+
+        const nowIso = new Date().toISOString();
+        if (nextStatus === 'PAID') {
+          const wallet = await env.DB
+            .prepare(`SELECT * FROM seller_wallets WHERE unit_id = ?`)
+            .bind(payout.unit_id)
+            .first<Record<string, any>>();
+          if (!wallet || Number(wallet.available_balance_rp) < Number(payout.amount_rp)) {
+            return jsonResponse(
+              { ok: false, error: 'Saldo siap cair unit tidak mencukupi untuk mencairkan penarikan ini.' },
+              409
+            );
+          }
+          const updPayout = await env.DB
+            .prepare(
+              `UPDATE seller_payouts
+               SET status = 'PAID',
+                   transfer_proof_url = COALESCE(NULLIF(?, ''), transfer_proof_url),
+                   processed_by = ?,
+                   processed_at = ?
+               WHERE id = ? AND status IN ('REQUESTED', 'APPROVED')`
+            )
+            .bind(transferProofUrl, auth.user.uid, nowIso, payoutId)
+            .run();
+          if (updPayout.meta?.changes === 0) {
+            return jsonResponse({ ok: false, error: 'Pengajuan sudah diproses sebelumnya.' }, 409);
+          }
+          await env.DB
+            .prepare(
+              `UPDATE seller_wallets
+               SET available_balance_rp = MAX(0, available_balance_rp - ?),
+                   total_withdrawn_rp = total_withdrawn_rp + ?,
+                   updated_at = ?
+               WHERE unit_id = ?`
+            )
+            .bind(payout.amount_rp, payout.amount_rp, nowIso, payout.unit_id)
+            .run();
+          await env.DB
+            .prepare(
+              `INSERT INTO seller_wallet_mutations (
+                id, unit_id, order_id, bucket, direction, amount_rp, note, created_at
+              ) VALUES (?, ?, ?, 'AVAILABLE', 'DEBIT', ?, ?, ?)`
+            )
+            .bind(
+              randomHexId('wm'),
+              payout.unit_id,
+              payoutId,
+              payout.amount_rp,
+              `Pencairan saldo ke ${payout.bank_name} ${payout.account_number}`,
+              nowIso
+            )
+            .run();
+        } else {
+          await env.DB
+            .prepare(
+              `UPDATE seller_payouts
+               SET status = ?,
+                   transfer_proof_url = COALESCE(NULLIF(?, ''), transfer_proof_url),
+                   processed_by = ?,
+                   processed_at = ?
+               WHERE id = ? AND status IN ('REQUESTED', 'APPROVED')`
+            )
+            .bind(nextStatus, transferProofUrl, auth.user.uid, nowIso, payoutId)
+            .run();
+        }
+
+        const latest = await env.DB
+          .prepare(`SELECT * FROM seller_payouts WHERE id = ?`)
+          .bind(payoutId)
+          .first<Record<string, any>>();
+        return jsonResponse({ ok: true, payout: latest });
+      } catch {
+        return jsonResponse({ ok: false, error: 'Gagal memproses pengajuan penarikan.' }, 500);
       }
     }
 

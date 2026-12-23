@@ -108,6 +108,86 @@ export interface MarketplacePaymentConfig {
   updatedBy: string;
 }
 
+export type GatewayFeePayer = 'buyer' | 'seller';
+export type OrderLedgerStatus = 'NONE' | 'HELD' | 'POSTED' | 'REVERSED';
+export type CashLedgerEntryType = 'COMMISSION_CREDIT' | 'COMMISSION_REVERSAL';
+export type CashLedgerStatus = 'PENDING' | 'POSTED' | 'VOID';
+export type WalletBucket = 'PENDING' | 'AVAILABLE';
+export type WalletDirection = 'CREDIT' | 'DEBIT';
+export type SellerPayoutStatus = 'REQUESTED' | 'APPROVED' | 'PAID' | 'REJECTED';
+
+export interface MarketplaceCommissionSettings {
+  commission_percent: number;
+  commission_cap_rp: number;
+  exempt_pc_unit: boolean;
+  gateway_fee_payer: GatewayFeePayer;
+  updated_by?: string;
+  updated_at?: string;
+}
+
+export const DEFAULT_COMMISSION_SETTINGS: MarketplaceCommissionSettings = {
+  commission_percent: 2,
+  commission_cap_rp: 0,
+  exempt_pc_unit: true,
+  gateway_fee_payer: 'buyer',
+};
+
+export interface PlatformCashLedgerEntry {
+  id: string;
+  order_id: string;
+  payment_ref_id?: string | null;
+  entry_type: CashLedgerEntryType;
+  amount_rp: number;
+  status: CashLedgerStatus;
+  source_unit_id?: string | null;
+  source_unit_tier?: string | null;
+  description?: string | null;
+  created_by?: string | null;
+  created_at: string;
+}
+
+export interface PlatformCashLedgerSummary {
+  pending_rp: number;
+  posted_rp: number;
+  void_rp: number;
+  reversed_rp: number;
+  entries_count: number;
+}
+
+export interface SellerWallet {
+  unit_id: string;
+  unit_tier: string;
+  pending_balance_rp: number;
+  available_balance_rp: number;
+  total_withdrawn_rp: number;
+  updated_at: string;
+}
+
+export interface SellerWalletMutation {
+  id: string;
+  unit_id: string;
+  order_id?: string | null;
+  bucket: WalletBucket;
+  direction: WalletDirection;
+  amount_rp: number;
+  note?: string | null;
+  created_at: string;
+}
+
+export interface SellerPayout {
+  id: string;
+  unit_id: string;
+  amount_rp: number;
+  bank_name: string;
+  account_number: string;
+  account_holder: string;
+  status: SellerPayoutStatus;
+  transfer_proof_url?: string | null;
+  processed_by?: string | null;
+  processed_at?: string | null;
+  created_at: string;
+}
+
 export interface GatewayConfigStatus {
   activeProvider: PaymentProvider;
   providers: {
@@ -119,6 +199,7 @@ export interface GatewayConfigStatus {
     };
     midtrans: { configured: boolean; isProduction: boolean };
   };
+  commissionSettings?: MarketplaceCommissionSettings;
 }
 
 export interface MarketplaceOrder {
@@ -155,6 +236,20 @@ export interface MarketplaceOrder {
   sellerNote?: string;
   expiresAt: string;
   paidAt?: string;
+  paymentChannel?: string;
+  fulfillmentStatus?: 'menunggu' | 'diproses' | 'selesai';
+  gatewayVerified?: boolean;
+  unit_tier?: MarketplaceTingkat;
+  subtotal_amount_rp?: number;
+  shipping_amount_rp?: number;
+  gateway_fee_rp?: number;
+  gross_amount_rp?: number;
+  commission_percent_snapshot?: number;
+  commission_amount_rp?: number;
+  seller_net_amount_rp?: number;
+  payment_channel?: string;
+  payment_ref_id?: string;
+  ledger_status?: OrderLedgerStatus;
   createdAt: string;
   updatedAt: string;
 }

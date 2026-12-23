@@ -2167,7 +2167,10 @@ service cloud.firestore {
                'unitPrice', 'quantity', 'subtotal', 'shippingFee', 'uniqueCode', 'totalAmount',
                'paymentMethod', 'paymentProvider', 'paymentUrl', 'status',
                'paymentRef', 'proofUrl', 'proofNote', 'sellerNote',
-               'expiresAt', 'paidAt', 'createdAt', 'updatedAt'
+               'expiresAt', 'paidAt', 'createdAt', 'updatedAt',
+               'unit_tier', 'subtotal_amount_rp', 'shipping_amount_rp', 'gateway_fee_rp',
+               'gross_amount_rp', 'commission_percent_snapshot', 'commission_amount_rp',
+               'seller_net_amount_rp', 'payment_channel', 'payment_ref_id', 'ledger_status'
              ]) &&
              data.orderId is string && isValidId(data.orderId) &&
              data.itemId is string && data.itemId.size() > 0 && data.itemId.size() <= 160 &&
@@ -2190,7 +2193,21 @@ service cloud.firestore {
              data.subtotal is number && data.subtotal == data.unitPrice * data.quantity &&
              data.shippingFee is number && data.shippingFee >= 0 && data.shippingFee <= 50000000 &&
              data.uniqueCode is int && data.uniqueCode >= 0 && data.uniqueCode <= 999 &&
-             data.totalAmount is number && data.totalAmount == data.subtotal + data.shippingFee + data.uniqueCode &&
+             (!('gateway_fee_rp' in data) || (data.gateway_fee_rp is number && data.gateway_fee_rp >= 0 && data.gateway_fee_rp <= 50000000)) &&
+             (
+               (!('gateway_fee_rp' in data) && data.totalAmount is number && data.totalAmount == data.subtotal + data.shippingFee + data.uniqueCode) ||
+               (('gateway_fee_rp' in data) && data.totalAmount is number && data.totalAmount == data.subtotal + data.shippingFee + data.uniqueCode + data.gateway_fee_rp)
+             ) &&
+             (!('unit_tier' in data) || (data.unit_tier in ['PC', 'PAC', 'PK', 'PR'])) &&
+             (!('subtotal_amount_rp' in data) || (data.subtotal_amount_rp is number && data.subtotal_amount_rp >= 0)) &&
+             (!('shipping_amount_rp' in data) || (data.shipping_amount_rp is number && data.shipping_amount_rp >= 0)) &&
+             (!('gross_amount_rp' in data) || (data.gross_amount_rp is number && data.gross_amount_rp >= 0)) &&
+             (!('commission_percent_snapshot' in data) || (data.commission_percent_snapshot is number && data.commission_percent_snapshot >= 0 && data.commission_percent_snapshot <= 25)) &&
+             (!('commission_amount_rp' in data) || (data.commission_amount_rp is number && data.commission_amount_rp >= 0 && data.commission_amount_rp <= data.subtotal)) &&
+             (!('seller_net_amount_rp' in data) || (data.seller_net_amount_rp is number && data.seller_net_amount_rp >= 0 && data.seller_net_amount_rp <= data.subtotal)) &&
+             (!('payment_channel' in data) || (data.payment_channel is string && data.payment_channel.size() <= 80)) &&
+             (!('payment_ref_id' in data) || (data.payment_ref_id is string && data.payment_ref_id.size() <= 160)) &&
+             (!('ledger_status' in data) || (data.ledger_status in ['NONE', 'HELD', 'POSTED', 'REVERSED'])) &&
              data.paymentMethod in ['midtrans', 'xendit', 'qris', 'bank_transfer', 'ewallet', 'cod'] &&
              data.paymentProvider in ['midtrans', 'xendit', 'manual'] &&
              (!('paymentUrl' in data) || (data.paymentUrl is string && data.paymentUrl.size() <= 1000 && (data.paymentUrl == '' || data.paymentUrl.matches('^https://.*')))) &&
@@ -2203,7 +2220,7 @@ service cloud.firestore {
              (!('paidAt' in data) || (data.paidAt is string && data.paidAt.size() <= 64)) &&
              data.createdAt is string && data.createdAt.size() <= 64 &&
              data.updatedAt is string && data.updatedAt.size() <= 64 &&
-             data.size() <= 35;
+             data.size() <= 46;
     }
 
     match /marketplace_orders/{orderId} {
@@ -2245,7 +2262,7 @@ service cloud.firestore {
                          (
                            resource.data.sellerUid == request.auth.uid &&
                            !(resource.data.status in ['selesai', 'kedaluwarsa', 'dibatalkan']) &&
-                           request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'sellerNote', 'paidAt', 'updatedAt']) &&
+                           request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'sellerNote', 'buyerName', 'buyerPhone', 'shippingMethod', 'shippingAddress', 'notes', 'paidAt', 'ledger_status', 'updatedAt']) &&
                            (
                              request.resource.data.status == resource.data.status ||
                              (resource.data.paymentProvider == 'manual' && resource.data.paymentMethod != 'cod' && resource.data.status == 'menunggu_verifikasi' && request.resource.data.status == 'lunas') ||
@@ -2258,6 +2275,12 @@ service cloud.firestore {
                          ) ||
                          (
                            resource.data.buyerUid == request.auth.uid &&
+                           !(resource.data.status in ['selesai', 'kedaluwarsa', 'dibatalkan']) &&
+                           request.resource.data.status == resource.data.status &&
+                           request.resource.data.diff(resource.data).affectedKeys().hasOnly(['buyerName', 'buyerPhone', 'shippingMethod', 'shippingAddress', 'notes', 'updatedAt'])
+                         ) ||
+                         (
+                           resource.data.buyerUid == request.auth.uid &&
                            resource.data.paymentProvider == 'manual' &&
                            resource.data.paymentMethod != 'cod' &&
                            resource.data.status in ['menunggu_pembayaran', 'menunggu_verifikasi'] &&
@@ -2267,6 +2290,12 @@ service cloud.firestore {
                              ('proofUrl' in request.resource.data && request.resource.data.proofUrl is string && request.resource.data.proofUrl.size() >= 8)
                            ) &&
                            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'paymentRef', 'proofUrl', 'proofNote', 'updatedAt'])
+                         ) ||
+                         (
+                           resource.data.buyerUid == request.auth.uid &&
+                           resource.data.status in ['lunas', 'diproses'] &&
+                           request.resource.data.status == 'selesai' &&
+                           request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'ledger_status', 'updatedAt'])
                          ) ||
                          (
                            resource.data.buyerUid == request.auth.uid &&

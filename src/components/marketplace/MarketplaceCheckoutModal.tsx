@@ -32,6 +32,7 @@ import { uploadMedia } from '../../utils/uploadUtils';
 import { useToast } from '../Toast';
 import { cn } from '../../lib/utils';
 import {
+  DEFAULT_COMMISSION_SETTINGS,
   formatOrderDate,
   formatRupiah,
   generateOrderId,
@@ -218,6 +219,18 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, existingOrder?.orderId, item?.id, initialVariant?.name, user?.uid]);
 
+  // Keep open invoice synchronized with live server ledger updates
+  useEffect(() => {
+    if (!isOpen || step !== 'invoice' || !existingOrder) return;
+    setActiveOrder((prev) =>
+      prev && prev.orderId === existingOrder.orderId ? { ...prev, ...existingOrder } : prev
+    );
+  }, [
+    isOpen,
+    step,
+    existingOrder,
+  ]);
+
   // One-time status sync when opening an unpaid automated gateway order (Xendit/Midtrans)
   useEffect(() => {
     if (!isOpen || step !== 'invoice' || !activeOrder) return;
@@ -231,17 +244,19 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
     authFetch(`/api/marketplace/payment/status/${encodeURIComponent(activeOrder.orderId)}`)
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
-        if (cancelled || !data?.ok || !data.status || data.status === activeOrder.status) return;
+        if (cancelled || !data?.ok || !data.status) return;
         const nextStatus = data.status as MarketplaceOrder['status'];
-        setActiveOrder((prev) =>
-          prev
-            ? { ...prev, status: nextStatus, paidAt: data.paidAt || prev.paidAt }
-            : prev
-        );
-        onOrderUpdated?.(activeOrder.orderId, {
+        const patch: Partial<MarketplaceOrder> = {
           status: nextStatus,
           ...(data.paidAt ? { paidAt: data.paidAt } : {}),
-        });
+          ...(data.paymentChannel ? { paymentChannel: data.paymentChannel } : {}),
+          ...(data.fulfillmentStatus ? { fulfillmentStatus: data.fulfillmentStatus } : {}),
+          gatewayVerified: true,
+        };
+        if (nextStatus !== activeOrder.status || data.paymentChannel) {
+          setActiveOrder((prev) => (prev ? { ...prev, ...patch } : prev));
+          onOrderUpdated?.(activeOrder.orderId, patch);
+        }
       })
       .catch(() => {
         // Keep current view if check fails silently
@@ -288,6 +303,14 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
     ? Math.max(0, item.price + (selectedVariant?.priceDelta || 0))
     : 0;
   const subtotalPreview = item ? effectiveUnitPrice * quantity : 0;
+  const commRules = gatewayStatus.commissionSettings || DEFAULT_COMMISSION_SETTINGS;
+  const serviceFeePreview =
+    commRules.gateway_fee_payer === 'buyer' &&
+    (selectedMethod === 'xendit' || selectedMethod === 'midtrans') &&
+    subtotalPreview >= 1000
+      ? Math.round(subtotalPreview * 0.007)
+      : 0;
+  const totalPreview = subtotalPreview + serviceFeePreview;
 
   const handleCopy = async (key: string, value: string, label: string) => {
     try {
@@ -340,6 +363,8 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
           itemId: item.id,
           itemTitle: selectedVariant ? `${item.title} (${selectedVariant.name})` : item.title,
           sellerUid: item.sellerUid,
+          sellerUnitId: item.sellerUid,
+          unitTier: item.tingkat,
           unitPrice: effectiveUnitPrice,
           quantity,
           shippingFee: 0,
@@ -411,6 +436,17 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
         paymentUrl: verifiedPaymentUrl,
         status: 'menunggu_pembayaran',
         expiresAt: gwData.expiresAt || new Date(Date.now() + 86400000).toISOString(),
+        unit_tier: gwData.unit_tier || item.tingkat,
+        subtotal_amount_rp: Number(gwData.subtotal_amount_rp ?? gwData.subtotal ?? 0),
+        shipping_amount_rp: Number(gwData.shipping_amount_rp ?? gwData.shippingFee ?? 0),
+        gateway_fee_rp: Number(gwData.gateway_fee_rp ?? 0),
+        gross_amount_rp: Number(gwData.gross_amount_rp ?? gwData.totalAmount ?? 0),
+        commission_percent_snapshot: Number(gwData.commission_percent_snapshot ?? 0),
+        commission_amount_rp: Number(gwData.commission_amount_rp ?? 0),
+        seller_net_amount_rp: Number(gwData.seller_net_amount_rp ?? gwData.subtotal ?? 0),
+        payment_channel: String(gwData.payment_channel || selectedMethod).slice(0, 80),
+        ...(gwData.payment_ref_id ? { payment_ref_id: String(gwData.payment_ref_id).slice(0, 160) } : {}),
+        ledger_status: gwData.ledger_status || 'NONE',
         createdAt: nowIso,
         updatedAt: nowIso,
       };
@@ -453,26 +489,32 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
         showToast(data.error || 'Status pembayaran belum dapat diperiksa.', 'info');
         return;
       }
-      if (data.status && data.status !== activeOrder.status) {
+      if (data.status) {
         const nextStatus = data.status as MarketplaceOrder['status'];
-        setActiveOrder((prev) => (prev ? { ...prev, status: nextStatus, paidAt: data.paidAt || prev.paidAt } : prev));
-        onOrderUpdated?.(activeOrder.orderId, {
+        const patch: Partial<MarketplaceOrder> = {
           status: nextStatus,
           ...(data.paidAt ? { paidAt: data.paidAt } : {}),
-        });
-        if (nextStatus === 'lunas') {
-          showToast(
-            `Pembayaran terkonfirmasi LUNAS oleh ${activeOrder.paymentProvider === 'xendit' ? 'Xendit' : 'gateway'}!`,
-            'success'
-          );
+          ...(data.paymentChannel ? { paymentChannel: data.paymentChannel } : {}),
+          ...(data.fulfillmentStatus ? { fulfillmentStatus: data.fulfillmentStatus } : {}),
+          gatewayVerified: true,
+        };
+        setActiveOrder((prev) => (prev ? { ...prev, ...patch } : prev));
+        onOrderUpdated?.(activeOrder.orderId, patch);
+        if (nextStatus !== activeOrder.status) {
+          if (nextStatus === 'lunas') {
+            showToast(
+              `Pembayaran terkonfirmasi LUNAS oleh ${activeOrder.paymentProvider === 'xendit' ? 'Xendit' : 'gateway'}!`,
+              'success'
+            );
+          } else {
+            showToast(`Status pembayaran: ${ORDER_STATUS_META[nextStatus]?.label || nextStatus}`, 'info');
+          }
         } else {
-          showToast(`Status pembayaran: ${ORDER_STATUS_META[nextStatus]?.label || nextStatus}`, 'info');
+          showToast(
+            `Status saat ini: ${ORDER_STATUS_META[activeOrder.status]?.label || activeOrder.status}`,
+            'info'
+          );
         }
-      } else {
-        showToast(
-          `Status saat ini: ${ORDER_STATUS_META[activeOrder.status]?.label || activeOrder.status}`,
-          'info'
-        );
       }
     } catch {
       showToast('Gagal menghubungi server pembayaran.', 'error');
@@ -901,6 +943,12 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
                 <span>Subtotal ({quantity} item)</span>
                 <span className="tabular-nums font-semibold text-[var(--text-main)]">{formatRupiah(subtotalPreview)}</span>
               </div>
+              {serviceFeePreview > 0 && (
+                <div className="flex justify-between text-[var(--text-muted)]">
+                  <span>Biaya Layanan (Gateway Otomatis)</span>
+                  <span className="tabular-nums font-semibold text-[var(--text-main)]">{formatRupiah(serviceFeePreview)}</span>
+                </div>
+              )}
               {(selectedMethod === 'bank_transfer' || selectedMethod === 'ewallet') && subtotalPreview > 0 && (
                 <div className="flex justify-between text-[var(--text-muted)]">
                   <span>Kode Unik Verifikasi</span>
@@ -908,9 +956,9 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
                 </div>
               )}
               <div className="pt-2 border-t border-[var(--border-main)] flex justify-between items-center">
-                <span className="font-bold">Estimasi Total</span>
+                <span className="font-bold">Total Bayar</span>
                 <span className="text-lg font-black text-emerald-600 dark:text-emerald-400 tabular-nums">
-                  {formatRupiah(subtotalPreview)}
+                  {formatRupiah(totalPreview)}
                 </span>
               </div>
             </div>
@@ -991,8 +1039,11 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
                   <span>Salin Nominal</span>
                 </button>
               </div>
-              <div className="pt-2 border-t border-emerald-500/15 grid grid-cols-2 sm:grid-cols-3 gap-2 text-[11px] text-[var(--text-muted)]">
+              <div className="pt-2 border-t border-emerald-500/15 grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] text-[var(--text-muted)]">
                 <span>Subtotal: <strong className="text-[var(--text-main)] tabular-nums">{formatRupiah(activeOrder.subtotal)}</strong></span>
+                {Number(activeOrder.gateway_fee_rp || 0) > 0 && (
+                  <span>Biaya Layanan: <strong className="text-[var(--text-main)] tabular-nums">{formatRupiah(Number(activeOrder.gateway_fee_rp || 0))}</strong></span>
+                )}
                 {activeOrder.uniqueCode > 0 && (
                   <span>Kode Unik: <strong className="text-[var(--text-main)] tabular-nums">+{activeOrder.uniqueCode}</strong></span>
                 )}
@@ -1022,6 +1073,13 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
                         ? 'Tagihan ini sudah dibatalkan dan tidak dapat dibayar lagi.'
                         : 'Terima kasih, pembayaran Anda sudah tercatat terverifikasi di server.'}
                 </p>
+                {(activeOrder.paidAt || activeOrder.paymentChannel) && (
+                  <p className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
+                    {activeOrder.paymentChannel ? `Kanal: ${activeOrder.paymentChannel}` : ''}
+                    {activeOrder.paymentChannel && activeOrder.paidAt ? ' · ' : ''}
+                    {activeOrder.paidAt ? `Dibayar: ${formatOrderDate(activeOrder.paidAt)}` : ''}
+                  </p>
+                )}
                 <div className="flex flex-wrap justify-center gap-2">
                   {isPayableInvoice && isStrictHttpsUrl(activeOrder.paymentUrl) && (
                     <a

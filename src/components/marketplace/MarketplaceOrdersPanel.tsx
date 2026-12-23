@@ -10,6 +10,9 @@ import {
   CreditCard,
   RefreshCw,
   ShieldCheck,
+  Edit2,
+  X,
+  Save,
 } from 'lucide-react';
 import { doc, updateDoc } from 'firebase/firestore';
 import { db, auth } from '../../firebase';
@@ -25,14 +28,17 @@ import {
   normalizeWhatsApp,
   ORDER_STATUS_META,
   PAYMENT_METHOD_LABELS,
+  SHIPPING_OPTIONS,
   type MarketplaceOrder,
   type MarketplaceOrderStatus,
+  type ShippingMethod,
 } from '../../types/marketplacePayment';
 
 interface MarketplaceOrdersPanelProps {
   mode: 'buyer' | 'seller';
   orders: MarketplaceOrder[];
   loading: boolean;
+  isAdmin?: boolean;
   onOpenInvoice: (order: MarketplaceOrder) => void;
   onOrderUpdated: (orderId: string, patch: Partial<MarketplaceOrder>) => void;
 }
@@ -41,17 +47,204 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
   mode,
   orders,
   loading,
+  isAdmin = false,
   onOpenInvoice,
   onOrderUpdated,
 }) => {
   const { showToast } = useToast();
   const [busyId, setBusyId] = useState<string | null>(null);
   const [checkingId, setCheckingId] = useState<string | null>(null);
+  const [editingOrder, setEditingOrder] = useState<MarketplaceOrder | null>(null);
+  const [editBuyerName, setEditBuyerName] = useState('');
+  const [editBuyerPhone, setEditBuyerPhone] = useState('');
+  const [editShippingMethod, setEditShippingMethod] = useState<ShippingMethod>('Ambil di Sekretariat');
+  const [editShippingAddress, setEditShippingAddress] = useState('');
+  const [editNotes, setEditNotes] = useState('');
+  const [editSellerNote, setEditSellerNote] = useState('');
+  const [savingEdit, setSavingEdit] = useState(false);
+
+  const openEditModal = (order: MarketplaceOrder) => {
+    setEditingOrder(order);
+    setEditBuyerName(order.buyerName || '');
+    setEditBuyerPhone(order.buyerPhone || '');
+    setEditShippingMethod(order.shippingMethod || 'Ambil di Sekretariat');
+    setEditShippingAddress(order.shippingAddress || '');
+    setEditNotes(order.notes || '');
+    setEditSellerNote(order.sellerNote || '');
+  };
+
+  const handleSaveOrderEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingOrder || savingEdit) return;
+
+    const cleanName = editBuyerName.trim().slice(0, 140);
+    const cleanPhone = normalizeWhatsApp(editBuyerPhone).slice(0, 30);
+    const cleanAddress = editShippingAddress.trim().slice(0, 500);
+    const cleanNotes = editNotes.trim().slice(0, 600);
+    const cleanSellerNote = editSellerNote.trim().slice(0, 500);
+
+    if (!cleanName) {
+      showToast('Nama penerima wajib diisi.', 'error');
+      return;
+    }
+    if (cleanPhone.length < 6) {
+      showToast('Nomor WhatsApp penerima tidak valid (minimal 6 digit).', 'error');
+      return;
+    }
+    if (
+      (editShippingMethod === 'Kurir Lokal' || editShippingMethod === 'Ekspedisi') &&
+      cleanAddress.length < 5
+    ) {
+      showToast('Alamat pengiriman wajib diisi minimal 5 karakter untuk metode kurir/ekspedisi.', 'error');
+      return;
+    }
+
+    setSavingEdit(true);
+    try {
+      const nowIso = new Date().toISOString();
+      const patch: Partial<MarketplaceOrder> = {
+        buyerName: cleanName,
+        buyerPhone: cleanPhone,
+        shippingMethod: editShippingMethod,
+        shippingAddress: cleanAddress,
+        notes: cleanNotes,
+        updatedAt: nowIso,
+        ...(mode === 'seller' || isAdmin ? { sellerNote: cleanSellerNote } : {}),
+      };
+
+      await updateDoc(doc(db, 'marketplace_orders', editingOrder.orderId), patch);
+      onOrderUpdated(editingOrder.orderId, patch);
+      showToast('Detail pesanan berhasil diperbarui.', 'success');
+      setEditingOrder(null);
+    } catch (error) {
+      try {
+        handleFirestoreError(
+          error,
+          OperationType.UPDATE,
+          `marketplace_orders/${editingOrder.orderId}`,
+          auth
+        );
+      } catch {
+        showToast('Gagal menyimpan perubahan detail pesanan.', 'error');
+      }
+    } finally {
+      setSavingEdit(false);
+    }
+  };
 
   const handleUpdateStatus = async (order: MarketplaceOrder, nextStatus: MarketplaceOrderStatus) => {
     if (busyId) return;
     setBusyId(order.orderId);
     try {
+      const isAutomated =
+        order.paymentProvider === 'xendit' || order.paymentProvider === 'midtrans';
+
+      if (isAutomated && (nextStatus === 'diproses' || nextStatus === 'selesai')) {
+        const res = await authFetch(
+          `/api/marketplace/payment/fulfill/${encodeURIComponent(order.orderId)}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ status: nextStatus }),
+          }
+        );
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.ok) {
+          showToast(
+            data.error || 'Status pemrosesan belum dapat diperbarui di server.',
+            'error'
+          );
+          return;
+        }
+        onOrderUpdated(order.orderId, {
+          status: nextStatus,
+          fulfillmentStatus: nextStatus,
+          gatewayVerified: true,
+        });
+        showToast(
+          `Status pesanan diperbarui ke "${ORDER_STATUS_META[nextStatus].label}".`,
+          'success'
+        );
+        return;
+      }
+
+      // Server-side manual payment verification (Admin/Developer) -> calls finalizeOrderPaid
+      if (!isAutomated && nextStatus === 'lunas') {
+        const vRes = await authFetch(
+          `/api/marketplace/payment/verify-manual/${encodeURIComponent(order.orderId)}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              subtotal: order.subtotal,
+              shippingFee: order.shippingFee || 0,
+              uniqueCode: order.uniqueCode || 0,
+              sellerUid: order.sellerUid,
+              sellerUnitId: order.sellerUid,
+              buyerUid: order.buyerUid,
+              itemId: order.itemId,
+              itemTitle: order.itemTitle,
+              method: order.paymentMethod,
+              unitTier: order.unit_tier || 'PAC',
+              paymentRef: order.paymentRef || `MANUAL-${order.orderId}`,
+            }),
+          }
+        );
+        const vData = await vRes.json().catch(() => ({}));
+        if (!vRes.ok || !vData?.ok) {
+          showToast(vData?.error || 'Verifikasi pembayaran manual ditolak oleh server.', 'error');
+          return;
+        }
+        const nowIso = new Date().toISOString();
+        const patch: Partial<MarketplaceOrder> = {
+          status: 'lunas',
+          paidAt: vData.paidAt || nowIso,
+          ledger_status: vData.ledger_status || 'HELD',
+          updatedAt: nowIso,
+        };
+        await updateDoc(doc(db, 'marketplace_orders', order.orderId), patch).catch(() => {});
+        onOrderUpdated(order.orderId, {
+          ...patch,
+          commission_percent_snapshot: vData.commission_percent_snapshot,
+          commission_amount_rp: vData.commission_amount_rp,
+          seller_net_amount_rp: vData.seller_net_amount_rp,
+        });
+        showToast('Pembayaran diverifikasi LUNAS & dana dicatat ke Kas Tertahan.', 'success');
+        return;
+      }
+
+      // Server-side completion triggers releaseOrderFunds (HELD -> POSTED, PENDING -> AVAILABLE)
+      if (nextStatus === 'selesai' && order.ledger_status === 'HELD') {
+        const res = await authFetch(
+          `/api/marketplace/payment/fulfill/${encodeURIComponent(order.orderId)}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ status: 'selesai' }),
+          }
+        );
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.ok) {
+          showToast(data.error || 'Gagal mengonfirmasi pesanan selesai di server.', 'error');
+          return;
+        }
+        const nowIso = new Date().toISOString();
+        const patch: Partial<MarketplaceOrder> = {
+          status: 'selesai',
+          fulfillmentStatus: 'selesai',
+          ledger_status: data.ledger_status || 'POSTED',
+          updatedAt: nowIso,
+        };
+        await updateDoc(doc(db, 'marketplace_orders', order.orderId), {
+          status: 'selesai',
+          ledger_status: data.ledger_status || 'POSTED',
+          updatedAt: nowIso,
+        }).catch(() => {});
+        onOrderUpdated(order.orderId, patch);
+        showToast('Pesanan selesai! Komisi masuk Kas Resmi & saldo penjual siap cair.', 'success');
+        return;
+      }
+
       const nowIso = new Date().toISOString();
       const patch: Partial<MarketplaceOrder> = {
         status: nextStatus,
@@ -121,6 +314,42 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
     }
   };
 
+  const handleReverseOrder = async (order: MarketplaceOrder) => {
+    if (busyId) return;
+    setBusyId(order.orderId);
+    try {
+      const res = await authFetch(
+        `/api/marketplace/payment/reverse/${encodeURIComponent(order.orderId)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ reason: 'Dibatalkan / direfund sebelum selesai' }),
+        }
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) {
+        showToast(data?.error || 'Gagal membalikkan dana tertahan.', 'error');
+        return;
+      }
+      const nowIso = new Date().toISOString();
+      await updateDoc(doc(db, 'marketplace_orders', order.orderId), {
+        status: 'dibatalkan',
+        ledger_status: 'REVERSED',
+        updatedAt: nowIso,
+      }).catch(() => {});
+      onOrderUpdated(order.orderId, {
+        status: 'dibatalkan',
+        ledger_status: 'REVERSED',
+        updatedAt: nowIso,
+      });
+      showToast('Dana tertahan & komisi telah dibatalkan (REVERSED).', 'success');
+    } catch {
+      showToast('Gagal menghubungi server untuk reversal.', 'error');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const handleCheckGatewayStatus = async (order: MarketplaceOrder) => {
     if (checkingId) return;
     setCheckingId(order.orderId);
@@ -134,24 +363,29 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
         return;
       }
       const nextStatus = data.status as MarketplaceOrderStatus;
-      if (nextStatus && nextStatus !== order.status) {
+      if (nextStatus) {
         onOrderUpdated(order.orderId, {
           status: nextStatus,
           ...(data.paidAt ? { paidAt: data.paidAt } : {}),
+          ...(data.paymentChannel ? { paymentChannel: data.paymentChannel } : {}),
+          ...(data.fulfillmentStatus ? { fulfillmentStatus: data.fulfillmentStatus } : {}),
+          gatewayVerified: true,
         });
-        if (nextStatus === 'lunas') {
-          showToast(
-            `Pembayaran terverifikasi LUNAS oleh ${order.paymentProvider === 'xendit' ? 'Xendit' : 'gateway'}!`,
-            'success'
-          );
+        if (nextStatus !== order.status) {
+          if (nextStatus === 'lunas') {
+            showToast(
+              `Pembayaran terverifikasi LUNAS oleh ${order.paymentProvider === 'xendit' ? 'Xendit' : 'gateway'}!`,
+              'success'
+            );
+          } else {
+            showToast(`Status pembayaran diperbarui: ${ORDER_STATUS_META[nextStatus]?.label || nextStatus}`, 'info');
+          }
         } else {
-          showToast(`Status pembayaran diperbarui: ${ORDER_STATUS_META[nextStatus]?.label || nextStatus}`, 'info');
+          showToast(
+            `Status terverifikasi: ${ORDER_STATUS_META[order.status]?.label || order.status}`,
+            'info'
+          );
         }
-      } else {
-        showToast(
-          `Status terverifikasi: ${ORDER_STATUS_META[order.status]?.label || order.status}`,
-          'info'
-        );
       }
     } catch {
       showToast('Gagal menghubungi server pembayaran.', 'error');
@@ -234,6 +468,14 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
                   <span>·</span>
                   <CreditCard size={11} />
                   <span>{PAYMENT_METHOD_LABELS[order.paymentMethod]}</span>
+                  {order.paymentChannel && (
+                    <>
+                      <span>·</span>
+                      <span className="font-semibold text-emerald-600 dark:text-emerald-400">
+                        {order.paymentChannel}
+                      </span>
+                    </>
+                  )}
                 </p>
               </div>
               <div className="text-right">
@@ -258,7 +500,53 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
                   {order.shippingAddress ? ` — ${order.shippingAddress}` : ''}
                 </p>
                 {order.notes && (
-                  <p className="text-[var(--text-muted)]">Catatan: {order.notes}</p>
+                  <p className="text-[var(--text-muted)]">Catatan Pembeli: {order.notes}</p>
+                )}
+                {order.sellerNote && (
+                  <p className="text-[var(--text-muted)]">
+                    Catatan Penjual: <span className="text-[var(--text-main)] font-medium">{order.sellerNote}</span>
+                  </p>
+                )}
+                {mode === 'seller' && (
+                  <div className="mt-2 p-2.5 rounded-xl bg-emerald-500/5 border border-emerald-500/20 space-y-1 text-[11px]">
+                    <div className="flex justify-between gap-2">
+                      <span className="text-[var(--text-muted)]">Subtotal Produk</span>
+                      <span className="font-semibold tabular-nums">
+                        {formatRupiah(Number(order.subtotal_amount_rp ?? order.subtotal ?? 0))}
+                      </span>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <span className="text-[var(--text-muted)]">
+                        Komisi Kas Caruban CORE ({Number(order.commission_percent_snapshot ?? 0)}%)
+                      </span>
+                      <span className="font-semibold text-amber-600 dark:text-amber-400 tabular-nums">
+                        -{formatRupiah(Number(order.commission_amount_rp ?? 0))}
+                      </span>
+                    </div>
+                    <div className="flex justify-between gap-2 pt-1 border-t border-emerald-500/20">
+                      <span className="font-bold text-[var(--text-main)]">Estimasi Diterima Bersih</span>
+                      <span className="font-black text-emerald-600 dark:text-emerald-400 tabular-nums">
+                        {formatRupiah(
+                          Number(
+                            order.seller_net_amount_rp ??
+                              Math.max(0, Number(order.subtotal || 0) - Number(order.commission_amount_rp || 0))
+                          )
+                        )}
+                      </span>
+                    </div>
+                    {order.ledger_status && order.ledger_status !== 'NONE' && (
+                      <p className="text-[10px] text-[var(--text-muted)]">
+                        Status Buku Besar:{' '}
+                        <strong className="text-[var(--text-main)]">
+                          {order.ledger_status === 'HELD'
+                            ? 'Dana Tertahan (HELD)'
+                            : order.ledger_status === 'POSTED'
+                              ? 'Sudah Masuk Saldo (POSTED)'
+                              : 'Dibatalkan (REVERSED)'}
+                        </strong>
+                      </p>
+                    )}
+                  </div>
                 )}
               </div>
 
@@ -324,6 +612,16 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
 
               {!isTerminal && (
                 <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => openEditModal(order)}
+                    className="h-8 px-3 rounded-lg bg-[var(--bg-app)] border border-[var(--border-main)] hover:border-emerald-500/40 text-[var(--text-main)] font-bold inline-flex items-center gap-1 disabled:opacity-50 cursor-pointer"
+                  >
+                    <Edit2 size={12} />
+                    <span>Edit Pesanan</span>
+                  </button>
+
                   {isAutomated && displayStatus === 'menunggu_pembayaran' && (
                     <button
                       type="button"
@@ -347,8 +645,21 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
                     </button>
                   )}
 
-                  {/* Strict manual verification: seller can only confirm LUNAS after buyer submits proof (manual) or cash received (COD) */}
+                  {mode === 'buyer' &&
+                    (displayStatus === 'lunas' || displayStatus === 'diproses') && (
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => handleUpdateStatus(order, 'selesai')}
+                        className="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold inline-flex items-center gap-1 disabled:opacity-50 cursor-pointer"
+                      >
+                        <CheckCircle2 size={13} /> Pesanan Selesai
+                      </button>
+                    )}
+
+                  {/* Strict manual verification: Admin/Developer only via server verify-manual */}
                   {mode === 'seller' &&
+                    isAdmin &&
                     !isAutomated &&
                     ((order.paymentMethod !== 'cod' && displayStatus === 'menunggu_verifikasi') ||
                       (order.paymentMethod === 'cod' &&
@@ -360,8 +671,18 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
                         className="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold inline-flex items-center gap-1 disabled:opacity-50 cursor-pointer"
                       >
                         <CheckCircle2 size={13} />
-                        <span>{order.paymentMethod === 'cod' ? 'Lunas (Tunai)' : 'Konfirmasi Lunas'}</span>
+                        <span>{order.paymentMethod === 'cod' ? 'Verifikasi Lunas (Tunai)' : 'Verifikasi Lunas'}</span>
                       </button>
+                    )}
+
+                  {mode === 'seller' &&
+                    !isAdmin &&
+                    !isAutomated &&
+                    order.paymentMethod !== 'cod' &&
+                    displayStatus === 'menunggu_verifikasi' && (
+                      <span className="text-[11px] font-semibold text-sky-600 dark:text-sky-400">
+                        Menunggu verifikasi Admin / Bendahara PC
+                      </span>
                     )}
 
                   {mode === 'seller' &&
@@ -371,6 +692,20 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
                       <span className="text-[11px] font-semibold text-amber-600 dark:text-amber-400">
                         Menunggu bukti bayar pembeli
                       </span>
+                    )}
+
+                  {mode === 'seller' &&
+                    isAdmin &&
+                    order.ledger_status === 'HELD' &&
+                    (displayStatus === 'lunas' || displayStatus === 'diproses') && (
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => handleReverseOrder(order)}
+                        className="h-8 px-3 rounded-lg bg-rose-500/10 border border-rose-500/25 text-rose-600 dark:text-rose-400 font-bold inline-flex items-center gap-1 disabled:opacity-50 cursor-pointer"
+                      >
+                        <XCircle size={13} /> Batalkan & Refund
+                      </button>
                     )}
 
                   {mode === 'seller' &&
@@ -402,6 +737,151 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
           </div>
         );
       })}
+
+      {editingOrder && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
+          <div className="w-full max-w-lg rounded-3xl bg-[var(--bg-card)] border border-[var(--border-main)] shadow-2xl overflow-hidden my-auto">
+            <div className="px-5 py-4 border-b border-[var(--border-main)] flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <h3 className="text-sm font-black text-[var(--text-main)] truncate">
+                  Edit Detail Pesanan
+                </h3>
+                <p className="text-[11px] text-[var(--text-muted)] font-mono truncate">
+                  {editingOrder.orderId} · {editingOrder.itemTitle}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => !savingEdit && setEditingOrder(null)}
+                className="w-8 h-8 rounded-xl border border-[var(--border-main)] flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-main)] cursor-pointer shrink-0"
+                aria-label="Tutup modal edit pesanan"
+              >
+                <X size={15} />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveOrderEdit} className="p-5 space-y-3.5 text-xs">
+              <div className="p-3 rounded-xl bg-amber-500/5 border border-amber-500/20 text-[11px] text-[var(--text-muted)]">
+                Nominal tagihan ({formatRupiah(editingOrder.totalAmount)}) dan perhitungan komisi terkunci otomatis sesuai invoice. Anda dapat memperbarui data penerima, pengiriman, dan catatan pesanan.
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-bold text-[var(--text-main)]">
+                    Nama Penerima / Pembeli
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={140}
+                    value={editBuyerName}
+                    onChange={(e) => setEditBuyerName(e.target.value)}
+                    placeholder="Nama lengkap penerima"
+                    className="w-full h-9 px-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-xs text-[var(--text-main)] focus:outline-none focus:border-emerald-500"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-bold text-[var(--text-main)]">
+                    Nomor WhatsApp Pembeli
+                  </label>
+                  <input
+                    type="tel"
+                    required
+                    maxLength={30}
+                    value={editBuyerPhone}
+                    onChange={(e) => setEditBuyerPhone(e.target.value)}
+                    placeholder="08xxxxxxxxxx"
+                    className="w-full h-9 px-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-xs text-[var(--text-main)] focus:outline-none focus:border-emerald-500"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <label className="block text-[11px] font-bold text-[var(--text-main)]">
+                  Metode Pengiriman
+                </label>
+                <select
+                  value={editShippingMethod}
+                  onChange={(e) => setEditShippingMethod(e.target.value as ShippingMethod)}
+                  className="w-full h-9 px-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-xs text-[var(--text-main)] focus:outline-none focus:border-emerald-500"
+                >
+                  {SHIPPING_OPTIONS.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.id} — {opt.desc}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="space-y-1">
+                <label className="block text-[11px] font-bold text-[var(--text-main)]">
+                  Alamat / Detail Pengambilan{' '}
+                  {(editShippingMethod === 'Kurir Lokal' || editShippingMethod === 'Ekspedisi') && (
+                    <span className="text-rose-500">*</span>
+                  )}
+                </label>
+                <textarea
+                  rows={2}
+                  maxLength={500}
+                  value={editShippingAddress}
+                  onChange={(e) => setEditShippingAddress(e.target.value)}
+                  placeholder="Alamat lengkap tujuan pengiriman atau catatan lokasi ambil"
+                  className="w-full p-2.5 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-xs text-[var(--text-main)] focus:outline-none focus:border-emerald-500 resize-none"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="block text-[11px] font-bold text-[var(--text-main)]">
+                  Catatan Pembeli
+                </label>
+                <textarea
+                  rows={2}
+                  maxLength={600}
+                  value={editNotes}
+                  onChange={(e) => setEditNotes(e.target.value)}
+                  placeholder="Ukuran, warna, jadwal pickup, atau permintaan khusus"
+                  className="w-full p-2.5 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-xs text-[var(--text-main)] focus:outline-none focus:border-emerald-500 resize-none"
+                />
+              </div>
+
+              {(mode === 'seller' || isAdmin) && (
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-bold text-[var(--text-main)]">
+                    Catatan Penjual / Resi / Progres Pengiriman
+                  </label>
+                  <textarea
+                    rows={2}
+                    maxLength={500}
+                    value={editSellerNote}
+                    onChange={(e) => setEditSellerNote(e.target.value)}
+                    placeholder="Nomor resi ekspedisi, jadwal pengemasan, atau pesan untuk pembeli"
+                    className="w-full p-2.5 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-xs text-[var(--text-main)] focus:outline-none focus:border-emerald-500 resize-none"
+                  />
+                </div>
+              )}
+
+              <div className="pt-2 flex items-center justify-end gap-2 border-t border-[var(--border-main)]">
+                <button
+                  type="button"
+                  disabled={savingEdit}
+                  onClick={() => setEditingOrder(null)}
+                  className="h-9 px-4 rounded-xl border border-[var(--border-main)] font-bold text-[var(--text-muted)] hover:text-[var(--text-main)] cursor-pointer disabled:opacity-50"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingEdit}
+                  className="h-9 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  <Save size={14} />
+                  <span>{savingEdit ? 'Menyimpan...' : 'Simpan Perubahan'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -23,6 +23,8 @@ import {
   Truck,
   ArrowLeft,
   RotateCcw,
+  Wallet,
+  Landmark,
 } from 'lucide-react';
 import {
   collection,
@@ -47,6 +49,7 @@ import { MarketplaceCheckoutModal } from '../components/marketplace/MarketplaceC
 import { MarketplacePaymentSettingsModal } from '../components/marketplace/MarketplacePaymentSettingsModal';
 import { MarketplaceOrdersPanel } from '../components/marketplace/MarketplaceOrdersPanel';
 import { MarketplaceStoreFormModal } from '../components/marketplace/MarketplaceStoreFormModal';
+import { MarketplaceCashAndWalletPanel } from '../components/marketplace/MarketplaceCashAndWalletPanel';
 import {
   MarketplaceImage,
   StorefrontHomepagePreview,
@@ -153,9 +156,9 @@ export default function MarketplacePimpinan() {
   const [deleteTarget, setDeleteTarget] = useState<MarketplaceItem | null>(null);
 
   // Payment Gateway & Orders State
-  const [activeTab, setActiveTab] = useState<'katalog' | 'pesanan_saya' | 'pesanan_masuk'>(
-    'katalog'
-  );
+  const [activeTab, setActiveTab] = useState<
+    'katalog' | 'pesanan_saya' | 'pesanan_masuk' | 'dompet_unit' | 'kas_aplikasi'
+  >('katalog');
   const [paymentConfig, setPaymentConfig] = useState<MarketplacePaymentConfig | null>(null);
   const [gatewayStatus, setGatewayStatus] = useState<GatewayConfigStatus>({
     activeProvider: 'manual',
@@ -168,9 +171,13 @@ export default function MarketplacePimpinan() {
   const [myOrdersLoading, setMyOrdersLoading] = useState(false);
   const [incomingOrders, setIncomingOrders] = useState<MarketplaceOrder[]>([]);
   const [incomingOrdersLoading, setIncomingOrdersLoading] = useState(false);
+  const [verifiedLedgerMap, setVerifiedLedgerMap] = useState<
+    Record<string, Partial<MarketplaceOrder>>
+  >({});
   const [checkoutItem, setCheckoutItem] = useState<MarketplaceItem | null>(null);
   const [checkoutVariant, setCheckoutVariant] = useState<MarketplaceProductVariant | null>(null);
-  const [invoiceOrder, setInvoiceOrder] = useState<MarketplaceOrder | null>(null);
+  const [invoiceOrderId, setInvoiceOrderId] = useState<string | null>(null);
+  const [invoiceOrderFallback, setInvoiceOrderFallback] = useState<MarketplaceOrder | null>(null);
   const [isCheckoutOpen, setIsCheckoutOpen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
 
@@ -223,6 +230,7 @@ export default function MarketplacePimpinan() {
           setGatewayStatus({
             activeProvider: data.activeProvider || 'manual',
             providers: data.providers,
+            ...(data.commissionSettings ? { commissionSettings: data.commissionSettings } : {}),
           });
         }
       })
@@ -301,21 +309,166 @@ export default function MarketplacePimpinan() {
     return () => unsub();
   }, [user, canSell, isAdmin]);
 
-  // Handle redirect return from Midtrans/Xendit (?order=CC-MKT-...)
+  const mergeWithLedger = useMemo(() => {
+    return (orders: MarketplaceOrder[]) =>
+      orders.map((order) => {
+        const ledger = verifiedLedgerMap[order.orderId];
+        if (!ledger) return order;
+        return {
+          ...order,
+          status: ledger.status || order.status,
+          paidAt: ledger.paidAt || order.paidAt,
+          paymentChannel: ledger.paymentChannel || order.paymentChannel,
+          fulfillmentStatus: ledger.fulfillmentStatus || order.fulfillmentStatus,
+          expiresAt: ledger.expiresAt || order.expiresAt,
+          paymentUrl: ledger.paymentUrl || order.paymentUrl,
+          gatewayVerified: ledger.gatewayVerified ?? order.gatewayVerified,
+          unit_tier: ledger.unit_tier || order.unit_tier,
+          subtotal_amount_rp: ledger.subtotal_amount_rp ?? order.subtotal_amount_rp,
+          shipping_amount_rp: ledger.shipping_amount_rp ?? order.shipping_amount_rp,
+          gateway_fee_rp: ledger.gateway_fee_rp ?? order.gateway_fee_rp,
+          gross_amount_rp: ledger.gross_amount_rp ?? order.gross_amount_rp,
+          commission_percent_snapshot:
+            ledger.commission_percent_snapshot ?? order.commission_percent_snapshot,
+          commission_amount_rp: ledger.commission_amount_rp ?? order.commission_amount_rp,
+          seller_net_amount_rp: ledger.seller_net_amount_rp ?? order.seller_net_amount_rp,
+          payment_channel: ledger.payment_channel || order.payment_channel,
+          payment_ref_id: ledger.payment_ref_id || order.payment_ref_id,
+          ledger_status: ledger.ledger_status || order.ledger_status,
+        };
+      });
+  }, [verifiedLedgerMap]);
+
+  const mergedMyOrders = useMemo(() => mergeWithLedger(myOrders), [mergeWithLedger, myOrders]);
+  const mergedIncomingOrders = useMemo(
+    () => mergeWithLedger(incomingOrders),
+    [mergeWithLedger, incomingOrders]
+  );
+
+  const activeInvoiceOrder = useMemo(() => {
+    if (!invoiceOrderId) return invoiceOrderFallback;
+    return (
+      mergedMyOrders.find((o) => o.orderId === invoiceOrderId) ||
+      mergedIncomingOrders.find((o) => o.orderId === invoiceOrderId) ||
+      (invoiceOrderFallback && verifiedLedgerMap[invoiceOrderId]
+        ? { ...invoiceOrderFallback, ...verifiedLedgerMap[invoiceOrderId] }
+        : invoiceOrderFallback)
+    );
+  }, [
+    invoiceOrderId,
+    invoiceOrderFallback,
+    mergedMyOrders,
+    mergedIncomingOrders,
+    verifiedLedgerMap,
+  ]);
+
+  const allTrackedOrderIdsKey = useMemo(() => {
+    const ids = Array.from(
+      new Set([...myOrders.map((o) => o.orderId), ...incomingOrders.map((o) => o.orderId)])
+    )
+      .slice(0, 50)
+      .sort();
+    return ids.join(',');
+  }, [myOrders, incomingOrders]);
+
+  // Reconcile server-authoritative payment ledger (Xendit/Midtrans webhook + live API status + seller fulfillment)
+  useEffect(() => {
+    if (!user || !allTrackedOrderIdsKey) return;
+    let active = true;
+    const orderIds = allTrackedOrderIdsKey.split(',').filter(Boolean);
+    const hasPendingGateway = [...myOrders, ...incomingOrders].some(
+      (o) =>
+        (o.paymentProvider === 'xendit' || o.paymentProvider === 'midtrans') &&
+        (verifiedLedgerMap[o.orderId]?.status || o.status) === 'menunggu_pembayaran'
+    );
+
+    const runReconcile = (refreshGateway: boolean) => {
+      authFetch('/api/marketplace/payment/reconcile', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ orderIds, refreshGateway }),
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          if (!active || !data?.ok || !data.orders) return;
+          setVerifiedLedgerMap((prev) => ({
+            ...prev,
+            ...data.orders,
+          }));
+        })
+        .catch(() => {
+          // Keep current local state if server unreachable
+        });
+    };
+
+    runReconcile(hasPendingGateway);
+
+    const handleFocus = () => runReconcile(true);
+    window.addEventListener('focus', handleFocus);
+    return () => {
+      active = false;
+      window.removeEventListener('focus', handleFocus);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user, allTrackedOrderIdsKey, activeTab]);
+
+  // Handle redirect return from Xendit/Midtrans (?order=CC-MKT-...&payment=success|failed)
   useEffect(() => {
     const orderParam = searchParams.get('order');
-    if (!orderParam || myOrders.length === 0) return;
-    const found = myOrders.find((o) => o.orderId === orderParam);
-    if (found) {
-      setActiveTab('pesanan_saya');
-      setCheckoutItem(null);
-      setInvoiceOrder(found);
-      setIsCheckoutOpen(true);
-      const nextParams = new URLSearchParams(searchParams);
-      nextParams.delete('order');
-      setSearchParams(nextParams, { replace: true });
-    }
-  }, [searchParams, myOrders, setSearchParams]);
+    const paymentHint = searchParams.get('payment');
+    if (!orderParam || !user) return;
+    const found =
+      mergedMyOrders.find((o) => o.orderId === orderParam) ||
+      mergedIncomingOrders.find((o) => o.orderId === orderParam);
+    if (!found) return;
+
+    setActiveTab('pesanan_saya');
+    setCheckoutItem(null);
+    setInvoiceOrderId(found.orderId);
+    setInvoiceOrderFallback(found);
+    setIsCheckoutOpen(true);
+
+    const nextParams = new URLSearchParams(searchParams);
+    nextParams.delete('order');
+    nextParams.delete('payment');
+    setSearchParams(nextParams, { replace: true });
+
+    // ALWAYS verify real status from server API (never trust ?payment=success query param alone)
+    authFetch(`/api/marketplace/payment/status/${encodeURIComponent(orderParam)}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!data?.ok) return;
+        const patch: Partial<MarketplaceOrder> = {
+          status: data.status,
+          ...(data.paidAt ? { paidAt: data.paidAt } : {}),
+          ...(data.paymentChannel ? { paymentChannel: data.paymentChannel } : {}),
+          ...(data.fulfillmentStatus ? { fulfillmentStatus: data.fulfillmentStatus } : {}),
+          gatewayVerified: true,
+        };
+        setVerifiedLedgerMap((prev) => ({
+          ...prev,
+          [orderParam]: { ...(prev[orderParam] || {}), ...patch },
+        }));
+        if (data.status === 'lunas') {
+          showToast('Pembayaran berhasil diverifikasi LUNAS oleh server!', 'success');
+        } else if (
+          paymentHint === 'failed' ||
+          data.status === 'kedaluwarsa' ||
+          data.status === 'dibatalkan'
+        ) {
+          showToast('Pembayaran belum selesai atau telah berakhir.', 'info');
+        } else {
+          showToast(
+            'Menunggu konfirmasi akhir dari Xendit. Klik Cek Status jika baru membayar.',
+            'info'
+          );
+        }
+      })
+      .catch(() => {
+        // Modal will allow manual refresh
+      });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams, user, mergedMyOrders, mergedIncomingOrders]);
 
   // Close top-most modal on Escape key
   useEffect(() => {
@@ -391,7 +544,8 @@ export default function MarketplacePimpinan() {
       return;
     }
     setSelectedDetail(null);
-    setInvoiceOrder(null);
+    setInvoiceOrderId(null);
+    setInvoiceOrderFallback(null);
     setCheckoutItem(item);
     setCheckoutVariant(defaultVar);
     setIsCheckoutOpen(true);
@@ -399,11 +553,16 @@ export default function MarketplacePimpinan() {
 
   const openInvoiceForOrder = (order: MarketplaceOrder) => {
     setCheckoutItem(null);
-    setInvoiceOrder(order);
+    setInvoiceOrderId(order.orderId);
+    setInvoiceOrderFallback(order);
     setIsCheckoutOpen(true);
   };
 
   const patchLocalOrder = (orderId: string, patch: Partial<MarketplaceOrder>) => {
+    setVerifiedLedgerMap((prev) => ({
+      ...prev,
+      [orderId]: { ...(prev[orderId] || {}), ...patch },
+    }));
     setMyOrders((prev) => prev.map((o) => (o.orderId === orderId ? { ...o, ...patch } : o)));
     setIncomingOrders((prev) =>
       prev.map((o) => (o.orderId === orderId ? { ...o, ...patch } : o))
@@ -411,16 +570,19 @@ export default function MarketplacePimpinan() {
   };
 
   const pendingBuyerCount = useMemo(
-    () => myOrders.filter((o) => o.status === 'menunggu_pembayaran').length,
-    [myOrders]
+    () => mergedMyOrders.filter((o) => o.status === 'menunggu_pembayaran').length,
+    [mergedMyOrders]
   );
 
   const pendingIncomingCount = useMemo(
     () =>
-      incomingOrders.filter(
-        (o) => o.status === 'menunggu_pembayaran' || o.status === 'menunggu_verifikasi'
+      mergedIncomingOrders.filter(
+        (o) =>
+          o.status === 'menunggu_pembayaran' ||
+          o.status === 'menunggu_verifikasi' ||
+          o.status === 'lunas'
       ).length,
-    [incomingOrders]
+    [mergedIncomingOrders]
   );
 
   const myItemsCount = useMemo(
@@ -747,24 +909,66 @@ export default function MarketplacePimpinan() {
               )}
             </button>
           )}
+          {(canSell || isAdmin) && (
+            <button
+              type="button"
+              onClick={() => setActiveTab('dompet_unit')}
+              className={cn(
+                'h-9 px-3.5 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors',
+                activeTab === 'dompet_unit'
+                  ? 'bg-emerald-600 text-white'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text-main)]'
+              )}
+            >
+              <Wallet size={14} />
+              <span>Dompet Unit</span>
+            </button>
+          )}
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={() => setActiveTab('kas_aplikasi')}
+              className={cn(
+                'h-9 px-3.5 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors',
+                activeTab === 'kas_aplikasi'
+                  ? 'bg-emerald-600 text-white'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text-main)]'
+              )}
+            >
+              <Landmark size={14} />
+              <span>Kas & Payout</span>
+            </button>
+          )}
         </div>
       )}
 
       {activeTab === 'pesanan_saya' && user ? (
         <MarketplaceOrdersPanel
           mode="buyer"
-          orders={myOrders}
+          orders={mergedMyOrders}
           loading={myOrdersLoading}
+          isAdmin={isAdmin}
           onOpenInvoice={openInvoiceForOrder}
           onOrderUpdated={patchLocalOrder}
         />
       ) : activeTab === 'pesanan_masuk' && (canSell || isAdmin) ? (
         <MarketplaceOrdersPanel
           mode="seller"
-          orders={incomingOrders}
+          orders={mergedIncomingOrders}
           loading={incomingOrdersLoading}
+          isAdmin={isAdmin}
           onOpenInvoice={openInvoiceForOrder}
           onOrderUpdated={patchLocalOrder}
+        />
+      ) : activeTab === 'dompet_unit' && (canSell || isAdmin) ? (
+        <MarketplaceCashAndWalletPanel
+          mode="unit"
+          commissionPercent={gatewayStatus.commissionSettings?.commission_percent ?? 2}
+        />
+      ) : activeTab === 'kas_aplikasi' && isAdmin ? (
+        <MarketplaceCashAndWalletPanel
+          mode="admin"
+          commissionPercent={gatewayStatus.commissionSettings?.commission_percent ?? 2}
         />
       ) : (
         <>
@@ -905,7 +1109,9 @@ export default function MarketplacePimpinan() {
                   {activeStoreMeta && activeStoreMeta.deliveryOptions.length > 0 && (
                     <p className="text-[10px] text-[var(--text-muted)] inline-flex items-center gap-1 truncate">
                       <Truck size={11} className="text-emerald-500 shrink-0" />
-                      <span className="truncate">{activeStoreMeta.deliveryOptions.join(' · ')}</span>
+                      <span className="truncate">
+                        {activeStoreMeta.deliveryOptions.join(' · ')}
+                      </span>
                     </p>
                   )}
                 </div>
@@ -1076,7 +1282,9 @@ export default function MarketplacePimpinan() {
                       <div className="space-y-1">
                         <div className="flex items-baseline gap-1.5 flex-wrap">
                           <p className="text-base font-black text-[var(--text-main)] tabular-nums">
-                            {priceInfo.hasRange ? `Mulai ${formatRupiah(priceInfo.min)}` : formatRupiah(priceInfo.min)}
+                            {priceInfo.hasRange
+                              ? `Mulai ${formatRupiah(priceInfo.min)}`
+                              : formatRupiah(priceInfo.min)}
                           </p>
                           {item.unit && (
                             <span className="text-[11px] font-medium text-[var(--text-muted)]">
@@ -1624,7 +1832,7 @@ export default function MarketplacePimpinan() {
         }}
         item={checkoutItem}
         initialVariant={checkoutVariant}
-        existingOrder={invoiceOrder}
+        existingOrder={activeInvoiceOrder}
         user={user}
         userData={userData}
         paymentConfig={paymentConfig}

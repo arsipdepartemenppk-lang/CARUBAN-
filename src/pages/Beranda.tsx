@@ -19,6 +19,7 @@ import {
   Search,
   Send,
   Star,
+  Store,
   Trash2,
   UserCheck,
   X,
@@ -928,6 +929,32 @@ export const Beranda: React.FC = () => {
             />
           </Link>
         ))}
+      </div>
+
+      {/* Quick Access Shortcuts */}
+      <div className="grid grid-cols-1 gap-2.5">
+        <Link
+          to="/marketplace"
+          className="px-4 py-3 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-main)] hover:border-emerald-500/40 flex items-center justify-between gap-3 transition-colors group"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+              <Store size={17} />
+            </div>
+            <div className="min-w-0">
+              <p className="text-xs font-bold text-[var(--text-main)] truncate">
+                Marketplace Pimpinan
+              </p>
+              <p className="text-[11px] text-[var(--text-muted)] truncate">
+                Katalog produk, pesanan, komisi kas &amp; dompet unit
+              </p>
+            </div>
+          </div>
+          <ChevronRight
+            size={15}
+            className="text-[var(--text-muted)] group-hover:text-emerald-600 dark:group-hover:text-emerald-400 shrink-0"
+          />
+        </Link>
       </div>
 
       {/* Main 2-Column Editorial Layout */}
