@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Check,
   Clock,
@@ -57,8 +57,22 @@ const CATEGORIES: MarketplaceCategory[] = [
 const STATUS_OPTIONS: MarketplaceStatus[] = ['Tersedia', 'Pre-Order', 'Habis'];
 const TINGKAT_OPTIONS: MarketplaceTingkat[] = ['PC', 'PAC', 'PK', 'PR'];
 const BANOM_OPTIONS: MarketplaceBanom[] = ['IPNU', 'IPPNU', 'Bersama'];
-const UNIT_SUGGESTIONS = ['pcs', 'porsi', 'paket', 'cup', 'box', 'eksemplar', 'project'];
-const PROMO_HIGHLIGHTS = ['', 'Best Seller', 'Homemade', 'Halal', 'Pre-Order', 'Promo Paket', 'Terlaris'];
+const UNIT_SUGGESTIONS = ['pcs', 'porsi', 'paket', 'cup', 'box', 'butir', 'eksemplar', 'project'];
+const PROMO_HIGHLIGHTS = [
+  'Best Seller',
+  'Favorit',
+  'Homemade',
+  'Halal',
+  'Pre-Order',
+  'Promo Paket',
+  'Terlaris',
+  'Pedas Manis',
+  'Segar',
+];
+
+type ExtendedDetectedProduct = DetectedStoreProductItem & {
+  variants?: Array<{ name: string; priceDelta: number; stock?: number }>;
+};
 
 const isSafeImageUrl = (url?: string): boolean => {
   const s = (url || '').trim();
@@ -149,6 +163,7 @@ export const MarketplaceStoreFormModal: React.FC<MarketplaceStoreFormModalProps>
   canSell,
 }) => {
   const { showToast } = useToast();
+  const isFetchingRef = useRef(false);
 
   const [form, setForm] = useState<FormState>(createEmptyForm);
   const [isSaving, setIsSaving] = useState(false);
@@ -157,8 +172,10 @@ export const MarketplaceStoreFormModal: React.FC<MarketplaceStoreFormModalProps>
   const [isUploadingPhoto, setIsUploadingPhoto] = useState(false);
   const [isUploadingGallery, setIsUploadingGallery] = useState(false);
   const [previewNotice, setPreviewNotice] = useState('');
-  const [detectedProducts, setDetectedProducts] = useState<DetectedStoreProductItem[]>([]);
+  const [detectedProducts, setDetectedProducts] = useState<ExtendedDetectedProduct[]>([]);
   const [selectedDetectedIndex, setSelectedDetectedIndex] = useState<number | null>(null);
+  const [selectedDetectedIndices, setSelectedDetectedIndices] = useState<number[]>([]);
+  const [importProgress, setImportProgress] = useState<{ done: number; total: number } | null>(null);
   const [keepOpenForMore, setKeepOpenForMore] = useState(false);
 
   useEffect(() => {
@@ -166,6 +183,8 @@ export const MarketplaceStoreFormModal: React.FC<MarketplaceStoreFormModalProps>
     setPreviewNotice('');
     setDetectedProducts([]);
     setSelectedDetectedIndex(null);
+    setSelectedDetectedIndices([]);
+    setImportProgress(null);
     setKeepOpenForMore(false);
 
     if (editingItem) {
@@ -174,11 +193,7 @@ export const MarketplaceStoreFormModal: React.FC<MarketplaceStoreFormModalProps>
           (editingItem.imageUrl && looksLikeWebpageUrl(editingItem.imageUrl))
       );
       const inferredMode: StoreMode =
-        editingItem.storeMode === 'manual'
-          ? 'manual'
-          : hasLink
-            ? 'link'
-            : 'manual';
+        editingItem.storeMode === 'manual' ? 'manual' : hasLink ? 'link' : 'manual';
 
       setForm({
         storeMode: inferredMode,
@@ -240,11 +255,27 @@ export const MarketplaceStoreFormModal: React.FC<MarketplaceStoreFormModalProps>
 
   if (!isOpen) return null;
 
-  const applyDetectedProduct = (prod: DetectedStoreProductItem, idx: number) => {
+  const mapVariantsDraft = (
+    raw?: Array<{ name: string; priceDelta: number; stock?: number }>
+  ): VariantDraft[] => {
+    if (!Array.isArray(raw)) return [];
+    return raw
+      .filter((v) => v && typeof v.name === 'string' && v.name.trim())
+      .slice(0, 12)
+      .map((v) => ({
+        name: v.name.trim().slice(0, 60),
+        priceDelta: String(Math.round(Number(v.priceDelta) || 0)),
+        stock: v.stock !== undefined ? String(v.stock) : '',
+      }));
+  };
+
+  const applyDetectedProduct = (prod: ExtendedDetectedProduct, idx: number) => {
     setSelectedDetectedIndex(idx);
     const validCat = CATEGORIES.includes(prod.category as MarketplaceCategory)
       ? (prod.category as MarketplaceCategory)
       : form.category;
+    const mappedVariants = mapVariantsDraft(prod.variants);
+
     setForm((prev) => ({
       ...prev,
       title: prod.title.slice(0, 160),
@@ -253,13 +284,21 @@ export const MarketplaceStoreFormModal: React.FC<MarketplaceStoreFormModalProps>
       unit: prod.unit || prev.unit,
       status: prod.status || prev.status,
       description: prod.description ? prod.description.slice(0, 2000) : prev.description,
-      imageUrl: prod.imageUrl && isSafeImageUrl(prod.imageUrl) ? prod.imageUrl : prev.imageUrl,
+      imageUrl: prod.imageUrl && isSafeImageUrl(prod.imageUrl) ? prod.imageUrl : '',
       promoBadge: prod.promoBadge ? prod.promoBadge.slice(0, 40) : prev.promoBadge,
+      variants: mappedVariants.length > 0 ? mappedVariants : prev.variants,
     }));
     showToast(`Produk "${prod.title}" diisikan ke formulir.`, 'success');
   };
 
+  const toggleDetectedSelection = (idx: number) => {
+    setSelectedDetectedIndices((prev) =>
+      prev.includes(idx) ? prev.filter((i) => i !== idx) : [...prev, idx]
+    );
+  };
+
   const fetchStorePreview = async (rawUrl: string, forceFillAll = false) => {
+    if (isFetchingRef.current) return;
     const normalized = normalizeStoreInputUrl(rawUrl);
     if (!normalized || normalized.startsWith('/')) {
       if (rawUrl.trim()) {
@@ -268,6 +307,7 @@ export const MarketplaceStoreFormModal: React.FC<MarketplaceStoreFormModalProps>
       return;
     }
 
+    isFetchingRef.current = true;
     setIsFetchingPreview(true);
     setPreviewNotice('');
     try {
@@ -283,10 +323,11 @@ export const MarketplaceStoreFormModal: React.FC<MarketplaceStoreFormModalProps>
       }
 
       const p = data.preview;
-      const detected: DetectedStoreProductItem[] = Array.isArray(p.detectedProducts)
+      const detected: ExtendedDetectedProduct[] = Array.isArray(p.detectedProducts)
         ? p.detectedProducts
         : [];
       setDetectedProducts(detected);
+      setSelectedDetectedIndices(detected.slice(0, 50).map((_, idx) => idx));
 
       if (!p.isDirectImage) {
         primeStorePreviewCache(p.sourceUrl || normalized, {
@@ -327,31 +368,58 @@ export const MarketplaceStoreFormModal: React.FC<MarketplaceStoreFormModalProps>
 
       setForm((prev) => {
         const nextTitle = firstProd?.title
-          ? (shouldFill(prev.title) ? firstProd.title : prev.title)
+          ? shouldFill(prev.title)
+            ? firstProd.title
+            : prev.title
           : shouldFill(prev.title) && p.title
             ? String(p.title).slice(0, 160)
             : prev.title;
 
         const nextPrice =
           firstProd?.price !== undefined
-            ? (shouldFill(prev.price) ? String(firstProd.price) : prev.price)
+            ? shouldFill(prev.price)
+              ? String(firstProd.price)
+              : prev.price
             : shouldFill(prev.price) && p.price
               ? String(p.price)
               : prev.price;
 
         const nextDesc = firstProd?.description
-          ? (shouldFill(prev.description) ? firstProd.description : prev.description)
+          ? shouldFill(prev.description)
+            ? firstProd.description
+            : prev.description
           : shouldFill(prev.description) && p.description
             ? String(p.description).slice(0, 2000)
             : prev.description;
 
-        const candidateImg = firstProd?.imageUrl || p.imageUrl || (p.isDirectImage ? normalized : '');
+        const candidateImg =
+          firstProd?.imageUrl || p.imageUrl || (p.isDirectImage ? normalized : '');
+        const resolvedImg =
+          candidateImg && isSafeImageUrl(candidateImg) ? candidateImg : prev.imageUrl;
+
+        const incomingGallery: string[] = Array.isArray(p.galleryUrls)
+          ? p.galleryUrls
+              .filter((u: unknown): u is string => typeof u === 'string' && isSafeImageUrl(u))
+              .filter((u: string) => u !== resolvedImg)
+              .slice(0, 4)
+          : [];
+
+        const incomingDelivery: string[] = Array.isArray(p.deliveryOptions)
+          ? p.deliveryOptions
+              .filter((d: unknown): d is string => typeof d === 'string' && d.trim().length > 0)
+              .slice(0, 6)
+          : [];
+
+        const incomingVariants = mapVariantsDraft(firstProd?.variants);
 
         return {
           ...prev,
           storeMode: p.isDirectImage ? prev.storeMode : 'link',
-          storeUrl: p.isDirectImage ? prev.storeUrl : (p.sourceUrl || normalized),
-          storeName: shouldFill(prev.storeName) && p.storeName ? String(p.storeName).slice(0, 140) : prev.storeName,
+          storeUrl: p.isDirectImage ? prev.storeUrl : p.sourceUrl || normalized,
+          storeName:
+            shouldFill(prev.storeName) && p.storeName
+              ? String(p.storeName).slice(0, 140)
+              : prev.storeName,
           storeAddress:
             shouldFill(prev.storeAddress) && p.storeAddress
               ? String(p.storeAddress).slice(0, 300)
@@ -375,14 +443,24 @@ export const MarketplaceStoreFormModal: React.FC<MarketplaceStoreFormModalProps>
           promoBadge: firstProd?.promoBadge
             ? String(firstProd.promoBadge).slice(0, 40)
             : prev.promoBadge,
-          imageUrl: candidateImg || prev.imageUrl,
+          imageUrl: resolvedImg,
+          galleryUrls:
+            (forceFillAll || prev.galleryUrls.length === 0) && incomingGallery.length > 0
+              ? incomingGallery
+              : prev.galleryUrls,
+          deliveryOptions:
+            forceFillAll && incomingDelivery.length > 0 ? incomingDelivery : prev.deliveryOptions,
+          variants:
+            (forceFillAll || prev.variants.length === 0) && incomingVariants.length > 0
+              ? incomingVariants
+              : prev.variants,
         };
       });
 
       if (detected.length > 0) {
         setSelectedDetectedIndex(0);
         setPreviewNotice(
-          `Ditemukan ${detected.length} produk/menu dari link toko dan formulir terisi otomatis.`
+          `Ditemukan ${detected.length} produk/menu dari link toko, galeri, dan profil toko siap diimpor.`
         );
         showToast(`${detected.length} produk dari link toko siap digunakan!`, 'success');
       } else if (p.title || p.imageUrl) {
@@ -399,6 +477,7 @@ export const MarketplaceStoreFormModal: React.FC<MarketplaceStoreFormModalProps>
     } catch {
       setPreviewNotice('Gagal terhubung ke server pratinjau. Anda tetap dapat mengisi manual.');
     } finally {
+      isFetchingRef.current = false;
       setIsFetchingPreview(false);
     }
   };
@@ -502,8 +581,14 @@ export const MarketplaceStoreFormModal: React.FC<MarketplaceStoreFormModalProps>
     const waClean = normalizeWhatsApp(src.whatsapp);
     const sellerName = src.sellerName.trim();
     const pimpinanName = src.pimpinanName.trim();
-    const stockNum = src.stock.trim() === '' ? undefined : Math.max(0, Math.min(100000, Math.round(Number(src.stock))));
-    const minOrderNum = src.minOrder.trim() === '' ? undefined : Math.max(1, Math.min(1000, Math.round(Number(src.minOrder))));
+    const stockNum =
+      src.stock.trim() === ''
+        ? undefined
+        : Math.max(0, Math.min(100000, Math.round(Number(src.stock))));
+    const minOrderNum =
+      src.minOrder.trim() === ''
+        ? undefined
+        : Math.max(1, Math.min(1000, Math.round(Number(src.minOrder))));
 
     const rawImageUrl = src.imageUrl.trim();
     const rawStoreUrl = src.storeMode === 'link' ? src.storeUrl.trim() : '';
@@ -512,7 +597,8 @@ export const MarketplaceStoreFormModal: React.FC<MarketplaceStoreFormModalProps>
     const normalizedImage = normalizeStoreInputUrl(rawImageUrl);
     const inferredStoreUrl =
       src.storeMode === 'link'
-        ? validStoreUrl || (normalizedImage && looksLikeWebpageUrl(normalizedImage) ? normalizedImage : '')
+        ? validStoreUrl ||
+          (normalizedImage && looksLikeWebpageUrl(normalizedImage) ? normalizedImage : '')
         : '';
 
     const cleanVariants: MarketplaceProductVariant[] = src.variants
@@ -521,9 +607,10 @@ export const MarketplaceStoreFormModal: React.FC<MarketplaceStoreFormModalProps>
         if (!name) return null;
         const priceDelta = Math.round(Number(v.priceDelta) || 0);
         const clampedDelta = Math.max(-100_000_000, Math.min(100_000_000, priceDelta));
-        const vStock = v.stock.trim() !== '' && Number.isFinite(Number(v.stock))
-          ? Math.max(0, Math.min(100000, Math.round(Number(v.stock))))
-          : undefined;
+        const vStock =
+          v.stock.trim() !== '' && Number.isFinite(Number(v.stock))
+            ? Math.max(0, Math.min(100000, Math.round(Number(v.stock))))
+            : undefined;
         return vStock !== undefined
           ? { name, priceDelta: clampedDelta, stock: vStock }
           : { name, priceDelta: clampedDelta };
@@ -543,7 +630,9 @@ export const MarketplaceStoreFormModal: React.FC<MarketplaceStoreFormModalProps>
       unit: src.unit.trim().slice(0, 40) || 'pcs',
       status: src.status,
       description: src.description.trim().slice(0, 2000),
-      imageUrl: isSafeImageUrl(normalizedImage || rawImageUrl) ? (normalizedImage || rawImageUrl).slice(0, 1000) : '',
+      imageUrl: isSafeImageUrl(normalizedImage || rawImageUrl)
+        ? (normalizedImage || rawImageUrl).slice(0, 1000)
+        : '',
       storeUrl: isSafeHttpUrl(inferredStoreUrl) ? inferredStoreUrl.slice(0, 1000) : '',
       storeMode: src.storeMode,
       sellerUid: editingItem ? editingItem.sellerUid : user!.uid,
@@ -592,44 +681,88 @@ export const MarketplaceStoreFormModal: React.FC<MarketplaceStoreFormModalProps>
 
   const handleBulkImportDetected = async () => {
     if (!user || !canSell || detectedProducts.length === 0) return;
+    const targets = selectedDetectedIndices
+      .slice(0, 50)
+      .map((i) => detectedProducts[i])
+      .filter((p): p is ExtendedDetectedProduct => Boolean(p));
+
+    if (targets.length === 0) {
+      showToast('Centang minimal 1 menu untuk diterbitkan.', 'info');
+      return;
+    }
+
     const sellerName = form.sellerName.trim();
     const pimpinanName = form.pimpinanName.trim();
     const waClean = normalizeWhatsApp(form.whatsapp);
     if (!sellerName || !pimpinanName || waClean.length < 6) {
-      showToast('Lengkapi Asal Pimpinan, Nama Penjual, dan No. WhatsApp sebelum mengimpor menu.', 'error');
+      showToast(
+        'Lengkapi Asal Pimpinan, Nama Penjual, dan No. WhatsApp sebelum mengimpor menu.',
+        'error'
+      );
       return;
     }
 
+    const hasAnyProductImage = targets.some((p) => Boolean(p.imageUrl && isSafeImageUrl(p.imageUrl)));
+
     setIsBulkImporting(true);
+    setImportProgress({ done: 0, total: targets.length });
+    let imported = 0;
+    let failed = 0;
+
     try {
-      let imported = 0;
-      for (const prod of detectedProducts.slice(0, 15)) {
-        const cat = CATEGORIES.includes(prod.category as MarketplaceCategory)
-          ? (prod.category as MarketplaceCategory)
-          : form.category;
-        const payload = buildSanitizedPayload({
-          title: prod.title,
-          category: cat,
-          price: String(prod.price ?? (Number(form.price) || 0)),
-          unit: prod.unit || form.unit || 'porsi',
-          status: prod.status || form.status,
-          description: prod.description || form.description,
-          imageUrl: prod.imageUrl && isSafeImageUrl(prod.imageUrl) ? prod.imageUrl : form.imageUrl,
-          promoBadge: prod.promoBadge || '',
-        });
-        await addDoc(collection(db, 'marketplace_items'), payload);
-        imported++;
+      for (const prod of targets) {
+        try {
+          const cat = CATEGORIES.includes(prod.category as MarketplaceCategory)
+            ? (prod.category as MarketplaceCategory)
+            : form.category;
+          const resolvedProductImage =
+            prod.imageUrl && isSafeImageUrl(prod.imageUrl)
+              ? prod.imageUrl
+              : hasAnyProductImage
+                ? ''
+                : form.imageUrl;
+
+          const payload = buildSanitizedPayload({
+            title: prod.title,
+            category: cat,
+            price: String(prod.price ?? (Number(form.price) || 0)),
+            unit: prod.unit || form.unit || 'porsi',
+            status: prod.status || form.status,
+            description: prod.description || form.description,
+            imageUrl: resolvedProductImage,
+            galleryUrls: [],
+            promoBadge: prod.promoBadge || '',
+            variants: mapVariantsDraft(prod.variants),
+          });
+          await addDoc(collection(db, 'marketplace_items'), payload);
+          imported++;
+        } catch (err) {
+          failed++;
+          console.warn('Gagal mengimpor menu:', prod.title, err);
+        }
+        setImportProgress({ done: imported + failed, total: targets.length });
       }
-      showToast(`${imported} produk/menu dari link toko berhasil diterbitkan ke Marketplace!`, 'success');
-      onClose();
+
+      if (imported > 0) {
+        showToast(
+          failed > 0
+            ? `${imported} menu terbit, ${failed} gagal diimpor.`
+            : `${imported} produk/menu dari link toko berhasil diterbitkan!`,
+          failed > 0 ? 'info' : 'success'
+        );
+        if (failed === 0) onClose();
+      } else {
+        showToast('Seluruh produk gagal diimpor. Periksa koneksi & izin akun.', 'error');
+      }
     } catch (error) {
       try {
         handleFirestoreError(error, OperationType.CREATE, 'marketplace_items', auth);
       } catch {
-        showToast('Sebagian atau seluruh produk gagal diimpor.', 'error');
+        showToast('Gagal mengimpor daftar produk.', 'error');
       }
     } finally {
       setIsBulkImporting(false);
+      setImportProgress(null);
     }
   };
 
@@ -683,7 +816,9 @@ export const MarketplaceStoreFormModal: React.FC<MarketplaceStoreFormModalProps>
             variants: [],
             promoBadge: '',
           }));
-          setPreviewNotice('Produk tersimpan! Profil toko Anda dipertahankan — silakan isi produk berikutnya.');
+          setPreviewNotice(
+            'Produk tersimpan! Profil toko Anda dipertahankan — silakan isi produk berikutnya.'
+          );
         } else {
           onClose();
         }
@@ -836,7 +971,11 @@ export const MarketplaceStoreFormModal: React.FC<MarketplaceStoreFormModalProps>
                   onClick={() => fetchStorePreview(form.storeUrl, true)}
                   className="h-9 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold inline-flex items-center gap-1.5 shrink-0 disabled:opacity-50 cursor-pointer"
                 >
-                  {isFetchingPreview ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}
+                  {isFetchingPreview ? (
+                    <Loader2 size={13} className="animate-spin" />
+                  ) : (
+                    <Sparkles size={13} />
+                  )}
                   <span>Isi Otomatis</span>
                 </button>
               </div>
@@ -849,47 +988,106 @@ export const MarketplaceStoreFormModal: React.FC<MarketplaceStoreFormModalProps>
 
               {/* Detected Menu / Product List from Store URL */}
               {detectedProducts.length > 0 && (
-                <div className="space-y-2 pt-1 border-t border-[var(--border-main)]">
+                <div className="space-y-2 pt-2 border-t border-[var(--border-main)]">
                   <div className="flex items-center justify-between gap-2 flex-wrap">
                     <p className="text-[11px] font-bold text-[var(--text-main)]">
-                      Menu / Produk Terdeteksi di Toko ({detectedProducts.length}) — klik untuk isi form:
+                      Menu / Produk Terdeteksi ({detectedProducts.length}) — dipilih{' '}
+                      {selectedDetectedIndices.length}:
                     </p>
-                    {!editingItem && detectedProducts.length > 1 && (
+                    <div className="flex items-center gap-1.5 flex-wrap">
                       <button
                         type="button"
-                        disabled={isBulkImporting}
-                        onClick={handleBulkImportDetected}
-                        className="h-7 px-2.5 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-[10px] font-bold inline-flex items-center gap-1 disabled:opacity-50 cursor-pointer"
+                        onClick={() =>
+                          setSelectedDetectedIndices(
+                            selectedDetectedIndices.length === Math.min(50, detectedProducts.length)
+                              ? []
+                              : detectedProducts.slice(0, 50).map((_, idx) => idx)
+                          )
+                        }
+                        className="h-7 px-2 rounded-lg border border-[var(--border-main)] bg-[var(--bg-card)] text-[10px] font-semibold hover:border-emerald-500/40 cursor-pointer"
                       >
-                        {isBulkImporting ? <Loader2 size={11} className="animate-spin" /> : <Plus size={11} />}
-                        <span>Terbitkan Semua ({Math.min(15, detectedProducts.length)} Menu)</span>
+                        {selectedDetectedIndices.length === Math.min(50, detectedProducts.length)
+                          ? 'Kosongkan'
+                          : 'Pilih Semua'}
                       </button>
-                    )}
+                      {!editingItem && detectedProducts.length > 1 && (
+                        <button
+                          type="button"
+                          disabled={isBulkImporting || selectedDetectedIndices.length === 0}
+                          onClick={handleBulkImportDetected}
+                          className="h-7 px-2.5 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-[10px] font-bold inline-flex items-center gap-1 disabled:opacity-50 cursor-pointer"
+                        >
+                          {isBulkImporting ? (
+                            <>
+                              <Loader2 size={11} className="animate-spin" />
+                              <span>
+                                {importProgress
+                                  ? `Mengimpor ${importProgress.done}/${importProgress.total}...`
+                                  : 'Mengimpor...'}
+                              </span>
+                            </>
+                          ) : (
+                            <>
+                              <Plus size={11} />
+                              <span>
+                                Terbitkan Terpilih ({selectedDetectedIndices.length} Menu)
+                              </span>
+                            </>
+                          )}
+                        </button>
+                      )}
+                    </div>
                   </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-44 overflow-y-auto pr-1">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-56 overflow-y-auto pr-1">
                     {detectedProducts.map((prod, idx) => {
                       const active = selectedDetectedIndex === idx;
+                      const checked = selectedDetectedIndices.includes(idx);
+                      const variantLen = Array.isArray(prod.variants) ? prod.variants.length : 0;
                       return (
-                        <button
+                        <div
                           key={`${prod.title}-${idx}`}
-                          type="button"
-                          onClick={() => applyDetectedProduct(prod, idx)}
                           className={cn(
-                            'p-2 rounded-xl border text-left transition-colors cursor-pointer flex items-center justify-between gap-2',
+                            'p-2 rounded-xl border transition-colors flex items-center gap-2',
                             active
                               ? 'bg-emerald-500/10 border-emerald-500 text-[var(--text-main)]'
                               : 'bg-[var(--bg-card)] border-[var(--border-main)] hover:border-emerald-500/40'
                           )}
                         >
-                          <div className="min-w-0 flex-1">
-                            <p className="font-bold text-[11px] text-[var(--text-main)] truncate">{prod.title}</p>
-                            <p className="text-[10px] text-[var(--text-muted)] truncate">
-                              {prod.price ? formatRupiah(prod.price) : 'Harga disesuaikan'}
-                              {prod.unit ? ` / ${prod.unit}` : ''}
-                            </p>
-                          </div>
-                          {active && <Check size={13} className="text-emerald-500 shrink-0" />}
-                        </button>
+                          {!editingItem && (
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => toggleDetectedSelection(idx)}
+                              aria-label={`Pilih ${prod.title}`}
+                              className="accent-emerald-600 shrink-0 cursor-pointer"
+                            />
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => applyDetectedProduct(prod, idx)}
+                            className="flex-1 min-w-0 flex items-center gap-2 text-left cursor-pointer"
+                          >
+                            {prod.imageUrl && isSafeImageUrl(prod.imageUrl) && (
+                              <img
+                                src={prod.imageUrl}
+                                alt={prod.title}
+                                referrerPolicy="no-referrer"
+                                className="w-9 h-9 rounded-lg object-cover shrink-0 bg-[var(--bg-app)]"
+                              />
+                            )}
+                            <div className="min-w-0 flex-1">
+                              <p className="font-bold text-[11px] text-[var(--text-main)] truncate">
+                                {prod.title}
+                              </p>
+                              <p className="text-[10px] text-[var(--text-muted)] truncate">
+                                {prod.price ? formatRupiah(prod.price) : 'Harga disesuaikan'}
+                                {prod.unit ? ` / ${prod.unit}` : ''}
+                                {variantLen > 0 ? ` · ${variantLen} varian` : ''}
+                              </p>
+                            </div>
+                            {active && <Check size={13} className="text-emerald-500 shrink-0" />}
+                          </button>
+                        </div>
                       );
                     })}
                   </div>
@@ -913,13 +1111,15 @@ export const MarketplaceStoreFormModal: React.FC<MarketplaceStoreFormModalProps>
             </div>
           )}
 
-          {/* Store Identity & Operations Section (Rich features for Manual Store, optional refine for Link mode) */}
+          {/* Store Identity & Operations Section */}
           <div className="space-y-3 p-3.5 rounded-2xl bg-[var(--bg-app)] border border-[var(--border-main)]">
             <div className="flex items-center justify-between gap-2">
               <p className="font-bold text-[var(--text-main)] flex items-center gap-1.5">
                 <Store size={14} className="text-emerald-500" />
                 <span>
-                  {form.storeMode === 'manual' ? 'Profil & Layanan Toko Manual *' : 'Identitas & Lokasi Toko'}
+                  {form.storeMode === 'manual'
+                    ? 'Profil & Layanan Toko Manual *'
+                    : 'Identitas & Lokasi Toko'}
                 </span>
               </p>
             </div>
@@ -946,467 +1146,4 @@ export const MarketplaceStoreFormModal: React.FC<MarketplaceStoreFormModalProps>
                   required
                   type="tel"
                   value={form.whatsapp}
-                  onChange={(e) => setForm({ ...form, whatsapp: e.target.value })}
-                  placeholder="081234567890"
-                  className="w-full h-9 px-3 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-main)]"
-                />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div className="sm:col-span-1">
-                <label className="font-bold text-[var(--text-muted)] flex items-center gap-1 mb-1">
-                  <Clock size={11} className="text-emerald-500" /> Jam Buka
-                </label>
-                <input
-                  type="text"
-                  value={form.storeHours}
-                  onChange={(e) => setForm({ ...form, storeHours: e.target.value })}
-                  placeholder="08.00 – 20.00 WIB"
-                  className="w-full h-9 px-3 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-main)]"
-                />
-              </div>
-              <div className="sm:col-span-1">
-                <label className="font-bold text-[var(--text-muted)] block mb-1">
-                  Estimasi Siap / PO
-                </label>
-                <input
-                  type="text"
-                  value={form.prepTime}
-                  onChange={(e) => setForm({ ...form, prepTime: e.target.value })}
-                  placeholder="Siap ± 20 menit / PO H-1"
-                  className="w-full h-9 px-3 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-main)]"
-                />
-              </div>
-              <div className="sm:col-span-1">
-                <label className="font-bold text-[var(--text-muted)] block mb-1">
-                  Label Sorotan
-                </label>
-                <select
-                  value={form.promoBadge}
-                  onChange={(e) => setForm({ ...form, promoBadge: e.target.value })}
-                  className="w-full h-9 px-3 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-main)]"
-                >
-                  {PROMO_HIGHLIGHTS.map((h) => (
-                    <option key={h || 'none'} value={h}>
-                      {h || 'Tanpa label'}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            <div>
-              <label className="font-bold text-[var(--text-muted)] flex items-center gap-1 mb-1">
-                <MapPin size={11} className="text-emerald-500" /> Alamat Toko / Lokasi Pengambilan
-              </label>
-              <input
-                type="text"
-                value={form.storeAddress}
-                onChange={(e) => setForm({ ...form, storeAddress: e.target.value })}
-                placeholder="Contoh: Jl. Sunan Gunung Jati No. 12, Palimanan, Kab. Cirebon"
-                className="w-full h-9 px-3 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-main)]"
-              />
-            </div>
-
-            {/* Delivery & Service Options */}
-            <div>
-              <label className="font-bold text-[var(--text-muted)] flex items-center gap-1 mb-1.5">
-                <Truck size={11} className="text-emerald-500" /> Layanan Pengambilan &amp; Pengiriman Toko
-              </label>
-              <div className="flex flex-wrap gap-1.5">
-                {MANUAL_DELIVERY_OPTIONS.map((opt) => {
-                  const selected = form.deliveryOptions.includes(opt);
-                  return (
-                    <button
-                      key={opt}
-                      type="button"
-                      onClick={() => toggleDeliveryOption(opt)}
-                      className={cn(
-                        'h-7 px-2.5 rounded-lg border text-[11px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer',
-                        selected
-                          ? 'bg-emerald-600 border-emerald-600 text-white'
-                          : 'bg-[var(--bg-card)] border-[var(--border-main)] text-[var(--text-muted)] hover:text-[var(--text-main)]'
-                      )}
-                    >
-                      {selected && <Check size={11} />}
-                      <span>{opt}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          </div>
-
-          {/* Product Details */}
-          <div className="space-y-3">
-            <div>
-              <label className="font-bold text-[var(--text-muted)] block mb-1">Nama Produk / Menu / Jasa *</label>
-              <input
-                required
-                type="text"
-                value={form.title}
-                onChange={(e) => setForm({ ...form, title: e.target.value })}
-                placeholder="Contoh: Rice Bowl Ayam Teriyaki atau Jas Almamater IPNU"
-                className="w-full h-9 px-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-[var(--text-main)]"
-              />
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="font-bold text-[var(--text-muted)] block mb-1">Kategori</label>
-                <select
-                  value={form.category}
-                  onChange={(e) => setForm({ ...form, category: e.target.value as MarketplaceCategory })}
-                  className="w-full h-9 px-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-[var(--text-main)]"
-                >
-                  {CATEGORIES.map((c) => (
-                    <option key={c} value={c}>{c}</option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="font-bold text-[var(--text-muted)] block mb-1">Status Ketersediaan</label>
-                <select
-                  value={form.status}
-                  onChange={(e) => setForm({ ...form, status: e.target.value as MarketplaceStatus })}
-                  className="w-full h-9 px-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-[var(--text-main)]"
-                >
-                  {STATUS_OPTIONS.map((s) => (
-                    <option key={s} value={s}>{s}</option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-              <div>
-                <label className="font-bold text-[var(--text-muted)] block mb-1">Harga (Rp) *</label>
-                <input
-                  required
-                  type="number"
-                  min={0}
-                  value={form.price}
-                  onChange={(e) => setForm({ ...form, price: e.target.value })}
-                  placeholder="15000"
-                  className="w-full h-9 px-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-[var(--text-main)]"
-                />
-              </div>
-              <div>
-                <label className="font-bold text-[var(--text-muted)] block mb-1">Satuan</label>
-                <input
-                  list="marketplace-unit-list"
-                  type="text"
-                  value={form.unit}
-                  onChange={(e) => setForm({ ...form, unit: e.target.value })}
-                  placeholder="porsi / pcs"
-                  className="w-full h-9 px-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-[var(--text-main)]"
-                />
-                <datalist id="marketplace-unit-list">
-                  {UNIT_SUGGESTIONS.map((u) => (
-                    <option key={u} value={u} />
-                  ))}
-                </datalist>
-              </div>
-              <div>
-                <label className="font-bold text-[var(--text-muted)] block mb-1">Stok</label>
-                <input
-                  type="number"
-                  min={0}
-                  value={form.stock}
-                  onChange={(e) => setForm({ ...form, stock: e.target.value })}
-                  placeholder="opsional"
-                  className="w-full h-9 px-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-[var(--text-main)]"
-                />
-              </div>
-              <div>
-                <label className="font-bold text-[var(--text-muted)] block mb-1">Min. Order</label>
-                <input
-                  type="number"
-                  min={1}
-                  max={1000}
-                  value={form.minOrder}
-                  onChange={(e) => setForm({ ...form, minOrder: e.target.value })}
-                  placeholder="1"
-                  className="w-full h-9 px-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-[var(--text-main)]"
-                />
-              </div>
-            </div>
-          </div>
-
-          {/* Product Variants Section (Essential for Manual Food / Apparel / Retail Stores) */}
-          <div className="space-y-2.5 p-3.5 rounded-2xl bg-[var(--bg-app)] border border-[var(--border-main)]">
-            <div className="flex items-center justify-between gap-2 flex-wrap">
-              <label className="font-bold text-[var(--text-main)] flex items-center gap-1.5">
-                <Layers size={13} className="text-emerald-500" />
-                <span>Varian Menu / Rasa / Ukuran (Opsional)</span>
-              </label>
-              <div className="flex items-center gap-1.5 flex-wrap">
-                <button
-                  type="button"
-                  onClick={() => addPresetVariants('food')}
-                  className="h-7 px-2 rounded-lg border border-[var(--border-main)] bg-[var(--bg-card)] text-[10px] font-semibold hover:border-emerald-500/40 cursor-pointer"
-                >
-                  + Preset Level Pedas
-                </button>
-                <button
-                  type="button"
-                  onClick={() => addPresetVariants('size')}
-                  className="h-7 px-2 rounded-lg border border-[var(--border-main)] bg-[var(--bg-card)] text-[10px] font-semibold hover:border-emerald-500/40 cursor-pointer"
-                >
-                  + Preset Ukuran
-                </button>
-                <button
-                  type="button"
-                  onClick={() => addVariantRow('', '0')}
-                  className="h-7 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer"
-                >
-                  <Plus size={11} /> Tambah Varian
-                </button>
-              </div>
-            </div>
-
-            {form.variants.length === 0 ? (
-              <p className="text-[11px] text-[var(--text-muted)]">
-                Belum ada varian. Gunakan tombol di atas jika produk memiliki pilihan rasa, tingkat pedas, topping, atau ukuran.
-              </p>
-            ) : (
-              <div className="space-y-2">
-                {form.variants.map((v, idx) => (
-                  <div key={idx} className="grid grid-cols-12 gap-2 items-center">
-                    <input
-                      type="text"
-                      value={v.name}
-                      onChange={(e) => {
-                        const next = [...form.variants];
-                        next[idx] = { ...next[idx], name: e.target.value };
-                        setForm({ ...form, variants: next });
-                      }}
-                      placeholder="Nama varian (mis. Ekstra Keju)"
-                      className="col-span-6 h-8 px-2.5 rounded-lg bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-main)]"
-                    />
-                    <input
-                      type="number"
-                      value={v.priceDelta}
-                      onChange={(e) => {
-                        const next = [...form.variants];
-                        next[idx] = { ...next[idx], priceDelta: e.target.value };
-                        setForm({ ...form, variants: next });
-                      }}
-                      placeholder="+Harga (0)"
-                      title="Selisih harga dari harga dasar (boleh 0)"
-                      className="col-span-3 h-8 px-2.5 rounded-lg bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-main)]"
-                    />
-                    <input
-                      type="number"
-                      min={0}
-                      value={v.stock}
-                      onChange={(e) => {
-                        const next = [...form.variants];
-                        next[idx] = { ...next[idx], stock: e.target.value };
-                        setForm({ ...form, variants: next });
-                      }}
-                      placeholder="Stok"
-                      className="col-span-2 h-8 px-2 rounded-lg bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-main)]"
-                    />
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setForm((prev) => ({
-                          ...prev,
-                          variants: prev.variants.filter((_, i) => i !== idx),
-                        }))
-                      }
-                      aria-label="Hapus varian"
-                      className="col-span-1 h-8 rounded-lg bg-rose-500/10 text-rose-500 hover:bg-rose-500/20 inline-flex items-center justify-center cursor-pointer"
-                    >
-                      <Trash2 size={12} />
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-
-          {/* Photo & Multi-Photo Gallery */}
-          <div className="space-y-2.5 p-3.5 rounded-2xl bg-[var(--bg-app)] border border-[var(--border-main)]">
-            <div className="flex items-center justify-between gap-2 flex-wrap">
-              <label className="font-bold text-[var(--text-main)] flex items-center gap-1.5">
-                <ImagePlus size={13} className="text-emerald-500" />
-                <span>Foto Produk &amp; Galeri Menu</span>
-              </label>
-              <div className="flex items-center gap-3">
-                <label className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer">
-                  {isUploadingPhoto ? <Loader2 size={12} className="animate-spin" /> : <Upload size={12} />}
-                  <span>{isUploadingPhoto ? 'Mengunggah...' : 'Upload Foto Utama'}</span>
-                  <input
-                    type="file"
-                    accept="image/*"
-                    disabled={isUploadingPhoto}
-                    onChange={handleProductPhotoUpload}
-                    className="hidden"
-                  />
-                </label>
-                <label className="inline-flex items-center gap-1 text-[11px] font-bold text-teal-600 dark:text-teal-400 hover:underline cursor-pointer">
-                  {isUploadingGallery ? <Loader2 size={12} className="animate-spin" /> : <Plus size={12} />}
-                  <span>{isUploadingGallery ? 'Mengunggah...' : `Tambah Galeri (${form.galleryUrls.length}/4)`}</span>
-                  <input
-                    type="file"
-                    accept="image/*"
-                    multiple
-                    disabled={isUploadingGallery || form.galleryUrls.length >= 4}
-                    onChange={handleGalleryUpload}
-                    className="hidden"
-                  />
-                </label>
-              </div>
-            </div>
-
-            <input
-              type="text"
-              value={form.imageUrl}
-              onChange={(e) => setForm({ ...form, imageUrl: e.target.value })}
-              onBlur={() => {
-                if (form.imageUrl.trim() && looksLikeWebpageUrl(form.imageUrl)) {
-                  fetchStorePreview(form.imageUrl, !form.title.trim());
-                }
-              }}
-              placeholder="URL Foto Produk (https://...) atau klik Upload Foto Utama di atas"
-              className="w-full h-9 px-3 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-main)]"
-            />
-
-            {(form.imageUrl.trim() || form.galleryUrls.length > 0) && (
-              <div className="flex items-center gap-2 overflow-x-auto pt-1">
-                {form.imageUrl.trim() && (
-                  <div className="relative w-20 h-16 rounded-xl overflow-hidden border border-emerald-500/40 bg-[var(--bg-card)] shrink-0">
-                    <MarketplaceImage
-                      imageUrl={form.imageUrl}
-                      storeUrl={form.storeMode === 'link' ? form.storeUrl : ''}
-                      alt={form.title || 'Foto Utama'}
-                      iconSize={20}
-                      compact
-                    />
-                  </div>
-                )}
-                {form.galleryUrls.map((gUrl, idx) => (
-                  <div
-                    key={`${gUrl}-${idx}`}
-                    className="relative w-20 h-16 rounded-xl overflow-hidden border border-[var(--border-main)] bg-[var(--bg-card)] shrink-0 group"
-                  >
-                    <img src={gUrl} alt={`Galeri ${idx + 1}`} referrerPolicy="no-referrer" className="w-full h-full object-cover" />
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setForm((prev) => ({
-                          ...prev,
-                          galleryUrls: prev.galleryUrls.filter((_, i) => i !== idx),
-                        }))
-                      }
-                      aria-label="Hapus foto galeri"
-                      className="absolute top-1 right-1 w-5 h-5 rounded-full bg-black/70 text-white inline-flex items-center justify-center cursor-pointer"
-                    >
-                      <X size={11} />
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-
-          {/* Organization & Seller Info */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="font-bold text-[var(--text-muted)] block mb-1">Asal Pimpinan *</label>
-              <input
-                required
-                type="text"
-                value={form.pimpinanName}
-                onChange={(e) => setForm({ ...form, pimpinanName: e.target.value })}
-                placeholder="Contoh: PAC IPNU Kec. Weru"
-                className="w-full h-9 px-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-[var(--text-main)]"
-              />
-            </div>
-            <div>
-              <label className="font-bold text-[var(--text-muted)] block mb-1">Nama Penjual / PJ *</label>
-              <input
-                required
-                type="text"
-                value={form.sellerName}
-                onChange={(e) => setForm({ ...form, sellerName: e.target.value })}
-                placeholder="Nama penanggung jawab"
-                className="w-full h-9 px-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-[var(--text-main)]"
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="font-bold text-[var(--text-muted)] block mb-1">Tingkat</label>
-              <select
-                value={form.tingkat}
-                onChange={(e) => setForm({ ...form, tingkat: e.target.value as MarketplaceTingkat })}
-                className="w-full h-9 px-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-[var(--text-main)]"
-              >
-                {TINGKAT_OPTIONS.map((t) => (
-                  <option key={t} value={t}>{t}</option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label className="font-bold text-[var(--text-muted)] block mb-1">Banom</label>
-              <select
-                value={form.banom}
-                onChange={(e) => setForm({ ...form, banom: e.target.value as MarketplaceBanom })}
-                className="w-full h-9 px-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-[var(--text-main)]"
-              >
-                {BANOM_OPTIONS.map((b) => (
-                  <option key={b} value={b}>{b}</option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          <div>
-            <label className="font-bold text-[var(--text-muted)] block mb-1">Deskripsi Produk / Menu / Ketentuan</label>
-            <textarea
-              rows={3}
-              value={form.description}
-              onChange={(e) => setForm({ ...form, description: e.target.value })}
-              placeholder="Rincian menu, bahan, ukuran, porsi, jadwal PO, atau ketentuan pemesanan..."
-              className="w-full px-3 py-2 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-[var(--text-main)]"
-            />
-          </div>
-
-          {!editingItem && (
-            <label className="flex items-center gap-2 text-[11px] font-medium text-[var(--text-muted)] cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={keepOpenForMore}
-                onChange={(e) => setKeepOpenForMore(e.target.checked)}
-                className="rounded border-[var(--border-main)] accent-emerald-600"
-              />
-              <span>Simpan &amp; lanjutkan tambah produk lain di toko ini (profil toko otomatis dipertahankan)</span>
-            </label>
-          )}
-
-          <div className="flex justify-end gap-2 pt-3 border-t border-[var(--border-main)]">
-            <button
-              type="button"
-              onClick={onClose}
-              className="h-9 px-4 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] font-semibold text-[var(--text-muted)] cursor-pointer"
-            >
-              Batal
-            </button>
-            <button
-              type="submit"
-              disabled={isSaving || isBulkImporting}
-              className="h-9 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold disabled:opacity-50 cursor-pointer"
-            >
-              {isSaving ? 'Menyimpan...' : editingItem ? 'Simpan Perubahan' : 'Publikasikan Produk'}
-            </button>
-          </div>
-        </form>
-      </div>
-    </div>
-  );
-};
+                  onChange={(e) => setForm
