@@ -8,12 +8,25 @@ import {
 import {
   isLikelyIframeEmbeddable,
   looksLikeWebpageUrl,
+  normalizeStoreInputUrl,
 } from '../../components/marketplace/MarketplaceImage';
 
 describe('marketplace store preview helpers', () => {
   it('normalizes valid external store URLs and rejects unsafe schemes', () => {
     expect(normalizeExternalUrl('tokopedia.com/caruban-store')).toBe('https://tokopedia.com/caruban-store');
     expect(normalizeExternalUrl('https://shopee.co.id/toko')).toBe('https://shopee.co.id/toko');
+    expect(normalizeExternalUrl('Cek toko kami: https://rice-bowl.arsipdepartemenppk.workers.dev/')).toBe(
+      'https://rice-bowl.arsipdepartemenppk.workers.dev/'
+    );
+    expect(normalizeExternalUrl('\u200Bhttps://rice-bowl.arsipdepartemenppk.workers.dev/.,)')).toBe(
+      'https://rice-bowl.arsipdepartemenppk.workers.dev/'
+    );
+    expect(normalizeStoreInputUrl('(https://rice-bowl.arsipdepartemenppk.workers.dev/)')).toBe(
+      'https://rice-bowl.arsipdepartemenppk.workers.dev/'
+    );
+    expect(normalizeStoreInputUrl('Kunjungi https://rice-bowl.arsipdepartemenppk.workers.dev/,')).toBe(
+      'https://rice-bowl.arsipdepartemenppk.workers.dev/'
+    );
     expect(normalizeExternalUrl('javascript:alert(1)')).toBeNull();
     expect(normalizeExternalUrl('data:text/html,hi')).toBeNull();
     expect(normalizeExternalUrl('https://user:pass@example.com')).toBeNull();

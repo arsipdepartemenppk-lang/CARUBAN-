@@ -314,6 +314,9 @@ export default function MarketplacePimpinan() {
       orders.map((order) => {
         const ledger = verifiedLedgerMap[order.orderId];
         if (!ledger) return order;
+        const preferLedgerEdits =
+          Boolean(ledger.updatedAt) &&
+          (!order.updatedAt || ledger.updatedAt >= order.updatedAt);
         return {
           ...order,
           status: ledger.status || order.status,
@@ -335,6 +338,21 @@ export default function MarketplacePimpinan() {
           payment_channel: ledger.payment_channel || order.payment_channel,
           payment_ref_id: ledger.payment_ref_id || order.payment_ref_id,
           ledger_status: ledger.ledger_status || order.ledger_status,
+          ...(preferLedgerEdits
+            ? {
+                ...(ledger.buyerName !== undefined ? { buyerName: ledger.buyerName } : {}),
+                ...(ledger.buyerPhone !== undefined ? { buyerPhone: ledger.buyerPhone } : {}),
+                ...(ledger.shippingMethod !== undefined
+                  ? { shippingMethod: ledger.shippingMethod }
+                  : {}),
+                ...(ledger.shippingAddress !== undefined
+                  ? { shippingAddress: ledger.shippingAddress }
+                  : {}),
+                ...(ledger.notes !== undefined ? { notes: ledger.notes } : {}),
+                ...(ledger.sellerNote !== undefined ? { sellerNote: ledger.sellerNote } : {}),
+                updatedAt: ledger.updatedAt || order.updatedAt,
+              }
+            : {}),
         };
       });
   }, [verifiedLedgerMap]);
@@ -567,6 +585,22 @@ export default function MarketplacePimpinan() {
     setIncomingOrders((prev) =>
       prev.map((o) => (o.orderId === orderId ? { ...o, ...patch } : o))
     );
+  };
+
+  const removeLocalOrder = (orderId: string) => {
+    setVerifiedLedgerMap((prev) => {
+      if (!(orderId in prev)) return prev;
+      const next = { ...prev };
+      delete next[orderId];
+      return next;
+    });
+    setMyOrders((prev) => prev.filter((o) => o.orderId !== orderId));
+    setIncomingOrders((prev) => prev.filter((o) => o.orderId !== orderId));
+    if (invoiceOrderId === orderId) {
+      setIsCheckoutOpen(false);
+      setInvoiceOrderId(null);
+      setInvoiceOrderFallback(null);
+    }
   };
 
   const pendingBuyerCount = useMemo(
@@ -950,6 +984,7 @@ export default function MarketplacePimpinan() {
           isAdmin={isAdmin}
           onOpenInvoice={openInvoiceForOrder}
           onOrderUpdated={patchLocalOrder}
+          onOrderDeleted={removeLocalOrder}
         />
       ) : activeTab === 'pesanan_masuk' && (canSell || isAdmin) ? (
         <MarketplaceOrdersPanel
@@ -959,6 +994,7 @@ export default function MarketplacePimpinan() {
           isAdmin={isAdmin}
           onOpenInvoice={openInvoiceForOrder}
           onOrderUpdated={patchLocalOrder}
+          onOrderDeleted={removeLocalOrder}
         />
       ) : activeTab === 'dompet_unit' && (canSell || isAdmin) ? (
         <MarketplaceCashAndWalletPanel

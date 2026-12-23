@@ -1563,12 +1563,22 @@ function isPrivateOrReservedHost(hostname: string): boolean {
 }
 
 function normalizeExternalUrl(raw: string): string | null {
-  const trimmed = String(raw || '').trim();
-  if (!trimmed || trimmed.length > 1000) return null;
-  if (/^(javascript|data|vbscript|file):/i.test(trimmed)) return null;
-  const withScheme = /^https?:\/\//i.test(trimmed)
-    ? trimmed
-    : `https://${trimmed.replace(/^\/+/, '')}`;
+  let cleaned = String(raw || '')
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .trim();
+  if (!cleaned || cleaned.length > 1000) return null;
+  if (/^(javascript|data|vbscript|file):/i.test(cleaned)) return null;
+  if (!/^https?:\/\//i.test(cleaned)) {
+    const embedded = cleaned.match(/https?:\/\/[^\s<>"'`]+/i);
+    if (embedded) {
+      cleaned = embedded[0];
+    }
+  }
+  cleaned = cleaned.replace(/[.,;:'")\]}>]+$/, '');
+  if (!cleaned) return null;
+  const withScheme = /^https?:\/\//i.test(cleaned)
+    ? cleaned
+    : `https://${cleaned.replace(/^\/+/, '')}`;
   try {
     const parsed = new URL(withScheme);
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
@@ -3010,9 +3020,16 @@ export default {
       };
 
       const attemptAgents = [
-        'facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)',
         'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+        'facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)',
       ];
+
+      const parsedInputUrl = new URL(normalized);
+      const originRootUrl = `${parsedInputUrl.origin}/`;
+      const candidateFetchUrls =
+        normalized !== originRootUrl && (parsedInputUrl.pathname !== '/' || Boolean(parsedInputUrl.search))
+          ? [normalized, originRootUrl]
+          : [normalized];
 
       let bestExtracted: ReturnType<typeof extractStorePreviewFromHtml> | null = null;
       let bestHtml = '';
@@ -3021,80 +3038,97 @@ export default {
       let lastErrorMsg = '';
       let lastStatus = 0;
 
-      for (const ua of attemptAgents) {
-        try {
-          const { response, finalUrl } = await safeFetchWithRedirects(normalized, {
-            timeoutMs: PREVIEW_TIMEOUT_MS,
-            accept: 'text/html,application/xhtml+xml,image/*;q=0.9,*/*;q=0.5',
-            userAgent: ua,
-          });
-          bestFinalUrl = finalUrl;
-          lastStatus = response.status;
-          const ct = String(response.headers.get('content-type') || '').toLowerCase();
-
-          if (ct.startsWith('image/')) {
-            response.body?.cancel?.().catch(() => {});
-            return jsonResponse({
-              ok: true,
-              preview: {
-                sourceUrl: finalUrl,
-                siteName: host,
-                storeName: host,
-                host,
-                platformName,
-                themeColor: '',
-                title: '',
-                description: '',
-                imageUrl: finalUrl,
-                galleryUrls: [finalUrl],
-                proxiedImageUrl: `/api/marketplace/image-proxy?url=${encodeURIComponent(finalUrl)}`,
-                iconUrl: '',
-                faviconUrl: '',
-                homepageLinks: [],
-                contactLinks: [],
-                deliveryOptions: [],
-                detectedProducts: [],
-                iframeAllowed: false,
-                isDirectImage: true,
-              },
+      for (const targetFetchUrl of candidateFetchUrls) {
+        if (bestExtracted) break;
+        for (const ua of attemptAgents) {
+          const isBrowserUa = ua.includes('Mozilla/');
+          try {
+            const { response, finalUrl } = await safeFetchWithRedirects(targetFetchUrl, {
+              timeoutMs: PREVIEW_TIMEOUT_MS,
+              accept: 'text/html,application/xhtml+xml,image/*;q=0.9,*/*;q=0.5',
+              userAgent: ua,
+              headers: isBrowserUa
+                ? {
+                    'Sec-Fetch-Dest': 'document',
+                    'Sec-Fetch-Mode': 'navigate',
+                    'Sec-Fetch-Site': 'none',
+                    'Upgrade-Insecure-Requests': '1',
+                  }
+                : undefined,
             });
+            bestFinalUrl = finalUrl;
+            lastStatus = response.status;
+            const ct = String(response.headers.get('content-type') || '').toLowerCase();
+
+            if (ct.startsWith('image/')) {
+              response.body?.cancel?.().catch(() => {});
+              return jsonResponse({
+                ok: true,
+                preview: {
+                  sourceUrl: finalUrl,
+                  siteName: host,
+                  storeName: host,
+                  host,
+                  platformName,
+                  themeColor: '',
+                  title: '',
+                  description: '',
+                  imageUrl: finalUrl,
+                  galleryUrls: [finalUrl],
+                  proxiedImageUrl: `/api/marketplace/image-proxy?url=${encodeURIComponent(finalUrl)}`,
+                  iconUrl: '',
+                  faviconUrl: '',
+                  homepageLinks: [],
+                  contactLinks: [],
+                  deliveryOptions: [],
+                  detectedProducts: [],
+                  iframeAllowed: false,
+                  isDirectImage: true,
+                },
+              });
+            }
+            if (!response.ok) {
+              response.body?.cancel?.().catch(() => {});
+              continue;
+            }
+            const iframeOk = isIframeAllowedByHeaders(response.headers, finalUrl);
+            const html = await readLimitedText(response, MAX_HTML_BYTES, true);
+            const extracted = extractStorePreviewFromHtml(html, finalUrl);
+            if (
+              !bestExtracted ||
+              (!bestExtracted.imageUrl && extracted.imageUrl) ||
+              extracted.detectedProducts.length > bestExtracted.detectedProducts.length
+            ) {
+              bestExtracted = extracted;
+              bestHtml = html;
+              bestIframeAllowed = iframeOk;
+            }
+            if (extracted.imageUrl && extracted.detectedProducts.length >= 2) {
+              bestExtracted = extracted;
+              bestHtml = html;
+              bestIframeAllowed = iframeOk;
+              break;
+            }
+          } catch (err: any) {
+            lastErrorMsg =
+              err?.name === 'AbortError'
+                ? 'Waktu habis saat mengambil pratinjau toko.'
+                : err?.message || 'Tidak dapat mengakses situs toko.';
           }
-          if (!response.ok) {
-            response.body?.cancel?.().catch(() => {});
-            continue;
-          }
-          const iframeOk = isIframeAllowedByHeaders(response.headers, finalUrl);
-          const html = await readLimitedText(response, MAX_HTML_BYTES, true);
-          const extracted = extractStorePreviewFromHtml(html, finalUrl);
-          if (
-            !bestExtracted ||
-            (!bestExtracted.imageUrl && extracted.imageUrl) ||
-            extracted.detectedProducts.length > bestExtracted.detectedProducts.length
-          ) {
-            bestExtracted = extracted;
-            bestHtml = html;
-            bestIframeAllowed = iframeOk;
-          }
-          if (extracted.imageUrl && extracted.detectedProducts.length >= 2) {
-            bestExtracted = extracted;
-            bestHtml = html;
-            bestIframeAllowed = iframeOk;
-            break;
-          }
-        } catch (err: any) {
-          lastErrorMsg =
-            err?.name === 'AbortError'
-              ? 'Waktu habis saat mengambil pratinjau toko.'
-              : err?.message || 'Tidak dapat mengakses situs toko.';
         }
       }
 
       if (!bestExtracted) {
+        const isWorkersSubrequest404 =
+          lastStatus === 404 && host.toLowerCase().endsWith('.workers.dev');
         return jsonResponse({
           ok: true,
           partial: true,
-          warning:
-            lastStatus > 0
+          partialReason: lastStatus > 0 ? 'upstream_http_error' : 'network_error',
+          upstreamStatus: lastStatus || undefined,
+          warning: isWorkersSubrequest404
+            ? 'Server pratinjau mendapat HTTP 404 saat mengambil URL toko ini. Silakan cek link atau lengkapi detail produk secara manual di bawah.'
+            : lastStatus > 0
               ? `Situs toko menolak akses otomatis (HTTP ${lastStatus}). Anda dapat mengisi detail produk secara manual di bawah.`
               : lastErrorMsg || 'Tidak dapat mengakses situs toko.',
           preview: {

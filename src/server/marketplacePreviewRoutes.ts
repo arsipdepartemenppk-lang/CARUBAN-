@@ -77,10 +77,20 @@ function isPrivateOrReservedIp(ip: string): boolean {
 }
 
 export function normalizeExternalUrl(raw: string): string | null {
-  const trimmed = String(raw || '').trim();
-  if (!trimmed || trimmed.length > 1000) return null;
-  if (/^(javascript|data|vbscript|file):/i.test(trimmed)) return null;
-  const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed.replace(/^\/+/, '')}`;
+  let cleaned = String(raw || '')
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .trim();
+  if (!cleaned || cleaned.length > 1000) return null;
+  if (/^(javascript|data|vbscript|file):/i.test(cleaned)) return null;
+  if (!/^https?:\/\//i.test(cleaned)) {
+    const embedded = cleaned.match(/https?:\/\/[^\s<>"'`]+/i);
+    if (embedded) {
+      cleaned = embedded[0];
+    }
+  }
+  cleaned = cleaned.replace(/[.,;:'")\]}>]+$/, '');
+  if (!cleaned) return null;
+  const withScheme = /^https?:\/\//i.test(cleaned) ? cleaned : `https://${cleaned.replace(/^\/+/, '')}`;
   try {
     const parsed = new URL(withScheme);
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
@@ -863,9 +873,16 @@ export function registerMarketplacePreviewRoutes(
       };
 
       const attemptAgents = [
-        'facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)',
         'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+        'facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)',
       ];
+
+      const parsedInputUrl = new URL(normalized);
+      const originRootUrl = `${parsedInputUrl.origin}/`;
+      const candidateFetchUrls =
+        normalized !== originRootUrl && (parsedInputUrl.pathname !== '/' || Boolean(parsedInputUrl.search))
+          ? [normalized, originRootUrl]
+          : [normalized];
 
       let bestExtracted: ReturnType<typeof extractStorePreviewFromHtml> | null = null;
       let bestHtml = '';
@@ -874,70 +891,82 @@ export function registerMarketplacePreviewRoutes(
       let lastErrorMsg = '';
       let lastStatus = 0;
 
-      for (const ua of attemptAgents) {
-        let fetchResult: { response: Response; finalUrl: string; clearTimer: () => void };
-        try {
-          fetchResult = await safeFetchWithRedirects(normalized, {
-            timeoutMs: PREVIEW_TIMEOUT_MS,
-            accept: 'text/html,application/xhtml+xml,image/*;q=0.9,*/*;q=0.5',
-            userAgent: ua,
-          });
-        } catch (err: any) {
-          lastErrorMsg =
-            err?.name === 'AbortError'
-              ? 'Waktu habis saat mengambil pratinjau toko.'
-              : err?.message || 'Tidak dapat mengakses situs toko.';
-          continue;
-        }
+      for (const targetFetchUrl of candidateFetchUrls) {
+        if (bestExtracted) break;
+        for (const ua of attemptAgents) {
+          const isBrowserUa = ua.includes('Mozilla/');
+          let fetchResult: { response: Response; finalUrl: string; clearTimer: () => void };
+          try {
+            fetchResult = await safeFetchWithRedirects(targetFetchUrl, {
+              timeoutMs: PREVIEW_TIMEOUT_MS,
+              accept: 'text/html,application/xhtml+xml,image/*;q=0.9,*/*;q=0.5',
+              userAgent: ua,
+              headers: isBrowserUa
+                ? {
+                    'Sec-Fetch-Dest': 'document',
+                    'Sec-Fetch-Mode': 'navigate',
+                    'Sec-Fetch-Site': 'none',
+                    'Upgrade-Insecure-Requests': '1',
+                  }
+                : undefined,
+            });
+          } catch (err: any) {
+            lastErrorMsg =
+              err?.name === 'AbortError'
+                ? 'Waktu habis saat mengambil pratinjau toko.'
+                : err?.message || 'Tidak dapat mengakses situs toko.';
+            continue;
+          }
 
-        const { response, finalUrl, clearTimer } = fetchResult;
-        bestFinalUrl = finalUrl;
-        lastStatus = response.status;
-        const contentType = String(response.headers.get('content-type') || '').toLowerCase();
+          const { response, finalUrl, clearTimer } = fetchResult;
+          bestFinalUrl = finalUrl;
+          lastStatus = response.status;
+          const contentType = String(response.headers.get('content-type') || '').toLowerCase();
 
-        if (contentType.startsWith('image/')) {
-          clearTimer();
-          return res.json({
-            ok: true,
-            preview: {
-              sourceUrl: finalUrl,
-              siteName: host,
-              storeName: host,
-              host,
-              platformName,
-              themeColor: '',
-              title: '',
-              description: '',
-              imageUrl: finalUrl,
-              proxiedImageUrl: `/api/marketplace/image-proxy?url=${encodeURIComponent(finalUrl)}`,
-              iconUrl: defaultFavicon,
-              faviconUrl: defaultFavicon,
-              homepageLinks: [],
-              detectedProducts: [],
-              iframeAllowed: false,
-              isDirectImage: true,
-            },
-          });
-        }
+          if (contentType.startsWith('image/')) {
+            clearTimer();
+            return res.json({
+              ok: true,
+              preview: {
+                sourceUrl: finalUrl,
+                siteName: host,
+                storeName: host,
+                host,
+                platformName,
+                themeColor: '',
+                title: '',
+                description: '',
+                imageUrl: finalUrl,
+                proxiedImageUrl: `/api/marketplace/image-proxy?url=${encodeURIComponent(finalUrl)}`,
+                iconUrl: defaultFavicon,
+                faviconUrl: defaultFavicon,
+                homepageLinks: [],
+                detectedProducts: [],
+                iframeAllowed: false,
+                isDirectImage: true,
+              },
+            });
+          }
 
-        if (!response.ok) {
-          clearTimer();
-          continue;
-        }
+          if (!response.ok) {
+            clearTimer();
+            continue;
+          }
 
-        const iframeOk = isIframeAllowedByHeaders(response.headers, finalUrl);
-        const html = await readLimitedText(response, clearTimer, MAX_HTML_BYTES, true);
-        const extracted = extractStorePreviewFromHtml(html, finalUrl);
-        if (!bestExtracted || (!bestExtracted.imageUrl && extracted.imageUrl) || (extracted.detectedProducts.length > bestExtracted.detectedProducts.length)) {
-          bestExtracted = extracted;
-          bestHtml = html;
-          bestIframeAllowed = iframeOk;
-        }
-        if (extracted.imageUrl && extracted.detectedProducts.length > 0) {
-          bestExtracted = extracted;
-          bestHtml = html;
-          bestIframeAllowed = iframeOk;
-          break;
+          const iframeOk = isIframeAllowedByHeaders(response.headers, finalUrl);
+          const html = await readLimitedText(response, clearTimer, MAX_HTML_BYTES, true);
+          const extracted = extractStorePreviewFromHtml(html, finalUrl);
+          if (!bestExtracted || (!bestExtracted.imageUrl && extracted.imageUrl) || (extracted.detectedProducts.length > bestExtracted.detectedProducts.length)) {
+            bestExtracted = extracted;
+            bestHtml = html;
+            bestIframeAllowed = iframeOk;
+          }
+          if (extracted.imageUrl && extracted.detectedProducts.length > 0) {
+            bestExtracted = extracted;
+            bestHtml = html;
+            bestIframeAllowed = iframeOk;
+            break;
+          }
         }
       }
 
@@ -949,6 +978,8 @@ export function registerMarketplacePreviewRoutes(
         return res.json({
           ok: true,
           partial: true,
+          partialReason: lastStatus > 0 ? 'upstream_http_error' : 'network_error',
+          upstreamStatus: lastStatus || undefined,
           warning,
           preview: {
             sourceUrl: bestFinalUrl,

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Receipt,
   CheckCircle2,
@@ -11,10 +11,11 @@ import {
   RefreshCw,
   ShieldCheck,
   Edit2,
+  Trash2,
   X,
   Save,
 } from 'lucide-react';
-import { doc, updateDoc } from 'firebase/firestore';
+import { deleteDoc, doc, updateDoc } from 'firebase/firestore';
 import { db, auth } from '../../firebase';
 import { authFetch } from '../../utils/authFetch';
 import { handleFirestoreError, OperationType } from '../../utils/firebaseUtils';
@@ -41,6 +42,7 @@ interface MarketplaceOrdersPanelProps {
   isAdmin?: boolean;
   onOpenInvoice: (order: MarketplaceOrder) => void;
   onOrderUpdated: (orderId: string, patch: Partial<MarketplaceOrder>) => void;
+  onOrderDeleted?: (orderId: string) => void;
 }
 
 export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
@@ -50,6 +52,7 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
   isAdmin = false,
   onOpenInvoice,
   onOrderUpdated,
+  onOrderDeleted,
 }) => {
   const { showToast } = useToast();
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -62,6 +65,8 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
   const [editNotes, setEditNotes] = useState('');
   const [editSellerNote, setEditSellerNote] = useState('');
   const [savingEdit, setSavingEdit] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<MarketplaceOrder | null>(null);
+  const [deletingOrder, setDeletingOrder] = useState(false);
 
   const openEditModal = (order: MarketplaceOrder) => {
     setEditingOrder(order);
@@ -71,6 +76,53 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
     setEditShippingAddress(order.shippingAddress || '');
     setEditNotes(order.notes || '');
     setEditSellerNote(order.sellerNote || '');
+  };
+
+  useEffect(() => {
+    if (!editingOrder && !deleteTarget) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (deleteTarget && !deletingOrder) {
+          setDeleteTarget(null);
+        } else if (editingOrder && !savingEdit) {
+          setEditingOrder(null);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [editingOrder, savingEdit, deleteTarget, deletingOrder]);
+
+  const handleConfirmDeleteOrder = async () => {
+    if (!deleteTarget || deletingOrder) return;
+    setDeletingOrder(true);
+    try {
+      const orderDocId = deleteTarget.id || deleteTarget.orderId;
+      await deleteDoc(doc(db, 'marketplace_orders', orderDocId));
+      onOrderDeleted?.(deleteTarget.orderId);
+      showToast(`Pesanan ${deleteTarget.orderId} berhasil dihapus.`, 'success');
+      setDeleteTarget(null);
+    } catch (error) {
+      try {
+        handleFirestoreError(
+          error,
+          OperationType.DELETE,
+          `marketplace_orders/${deleteTarget.id || deleteTarget.orderId}`,
+          auth
+        );
+      } catch (formatted: unknown) {
+        let msg = 'Gagal menghapus pesanan.';
+        try {
+          const parsed = JSON.parse(formatted instanceof Error ? formatted.message : '');
+          if (parsed?.userFriendlyMessage) msg = parsed.userFriendlyMessage;
+        } catch {
+          // Use default message
+        }
+        showToast(msg, 'error');
+      }
+    } finally {
+      setDeletingOrder(false);
+    }
   };
 
   const handleSaveOrderEdit = async (e: React.FormEvent) => {
@@ -112,7 +164,8 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
         ...(mode === 'seller' || isAdmin ? { sellerNote: cleanSellerNote } : {}),
       };
 
-      await updateDoc(doc(db, 'marketplace_orders', editingOrder.orderId), patch);
+      const orderDocId = editingOrder.id || editingOrder.orderId;
+      await updateDoc(doc(db, 'marketplace_orders', orderDocId), patch);
       onOrderUpdated(editingOrder.orderId, patch);
       showToast('Detail pesanan berhasil diperbarui.', 'success');
       setEditingOrder(null);
@@ -121,11 +174,18 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
         handleFirestoreError(
           error,
           OperationType.UPDATE,
-          `marketplace_orders/${editingOrder.orderId}`,
+          `marketplace_orders/${editingOrder.id || editingOrder.orderId}`,
           auth
         );
-      } catch {
-        showToast('Gagal menyimpan perubahan detail pesanan.', 'error');
+      } catch (formatted: unknown) {
+        let msg = 'Gagal menyimpan perubahan detail pesanan.';
+        try {
+          const parsed = JSON.parse(formatted instanceof Error ? formatted.message : '');
+          if (parsed?.userFriendlyMessage) msg = parsed.userFriendlyMessage;
+        } catch {
+          // Use default message
+        }
+        showToast(msg, 'error');
       }
     } finally {
       setSavingEdit(false);
@@ -156,9 +216,12 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
           );
           return;
         }
+        const nowIso = new Date().toISOString();
         onOrderUpdated(order.orderId, {
           status: nextStatus,
           fulfillmentStatus: nextStatus,
+          ...(data.ledger_status ? { ledger_status: data.ledger_status } : {}),
+          updatedAt: nowIso,
           gatewayVerified: true,
         });
         showToast(
@@ -369,6 +432,16 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
           ...(data.paidAt ? { paidAt: data.paidAt } : {}),
           ...(data.paymentChannel ? { paymentChannel: data.paymentChannel } : {}),
           ...(data.fulfillmentStatus ? { fulfillmentStatus: data.fulfillmentStatus } : {}),
+          ...(data.ledger_status ? { ledger_status: data.ledger_status } : {}),
+          ...(data.commission_percent_snapshot !== undefined
+            ? { commission_percent_snapshot: data.commission_percent_snapshot }
+            : {}),
+          ...(data.commission_amount_rp !== undefined
+            ? { commission_amount_rp: data.commission_amount_rp }
+            : {}),
+          ...(data.seller_net_amount_rp !== undefined
+            ? { seller_net_amount_rp: data.seller_net_amount_rp }
+            : {}),
           gatewayVerified: true,
         });
         if (nextStatus !== order.status) {
@@ -610,138 +683,161 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
                 )}
               </div>
 
-              {!isTerminal && (
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <button
-                    type="button"
-                    disabled={isBusy}
-                    onClick={() => openEditModal(order)}
-                    className="h-8 px-3 rounded-lg bg-[var(--bg-app)] border border-[var(--border-main)] hover:border-emerald-500/40 text-[var(--text-main)] font-bold inline-flex items-center gap-1 disabled:opacity-50 cursor-pointer"
-                  >
-                    <Edit2 size={12} />
-                    <span>Edit Pesanan</span>
-                  </button>
-
-                  {isAutomated && displayStatus === 'menunggu_pembayaran' && (
-                    <button
-                      type="button"
-                      disabled={isChecking}
-                      onClick={() => handleCheckGatewayStatus(order)}
-                      className="h-8 px-3 rounded-lg bg-sky-500/10 border border-sky-500/30 text-sky-600 dark:text-sky-400 font-bold inline-flex items-center gap-1 disabled:opacity-50 cursor-pointer"
-                    >
-                      <RefreshCw size={12} className={cn(isChecking && 'animate-spin')} />
-                      <span>Cek Status {order.paymentProvider === 'xendit' ? 'Xendit' : 'Gateway'}</span>
-                    </button>
-                  )}
-
-                  {mode === 'buyer' && displayStatus === 'menunggu_pembayaran' && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {!isTerminal && (
+                  <>
                     <button
                       type="button"
                       disabled={isBusy}
-                      onClick={() => handleCancelOrder(order)}
-                      className="h-8 px-3 rounded-lg bg-rose-500/10 border border-rose-500/25 text-rose-600 dark:text-rose-400 font-bold inline-flex items-center gap-1 disabled:opacity-50 cursor-pointer"
+                      onClick={() => openEditModal(order)}
+                      className="h-8 px-3 rounded-lg bg-[var(--bg-app)] border border-[var(--border-main)] hover:border-emerald-500/40 text-[var(--text-main)] font-bold inline-flex items-center gap-1 disabled:opacity-50 cursor-pointer"
                     >
-                      <XCircle size={13} /> Batalkan
+                      <Edit2 size={12} />
+                      <span>Edit Pesanan</span>
                     </button>
-                  )}
 
-                  {mode === 'buyer' &&
-                    (displayStatus === 'lunas' || displayStatus === 'diproses') && (
+                    {isAutomated && displayStatus === 'menunggu_pembayaran' && (
+                      <button
+                        type="button"
+                        disabled={isChecking}
+                        onClick={() => handleCheckGatewayStatus(order)}
+                        className="h-8 px-3 rounded-lg bg-sky-500/10 border border-sky-500/30 text-sky-600 dark:text-sky-400 font-bold inline-flex items-center gap-1 disabled:opacity-50 cursor-pointer"
+                      >
+                        <RefreshCw size={12} className={cn(isChecking && 'animate-spin')} />
+                        <span>Cek Status {order.paymentProvider === 'xendit' ? 'Xendit' : 'Gateway'}</span>
+                      </button>
+                    )}
+
+                    {mode === 'buyer' && displayStatus === 'menunggu_pembayaran' && (
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => handleCancelOrder(order)}
+                        className="h-8 px-3 rounded-lg bg-rose-500/10 border border-rose-500/25 text-rose-600 dark:text-rose-400 font-bold inline-flex items-center gap-1 disabled:opacity-50 cursor-pointer"
+                      >
+                        <XCircle size={13} /> Batalkan
+                      </button>
+                    )}
+
+                    {mode === 'buyer' &&
+                      (displayStatus === 'lunas' || displayStatus === 'diproses') && (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => handleUpdateStatus(order, 'selesai')}
+                          className="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold inline-flex items-center gap-1 disabled:opacity-50 cursor-pointer"
+                        >
+                          <CheckCircle2 size={13} /> Pesanan Selesai
+                        </button>
+                      )}
+
+                    {/* Strict manual verification: Admin/Developer only via server verify-manual */}
+                    {mode === 'seller' &&
+                      isAdmin &&
+                      !isAutomated &&
+                      ((order.paymentMethod !== 'cod' && displayStatus === 'menunggu_verifikasi') ||
+                        (order.paymentMethod === 'cod' &&
+                          (displayStatus === 'menunggu_pembayaran' || displayStatus === 'diproses'))) && (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => handleUpdateStatus(order, 'lunas')}
+                          className="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold inline-flex items-center gap-1 disabled:opacity-50 cursor-pointer"
+                        >
+                          <CheckCircle2 size={13} />
+                          <span>{order.paymentMethod === 'cod' ? 'Verifikasi Lunas (Tunai)' : 'Verifikasi Lunas'}</span>
+                        </button>
+                      )}
+
+                    {mode === 'seller' &&
+                      !isAdmin &&
+                      !isAutomated &&
+                      order.paymentMethod !== 'cod' &&
+                      displayStatus === 'menunggu_verifikasi' && (
+                        <span className="text-[11px] font-semibold text-sky-600 dark:text-sky-400">
+                          Menunggu verifikasi Admin / Bendahara PC
+                        </span>
+                      )}
+
+                    {mode === 'seller' &&
+                      !isAutomated &&
+                      order.paymentMethod !== 'cod' &&
+                      displayStatus === 'menunggu_pembayaran' && (
+                        <span className="text-[11px] font-semibold text-amber-600 dark:text-amber-400">
+                          Menunggu bukti bayar pembeli
+                        </span>
+                      )}
+
+                    {mode === 'seller' &&
+                      isAdmin &&
+                      order.ledger_status === 'HELD' &&
+                      (displayStatus === 'lunas' || displayStatus === 'diproses') && (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => handleReverseOrder(order)}
+                          className="h-8 px-3 rounded-lg bg-rose-500/10 border border-rose-500/25 text-rose-600 dark:text-rose-400 font-bold inline-flex items-center gap-1 disabled:opacity-50 cursor-pointer"
+                        >
+                          <XCircle size={13} /> Batalkan & Refund
+                        </button>
+                      )}
+
+                    {mode === 'seller' &&
+                      ((displayStatus === 'lunas') ||
+                        (order.paymentMethod === 'cod' && displayStatus === 'menunggu_pembayaran')) && (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => handleUpdateStatus(order, 'diproses')}
+                          className="h-8 px-3 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-bold inline-flex items-center gap-1 disabled:opacity-50 cursor-pointer"
+                        >
+                          <Package size={13} /> Proses Pesanan
+                        </button>
+                      )}
+
+                    {mode === 'seller' && displayStatus === 'diproses' && (
                       <button
                         type="button"
                         disabled={isBusy}
                         onClick={() => handleUpdateStatus(order, 'selesai')}
-                        className="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold inline-flex items-center gap-1 disabled:opacity-50 cursor-pointer"
+                        className="h-8 px-3 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white font-bold inline-flex items-center gap-1 disabled:opacity-50 cursor-pointer"
                       >
-                        <CheckCircle2 size={13} /> Pesanan Selesai
+                        <CheckCircle2 size={13} /> Selesai
                       </button>
                     )}
+                  </>
+                )}
 
-                  {/* Strict manual verification: Admin/Developer only via server verify-manual */}
-                  {mode === 'seller' &&
-                    isAdmin &&
-                    !isAutomated &&
-                    ((order.paymentMethod !== 'cod' && displayStatus === 'menunggu_verifikasi') ||
-                      (order.paymentMethod === 'cod' &&
-                        (displayStatus === 'menunggu_pembayaran' || displayStatus === 'diproses'))) && (
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() => handleUpdateStatus(order, 'lunas')}
-                        className="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold inline-flex items-center gap-1 disabled:opacity-50 cursor-pointer"
-                      >
-                        <CheckCircle2 size={13} />
-                        <span>{order.paymentMethod === 'cod' ? 'Verifikasi Lunas (Tunai)' : 'Verifikasi Lunas'}</span>
-                      </button>
-                    )}
-
-                  {mode === 'seller' &&
-                    !isAdmin &&
-                    !isAutomated &&
-                    order.paymentMethod !== 'cod' &&
-                    displayStatus === 'menunggu_verifikasi' && (
-                      <span className="text-[11px] font-semibold text-sky-600 dark:text-sky-400">
-                        Menunggu verifikasi Admin / Bendahara PC
-                      </span>
-                    )}
-
-                  {mode === 'seller' &&
-                    !isAutomated &&
-                    order.paymentMethod !== 'cod' &&
-                    displayStatus === 'menunggu_pembayaran' && (
-                      <span className="text-[11px] font-semibold text-amber-600 dark:text-amber-400">
-                        Menunggu bukti bayar pembeli
-                      </span>
-                    )}
-
-                  {mode === 'seller' &&
-                    isAdmin &&
-                    order.ledger_status === 'HELD' &&
-                    (displayStatus === 'lunas' || displayStatus === 'diproses') && (
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() => handleReverseOrder(order)}
-                        className="h-8 px-3 rounded-lg bg-rose-500/10 border border-rose-500/25 text-rose-600 dark:text-rose-400 font-bold inline-flex items-center gap-1 disabled:opacity-50 cursor-pointer"
-                      >
-                        <XCircle size={13} /> Batalkan & Refund
-                      </button>
-                    )}
-
-                  {mode === 'seller' &&
-                    ((displayStatus === 'lunas') ||
-                      (order.paymentMethod === 'cod' && displayStatus === 'menunggu_pembayaran')) && (
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() => handleUpdateStatus(order, 'diproses')}
-                        className="h-8 px-3 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-bold inline-flex items-center gap-1 disabled:opacity-50 cursor-pointer"
-                      >
-                        <Package size={13} /> Proses Pesanan
-                      </button>
-                    )}
-
-                  {mode === 'seller' && displayStatus === 'diproses' && (
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() => handleUpdateStatus(order, 'selesai')}
-                      className="h-8 px-3 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white font-bold inline-flex items-center gap-1 disabled:opacity-50 cursor-pointer"
-                    >
-                      <CheckCircle2 size={13} /> Selesai
-                    </button>
-                  )}
-                </div>
-              )}
+                {(isAdmin ||
+                  order.status === 'selesai' ||
+                  order.status === 'kedaluwarsa' ||
+                  order.status === 'dibatalkan') && (
+                  <button
+                    type="button"
+                    disabled={isBusy || deletingOrder}
+                    onClick={() => setDeleteTarget(order)}
+                    className="h-8 px-3 rounded-lg bg-rose-500/10 border border-rose-500/25 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 font-bold inline-flex items-center gap-1 disabled:opacity-50 cursor-pointer"
+                  >
+                    <Trash2 size={12} />
+                    <span>Hapus</span>
+                  </button>
+                )}
+              </div>
             </div>
           </div>
         );
       })}
 
       {editingOrder && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
-          <div className="w-full max-w-lg rounded-3xl bg-[var(--bg-card)] border border-[var(--border-main)] shadow-2xl overflow-hidden my-auto">
-            <div className="px-5 py-4 border-b border-[var(--border-main)] flex items-center justify-between gap-3">
+        <div
+          className="fixed inset-0 z-[1050] bg-black/65 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4"
+          onClick={() => !savingEdit && setEditingOrder(null)}
+        >
+          <div
+            className="w-full max-w-lg max-h-[92dvh] flex flex-col rounded-3xl bg-[var(--bg-card)] border border-[var(--border-main)] shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-4 border-b border-[var(--border-main)] flex items-center justify-between gap-3 shrink-0 bg-[var(--bg-app)]">
               <div className="min-w-0">
                 <h3 className="text-sm font-black text-[var(--text-main)] truncate">
                   Edit Detail Pesanan
@@ -760,7 +856,7 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
               </button>
             </div>
 
-            <form onSubmit={handleSaveOrderEdit} className="p-5 space-y-3.5 text-xs">
+            <form onSubmit={handleSaveOrderEdit} className="p-5 space-y-3.5 text-xs overflow-y-auto">
               <div className="p-3 rounded-xl bg-amber-500/5 border border-amber-500/20 text-[11px] text-[var(--text-muted)]">
                 Nominal tagihan ({formatRupiah(editingOrder.totalAmount)}) dan perhitungan komisi terkunci otomatis sesuai invoice. Anda dapat memperbarui data penerima, pengiriman, dan catatan pesanan.
               </div>
@@ -879,6 +975,49 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {deleteTarget && (
+        <div
+          className="fixed inset-0 z-[1050] bg-black/65 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => !deletingOrder && setDeleteTarget(null)}
+        >
+          <div
+            className="w-full max-w-sm bg-[var(--bg-card)] border border-[var(--border-main)] rounded-2xl p-5 space-y-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="space-y-1">
+              <h3 className="text-base font-black text-[var(--text-main)]">Hapus Pesanan?</h3>
+              <p className="text-xs text-[var(--text-muted)] leading-relaxed">
+                Pesanan <strong className="font-mono text-[var(--text-main)]">{deleteTarget.orderId}</strong> ({deleteTarget.itemTitle}) akan dihapus permanen dari daftar transaksi.
+              </p>
+              {deleteTarget.ledger_status && deleteTarget.ledger_status !== 'NONE' && (
+                <p className="text-[11px] text-amber-600 dark:text-amber-400 leading-relaxed pt-1">
+                  Catatan komisi &amp; mutasi dompet unit di buku besar server tetap tersimpan utuh untuk audit.
+                </p>
+              )}
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={deletingOrder}
+                onClick={() => setDeleteTarget(null)}
+                className="h-9 px-4 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-xs font-semibold cursor-pointer disabled:opacity-50"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={deletingOrder}
+                onClick={handleConfirmDeleteOrder}
+                className="h-9 px-4 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                <Trash2 size={13} />
+                <span>{deletingOrder ? 'Menghapus...' : 'Hapus Pesanan'}</span>
+              </button>
+            </div>
           </div>
         </div>
       )}

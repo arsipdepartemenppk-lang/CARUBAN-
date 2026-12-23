@@ -190,7 +190,9 @@ async function waitForAuthReadyBrief(timeoutMs = 1800): Promise<void> {
 }
 
 export function normalizeStoreInputUrl(raw?: string): string {
-  const s = (raw || '').trim();
+  let s = (raw || '')
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .trim();
   if (!s) return '';
   if (
     s.startsWith('/uploads/') ||
@@ -200,6 +202,14 @@ export function normalizeStoreInputUrl(raw?: string): string {
     return s.includes('..') ? '' : s;
   }
   if (/^(javascript|data|vbscript|file):/i.test(s)) return '';
+  if (!/^https?:\/\//i.test(s)) {
+    const embedded = s.match(/https?:\/\/[^\s<>"'`]+/i);
+    if (embedded) {
+      s = embedded[0];
+    }
+  }
+  s = s.replace(/[.,;:'")\]}>]+$/, '');
+  if (!s) return '';
   const candidate = /^https?:\/\//i.test(s) ? s : `https://${s.replace(/^\/+/, '')}`;
   try {
     const parsed = new URL(candidate);

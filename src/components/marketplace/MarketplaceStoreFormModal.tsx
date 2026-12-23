@@ -172,6 +172,7 @@ export const MarketplaceStoreFormModal: React.FC<MarketplaceStoreFormModalProps>
   const [isUploadingPhoto, setIsUploadingPhoto] = useState(false);
   const [isUploadingGallery, setIsUploadingGallery] = useState(false);
   const [previewNotice, setPreviewNotice] = useState('');
+  const [previewNoticeTone, setPreviewNoticeTone] = useState<'success' | 'warning' | 'error'>('success');
   const [detectedProducts, setDetectedProducts] = useState<ExtendedDetectedProduct[]>([]);
   const [selectedDetectedIndex, setSelectedDetectedIndex] = useState<number | null>(null);
   const [selectedDetectedIndices, setSelectedDetectedIndices] = useState<number[]>([]);
@@ -181,6 +182,7 @@ export const MarketplaceStoreFormModal: React.FC<MarketplaceStoreFormModalProps>
   useEffect(() => {
     if (!isOpen) return;
     setPreviewNotice('');
+    setPreviewNoticeTone('success');
     setDetectedProducts([]);
     setSelectedDetectedIndex(null);
     setSelectedDetectedIndices([]);
@@ -297,6 +299,64 @@ export const MarketplaceStoreFormModal: React.FC<MarketplaceStoreFormModalProps>
     );
   };
 
+  const tryDirectBrowserStorePreview = async (
+    targetUrl: string
+  ): Promise<{ title?: string; description?: string; imageUrl?: string; storeName?: string } | null> => {
+    try {
+      const controller = new AbortController();
+      const timer = window.setTimeout(() => controller.abort(), 4500);
+      try {
+        const resp = await fetch(targetUrl, {
+          method: 'GET',
+          mode: 'cors',
+          credentials: 'omit',
+          signal: controller.signal,
+        });
+        if (!resp.ok) return null;
+        const ct = String(resp.headers.get('content-type') || '').toLowerCase();
+        if (!ct.includes('text/html') && !ct.includes('application/xhtml')) return null;
+        const html = (await resp.text()).slice(0, 300_000);
+        const doc = new DOMParser().parseFromString(html, 'text/html');
+        const readMeta = (sel: string) =>
+          doc.querySelector(sel)?.getAttribute('content')?.trim() || '';
+        const title =
+          readMeta('meta[property="og:title"]') ||
+          readMeta('meta[name="twitter:title"]') ||
+          doc.querySelector('title')?.textContent?.trim() ||
+          '';
+        const description =
+          readMeta('meta[property="og:description"]') ||
+          readMeta('meta[name="description"]') ||
+          '';
+        const siteName = readMeta('meta[property="og:site_name"]') || '';
+        const rawImage =
+          readMeta('meta[property="og:image"]') ||
+          readMeta('meta[name="twitter:image"]') ||
+          '';
+        let imageUrl = '';
+        if (rawImage) {
+          try {
+            const abs = new URL(rawImage, targetUrl).toString();
+            if (isSafeImageUrl(abs)) imageUrl = abs;
+          } catch {
+            // ignore invalid og:image
+          }
+        }
+        if (!title && !description && !imageUrl && !siteName) return null;
+        return {
+          title: title || undefined,
+          description: description || undefined,
+          imageUrl: imageUrl || undefined,
+          storeName: siteName || (title ? title.split(/[|\-–—]/)[0]?.trim() : undefined),
+        };
+      } finally {
+        window.clearTimeout(timer);
+      }
+    } catch {
+      return null;
+    }
+  };
+
   const fetchStorePreview = async (rawUrl: string, forceFillAll = false) => {
     if (isFetchingRef.current) return;
     const normalized = normalizeStoreInputUrl(rawUrl);
@@ -310,24 +370,41 @@ export const MarketplaceStoreFormModal: React.FC<MarketplaceStoreFormModalProps>
     isFetchingRef.current = true;
     setIsFetchingPreview(true);
     setPreviewNotice('');
+    setPreviewNoticeTone('success');
     try {
       const res = await authFetch('/api/marketplace/link-preview', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url: normalized }),
+        body: JSON.stringify({ url: normalized, forceRefresh: forceFillAll }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data?.ok || !data.preview) {
+        setPreviewNoticeTone('error');
         setPreviewNotice(data?.error || 'Tidak dapat membaca halaman dari link toko ini.');
         return;
       }
 
-      const p = data.preview;
+      let p = data.preview;
       const detected: ExtendedDetectedProduct[] = Array.isArray(p.detectedProducts)
         ? p.detectedProducts
         : [];
       setDetectedProducts(detected);
       setSelectedDetectedIndices(detected.slice(0, 50).map((_, idx) => idx));
+
+      let recoveredViaBrowser = false;
+      if (data.partial && !p.title && !p.imageUrl && detected.length === 0) {
+        const directMeta = await tryDirectBrowserStorePreview(normalized);
+        if (directMeta) {
+          recoveredViaBrowser = true;
+          p = {
+            ...p,
+            title: directMeta.title || p.title,
+            description: directMeta.description || p.description,
+            imageUrl: directMeta.imageUrl || p.imageUrl,
+            storeName: directMeta.storeName || p.storeName,
+          };
+        }
+      }
 
       if (!p.isDirectImage) {
         primeStorePreviewCache(p.sourceUrl || normalized, {
@@ -459,22 +536,28 @@ export const MarketplaceStoreFormModal: React.FC<MarketplaceStoreFormModalProps>
 
       if (detected.length > 0) {
         setSelectedDetectedIndex(0);
+        setPreviewNoticeTone('success');
         setPreviewNotice(
           `Ditemukan ${detected.length} produk/menu dari link toko, galeri, dan profil toko siap diimpor.`
         );
         showToast(`${detected.length} produk dari link toko siap digunakan!`, 'success');
       } else if (p.title || p.imageUrl) {
+        setPreviewNoticeTone('success');
         setPreviewNotice(
-          data.warning || 'Data toko & halaman utama berhasil diisi otomatis dari link.'
+          recoveredViaBrowser
+            ? 'Data dasar toko berhasil diambil langsung. Anda dapat melengkapi daftar menu secara manual.'
+            : data.warning || 'Data toko & halaman utama berhasil diisi otomatis dari link.'
         );
         showToast('Data toko berhasil diisi otomatis dari link.', 'success');
       } else {
+        setPreviewNoticeTone(data.partialReason ? 'warning' : 'success');
         setPreviewNotice(
           data.warning ||
             'Tampilan halaman toko dimuat. Lengkapi nama produk dan harga di bawah.'
         );
       }
     } catch {
+      setPreviewNoticeTone('error');
       setPreviewNotice('Gagal terhubung ke server pratinjau. Anda tetap dapat mengisi manual.');
     } finally {
       isFetchingRef.current = false;
@@ -491,6 +574,7 @@ export const MarketplaceStoreFormModal: React.FC<MarketplaceStoreFormModalProps>
     try {
       const uploadedUrl = await uploadMedia(file, 'marketplace', user.uid);
       setForm((prev) => ({ ...prev, imageUrl: uploadedUrl }));
+      setPreviewNoticeTone('success');
       setPreviewNotice('Foto utama produk berhasil diunggah.');
       showToast('Foto produk berhasil diunggah.', 'success');
     } catch (err: any) {
@@ -953,13 +1037,23 @@ export const MarketplaceStoreFormModal: React.FC<MarketplaceStoreFormModalProps>
                   }}
                   onPaste={(e) => {
                     const pasted = e.clipboardData.getData('text');
-                    if (pasted && normalizeStoreInputUrl(pasted)) {
-                      window.setTimeout(() => fetchStorePreview(pasted, !editingItem), 60);
+                    const cleaned = normalizeStoreInputUrl(pasted);
+                    if (cleaned && !cleaned.startsWith('/')) {
+                      if (cleaned !== pasted.trim()) {
+                        e.preventDefault();
+                        setForm((prev) => ({ ...prev, storeUrl: cleaned }));
+                        setPreviewNotice('');
+                      }
+                      window.setTimeout(() => fetchStorePreview(cleaned, !editingItem), 60);
                     }
                   }}
                   onBlur={() => {
+                    const cleaned = normalizeStoreInputUrl(form.storeUrl);
+                    if (cleaned && !cleaned.startsWith('/') && cleaned !== form.storeUrl) {
+                      setForm((prev) => ({ ...prev, storeUrl: cleaned }));
+                    }
                     if (form.storeUrl.trim() && !form.title.trim()) {
-                      fetchStorePreview(form.storeUrl, true);
+                      fetchStorePreview(cleaned || form.storeUrl, true);
                     }
                   }}
                   placeholder="https://rice-bowl.tokoanda.com atau link Shopee / Tokopedia..."
@@ -981,7 +1075,16 @@ export const MarketplaceStoreFormModal: React.FC<MarketplaceStoreFormModalProps>
               </div>
 
               {previewNotice && (
-                <p className="text-[11px] text-emerald-600 dark:text-emerald-400 font-medium leading-snug">
+                <p
+                  className={cn(
+                    'text-[11px] font-medium leading-snug',
+                    previewNoticeTone === 'error'
+                      ? 'text-rose-600 dark:text-rose-400'
+                      : previewNoticeTone === 'warning'
+                        ? 'text-amber-600 dark:text-amber-400'
+                        : 'text-emerald-600 dark:text-emerald-400'
+                  )}
+                >
                   {previewNotice}
                 </p>
               )}

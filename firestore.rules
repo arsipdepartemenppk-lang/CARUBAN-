@@ -2304,7 +2304,13 @@ service cloud.firestore {
                            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt'])
                          )
                        );
-      allow delete: if isValidId(orderId) && isAdmin();
+      allow delete: if isValidId(orderId) && isSignedIn() && (
+        isAdmin() ||
+        (
+          (resource.data.buyerUid == request.auth.uid || resource.data.sellerUid == request.auth.uid) &&
+          resource.data.status in ['selesai', 'kedaluwarsa', 'dibatalkan']
+        )
+      );
     }
   }
 }

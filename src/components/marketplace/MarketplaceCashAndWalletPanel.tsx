@@ -324,7 +324,7 @@ export const MarketplaceCashAndWalletPanel: React.FC<MarketplaceCashAndWalletPan
         {/* Ledger History Table */}
         <div className="bg-[var(--bg-card)] border border-[var(--border-main)] rounded-2xl overflow-hidden">
           <div className="px-4 py-3 border-b border-[var(--border-main)] flex items-center justify-between">
-            <h3 className="font-bold text-sm">Riwayat Buku Besar Kas (`platform_cash_ledger`)</h3>
+            <h3 className="font-bold text-sm">Riwayat Buku Besar Kas</h3>
             <span className="text-[11px] text-[var(--text-muted)]">{ledgerEntries.length} entri</span>
           </div>
           {ledgerEntries.length === 0 ? (
@@ -381,7 +381,7 @@ export const MarketplaceCashAndWalletPanel: React.FC<MarketplaceCashAndWalletPan
         {/* Payout Verification Queue */}
         <div className="bg-[var(--bg-card)] border border-[var(--border-main)] rounded-2xl overflow-hidden">
           <div className="px-4 py-3 border-b border-[var(--border-main)] flex items-center justify-between">
-            <h3 className="font-bold text-sm">Verifikasi Penarikan Saldo Unit (`seller_payouts`)</h3>
+            <h3 className="font-bold text-sm">Verifikasi Penarikan Saldo Unit</h3>
             <span className="text-[11px] text-[var(--text-muted)]">{allPayouts.length} pengajuan</span>
           </div>
           {allPayouts.length === 0 ? (
