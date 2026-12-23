@@ -311,7 +311,7 @@ export default defineConfig(({ command, mode }) => {
       chunkSizeWarningLimit: 3000,
       rollupOptions: {
         cache: false,
-        maxParallelFileOps: 2,
+        maxParallelFileOps: 12,
         output: {
           manualChunks(id) {
             if (!id.includes('node_modules')) return undefined;

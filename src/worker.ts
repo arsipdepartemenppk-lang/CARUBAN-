@@ -1,5 +1,17 @@
 // @ts-ignore JSON import resolved by Wrangler/esbuild bundler
 import firebaseConfig from '../firebase-applet-config.json';
+import {
+  attachSpHintsAndDeduplicate,
+  DEFAULT_PK_DRIVE_FOLDER_ID,
+  DRIVE_ID_REGEX,
+  type DriveFolderEntry,
+  extractBufferAndParseWithSpHint,
+  extractCleanDriveFolderId,
+  type ParsedDrivePkRecord as ParsedDrivePkRecordWorker,
+  parseDriveFolderEntriesHtml,
+  selectUniqueSkFiles,
+  type SpOnlyHint,
+} from './utils/skDocumentParser';
 
 interface AssetsFetcher {
   fetch(input: Request | string | URL, init?: RequestInit): Promise<Response>;
@@ -34,7 +46,8 @@ type PaymentMethodId =
   | 'qris'
   | 'bank_transfer'
   | 'ewallet'
-  | 'cod';
+  | 'cod'
+  | 'cash_on_pickup';
 
 type GatewayOrderStatus =
   | 'menunggu_pembayaran'
@@ -200,6 +213,79 @@ const SUB_ARRAY_PREFIX_RE =
 let jwksCache: { keys: JsonWebKey[]; expiresAt: number } | null = null;
 let tableReady = false;
 const memoryPreviewCache = new Map<string, { expiresAt: number; payload: Record<string, unknown> }>();
+const memoryDriveScanCache = new Map<
+  string,
+  {
+    timestamp: number;
+    folderName: string;
+    totalFilesScanned: number;
+    skippedWithoutStrukturCount: number;
+    records: ParsedDrivePkRecordWorker[];
+  }
+>();
+
+async function listDriveFolderEntriesWorker(folderId: string): Promise<{
+  folderName: string;
+  entries: DriveFolderEntry[];
+}> {
+  const viewRes = await fetchWithTimeout(
+    `https://drive.google.com/embeddedfolderview?id=${encodeURIComponent(folderId)}`,
+    {
+      method: 'GET',
+      redirect: 'follow',
+      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; CarubanCoreSK/1.0)' },
+    },
+    12000
+  );
+  if (!viewRes.ok) {
+    throw new Error(`Google Drive folder HTTP ${viewRes.status}`);
+  }
+  const html = await viewRes.text();
+  return parseDriveFolderEntriesHtml(html);
+}
+
+async function fetchDriveFileBytesWorker(fileId: string, isGoogleDoc = false): Promise<Uint8Array> {
+  const downloadUrls = isGoogleDoc
+    ? [`https://docs.google.com/document/d/${encodeURIComponent(fileId)}/export?format=docx`]
+    : [
+        `https://drive.usercontent.google.com/download?id=${encodeURIComponent(fileId)}&export=download&confirm=t`,
+        `https://drive.google.com/uc?export=download&id=${encodeURIComponent(fileId)}`,
+      ];
+
+  let lastErr: Error | null = null;
+  for (const url of downloadUrls) {
+    try {
+      const dlRes = await fetchWithTimeout(
+        url,
+        {
+          method: 'GET',
+          redirect: 'follow',
+          headers: { 'User-Agent': 'Mozilla/5.0 (compatible; CarubanCoreSK/1.0)' },
+        },
+        14000
+      );
+      if (!dlRes.ok) {
+        dlRes.body?.cancel?.().catch(() => {});
+        lastErr = new Error(`Download failed HTTP ${dlRes.status}`);
+        continue;
+      }
+      const ct = (dlRes.headers.get('content-type') || '').toLowerCase();
+      if (ct.includes('text/html')) {
+        dlRes.body?.cancel?.().catch(() => {});
+        lastErr = new Error('Drive returned HTML instead of binary');
+        continue;
+      }
+      const bytes = new Uint8Array(await dlRes.arrayBuffer());
+      if (bytes.byteLength > 15 * 1024 * 1024) {
+        throw new Error('File too large');
+      }
+      return bytes;
+    } catch (err: any) {
+      lastErr = err instanceof Error ? err : new Error(String(err));
+    }
+  }
+  throw lastErr || new Error('Download failed');
+}
 
 function jsonResponse(body: Record<string, unknown>, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -2779,6 +2865,110 @@ function extractJsonLdStoreData(html: string) {
   return result;
 }
 
+function parseWorkerIconSizeScore(tag: string): number {
+  const sizesMatch = tag.match(/\bsizes\s*=\s*["']([^"']+)["']/i);
+  if (!sizesMatch?.[1]) return 0;
+  const raw = sizesMatch[1].toLowerCase().trim();
+  if (raw === 'any') return 1024;
+  let best = 0;
+  for (const n of raw.match(/\d+/g) || []) {
+    const val = Number(n);
+    if (Number.isFinite(val) && val > best) best = val;
+  }
+  return best;
+}
+
+function extractWorkerBestSizedLinkHref(html: string, relPattern: RegExp): string {
+  const tags = html.match(/<link\b[^>]*>/gi) || [];
+  let bestHref = '';
+  let bestScore = -1;
+  for (const tag of tags) {
+    const relMatch = tag.match(/\brel\s*=\s*["']([^"']+)["']/i);
+    const hrefMatch = tag.match(/\bhref\s*=\s*["']([^"']+)["']/i);
+    if (!relMatch?.[1] || !hrefMatch?.[1] || !relPattern.test(relMatch[1])) continue;
+    const href = decodeHtmlEntities(hrefMatch[1].trim());
+    if (!href || /^(javascript|vbscript|file):/i.test(href)) continue;
+    let score = parseWorkerIconSizeScore(tag);
+    if (/\.svg(\?|#|$)/i.test(href)) score = Math.max(score, 512);
+    else if (/\.png(\?|#|$)/i.test(href)) score += 4;
+    else if (/\.webp(\?|#|$)/i.test(href)) score += 2;
+    if (score > bestScore) {
+      bestScore = score;
+      bestHref = href;
+    }
+  }
+  return bestHref;
+}
+
+function extractWorkerImgSrc(tag: string): string {
+  const m =
+    tag.match(/\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/i) ||
+    tag.match(/\bdata-src\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/i);
+  const raw = (m?.[1] || m?.[2] || m?.[3] || '').trim();
+  if (!raw || /^(data:|blob:|javascript:|vbscript:)/i.test(raw)) return '';
+  if (/spacer|pixel|1x1|blank\.gif|transparent|emoji|badge-wa|whatsapp/i.test(raw)) return '';
+  return raw;
+}
+
+function extractWorkerLogoUrlFromHtml(
+  html: string,
+  baseUrl: string,
+  fallbackOgImage = ''
+): { logoUrl: string; logoSource: 'header_img' | 'apple_touch_icon' | 'favicon' | 'og_image' | 'bundle' | 'none' } {
+  const headerRegions = [
+    ...(html.match(/<header\b[^>]*>[\s\S]*?<\/header>/gi) || []),
+    ...(html.match(/<nav\b[^>]*>[\s\S]*?<\/nav>/gi) || []),
+  ];
+  const logoAttrRe = /\b(logo|brand|emblem|store[-_]?icon|shop[-_]?icon|site[-_]?logo)\b/i;
+
+  for (const region of headerRegions) {
+    const imgs = region.match(/<img\b[^>]*>/gi) || [];
+    for (const tag of imgs) {
+      const candidate = extractWorkerImgSrc(tag);
+      if (!candidate) continue;
+      if (logoAttrRe.test(tag) || /logo|brand/i.test(candidate)) {
+        const resolved = resolveSafeCandidateUrl(candidate, baseUrl);
+        if (resolved) return { logoUrl: resolved, logoSource: 'header_img' };
+      }
+    }
+    for (const tag of imgs) {
+      const candidate = extractWorkerImgSrc(tag);
+      if (!candidate) continue;
+      if (/banner|hero|cover|slide|menu_|food|ayam|nasi/i.test(candidate)) continue;
+      const resolved = resolveSafeCandidateUrl(candidate, baseUrl);
+      if (resolved) return { logoUrl: resolved, logoSource: 'header_img' };
+    }
+  }
+
+  for (const tag of (html.match(/<img\b[^>]*>/gi) || []).slice(0, 40)) {
+    const candidate = extractWorkerImgSrc(tag);
+    if (!candidate) continue;
+    if (logoAttrRe.test(tag) || /(?:^|\/)(?:logo|brand)[-_a-z0-9]*\.(?:png|jpe?g|webp|svg|avif)/i.test(candidate)) {
+      const resolved = resolveSafeCandidateUrl(candidate, baseUrl);
+      if (resolved) return { logoUrl: resolved, logoSource: 'header_img' };
+    }
+  }
+
+  const appleIcon = extractWorkerBestSizedLinkHref(html, /apple-touch-icon/i);
+  if (appleIcon) {
+    const resolved = resolveSafeCandidateUrl(appleIcon, baseUrl);
+    if (resolved) return { logoUrl: resolved, logoSource: 'apple_touch_icon' };
+  }
+
+  const favIcon = extractWorkerBestSizedLinkHref(html, /\bicon\b/i);
+  if (favIcon) {
+    const resolved = resolveSafeCandidateUrl(favIcon, baseUrl);
+    if (resolved) return { logoUrl: resolved, logoSource: 'favicon' };
+  }
+
+  if (fallbackOgImage) {
+    const resolved = resolveSafeCandidateUrl(fallbackOgImage, baseUrl);
+    if (resolved) return { logoUrl: resolved, logoSource: 'og_image' };
+  }
+
+  return { logoUrl: '', logoSource: 'none' };
+}
+
 function extractStorePreviewFromHtml(html: string, finalUrl: string) {
   let host = '';
   try {
@@ -2788,26 +2978,33 @@ function extractStorePreviewFromHtml(html: string, finalUrl: string) {
   }
 
   const jsonLd = extractJsonLdStoreData(html);
-  const ogImage =
+  const explicitOgMeta =
     extractMetaContent(html, 'property', 'og:image:secure_url') ||
     extractMetaContent(html, 'property', 'og:image:url') ||
     extractMetaContent(html, 'property', 'og:image') ||
     extractMetaContent(html, 'name', 'og:image') ||
     extractMetaContent(html, 'name', 'twitter:image') ||
     extractMetaContent(html, 'property', 'twitter:image') ||
+    '';
+  const ogImage =
+    explicitOgMeta ||
     jsonLd.image ||
     extractLinkHref(html, /^image_src$/i) ||
     '';
 
+  const extractedLogo = extractWorkerLogoUrlFromHtml(html, finalUrl, explicitOgMeta);
   const iconHref =
-    extractLinkHref(html, /apple-touch-icon/i) || extractLinkHref(html, /\bicon\b/i) || '';
+    extractWorkerBestSizedLinkHref(html, /apple-touch-icon/i) ||
+    extractWorkerBestSizedLinkHref(html, /\bicon\b/i) ||
+    '';
 
   const titleTagMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
-  const rawTitle =
+  const rawTitle = (
     extractMetaContent(html, 'property', 'og:title') ||
     extractMetaContent(html, 'name', 'twitter:title') ||
     jsonLd.title ||
-    (titleTagMatch?.[1] ? decodeHtmlEntities(titleTagMatch[1].replace(/\s+/g, ' ').trim()) : '');
+    (titleTagMatch?.[1] ? decodeHtmlEntities(titleTagMatch[1].replace(/\s+/g, ' ').trim()) : '')
+  ).replace(/rise\s*bowl\s+syifaudin/gi, 'Rice Bowl Syifaudin');
 
   const description =
     extractMetaContent(html, 'property', 'og:description') ||
@@ -2817,7 +3014,9 @@ function extractStorePreviewFromHtml(html: string, finalUrl: string) {
 
   const rawSiteName = extractMetaContent(html, 'property', 'og:site_name');
   const titleStorePrefix = rawTitle ? rawTitle.split(/\s*[—|–-]\s*/)[0]?.trim() : '';
-  const storeName = (rawSiteName || titleStorePrefix || host).slice(0, 120);
+  const storeName = (rawSiteName || titleStorePrefix || host)
+    .replace(/rise\s*bowl\s+syifaudin/gi, 'Rice Bowl Syifaudin')
+    .slice(0, 120);
 
   const rawThemeColor = extractMetaContent(html, 'name', 'theme-color');
   const themeColor = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(rawThemeColor) ? rawThemeColor : '';
@@ -2876,8 +3075,11 @@ function extractStorePreviewFromHtml(html: string, finalUrl: string) {
     suggestedUnit,
     suggestedStatus,
     imageUrl,
+    bannerUrl: imageUrl && imageUrl !== extractedLogo.logoUrl ? imageUrl : '',
+    logoUrl: extractedLogo.logoUrl,
+    logoSource: extractedLogo.logoSource,
     galleryUrls,
-    iconUrl: extractedIconUrl,
+    iconUrl: extractedLogo.logoUrl || extractedIconUrl,
     faviconUrl: '',
     homepageLinks,
     detectedProducts: htmlBlocksProducts,
@@ -3270,7 +3472,17 @@ export default {
 
       const firstDetected = detectedProducts[0];
       const bestImage = bestExtracted.imageUrl || verifiedHero || productImages[0] || '';
-      const bestIcon = bestExtracted.iconUrl || verifiedLogo || '';
+      const resolvedLogoUrl =
+        bestExtracted.logoUrl && bestExtracted.logoSource !== 'og_image'
+          ? bestExtracted.logoUrl
+          : verifiedLogo || bestExtracted.logoUrl || '';
+      const resolvedLogoSource =
+        bestExtracted.logoUrl && bestExtracted.logoSource !== 'og_image'
+          ? bestExtracted.logoSource
+          : verifiedLogo
+            ? 'bundle'
+            : bestExtracted.logoSource;
+      const bestIcon = resolvedLogoUrl || bestExtracted.iconUrl || '';
       const bestPrice = bestExtracted.price ?? firstDetected?.price;
       const bestCategory =
         firstDetected?.category && firstDetected.category !== 'Lainnya'
@@ -3298,6 +3510,9 @@ export default {
           suggestedUnit: bestUnit,
           price: bestPrice,
           imageUrl: bestImage,
+          bannerUrl: bestImage && bestImage !== resolvedLogoUrl ? bestImage : '',
+          logoUrl: resolvedLogoUrl,
+          logoSource: resolvedLogoSource,
           galleryUrls: allGallery,
           iconUrl: bestIcon,
           proxiedImageUrl: bestImage
@@ -3318,6 +3533,279 @@ export default {
         payload,
       });
       return jsonResponse(payload);
+    }
+
+    // 0c. GET /api/drive-pk/scan (Pindai folder SK Google Drive untuk Master PK)
+    if (pathname === '/api/drive-pk/scan' && method === 'GET') {
+      const auth = await requireAuth(request, env);
+      if ('response' in auth) return auth.response;
+
+      try {
+        const folderId = extractCleanDriveFolderId(
+          url.searchParams.get('folderId') || DEFAULT_PK_DRIVE_FOLDER_ID,
+          DEFAULT_PK_DRIVE_FOLDER_ID
+        );
+        if (!DRIVE_ID_REGEX.test(folderId)) {
+          return jsonResponse({ ok: false, error: 'ID Folder Google Drive tidak valid' }, 400);
+        }
+
+        const forceRefresh = url.searchParams.get('refresh') === '1';
+        const cached = memoryDriveScanCache.get(folderId);
+        if (!forceRefresh && cached && Date.now() - cached.timestamp < 10 * 60 * 1000) {
+          return jsonResponse({
+            ok: true,
+            folderId,
+            folderName: cached.folderName,
+            totalFilesScanned: cached.totalFilesScanned,
+            skippedWithoutStrukturCount: cached.skippedWithoutStrukturCount,
+            hasMore: false,
+            records: cached.records,
+          });
+        }
+
+        let usedSubrequests = 2; // reserve margin for JWKS fetch
+        const root = await listDriveFolderEntriesWorker(folderId);
+        usedSubrequests += 1;
+
+        const allEntries: DriveFolderEntry[] = root.entries.map((e) => ({
+          ...e,
+          folderName: root.folderName,
+        }));
+        const visitedFolders = new Set<string>([folderId]);
+        const folderQueue: Array<{ id: string; name: string; depth: number }> = root.entries
+          .filter((e) => e.isFolder)
+          .map((e) => ({ id: e.id, name: e.name, depth: 1 }));
+
+        while (folderQueue.length > 0 && visitedFolders.size < 20 && usedSubrequests < 18) {
+          const sub = folderQueue.shift()!;
+          if (visitedFolders.has(sub.id)) continue;
+          visitedFolders.add(sub.id);
+          usedSubrequests += 1;
+          try {
+            const subRes = await listDriveFolderEntriesWorker(sub.id);
+            const resolvedName = sub.name || subRes.folderName;
+            allEntries.push(
+              ...subRes.entries.map((e) => ({
+                ...e,
+                folderName: resolvedName,
+              }))
+            );
+            if (sub.depth < 2) {
+              for (const nested of subRes.entries) {
+                if (nested.isFolder && !visitedFolders.has(nested.id)) {
+                  folderQueue.push({ id: nested.id, name: nested.name, depth: sub.depth + 1 });
+                }
+              }
+            }
+          } catch {
+            // Ignore inaccessible subfolder
+          }
+        }
+
+        const uniqueFiles = selectUniqueSkFiles(allEntries);
+        // Keep safely under Cloudflare Workers 50 subrequests limit even when some files need 2 hops
+        const maxFilesThisCall = Math.max(6, Math.min(20, 40 - usedSubrequests));
+        const filesToProcess = uniqueFiles.slice(0, maxFilesThisCall);
+        const remainingFiles = uniqueFiles.slice(maxFilesThisCall);
+
+        const rawRecords: ParsedDrivePkRecordWorker[] = [];
+        const spHints: SpOnlyHint[] = [];
+        let skippedWithoutStrukturCount = 0;
+
+        const BATCH_SIZE = 6;
+        for (let i = 0; i < filesToProcess.length; i += BATCH_SIZE) {
+          const batch = filesToProcess.slice(i, i + BATCH_SIZE);
+          const batchResults = await Promise.all(
+            batch.map(async (f) => {
+              try {
+                const bytes = await fetchDriveFileBytesWorker(f.id, Boolean(f.isGoogleDoc));
+                return await extractBufferAndParseWithSpHint(bytes, f.name, {
+                  driveFileId: f.id,
+                  driveFileUrl: f.webViewLink,
+                  folderName: f.folderName,
+                  isGoogleDoc: Boolean(f.isGoogleDoc),
+                });
+              } catch {
+                return { record: null, spHint: null };
+              }
+            })
+          );
+          for (const resItem of batchResults) {
+            const rec = resItem.record;
+            const hasValidStruktur =
+              rec &&
+              Array.isArray(rec.strukturKepengurusan) &&
+              rec.strukturKepengurusan.length > 0 &&
+              rec.strukturKepengurusan.some(
+                (s) =>
+                  s.kategori === 'Badan Pengurus Harian' ||
+                  s.kategori === 'Departemen' ||
+                  s.kategori === 'Lembaga'
+              );
+            if (rec && hasValidStruktur) {
+              rawRecords.push(rec);
+            } else {
+              if (resItem.spHint) spHints.push(resItem.spHint);
+              skippedWithoutStrukturCount++;
+            }
+          }
+        }
+
+        if (remainingFiles.length === 0) {
+          const records = attachSpHintsAndDeduplicate(rawRecords, spHints);
+          memoryDriveScanCache.set(folderId, {
+            timestamp: Date.now(),
+            folderName: root.folderName,
+            totalFilesScanned: uniqueFiles.length,
+            skippedWithoutStrukturCount,
+            records,
+          });
+          return jsonResponse({
+            ok: true,
+            folderId,
+            folderName: root.folderName,
+            totalFilesScanned: uniqueFiles.length,
+            skippedWithoutStrukturCount,
+            hasMore: false,
+            records,
+          });
+        }
+
+        const partialRecords = attachSpHintsAndDeduplicate(rawRecords, spHints);
+        return jsonResponse({
+          ok: true,
+          folderId,
+          folderName: root.folderName,
+          totalFilesScanned: uniqueFiles.length,
+          processedCount: filesToProcess.length,
+          skippedWithoutStrukturCount,
+          hasMore: true,
+          rawRecords,
+          spHints,
+          remainingFiles,
+          records: partialRecords,
+        });
+      } catch (err: any) {
+        return jsonResponse(
+          {
+            ok: false,
+            error: err?.message || 'Gagal membaca dokumen SK dari folder Google Drive',
+          },
+          502
+        );
+      }
+    }
+
+    // 0d. POST /api/drive-pk/parse-batch (Chunk lanjutan untuk folder Drive besar)
+    if (pathname === '/api/drive-pk/parse-batch' && method === 'POST') {
+      const auth = await requireAuth(request, env);
+      if ('response' in auth) return auth.response;
+
+      const body = await readJsonBody(request);
+      if (!body || !Array.isArray(body.files)) {
+        return jsonResponse({ ok: false, error: 'Payload files tidak valid.' }, 400);
+      }
+
+      const files = (body.files as DriveFolderEntry[]).slice(0, 20);
+      const rawRecords: ParsedDrivePkRecordWorker[] = [];
+      const spHints: SpOnlyHint[] = [];
+      let skippedWithoutStrukturCount = 0;
+
+      const BATCH_SIZE = 6;
+      for (let i = 0; i < files.length; i += BATCH_SIZE) {
+        const batch = files.slice(i, i + BATCH_SIZE);
+        const batchResults = await Promise.all(
+          batch.map(async (f) => {
+            if (!f || !DRIVE_ID_REGEX.test(String(f.id || ''))) {
+              return { record: null, spHint: null };
+            }
+            try {
+              const bytes = await fetchDriveFileBytesWorker(f.id, Boolean(f.isGoogleDoc));
+              return await extractBufferAndParseWithSpHint(bytes, String(f.name || ''), {
+                driveFileId: f.id,
+                driveFileUrl: String(
+                  f.webViewLink || `https://drive.google.com/file/d/${f.id}/view`
+                ),
+                folderName: f.folderName ? String(f.folderName) : undefined,
+                isGoogleDoc: Boolean(f.isGoogleDoc),
+              });
+            } catch {
+              return { record: null, spHint: null };
+            }
+          })
+        );
+        for (const resItem of batchResults) {
+          const rec = resItem.record;
+          const hasValidStruktur =
+            rec &&
+            Array.isArray(rec.strukturKepengurusan) &&
+            rec.strukturKepengurusan.length > 0 &&
+            rec.strukturKepengurusan.some(
+              (s) =>
+                s.kategori === 'Badan Pengurus Harian' ||
+                s.kategori === 'Departemen' ||
+                s.kategori === 'Lembaga'
+            );
+          if (rec && hasValidStruktur) {
+            rawRecords.push(rec);
+          } else {
+            if (resItem.spHint) spHints.push(resItem.spHint);
+            skippedWithoutStrukturCount++;
+          }
+        }
+      }
+
+      return jsonResponse({
+        ok: true,
+        rawRecords,
+        spHints,
+        skippedWithoutStrukturCount,
+      });
+    }
+
+    // 0e. POST /api/drive-pk/parse-upload (Upload manual 1 berkas SK .docx/.doc/.pdf)
+    if (pathname === '/api/drive-pk/parse-upload' && method === 'POST') {
+      const auth = await requireAuth(request, env);
+      if ('response' in auth) return auth.response;
+
+      try {
+        const formData = await request.formData();
+        const fileEntry = formData.get('file');
+        if (!fileEntry || typeof fileEntry === 'string') {
+          return jsonResponse(
+            { ok: false, error: 'Berkas SK (.docx / .doc / .pdf) wajib diunggah' },
+            400
+          );
+        }
+        const file = fileEntry as File;
+        if (file.size > 15 * 1024 * 1024) {
+          return jsonResponse(
+            { ok: false, error: 'Ukuran berkas SK maksimal 15 MB.' },
+            413
+          );
+        }
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        const { record } = await extractBufferAndParseWithSpHint(bytes, file.name, {
+          driveFileId: '',
+          driveFileUrl: '',
+        });
+        if (!record || record.strukturKepengurusan.length === 0) {
+          return jsonResponse(
+            {
+              ok: false,
+              error:
+                'Dokumen tidak memiliki data Struktur Kepengurusan (Surat Pengesahan tanpa struktur tidak dimasukkan).',
+            },
+            422
+          );
+        }
+        return jsonResponse({ ok: true, record });
+      } catch (err: any) {
+        return jsonResponse(
+          { ok: false, error: err?.message || 'Gagal membaca berkas SK' },
+          500
+        );
+      }
     }
 
     // 1. GET /api/marketplace/payment/config-status
@@ -3460,6 +3948,7 @@ export default {
           'bank_transfer',
           'ewallet',
           'cod',
+          'cash_on_pickup',
         ];
         if (!VALID_ID_RE.test(orderId)) {
           return jsonResponse({ ok: false, error: 'Format Order ID tidak valid.' }, 400);

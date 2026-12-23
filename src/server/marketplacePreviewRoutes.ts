@@ -237,6 +237,128 @@ function extractLinkHref(html: string, relPattern: RegExp): string {
   return '';
 }
 
+function parseIconSizeScore(tag: string): number {
+  const sizesMatch = tag.match(/\bsizes\s*=\s*["']([^"']+)["']/i);
+  if (!sizesMatch?.[1]) return 0;
+  const raw = sizesMatch[1].toLowerCase().trim();
+  if (raw === 'any') return 1024;
+  let best = 0;
+  const matches = raw.match(/\d+/g) || [];
+  for (const n of matches) {
+    const val = Number(n);
+    if (Number.isFinite(val) && val > best) best = val;
+  }
+  return best;
+}
+
+function extractBestSizedLinkHref(html: string, relPattern: RegExp): string {
+  const tags = html.match(/<link\b[^>]*>/gi) || [];
+  let bestHref = '';
+  let bestScore = -1;
+  for (const tag of tags) {
+    const relMatch = tag.match(/\brel\s*=\s*["']([^"']+)["']/i);
+    const hrefMatch = tag.match(/\bhref\s*=\s*["']([^"']+)["']/i);
+    if (!relMatch?.[1] || !hrefMatch?.[1] || !relPattern.test(relMatch[1])) continue;
+    const href = decodeHtmlEntities(hrefMatch[1].trim());
+    if (!href || /^(javascript|vbscript|file):/i.test(href)) continue;
+    // Skip tiny 16x16 favicons when better ones exist, and slightly boost png/svg
+    let score = parseIconSizeScore(tag);
+    if (/\.svg(\?|#|$)/i.test(href)) score = Math.max(score, 512);
+    else if (/\.png(\?|#|$)/i.test(href)) score += 4;
+    else if (/\.webp(\?|#|$)/i.test(href)) score += 2;
+    if (score > bestScore) {
+      bestScore = score;
+      bestHref = href;
+    }
+  }
+  return bestHref;
+}
+
+function extractImgSrcFromTag(tag: string): string {
+  const srcMatch =
+    tag.match(/\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/i) ||
+    tag.match(/\bdata-src\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/i);
+  const raw = (srcMatch?.[1] || srcMatch?.[2] || srcMatch?.[3] || '').trim();
+  if (!raw || /^(data:|blob:|javascript:|vbscript:)/i.test(raw)) return '';
+  if (/spacer|pixel|1x1|blank\.gif|transparent|emoji|badge-wa|whatsapp/i.test(raw)) return '';
+  return raw;
+}
+
+export type ExtractedLogoSource =
+  | 'header_img'
+  | 'apple_touch_icon'
+  | 'favicon'
+  | 'og_image'
+  | 'bundle'
+  | 'none';
+
+export function extractLogoUrlFromHtml(
+  html: string,
+  baseUrl: string,
+  fallbackOgImage = ''
+): { logoUrl: string; logoSource: ExtractedLogoSource } {
+  // 1. Priority: <img> logo inside <header> or <nav>
+  const headerRegions = [
+    ...(html.match(/<header\b[^>]*>[\s\S]*?<\/header>/gi) || []),
+    ...(html.match(/<nav\b[^>]*>[\s\S]*?<\/nav>/gi) || []),
+  ];
+  const logoAttrRe = /\b(logo|brand|emblem|store[-_]?icon|shop[-_]?icon|site[-_]?logo)\b/i;
+
+  for (const region of headerRegions) {
+    const imgs = region.match(/<img\b[^>]*>/gi) || [];
+    // Prefer img with explicit logo/brand attribute inside header/nav
+    for (const tag of imgs) {
+      const candidate = extractImgSrcFromTag(tag);
+      if (!candidate) continue;
+      if (logoAttrRe.test(tag) || /logo|brand/i.test(candidate)) {
+        const resolved = resolveSafeCandidateUrl(candidate, baseUrl);
+        if (resolved) return { logoUrl: resolved, logoSource: 'header_img' };
+      }
+    }
+    // Otherwise first valid img inside header/nav is commonly the store logo
+    for (const tag of imgs) {
+      const candidate = extractImgSrcFromTag(tag);
+      if (!candidate) continue;
+      if (/banner|hero|cover|slide|menu_|food|ayam|nasi/i.test(candidate)) continue;
+      const resolved = resolveSafeCandidateUrl(candidate, baseUrl);
+      if (resolved) return { logoUrl: resolved, logoSource: 'header_img' };
+    }
+  }
+
+  // Fallback within priority 1: any <img> outside header explicitly labeled logo/brand
+  const allImgs = html.match(/<img\b[^>]*>/gi) || [];
+  for (const tag of allImgs.slice(0, 40)) {
+    const candidate = extractImgSrcFromTag(tag);
+    if (!candidate) continue;
+    if (logoAttrRe.test(tag) || /(?:^|\/)(?:logo|brand)[-_a-z0-9]*\.(?:png|jpe?g|webp|svg|avif)/i.test(candidate)) {
+      const resolved = resolveSafeCandidateUrl(candidate, baseUrl);
+      if (resolved) return { logoUrl: resolved, logoSource: 'header_img' };
+    }
+  }
+
+  // 2. Priority: apple-touch-icon (largest size)
+  const appleIcon = extractBestSizedLinkHref(html, /apple-touch-icon/i);
+  if (appleIcon) {
+    const resolved = resolveSafeCandidateUrl(appleIcon, baseUrl);
+    if (resolved) return { logoUrl: resolved, logoSource: 'apple_touch_icon' };
+  }
+
+  // 3. Priority: link rel="icon" / shortcut icon (largest size)
+  const favIcon = extractBestSizedLinkHref(html, /\bicon\b/i);
+  if (favIcon) {
+    const resolved = resolveSafeCandidateUrl(favIcon, baseUrl);
+    if (resolved) return { logoUrl: resolved, logoSource: 'favicon' };
+  }
+
+  // 4. Priority: og:image / twitter:image fallback
+  if (fallbackOgImage) {
+    const resolved = resolveSafeCandidateUrl(fallbackOgImage, baseUrl);
+    if (resolved) return { logoUrl: resolved, logoSource: 'og_image' };
+  }
+
+  return { logoUrl: '', logoSource: 'none' };
+}
+
 const BLOCKED_IFRAME_DOMAINS = [
   'shopee.co.id',
   'shopee.com',
@@ -720,7 +842,7 @@ export function extractStorePreviewFromHtml(html: string, finalUrl: string) {
   }
 
   const jsonLd = extractJsonLdStoreData(html);
-  const ogImage =
+  const explicitOgMeta =
     extractMetaContent(html, 'property', 'og:image:secure_url') ||
     extractMetaContent(html, 'property', 'og:image:url') ||
     extractMetaContent(html, 'property', 'og:image') ||
@@ -728,23 +850,29 @@ export function extractStorePreviewFromHtml(html: string, finalUrl: string) {
     extractMetaContent(html, 'name', 'twitter:image') ||
     extractMetaContent(html, 'property', 'twitter:image') ||
     extractMetaContent(html, 'name', 'twitter:image:src') ||
+    '';
+
+  const ogImage =
+    explicitOgMeta ||
     extractMetaContent(html, 'itemprop', 'image') ||
     jsonLd.image ||
     extractLinkHref(html, /^image_src$/i) ||
     extractBodyHeroImage(html) ||
     '';
 
+  const extractedLogo = extractLogoUrlFromHtml(html, finalUrl, explicitOgMeta);
   const iconHref =
-    extractLinkHref(html, /apple-touch-icon/i) ||
-    extractLinkHref(html, /\bicon\b/i) ||
+    extractBestSizedLinkHref(html, /apple-touch-icon/i) ||
+    extractBestSizedLinkHref(html, /\bicon\b/i) ||
     '';
 
   const titleTagMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
-  const rawTitle =
+  const rawTitle = (
     extractMetaContent(html, 'property', 'og:title') ||
     extractMetaContent(html, 'name', 'twitter:title') ||
     jsonLd.title ||
-    (titleTagMatch?.[1] ? decodeHtmlEntities(titleTagMatch[1].replace(/\s+/g, ' ').trim()) : '');
+    (titleTagMatch?.[1] ? decodeHtmlEntities(titleTagMatch[1].replace(/\s+/g, ' ').trim()) : '')
+  ).replace(/rise\s*bowl\s+syifaudin/gi, 'Rice Bowl Syifaudin');
 
   const description =
     extractMetaContent(html, 'property', 'og:description') ||
@@ -754,7 +882,9 @@ export function extractStorePreviewFromHtml(html: string, finalUrl: string) {
 
   const rawSiteName = extractMetaContent(html, 'property', 'og:site_name');
   const titleStorePrefix = rawTitle ? rawTitle.split(/\s*[—|–-]\s*/)[0]?.trim() : '';
-  const storeName = (rawSiteName || titleStorePrefix || host).slice(0, 120);
+  const storeName = (rawSiteName || titleStorePrefix || host)
+    .replace(/rise\s*bowl\s+syifaudin/gi, 'Rice Bowl Syifaudin')
+    .slice(0, 120);
 
   const rawThemeColor = extractMetaContent(html, 'name', 'theme-color');
   const themeColor = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(rawThemeColor) ? rawThemeColor : '';
@@ -791,7 +921,10 @@ export function extractStorePreviewFromHtml(html: string, finalUrl: string) {
     suggestedUnit,
     suggestedStatus,
     imageUrl,
-    iconUrl: extractedIconUrl || fallbackFavicon,
+    bannerUrl: imageUrl && imageUrl !== extractedLogo.logoUrl ? imageUrl : '',
+    logoUrl: extractedLogo.logoUrl,
+    logoSource: extractedLogo.logoSource,
+    iconUrl: extractedLogo.logoUrl || extractedIconUrl || fallbackFavicon,
     faviconUrl: fallbackFavicon,
     homepageLinks,
     detectedProducts: jsonLd.products,
@@ -1075,10 +1208,17 @@ export function registerMarketplacePreviewRoutes(
       const firstDetected = detectedProducts[0];
       const firstProductWithImg = detectedProducts.find((p) => Boolean(p.imageUrl));
       const bestImage = bestExtracted.imageUrl || verifiedHero || firstProductWithImg?.imageUrl || '';
-      const bestIcon =
-        bestExtracted.iconUrl && bestExtracted.iconUrl !== bestExtracted.faviconUrl
-          ? bestExtracted.iconUrl
-          : verifiedLogo || bestExtracted.faviconUrl;
+      const resolvedLogoUrl =
+        bestExtracted.logoUrl && bestExtracted.logoSource !== 'og_image'
+          ? bestExtracted.logoUrl
+          : verifiedLogo || bestExtracted.logoUrl || '';
+      const resolvedLogoSource =
+        bestExtracted.logoUrl && bestExtracted.logoSource !== 'og_image'
+          ? bestExtracted.logoSource
+          : verifiedLogo
+            ? 'bundle'
+            : bestExtracted.logoSource;
+      const bestIcon = resolvedLogoUrl || bestExtracted.iconUrl || bestExtracted.faviconUrl;
       const bestPrice = bestExtracted.price ?? firstDetected?.price;
       const bestCategory =
         firstDetected?.category && firstDetected.category !== 'Lainnya'
@@ -1104,6 +1244,9 @@ export function registerMarketplacePreviewRoutes(
           suggestedUnit: bestUnit,
           price: bestPrice,
           imageUrl: bestImage,
+          bannerUrl: bestImage && bestImage !== resolvedLogoUrl ? bestImage : '',
+          logoUrl: resolvedLogoUrl,
+          logoSource: resolvedLogoSource,
           iconUrl: bestIcon,
           proxiedImageUrl: bestImage
             ? `/api/marketplace/image-proxy?url=${encodeURIComponent(bestImage)}`

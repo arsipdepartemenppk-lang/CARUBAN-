@@ -22,6 +22,12 @@ import {
   Upload,
   MapPin,
   XCircle,
+  Tag,
+  Trash2,
+  ShoppingBag,
+  ChevronDown,
+  ChevronUp,
+  Printer,
 } from 'lucide-react';
 import QRCode from 'react-qr-code';
 import { doc, setDoc, updateDoc } from 'firebase/firestore';
@@ -31,23 +37,41 @@ import { handleFirestoreError, OperationType } from '../../utils/firebaseUtils';
 import { uploadMedia } from '../../utils/uploadUtils';
 import { useToast } from '../Toast';
 import { cn } from '../../lib/utils';
+import { StoreLogoAvatar } from './StoreLogoAvatar';
+import { MarketplaceLpjReceiptModal } from './MarketplaceLpjReceiptModal';
+import {
+  calculatePromoDiscount,
+  formatIndonesianPhoneDisplay,
+  inferMenuCategory,
+  normalizeStoreNameSpelling,
+} from '../../data/marketplaceStores';
 import {
   DEFAULT_COMMISSION_SETTINGS,
+  DELIVERY_TIME_SLOTS,
   formatOrderDate,
   formatRupiah,
   generateOrderId,
+  getOrderProgressIndex,
+  isDeliveryShippingMethod,
   isOrderExpired,
+  isPickupShippingMethod,
   isSafeHttpUrl,
   isStrictHttpsUrl,
   normalizeWhatsApp,
+  ORDER_PROGRESS_STEPS,
   ORDER_STATUS_META,
   PAYMENT_METHOD_LABELS,
+  PO_BATCH_SLOTS,
   SHIPPING_OPTIONS,
+  type DeliveryScheduleType,
   type GatewayConfigStatus,
+  type MarketplaceCartEntry,
   type MarketplaceItem,
   type MarketplaceOrder,
   type MarketplacePaymentConfig,
   type MarketplaceProductVariant,
+  type MarketplaceStorePromo,
+  type OrderSystemType,
   type PaymentMethodId,
   type ShippingMethod,
 } from '../../types/marketplacePayment';
@@ -57,6 +81,26 @@ interface MarketplaceCheckoutModalProps {
   onClose: () => void;
   item: MarketplaceItem | null;
   initialVariant?: MarketplaceProductVariant | null;
+  initialQuantity?: number;
+  initialCart?: MarketplaceCartEntry[];
+  storeCatalogItems?: MarketplaceItem[];
+  availablePromos?: MarketplaceStorePromo[];
+  initialPromoCode?: string;
+  initialShippingMethod?: ShippingMethod;
+  storeUrl?: string;
+  storeDisplayName?: string;
+  storeId?: string;
+  storeLogoUrl?: string;
+  commissionOrigin?: string;
+  openHours?: string;
+  orderSystem?: OrderSystemType;
+  storeAddress?: string;
+  storeDeliveryOptions?: string[];
+  storeSupportsCod?: boolean;
+  storeCodMaxAmount?: number;
+  storeCodAreas?: string;
+  storeLocalDeliveryFee?: number;
+  storeRoadshowEnabled?: boolean;
   existingOrder?: MarketplaceOrder | null;
   user: { uid: string; email?: string | null; displayName?: string | null } | null;
   userData: Record<string, any> | null;
@@ -64,6 +108,7 @@ interface MarketplaceCheckoutModalProps {
   gatewayStatus: GatewayConfigStatus;
   onOrderCreated?: (order: MarketplaceOrder) => void;
   onOrderUpdated?: (orderId: string, patch: Partial<MarketplaceOrder>) => void;
+  onCartChanged?: (nextCart: MarketplaceCartEntry[]) => void;
 }
 
 export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> = ({
@@ -71,6 +116,26 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
   onClose,
   item,
   initialVariant = null,
+  initialQuantity = 1,
+  initialCart,
+  storeCatalogItems = [],
+  availablePromos = [],
+  initialPromoCode = '',
+  initialShippingMethod,
+  storeUrl,
+  storeDisplayName,
+  storeId,
+  storeLogoUrl,
+  commissionOrigin,
+  openHours,
+  orderSystem,
+  storeAddress,
+  storeDeliveryOptions,
+  storeSupportsCod,
+  storeCodMaxAmount,
+  storeCodAreas,
+  storeLocalDeliveryFee,
+  storeRoadshowEnabled,
   existingOrder,
   user,
   userData,
@@ -78,16 +143,28 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
   gatewayStatus,
   onOrderCreated,
   onOrderUpdated,
+  onCartChanged,
 }) => {
   const { showToast } = useToast();
 
   const [step, setStep] = useState<'checkout' | 'invoice'>('checkout');
   const [activeOrder, setActiveOrder] = useState<MarketplaceOrder | null>(null);
+  const [isLpjReceiptOpen, setIsLpjReceiptOpen] = useState(false);
 
-  const [quantity, setQuantity] = useState(1);
-  const [selectedVariant, setSelectedVariant] = useState<MarketplaceProductVariant | null>(null);
+  const [cart, setCart] = useState<MarketplaceCartEntry[]>([]);
+  const [promoInput, setPromoInput] = useState('');
+  const [appliedPromoCode, setAppliedPromoCode] = useState('');
+  const [promoMessage, setPromoMessage] = useState<{ text: string; tone: 'ok' | 'warn' } | null>(null);
+  const [showAddMenuDrawer, setShowAddMenuDrawer] = useState(false);
+
   const [shippingMethod, setShippingMethod] = useState<ShippingMethod>('Ambil di Sekretariat');
+  const [poBatchSlot, setPoBatchSlot] = useState<string>(PO_BATCH_SLOTS[0]);
   const [shippingAddress, setShippingAddress] = useState('');
+  const [locationLandmark, setLocationLandmark] = useState('');
+  const [courierNote, setCourierNote] = useState('');
+  const [deliveryScheduleType, setDeliveryScheduleType] = useState<DeliveryScheduleType>('now');
+  const [deliveryDate, setDeliveryDate] = useState('');
+  const [deliveryTimeSlot, setDeliveryTimeSlot] = useState<string>(DELIVERY_TIME_SLOTS[0]);
   const [notes, setNotes] = useState('');
   const [buyerName, setBuyerName] = useState('');
   const [buyerPhone, setBuyerPhone] = useState('');
@@ -171,36 +248,96 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
       icon: Wallet,
     });
 
-    if (paymentConfig?.codEnabled !== false) {
+    if (isPickupShippingMethod(shippingMethod)) {
+      list.push({
+        id: 'cash_on_pickup',
+        title: 'Bayar Tunai saat Ambil',
+        desc:
+          shippingMethod === 'Ambil di Sekretariat'
+            ? 'Bayar tunai langsung saat pengambilan di sekretariat'
+            : 'Bayar tunai langsung saat mengambil pesanan di toko',
+        icon: Banknote,
+        badge: 'Otomatis Aktif',
+      });
+    }
+
+    const codAllowedByStore = storeSupportsCod !== false && paymentConfig?.codEnabled !== false;
+    const codMax = Number(storeCodMaxAmount || 0);
+    const estCartSubtotal = cart.reduce(
+      (sum, entry) =>
+        sum +
+        Math.max(0, (Number(entry.item.price) || 0) + (Number(entry.variant?.priceDelta) || 0)) *
+          Math.max(1, entry.quantity),
+      0
+    );
+    const overCodLimit = codMax > 0 && estCartSubtotal > codMax;
+    if (codAllowedByStore) {
       list.push({
         id: 'cod',
-        title: 'Bayar di Tempat (COD)',
-        desc: 'Bayar tunai langsung saat pengambilan atau pengiriman lokal',
+        title: 'COD (Bayar di Tempat)',
+        desc: overCodLimit
+          ? `Melebihi batas maksimal COD toko (${formatRupiah(codMax)})`
+          : storeCodAreas
+            ? `Area COD: ${storeCodAreas}${codMax > 0 ? ` · Maks. ${formatRupiah(codMax)}` : ''}`
+            : `Bayar tunai saat kurir tiba${codMax > 0 ? ` · Maks. ${formatRupiah(codMax)}` : ''}`,
         icon: Banknote,
+        badge: overCodLimit ? 'Melebihi Batas' : 'COD',
+        disabled: overCodLimit,
       });
     }
 
     return list;
-  }, [gatewayStatus, paymentConfig]);
+  }, [gatewayStatus, paymentConfig, shippingMethod, storeSupportsCod, storeCodMaxAmount, storeCodAreas, cart]);
 
   useEffect(() => {
     if (!isOpen) return;
     setWarningMsg(null);
+    setPromoMessage(null);
+    setShowAddMenuDrawer(false);
+    setIsLpjReceiptOpen(false);
     if (existingOrder) {
       setActiveOrder(existingOrder);
       setPaymentRef(existingOrder.paymentRef || '');
       setProofUrl(existingOrder.proofUrl || '');
       setProofNote(existingOrder.proofNote || '');
       setStep('invoice');
-    } else if (item) {
+    } else if ((initialCart && initialCart.length > 0) || item) {
       setActiveOrder(null);
-      setQuantity(Math.max(1, item.minOrder || 1));
-      const itemVariants = Array.isArray(item.variants) ? item.variants : [];
-      setSelectedVariant(initialVariant || (itemVariants.length > 0 ? itemVariants[0] : null));
+      const nextCart: MarketplaceCartEntry[] =
+        initialCart && initialCart.length > 0
+          ? initialCart.map((entry) => ({
+              ...entry,
+              quantity: Math.max(1, entry.quantity || 1),
+            }))
+          : item
+            ? [
+                {
+                  item,
+                  variant:
+                    initialVariant ||
+                    (Array.isArray(item.variants) && item.variants.length > 0
+                      ? item.variants[0]
+                      : null),
+                  quantity: Math.max(1, initialQuantity || item.minOrder || 1),
+                },
+              ]
+            : [];
+      setCart(nextCart);
+      const lead = nextCart[0]?.item || item;
+      const cleanPromo = String(initialPromoCode || '').trim().toUpperCase();
+      setPromoInput(cleanPromo);
+      setAppliedPromoCode(cleanPromo);
       setShippingMethod(
-        item.category === 'Jasa Desain & Media' ? 'Layanan Digital' : 'Ambil di Sekretariat'
+        initialShippingMethod ||
+          (lead?.category === 'Jasa Desain & Media' ? 'Layanan Digital' : 'Ambil di Sekretariat')
       );
+      setPoBatchSlot(PO_BATCH_SLOTS[0]);
       setShippingAddress('');
+      setLocationLandmark('');
+      setCourierNote('');
+      setDeliveryScheduleType('now');
+      setDeliveryDate('');
+      setDeliveryTimeSlot(DELIVERY_TIME_SLOTS[0]);
       setNotes('');
       setBuyerName(userData?.displayName || user?.displayName || '');
       setBuyerPhone(userData?.phoneNumber || userData?.noHp || '');
@@ -217,7 +354,15 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
       setStep('checkout');
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen, existingOrder?.orderId, item?.id, initialVariant?.name, user?.uid]);
+  }, [
+    isOpen,
+    existingOrder?.orderId,
+    item?.id,
+    initialVariant?.name,
+    initialPromoCode,
+    initialShippingMethod,
+    user?.uid,
+  ]);
 
   // Keep open invoice synchronized with live server ledger updates
   useEffect(() => {
@@ -296,21 +441,215 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
     return () => window.clearInterval(timer);
   }, [isOpen, step, activeOrder]);
 
-  if (!isOpen || (!item && !activeOrder)) return null;
+  const visibleShippingOptions = useMemo(() => {
+    const activeLead = cart[0]?.item || item;
+    const storeList =
+      Array.isArray(storeDeliveryOptions) && storeDeliveryOptions.length > 0
+        ? storeDeliveryOptions
+        : Array.isArray(activeLead?.deliveryOptions) && activeLead.deliveryOptions.length > 0
+          ? activeLead.deliveryOptions
+          : null;
+    const filtered = SHIPPING_OPTIONS.filter((opt) => {
+      if (opt.id === 'Titip Drop Roadshow') {
+        return Boolean(
+          storeRoadshowEnabled || storeList?.includes('Titip Drop Roadshow')
+        );
+      }
+      if (opt.id === 'Layanan Digital') {
+        return activeLead?.category === 'Jasa Desain & Media';
+      }
+      if (opt.id === 'Kurir Lokal') return false; // Legacy alias only
+      if (!storeList) return true;
+      return storeList.some((label) => {
+        const l = label.toLowerCase();
+        if (opt.id === 'Ambil di Sekretariat') return l.includes('sekretariat');
+        if (opt.id === 'Ambil di Toko / Rumah Penjual') return l.includes('toko') || l.includes('rumah');
+        if (opt.id === 'Kurir Lokal (Pesan-Antar)') return l.includes('kurir lokal') || l.includes('pesan-antar');
+        if (opt.id === 'Kurir Instan / Ojek Online') return l.includes('instan') || l.includes('ojek');
+        if (opt.id === 'Ekspedisi') return l.includes('ekspedisi');
+        return false;
+      });
+    });
+    return filtered.length > 0
+      ? filtered
+      : SHIPPING_OPTIONS.filter((o) => o.id !== 'Kurir Lokal' && o.id !== 'Layanan Digital');
+  }, [storeDeliveryOptions, storeRoadshowEnabled, cart, item]);
 
-  const minQty = item ? Math.max(1, item.minOrder || 1) : 1;
-  const effectiveUnitPrice = item
-    ? Math.max(0, item.price + (selectedVariant?.priceDelta || 0))
-    : 0;
-  const subtotalPreview = item ? effectiveUnitPrice * quantity : 0;
+  if (!isOpen || (cart.length === 0 && !item && !activeOrder)) return null;
+
+  const primaryEntry = cart[0] || (item ? { item, variant: initialVariant, quantity: 1 } : null);
+  const leadItem = primaryEntry?.item || item;
+  const resolvedStoreName = normalizeStoreNameSpelling(
+    storeDisplayName || leadItem?.storeName || leadItem?.pimpinanName || ''
+  );
+  const resolvedStoreId = (storeId || leadItem?.storeId || leadItem?.storeSlug || '').trim().slice(0, 80);
+  const resolvedStoreLogoUrl = (storeLogoUrl || leadItem?.storeLogoUrl || '').trim();
+  const resolvedCommissionOrigin = (commissionOrigin || leadItem?.commissionOrigin || leadItem?.pimpinanName || '').trim().slice(0, 180);
+  const resolvedOpenHours = (openHours || leadItem?.storeHours || '').trim();
+  const resolvedOrderSystem: OrderSystemType =
+    orderSystem || leadItem?.orderSystem || (leadItem?.status === 'Pre-Order' ? 'PO' : 'Ready');
+  const resolvedStoreUrl = (storeUrl || leadItem?.storeUrl || '').trim();
+  const resolvedSellerWa = normalizeWhatsApp(leadItem?.whatsapp || '');
+
+  const getCartEntryUnitPrice = (entry: MarketplaceCartEntry) =>
+    Math.max(0, (Number(entry.item.price) || 0) + (Number(entry.variant?.priceDelta) || 0));
+
+  const getCartEntryKey = (entry: MarketplaceCartEntry) =>
+    `${entry.item.id}::${entry.variant?.name || ''}`;
+
+  const totalItemQty = cart.reduce((sum, entry) => sum + Math.max(1, entry.quantity), 0);
+  const rawSubtotalPreview = cart.reduce(
+    (sum, entry) => sum + getCartEntryUnitPrice(entry) * Math.max(1, entry.quantity),
+    0
+  );
+
+  const activePromos = availablePromos.filter((p) => p.active);
+  const appliedPromo =
+    activePromos.find((p) => p.code.toUpperCase() === appliedPromoCode.trim().toUpperCase()) ||
+    null;
+
+  // Shipping fee stays 0 unless explicitly quoted; ONGKIRGRATIS notes subsidy when Kurir Lokal / Ekspedisi chosen
+  const estimatedShippingRp = 0;
+  const promoEval = calculatePromoDiscount(rawSubtotalPreview, estimatedShippingRp, appliedPromo);
+  const discountRp = promoEval.subtotalDiscountRp;
+  const netSubtotalPreview = Math.max(0, rawSubtotalPreview - discountRp);
+
   const commRules = gatewayStatus.commissionSettings || DEFAULT_COMMISSION_SETTINGS;
   const serviceFeePreview =
     commRules.gateway_fee_payer === 'buyer' &&
     (selectedMethod === 'xendit' || selectedMethod === 'midtrans') &&
-    subtotalPreview >= 1000
-      ? Math.round(subtotalPreview * 0.007)
+    netSubtotalPreview >= 1000
+      ? Math.round(netSubtotalPreview * 0.007)
       : 0;
-  const totalPreview = subtotalPreview + serviceFeePreview;
+  const totalPreview = netSubtotalPreview + estimatedShippingRp + serviceFeePreview;
+
+  const purchasableCatalog = storeCatalogItems.filter(
+    (i) => inferMenuCategory(i) !== 'Promo' && i.status !== 'Habis'
+  );
+
+  const updateCartState = (updater: (prev: MarketplaceCartEntry[]) => MarketplaceCartEntry[]) => {
+    setCart((prev) => {
+      const next = updater(prev);
+      onCartChanged?.(next);
+      return next;
+    });
+  };
+
+  const handleStepCartQty = (entryKey: string, delta: number) => {
+    updateCartState((prev) =>
+      prev.map((entry) => {
+        if (getCartEntryKey(entry) !== entryKey) return entry;
+        const minQ = Math.max(1, entry.item.minOrder || 1);
+        const maxQ = entry.item.stock && entry.item.stock > 0 ? Math.min(1000, entry.item.stock) : 1000;
+        const nextQty = Math.max(minQ, Math.min(maxQ, entry.quantity + delta));
+        return { ...entry, quantity: nextQty };
+      })
+    );
+  };
+
+  const handleRemoveCartEntry = (entryKey: string) => {
+    updateCartState((prev) => prev.filter((entry) => getCartEntryKey(entry) !== entryKey));
+  };
+
+  const handleAddCatalogItem = (catalogItem: MarketplaceItem) => {
+    const defaultVar =
+      Array.isArray(catalogItem.variants) && catalogItem.variants.length > 0
+        ? catalogItem.variants.find((v) => v.stock === undefined || v.stock > 0) ||
+          catalogItem.variants[0]
+        : null;
+    const key = `${catalogItem.id}::${defaultVar?.name || ''}`;
+    updateCartState((prev) => {
+      const exists = prev.find((e) => getCartEntryKey(e) === key);
+      if (exists) {
+        return prev.map((e) =>
+          getCartEntryKey(e) === key ? { ...e, quantity: Math.min(1000, e.quantity + 1) } : e
+        );
+      }
+      return [...prev, { item: catalogItem, variant: defaultVar, quantity: Math.max(1, catalogItem.minOrder || 1) }];
+    });
+    showToast(`${catalogItem.title} ditambahkan ke keranjang.`, 'success');
+  };
+
+  const handleSelectCartVariant = (entryKey: string, variant: MarketplaceProductVariant) => {
+    updateCartState((prev) =>
+      prev.map((entry) =>
+        getCartEntryKey(entry) === entryKey ? { ...entry, variant } : entry
+      )
+    );
+  };
+
+  const handleApplyPromoCode = (rawCode?: string) => {
+    const code = String(rawCode ?? promoInput).trim().toUpperCase();
+    setPromoInput(code);
+    if (!code) {
+      setAppliedPromoCode('');
+      setPromoMessage(null);
+      return;
+    }
+    const found = activePromos.find((p) => p.code.toUpperCase() === code);
+    if (!found) {
+      setAppliedPromoCode('');
+      setPromoMessage({
+        text: `Kode promo "${code}" tidak ditemukan atau tidak aktif di toko ini.`,
+        tone: 'warn',
+      });
+      return;
+    }
+    setAppliedPromoCode(found.code);
+    const evalCheck = calculatePromoDiscount(rawSubtotalPreview, estimatedShippingRp, found);
+    if (!evalCheck.eligible) {
+      setPromoMessage({
+        text: `Kode ${found.code} terpasang — ${evalCheck.reason || 'belum memenuhi minimal belanja.'}`,
+        tone: 'warn',
+      });
+    } else if (found.type === 'shipping') {
+      setPromoMessage({
+        text: `Promo ${found.code} aktif! Subsidi ongkir s.d. ${formatRupiah(found.value)} diterapkan saat pengiriman.`,
+        tone: 'ok',
+      });
+    } else {
+      setPromoMessage({
+        text: `Promo ${found.code} aktif! Hemat ${formatRupiah(evalCheck.subtotalDiscountRp)}.`,
+        tone: 'ok',
+      });
+    }
+  };
+
+  const buildDirectCheckoutWaUrl = () => {
+    if (!resolvedSellerWa || cart.length === 0) return '';
+    const scheduleText = isDeliveryShippingMethod(shippingMethod)
+      ? deliveryScheduleType === 'po_schedule'
+        ? `Jadwal PO${deliveryDate ? ` (${deliveryDate})` : ''} · ${deliveryTimeSlot}`
+        : 'Kirim Sekarang / Sesuai Jam Buka'
+      : shippingMethod === 'Ambil di Sekretariat' && poBatchSlot
+        ? poBatchSlot
+        : '';
+    const lines = [
+      `Assalamu'alaikum, saya ingin memesan dari *${resolvedStoreName}* melalui Marketplace Pimpinan Caruban Core:`,
+      '',
+      ...cart.map((entry, idx) => {
+        const up = getCartEntryUnitPrice(entry);
+        const varTxt = entry.variant?.name ? ` (${entry.variant.name})` : '';
+        return `${idx + 1}. ${entry.item.title}${varTxt} — ${entry.quantity}x @ ${formatRupiah(up)} = ${formatRupiah(up * entry.quantity)}`;
+      }),
+      '',
+      `• Subtotal: ${formatRupiah(rawSubtotalPreview)}`,
+      ...(appliedPromo && promoEval.eligible && promoEval.subtotalDiscountRp > 0
+        ? [`• Promo ${appliedPromo.code}: -${formatRupiah(promoEval.subtotalDiscountRp)}`]
+        : appliedPromo && promoEval.eligible && appliedPromo.type === 'shipping'
+          ? [`• Promo ${appliedPromo.code}: Subsidi ongkir s.d. ${formatRupiah(appliedPromo.value)}`]
+          : []),
+      `• Total Estimasi: *${formatRupiah(totalPreview)}*`,
+      `• Metode Bayar: ${PAYMENT_METHOD_LABELS[selectedMethod]}`,
+      `• Pengiriman: ${shippingMethod}${scheduleText ? ` (${scheduleText})` : ''}`,
+      ...(shippingAddress.trim() ? [`• Alamat: ${shippingAddress.trim()}`] : []),
+      ...(locationLandmark.trim() ? [`• Patokan / Maps: ${locationLandmark.trim()}`] : []),
+      ...(courierNote.trim() ? [`• Catatan Kurir: ${courierNote.trim()}`] : []),
+      ...(buyerName.trim() ? [`• Nama Pembeli: ${buyerName.trim()}`] : []),
+      ...(notes.trim() ? [`• Catatan Pesanan: ${notes.trim()}`] : []),
+    ];
+    return `https://wa.me/${resolvedSellerWa}?text=${encodeURIComponent(lines.join('\n'))}`;
+  };
 
   const handleCopy = async (key: string, value: string, label: string) => {
     try {
@@ -325,7 +664,7 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
 
   const handleCreateOrder = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!user || !item || isCreating) return;
+    if (!user || cart.length === 0 || !leadItem || isCreating) return;
     const nameClean = buyerName.trim();
     const phoneClean = normalizeWhatsApp(buyerPhone);
 
@@ -334,17 +673,36 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
       return;
     }
     if (
-      (shippingMethod === 'Ekspedisi' || shippingMethod === 'Kurir Lokal') &&
+      isDeliveryShippingMethod(shippingMethod) &&
       shippingAddress.trim().length < 5
     ) {
-      showToast('Mohon isi alamat pengiriman lengkap.', 'error');
+      showToast('Mohon isi alamat lengkap pengiriman (minimal 5 karakter).', 'error');
+      return;
+    }
+    if (selectedMethod === 'cod' && storeSupportsCod === false) {
+      showToast('Toko ini belum mengaktifkan layanan COD.', 'error');
+      return;
+    }
+    if (
+      selectedMethod === 'cod' &&
+      Number(storeCodMaxAmount || 0) > 0 &&
+      netSubtotalPreview > Number(storeCodMaxAmount)
+    ) {
+      showToast(
+        `Nominal melebihi batas maksimal COD toko (${formatRupiah(Number(storeCodMaxAmount))}).`,
+        'error'
+      );
+      return;
+    }
+    if (selectedMethod === 'cash_on_pickup' && !isPickupShippingMethod(shippingMethod)) {
+      showToast('Bayar Tunai saat Ambil hanya berlaku untuk pengambilan di Sekretariat/Toko.', 'error');
       return;
     }
     if (selectedMethod === 'xendit' && !gatewayStatus.providers.xendit.configured) {
       showToast('Gateway Xendit belum aktif di server. Pilih metode lain sementara.', 'error');
       return;
     }
-    if (selectedMethod === 'xendit' && subtotalPreview < 1000) {
+    if (selectedMethod === 'xendit' && netSubtotalPreview < 1000) {
       showToast('Pembayaran Xendit membutuhkan minimal nominal Rp 1.000.', 'error');
       return;
     }
@@ -353,6 +711,46 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
     setWarningMsg(null);
     const orderId = generateOrderId();
 
+    const isSingleUndiscounted = cart.length === 1 && discountRp === 0;
+    const firstEntry = cart[0];
+    const orderUnitPrice = isSingleUndiscounted
+      ? getCartEntryUnitPrice(firstEntry)
+      : netSubtotalPreview;
+    const orderQuantity = isSingleUndiscounted ? firstEntry.quantity : 1;
+    const summaryTitle =
+      cart.length === 1
+        ? firstEntry.variant
+          ? `${firstEntry.item.title} (${firstEntry.variant.name})`
+          : firstEntry.item.title
+        : `${firstEntry.item.title} + ${cart.length - 1} menu lainnya`;
+
+    const cartNotesLines: string[] = [];
+    if (cart.length > 1 || discountRp > 0 || (appliedPromo && promoEval.eligible)) {
+      cartNotesLines.push(
+        `Keranjang: ${cart
+          .map((e) => {
+            const varTxt = e.variant?.name ? ` (${e.variant.name})` : '';
+            return `${e.quantity}x ${e.item.title}${varTxt} (${formatRupiah(getCartEntryUnitPrice(e) * e.quantity)})`;
+          })
+          .join(', ')}`
+      );
+      if (appliedPromo && promoEval.eligible) {
+        if (appliedPromo.type === 'shipping') {
+          cartNotesLines.push(
+            `Promo: ${appliedPromo.code} (Subsidi ongkir s.d. ${formatRupiah(appliedPromo.value)})`
+          );
+        } else if (discountRp > 0) {
+          cartNotesLines.push(
+            `Subtotal awal: ${formatRupiah(rawSubtotalPreview)} · Promo ${appliedPromo.code}: -${formatRupiah(discountRp)}`
+          );
+        }
+      }
+    } else if (firstEntry.variant?.name) {
+      cartNotesLines.push(`Varian: ${firstEntry.variant.name}`);
+    }
+    if (notes.trim()) cartNotesLines.push(notes.trim());
+    const combinedNotes = cartNotesLines.join(' | ').slice(0, 600);
+
     try {
       // 1) Create transaction via server-side payment gateway endpoint
       const gwRes = await authFetch('/api/marketplace/payment/create', {
@@ -360,18 +758,33 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           orderId,
-          itemId: item.id,
-          itemTitle: selectedVariant ? `${item.title} (${selectedVariant.name})` : item.title,
-          sellerUid: item.sellerUid,
-          sellerUnitId: item.sellerUid,
-          unitTier: item.tingkat,
-          unitPrice: effectiveUnitPrice,
-          quantity,
+          itemId: leadItem.id,
+          itemTitle: summaryTitle.slice(0, 160),
+          sellerUid: leadItem.sellerUid,
+          sellerUnitId: leadItem.sellerUid,
+          unitTier: leadItem.tingkat,
+          unitPrice: orderUnitPrice,
+          quantity: orderQuantity,
           shippingFee: 0,
           method: selectedMethod,
           buyerName: nameClean,
           buyerEmail: user.email || '',
           buyerPhone: phoneClean,
+          ...(cart.length > 1 || discountRp > 0
+            ? {
+                originalSubtotal: rawSubtotalPreview,
+                discountAmount: discountRp,
+                promoCode: appliedPromo && promoEval.eligible ? appliedPromo.code : '',
+                cartItems: cart.map((e) => ({
+                  id: e.item.id,
+                  code: e.item.code || '',
+                  title: e.item.title,
+                  variant: e.variant?.name || '',
+                  unitPrice: getCartEntryUnitPrice(e),
+                  quantity: e.quantity,
+                })),
+              }
+            : {}),
         }),
       });
       const gwData = await gwRes.json().catch(() => ({}));
@@ -385,11 +798,11 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
       }
 
       const safeThumb =
-        item.imageUrl &&
-        (isSafeHttpUrl(item.imageUrl) ||
-          item.imageUrl.startsWith('/uploads/') ||
-          item.imageUrl.startsWith('/api/media/'))
-          ? item.imageUrl.trim().slice(0, 1000)
+        leadItem.imageUrl &&
+        (isSafeHttpUrl(leadItem.imageUrl) ||
+          leadItem.imageUrl.startsWith('/uploads/') ||
+          leadItem.imageUrl.startsWith('/api/media/'))
+          ? leadItem.imageUrl.trim().slice(0, 1000)
           : '';
 
       const verifiedPaymentUrl = isStrictHttpsUrl(gwData.paymentUrl)
@@ -401,32 +814,67 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
         return;
       }
 
+      const safeStoreLogoUrl =
+        resolvedStoreLogoUrl &&
+        resolvedStoreLogoUrl.length <= 120000 &&
+        (isSafeHttpUrl(resolvedStoreLogoUrl) ||
+          resolvedStoreLogoUrl.startsWith('/uploads/') ||
+          resolvedStoreLogoUrl.startsWith('/api/media/') ||
+          resolvedStoreLogoUrl.startsWith('data:image/'))
+          ? resolvedStoreLogoUrl
+          : '';
+
       const nowIso = new Date().toISOString();
+      // Note: discountAmountRp is intentionally omitted when gwData.subtotal is already net
+      // discounted so Firestore's strict totalAmount arithmetic rule remains 100% consistent.
       const orderPayload: Omit<MarketplaceOrder, 'id'> = {
         orderId,
-        itemId: item.id.slice(0, 160),
-        itemTitle: item.title.slice(0, 160),
+        itemId: leadItem.id.slice(0, 160),
+        itemTitle: summaryTitle.slice(0, 160),
         itemImageUrl: safeThumb,
-        ...(selectedVariant ? { variantName: selectedVariant.name.slice(0, 80) } : {}),
-        sellerUid: item.sellerUid.slice(0, 160),
-        sellerName: item.sellerName.slice(0, 140),
-        sellerPimpinan: (item.storeName || item.pimpinanName).slice(0, 180),
-        sellerWhatsapp: normalizeWhatsApp(item.whatsapp).slice(0, 30) || '62000000',
+        ...(cart.length === 1 && firstEntry.variant
+          ? { variantName: firstEntry.variant.name.slice(0, 80) }
+          : {}),
+        sellerUid: leadItem.sellerUid.slice(0, 160),
+        sellerName: leadItem.sellerName.slice(0, 140),
+        sellerPimpinan: (resolvedStoreName || leadItem.pimpinanName).slice(0, 180),
+        sellerWhatsapp: resolvedSellerWa.slice(0, 30) || '62000000',
+        ...(resolvedStoreId ? { storeId: resolvedStoreId } : {}),
+        ...(resolvedStoreName ? { storeName: resolvedStoreName.slice(0, 140) } : {}),
+        ...(safeStoreLogoUrl ? { storeLogoUrl: safeStoreLogoUrl } : {}),
+        ...(resolvedCommissionOrigin ? { commissionOrigin: resolvedCommissionOrigin } : {}),
+        ...(shippingMethod === 'Ambil di Sekretariat' && poBatchSlot
+          ? { poBatchSlot: poBatchSlot.slice(0, 120) }
+          : {}),
+        ...(appliedPromo && promoEval.eligible && appliedPromo.code
+          ? { promoCode: appliedPromo.code.slice(0, 40) }
+          : {}),
         buyerUid: user.uid,
         buyerName: nameClean.slice(0, 140),
         buyerEmail: (user.email || '').slice(0, 160),
         buyerPhone: phoneClean.slice(0, 30),
         shippingMethod,
         shippingAddress: shippingAddress.trim().slice(0, 500),
-        notes: [
-          selectedVariant ? `Varian: ${selectedVariant.name}` : '',
-          notes.trim(),
-        ]
-          .filter(Boolean)
-          .join(' · ')
-          .slice(0, 600),
-        unitPrice: effectiveUnitPrice,
-        quantity,
+        ...(isDeliveryShippingMethod(shippingMethod) && locationLandmark.trim()
+          ? { locationLandmark: locationLandmark.trim().slice(0, 400) }
+          : {}),
+        ...(isDeliveryShippingMethod(shippingMethod) && courierNote.trim()
+          ? { courierNote: courierNote.trim().slice(0, 400) }
+          : {}),
+        ...(isDeliveryShippingMethod(shippingMethod)
+          ? {
+              deliveryScheduleType,
+              ...(deliveryScheduleType === 'po_schedule' && deliveryDate
+                ? { deliveryDate: deliveryDate.slice(0, 40) }
+                : {}),
+              ...(deliveryScheduleType === 'po_schedule' && deliveryTimeSlot
+                ? { deliveryTimeSlot: deliveryTimeSlot.slice(0, 80) }
+                : {}),
+            }
+          : {}),
+        notes: combinedNotes,
+        unitPrice: orderUnitPrice,
+        quantity: orderQuantity,
         subtotal: gwData.subtotal,
         shippingFee: gwData.shippingFee || 0,
         uniqueCode: gwData.uniqueCode || 0,
@@ -436,7 +884,7 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
         paymentUrl: verifiedPaymentUrl,
         status: 'menunggu_pembayaran',
         expiresAt: gwData.expiresAt || new Date(Date.now() + 86400000).toISOString(),
-        unit_tier: gwData.unit_tier || item.tingkat,
+        unit_tier: gwData.unit_tier || leadItem.tingkat,
         subtotal_amount_rp: Number(gwData.subtotal_amount_rp ?? gwData.subtotal ?? 0),
         shipping_amount_rp: Number(gwData.shipping_amount_rp ?? gwData.shippingFee ?? 0),
         gateway_fee_rp: Number(gwData.gateway_fee_rp ?? 0),
@@ -457,6 +905,7 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
       const fullOrder: MarketplaceOrder = { id: orderId, ...orderPayload };
       setActiveOrder(fullOrder);
       setStep('invoice');
+      onCartChanged?.([]);
       onOrderCreated?.(fullOrder);
       showToast('Pesanan berhasil dibuat. Silakan selesaikan pembayaran.', 'success');
     } catch (error) {
@@ -640,18 +1089,31 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
 
   const buildSellerConfirmationWa = (order: MarketplaceOrder) => {
     const wa = normalizeWhatsApp(order.sellerWhatsapp);
+    const scheduleStr = order.deliveryScheduleType === 'po_schedule'
+      ? `Jadwal PO${order.deliveryDate ? ` (${order.deliveryDate})` : ''}${order.deliveryTimeSlot ? ` · ${order.deliveryTimeSlot}` : ''}`
+      : order.deliveryScheduleType === 'now'
+        ? 'Kirim Sekarang / Sesuai Jam Buka'
+        : order.poBatchSlot || '';
     const lines = [
-      `Assalamu'alaikum, saya ingin mengonfirmasi pesanan Marketplace Pimpinan Caruban Core:`,
+      `Assalamu'alaikum, ringkasan pesanan saya di Marketplace Pimpinan Caruban Core:`,
       `• Order ID: *${order.orderId}*`,
+      `• Toko: ${normalizeStoreNameSpelling(order.storeName || order.sellerPimpinan)}`,
       `• Produk: ${order.itemTitle}${order.variantName ? ` (${order.variantName})` : ''} (x${order.quantity})`,
-      `• Total: *${formatRupiah(order.totalAmount)}*`,
-      `• Metode: ${PAYMENT_METHOD_LABELS[order.paymentMethod]}`,
-      `• Pengiriman: ${order.shippingMethod}`,
+      ...(order.promoCode ? [`• Promo: ${order.promoCode}`] : []),
+      `• Total Akhir: *${formatRupiah(order.totalAmount)}*`,
+      `• Metode Bayar: *${PAYMENT_METHOD_LABELS[order.paymentMethod]}*`,
+      `• Pengiriman: ${order.shippingMethod}${scheduleStr ? ` (${scheduleStr})` : ''}`,
+      order.shippingAddress ? `• Alamat: ${order.shippingAddress}` : '',
+      order.locationLandmark ? `• Patokan / Maps: ${order.locationLandmark}` : '',
+      order.courierNote ? `• Catatan Kurir: ${order.courierNote}` : '',
       order.paymentRef ? `• Ref Pembayaran: ${order.paymentRef}` : '',
-      order.proofNote ? `• Catatan: ${order.proofNote}` : '',
+      order.notes ? `• Catatan / Rincian: ${order.notes}` : '',
+      order.proofNote ? `• Catatan Bukti: ${order.proofNote}` : '',
     ].filter(Boolean);
     return `https://wa.me/${wa}?text=${encodeURIComponent(lines.join('\n'))}`;
   };
+
+  const resolvedStoreAddress = (storeAddress || leadItem?.storeAddress || '').trim();
 
   const activeOrderExpired = isOrderExpired(activeOrder);
   const displayOrderStatus = activeOrder
@@ -704,102 +1166,345 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
         </div>
 
         {/* Body */}
-        {step === 'checkout' && item ? (
+        {step === 'checkout' && cart.length > 0 && leadItem ? (
           <form onSubmit={handleCreateOrder} className="p-5 overflow-y-auto space-y-5 text-xs">
-            {/* Product Summary */}
+            {/* Store Identity Strip (1 order per store) + Two-Way Action (Arah 1) */}
             <div className="p-3 rounded-2xl bg-[var(--bg-app)] border border-[var(--border-main)] space-y-2.5">
-              <div className="flex items-center gap-3">
-                <div className="w-16 h-16 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] overflow-hidden shrink-0 flex items-center justify-center">
-                  {item.imageUrl &&
-                  (isSafeHttpUrl(item.imageUrl) ||
-                    item.imageUrl.startsWith('/uploads/') ||
-                    item.imageUrl.startsWith('/api/media/')) ? (
-                    <img
-                      src={item.imageUrl}
-                      alt={item.title}
-                      referrerPolicy="no-referrer"
-                      className="w-full h-full object-cover"
-                    />
-                  ) : (
-                    <Building2 size={22} className="text-[var(--text-muted)] opacity-50" />
+              <div className="flex flex-wrap items-start justify-between gap-2.5 pb-2.5 border-b border-[var(--border-main)]">
+                <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                  <StoreLogoAvatar
+                    logoUrl={resolvedStoreLogoUrl}
+                    storeName={resolvedStoreName}
+                    size="md"
+                    rounded="squircle"
+                  />
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <p className="text-sm font-black text-[var(--text-main)] truncate">
+                        {resolvedStoreName}
+                      </p>
+                      <span
+                        className={cn(
+                          'px-1.5 py-0.5 rounded-md text-[9px] font-bold border',
+                          resolvedOrderSystem === 'PO'
+                            ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-500/25'
+                            : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-500/25'
+                        )}
+                      >
+                        {resolvedOrderSystem === 'PO' ? 'Sistem PO' : 'Ready Stock'}
+                      </span>
+                    </div>
+                    {resolvedCommissionOrigin && (
+                      <p className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 truncate">
+                        {resolvedCommissionOrigin}
+                      </p>
+                    )}
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[10px] text-[var(--text-muted)]">
+                      {leadItem.storeAddress && (
+                        <span className="inline-flex items-center gap-1">
+                          <MapPin size={10} className="text-emerald-500 shrink-0" />
+                          <span className="truncate max-w-[240px]">{leadItem.storeAddress}</span>
+                        </span>
+                      )}
+                      {resolvedOpenHours && (
+                        <span className="inline-flex items-center gap-1">
+                          <Clock size={10} className="text-emerald-500 shrink-0" />
+                          {resolvedOpenHours}
+                        </span>
+                      )}
+                      {resolvedSellerWa && (
+                        <span>WA: {formatIndonesianPhoneDisplay(resolvedSellerWa)}</span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                  {isSafeHttpUrl(resolvedStoreUrl) && (
+                    <a
+                      href={resolvedStoreUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="h-7 px-2.5 rounded-lg bg-[var(--bg-card)] border border-[var(--border-main)] hover:border-teal-500/40 text-teal-600 dark:text-teal-400 text-[10px] font-bold inline-flex items-center gap-1"
+                    >
+                      <ExternalLink size={11} />
+                      <span>Buka Web Toko</span>
+                    </a>
                   )}
-                </div>
-                <div className="flex-1 min-w-0">
-                  <p className="font-black text-sm line-clamp-1">{item.title}</p>
-                  <p className="text-[11px] text-[var(--text-muted)] truncate">
-                    {item.storeName ? `${item.storeName} · ${item.pimpinanName}` : item.pimpinanName}
-                  </p>
-                  <p className="text-sm font-black text-emerald-600 dark:text-emerald-400 tabular-nums mt-0.5">
-                    {formatRupiah(effectiveUnitPrice)}
-                    {item.unit && <span className="text-[10px] font-medium text-[var(--text-muted)]"> / {item.unit}</span>}
-                  </p>
-                </div>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => setQuantity((q) => Math.max(minQty, q - 1))}
-                    className="w-7 h-7 rounded-lg border border-[var(--border-main)] bg-[var(--bg-card)] flex items-center justify-center cursor-pointer"
-                    aria-label="Kurangi jumlah"
-                  >
-                    <Minus size={13} />
-                  </button>
-                  <span className="w-7 text-center font-black tabular-nums">{quantity}</span>
-                  <button
-                    type="button"
-                    onClick={() => setQuantity((q) => Math.min(1000, item.stock ? Math.min(item.stock, q + 1) : q + 1))}
-                    className="w-7 h-7 rounded-lg border border-[var(--border-main)] bg-[var(--bg-card)] flex items-center justify-center cursor-pointer"
-                    aria-label="Tambah jumlah"
-                  >
-                    <Plus size={13} />
-                  </button>
+                  {resolvedSellerWa && (
+                    <a
+                      href={buildDirectCheckoutWaUrl()}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="h-7 px-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/25 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 text-[10px] font-bold inline-flex items-center gap-1"
+                    >
+                      <MessageCircle size={11} />
+                      <span>Pesan Langsung WA</span>
+                    </a>
+                  )}
                 </div>
               </div>
 
-              {Array.isArray(item.variants) && item.variants.length > 0 && (
-                <div className="pt-2 border-t border-[var(--border-main)] space-y-1.5">
-                  <span className="text-[10px] font-bold text-[var(--text-muted)] block">
-                    Pilih Varian:
+              {/* Multi-item Cart List */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-bold text-[var(--text-muted)] inline-flex items-center gap-1.5">
+                    <ShoppingBag size={12} className="text-emerald-500" />
+                    <span>Keranjang ({totalItemQty} porsi / {cart.length} menu)</span>
                   </span>
-                  <div className="flex flex-wrap gap-1.5">
-                    {item.variants.map((v) => {
-                      const active = selectedVariant?.name === v.name;
-                      return (
-                        <button
-                          key={v.name}
-                          type="button"
-                          onClick={() => setSelectedVariant(v)}
-                          className={cn(
-                            'h-7 px-2.5 rounded-lg border text-[11px] font-semibold cursor-pointer transition-colors',
-                            active
-                              ? 'bg-emerald-600 border-emerald-600 text-white'
-                              : 'bg-[var(--bg-card)] border-[var(--border-main)] text-[var(--text-main)] hover:border-emerald-500/40'
+                  {purchasableCatalog.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setShowAddMenuDrawer((v) => !v)}
+                      className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 inline-flex items-center gap-1 cursor-pointer hover:underline"
+                    >
+                      <Plus size={12} />
+                      <span>Tambah Menu Lain</span>
+                      {showAddMenuDrawer ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+                    </button>
+                  )}
+                </div>
+
+                {cart.map((entry) => {
+                  const key = getCartEntryKey(entry);
+                  const up = getCartEntryUnitPrice(entry);
+                  const minQ = Math.max(1, entry.item.minOrder || 1);
+                  const menuCat = inferMenuCategory(entry.item);
+                  return (
+                    <div
+                      key={key}
+                      className="p-2.5 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] space-y-2"
+                    >
+                      <div className="flex items-center gap-2.5">
+                        <div className="w-11 h-11 rounded-lg bg-[var(--bg-app)] border border-[var(--border-main)] overflow-hidden shrink-0 flex items-center justify-center">
+                          {entry.item.imageUrl &&
+                          (isSafeHttpUrl(entry.item.imageUrl) ||
+                            entry.item.imageUrl.startsWith('/uploads/') ||
+                            entry.item.imageUrl.startsWith('/api/media/')) ? (
+                            <img
+                              src={entry.item.imageUrl}
+                              alt={entry.item.title}
+                              referrerPolicy="no-referrer"
+                              className="w-full h-full object-cover"
+                            />
+                          ) : (
+                            <ShoppingBag size={16} className="text-emerald-500/70" />
                           )}
-                        >
-                          {v.name}
-                          {v.priceDelta !== 0 && ` (${v.priceDelta > 0 ? '+' : ''}${formatRupiah(v.priceDelta)})`}
-                        </button>
-                      );
-                    })}
+                        </div>
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <p className="font-bold text-xs text-[var(--text-main)] truncate">
+                              {entry.item.title}
+                            </p>
+                            <span
+                              className={cn(
+                                'px-1.5 py-0.5 rounded text-[9px] font-bold',
+                                menuCat === 'Paket'
+                                  ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                                  : 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
+                              )}
+                            >
+                              {menuCat}
+                            </span>
+                          </div>
+                          {entry.item.itemsText && (
+                            <p className="text-[10px] text-[var(--text-muted)] line-clamp-1">
+                              {entry.item.itemsText}
+                            </p>
+                          )}
+                          <p className="text-[11px] font-black text-emerald-600 dark:text-emerald-400 tabular-nums">
+                            {formatRupiah(up)}
+                            {entry.item.unit && (
+                              <span className="text-[10px] font-medium text-[var(--text-muted)]">
+                                {' '}
+                                / {entry.item.unit}
+                              </span>
+                            )}
+                            <span className="text-[10px] font-medium text-[var(--text-muted)] ml-1.5">
+                              (= {formatRupiah(up * entry.quantity)})
+                            </span>
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handleStepCartQty(key, -1)}
+                            disabled={entry.quantity <= minQ}
+                            className="w-7 h-7 rounded-lg border border-[var(--border-main)] bg-[var(--bg-app)] flex items-center justify-center cursor-pointer disabled:opacity-40"
+                            aria-label={`Kurangi ${entry.item.title}`}
+                          >
+                            <Minus size={12} />
+                          </button>
+                          <span className="w-6 text-center font-black tabular-nums">
+                            {entry.quantity}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleStepCartQty(key, 1)}
+                            className="w-7 h-7 rounded-lg border border-[var(--border-main)] bg-[var(--bg-app)] flex items-center justify-center cursor-pointer"
+                            aria-label={`Tambah ${entry.item.title}`}
+                          >
+                            <Plus size={12} />
+                          </button>
+                          {cart.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveCartEntry(key)}
+                              title="Hapus dari keranjang"
+                              className="w-7 h-7 rounded-lg border border-rose-500/20 bg-rose-500/10 text-rose-500 flex items-center justify-center cursor-pointer ml-0.5"
+                              aria-label={`Hapus ${entry.item.title}`}
+                            >
+                              <Trash2 size={12} />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {Array.isArray(entry.item.variants) && entry.item.variants.length > 0 && (
+                        <div className="flex flex-wrap gap-1 pt-1 border-t border-[var(--border-main)]">
+                          {entry.item.variants.map((v) => {
+                            const active = entry.variant?.name === v.name;
+                            return (
+                              <button
+                                key={v.name}
+                                type="button"
+                                onClick={() => handleSelectCartVariant(key, v)}
+                                className={cn(
+                                  'h-6 px-2 rounded-md border text-[10px] font-semibold cursor-pointer',
+                                  active
+                                    ? 'bg-emerald-600 border-emerald-600 text-white'
+                                    : 'bg-[var(--bg-app)] border-[var(--border-main)] text-[var(--text-main)]'
+                                )}
+                              >
+                                {v.name}
+                                {v.priceDelta !== 0 &&
+                                  ` (${v.priceDelta > 0 ? '+' : ''}${formatRupiah(v.priceDelta)})`}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+
+                {/* Quick Add Menu Drawer */}
+                {showAddMenuDrawer && purchasableCatalog.length > 0 && (
+                  <div className="p-2.5 rounded-xl bg-[var(--bg-card)] border border-emerald-500/30 space-y-2 max-h-52 overflow-y-auto">
+                    <p className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400">
+                      Tambah menu lain dari {resolvedStoreName}:
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                      {purchasableCatalog.map((catItem) => {
+                        const catType = inferMenuCategory(catItem);
+                        return (
+                          <button
+                            key={catItem.id}
+                            type="button"
+                            onClick={() => handleAddCatalogItem(catItem)}
+                            className="p-2 rounded-lg bg-[var(--bg-app)] border border-[var(--border-main)] hover:border-emerald-500/40 flex items-center justify-between gap-2 text-left cursor-pointer"
+                          >
+                            <div className="min-w-0">
+                              <p className="text-[11px] font-bold text-[var(--text-main)] truncate">
+                                {catItem.title}
+                              </p>
+                              <p className="text-[10px] text-[var(--text-muted)]">
+                                {catType} · {formatRupiah(catItem.price)}
+                              </p>
+                            </div>
+                            <span className="w-6 h-6 rounded-md bg-emerald-600 text-white flex items-center justify-center shrink-0">
+                              <Plus size={12} />
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
+                )}
+
+                {/* Order Notes right in the cart */}
+                <div className="pt-2 border-t border-[var(--border-main)] space-y-1">
+                  <label className="text-[10px] font-bold text-[var(--text-muted)] block">
+                    Catatan Pesanan (mis. level pedas, tanpa bawang, request khusus)
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={300}
+                    value={notes}
+                    onChange={(e) => setNotes(e.target.value)}
+                    placeholder="Tulis catatan pesanan untuk penjual (opsional)..."
+                    className="w-full h-8 px-3 rounded-lg bg-[var(--bg-card)] border border-[var(--border-main)] text-[11px] text-[var(--text-main)]"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Promo Picker & Input */}
+            <div className="p-3 rounded-2xl bg-[var(--bg-app)] border border-[var(--border-main)] space-y-2">
+              <label className="font-bold text-[var(--text-muted)] flex items-center gap-1.5">
+                <Tag size={12} className="text-emerald-500" />
+                <span>Promo &amp; Kode Diskon</span>
+              </label>
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={promoInput}
+                  onChange={(e) => setPromoInput(e.target.value.toUpperCase())}
+                  placeholder="Masukkan kode promo (mis. POHEMAT)"
+                  className="flex-1 h-9 px-3 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-main)] font-mono uppercase"
+                />
+                <button
+                  type="button"
+                  onClick={() => handleApplyPromoCode()}
+                  className="h-9 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold cursor-pointer shrink-0"
+                >
+                  Terapkan
+                </button>
+              </div>
+              {activePromos.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {activePromos.map((p) => {
+                    const isActive = appliedPromo?.code === p.code;
+                    const pEval = calculatePromoDiscount(rawSubtotalPreview, estimatedShippingRp, p);
+                    return (
+                      <button
+                        key={p.code}
+                        type="button"
+                        onClick={() => handleApplyPromoCode(isActive ? '' : p.code)}
+                        className={cn(
+                          'px-2.5 py-1 rounded-lg border text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer transition-colors',
+                          isActive
+                            ? 'bg-emerald-600 border-emerald-600 text-white'
+                            : pEval.eligible
+                              ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/20'
+                              : 'bg-[var(--bg-card)] border-[var(--border-main)] text-[var(--text-muted)]'
+                        )}
+                      >
+                        <Tag size={10} />
+                        <span>{p.code}</span>
+                        <span className="opacity-80">
+                          · {p.badge || (p.type === 'percent' ? `-${p.value}%` : `-${formatRupiah(p.value)}`)}
+                        </span>
+                      </button>
+                    );
+                  })}
                 </div>
               )}
-
-              {(item.storeAddress || item.storeHours || minQty > 1) && (
-                <div className="pt-2 border-t border-[var(--border-main)] flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-[var(--text-muted)]">
-                  {item.storeAddress && (
-                    <span className="inline-flex items-center gap-1">
-                      <MapPin size={10} className="text-emerald-500 shrink-0" />
-                      {item.storeAddress}
-                    </span>
+              {promoMessage && (
+                <p
+                  className={cn(
+                    'text-[10px] font-semibold',
+                    promoMessage.tone === 'ok'
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : 'text-amber-600 dark:text-amber-400'
                   )}
-                  {item.storeHours && (
-                    <span className="inline-flex items-center gap-1">
-                      <Clock size={10} className="text-emerald-500 shrink-0" />
-                      Buka {item.storeHours}
-                    </span>
-                  )}
-                  {minQty > 1 && <span className="font-semibold text-amber-600 dark:text-amber-400">Min. order {minQty}</span>}
-                </div>
+                >
+                  {promoMessage.text}
+                </p>
+              )}
+              {!promoMessage && appliedPromo && !promoEval.eligible && (
+                <p className="text-[10px] font-semibold text-amber-600 dark:text-amber-400">
+                  Kode {appliedPromo.code}: {promoEval.reason}
+                </p>
               )}
             </div>
 
@@ -833,13 +1538,20 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
             <div className="space-y-2">
               <label className="font-bold text-[var(--text-muted)] block">Pengiriman / Serah Terima</label>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                {SHIPPING_OPTIONS.map((opt) => {
+                {visibleShippingOptions.map((opt) => {
                   const active = shippingMethod === opt.id;
+                  const showLocalFee =
+                    opt.id === 'Kurir Lokal (Pesan-Antar)' && Number(storeLocalDeliveryFee || 0) > 0;
                   return (
                     <button
                       type="button"
                       key={opt.id}
-                      onClick={() => setShippingMethod(opt.id)}
+                      onClick={() => {
+                        setShippingMethod(opt.id);
+                        if (selectedMethod === 'cash_on_pickup' && !isPickupShippingMethod(opt.id)) {
+                          setSelectedMethod('qris');
+                        }
+                      }}
                       className={cn(
                         'p-2.5 rounded-xl border text-left transition-all cursor-pointer',
                         active
@@ -847,29 +1559,170 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
                           : 'bg-[var(--bg-app)] border-[var(--border-main)] text-[var(--text-muted)] hover:border-emerald-500/50'
                       )}
                     >
-                      <p className="font-bold text-xs text-[var(--text-main)]">{opt.id}</p>
+                      <div className="flex items-center justify-between gap-1.5">
+                        <p className="font-bold text-xs text-[var(--text-main)]">{opt.id}</p>
+                        {opt.isFree && (
+                          <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[9px] font-bold">
+                            Gratis
+                          </span>
+                        )}
+                        {showLocalFee && (
+                          <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-600 dark:text-amber-400 text-[9px] font-bold">
+                            Est. {formatRupiah(Number(storeLocalDeliveryFee))}
+                          </span>
+                        )}
+                      </div>
                       <p className="text-[10px] leading-snug mt-0.5">{opt.desc}</p>
                     </button>
                   );
                 })}
               </div>
-              {(shippingMethod === 'Kurir Lokal' || shippingMethod === 'Ekspedisi') && (
-                <textarea
-                  rows={2}
-                  required
-                  value={shippingAddress}
-                  onChange={(e) => setShippingAddress(e.target.value)}
-                  placeholder="Alamat lengkap pengiriman (Desa/Kel, Kecamatan, patokan)..."
-                  className="w-full px-3 py-2 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-[var(--text-main)]"
-                />
+
+              {shippingMethod === 'Ambil di Sekretariat' && (
+                <div className="p-3 rounded-xl bg-amber-500/5 border border-amber-500/25 space-y-1.5">
+                  <label className="text-[11px] font-bold text-amber-700 dark:text-amber-300 flex items-center gap-1.5">
+                    <Clock size={12} />
+                    <span>Pilih Jadwal / Slot Pengambilan (Gratis)</span>
+                  </label>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                    {PO_BATCH_SLOTS.map((slot) => {
+                      const active = poBatchSlot === slot;
+                      return (
+                        <button
+                          key={slot}
+                          type="button"
+                          onClick={() => setPoBatchSlot(slot)}
+                          className={cn(
+                            'px-2.5 py-2 rounded-lg border text-left text-[11px] font-semibold transition-colors cursor-pointer',
+                            active
+                              ? 'bg-amber-500/20 border-amber-500 text-amber-800 dark:text-amber-200'
+                              : 'bg-[var(--bg-card)] border-[var(--border-main)] text-[var(--text-muted)] hover:border-amber-500/40'
+                          )}
+                        >
+                          {slot}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
               )}
-              <input
-                type="text"
-                value={notes}
-                onChange={(e) => setNotes(e.target.value)}
-                placeholder="Catatan untuk penjual (opsional: ukuran, warna, dll.)"
-                className="w-full h-9 px-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-[var(--text-main)]"
-              />
+
+              {shippingMethod === 'Ambil di Toko / Rumah Penjual' && (
+                <div className="p-3 rounded-xl bg-emerald-500/5 border border-emerald-500/25 space-y-1 text-[11px]">
+                  <p className="font-bold text-emerald-700 dark:text-emerald-300 flex items-center gap-1.5">
+                    <MapPin size={12} />
+                    <span>Gratis — Ambil Langsung di Alamat Toko</span>
+                  </p>
+                  {resolvedStoreAddress && (
+                    <p className="text-[var(--text-main)]">{resolvedStoreAddress}</p>
+                  )}
+                  {resolvedOpenHours && (
+                    <p className="text-[var(--text-muted)] flex items-center gap-1">
+                      <Clock size={11} className="text-emerald-500" />
+                      <span>Jam Buka: {resolvedOpenHours}</span>
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {isDeliveryShippingMethod(shippingMethod) && (
+                <div className="p-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] space-y-2.5">
+                  <div>
+                    <label className="block text-[10px] font-bold text-[var(--text-muted)] mb-1">
+                      Alamat Lengkap Pengiriman <span className="text-rose-500">*</span>
+                    </label>
+                    <textarea
+                      rows={2}
+                      required
+                      maxLength={500}
+                      value={shippingAddress}
+                      onChange={(e) => setShippingAddress(e.target.value)}
+                      placeholder="Desa/Kel, Kecamatan, RT/RW, nomor rumah, kota/kabupaten..."
+                      className="w-full px-3 py-2 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-main)]"
+                    />
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[10px] font-bold text-[var(--text-muted)] mb-1">
+                        Patokan Lokasi / Link Google Maps (opsional)
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={400}
+                        value={locationLandmark}
+                        onChange={(e) => setLocationLandmark(e.target.value)}
+                        placeholder="Dekat masjid / link maps.google..."
+                        className="w-full h-9 px-3 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-main)]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold text-[var(--text-muted)] mb-1">
+                        Catatan untuk Kurir (opsional)
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={400}
+                        value={courierNote}
+                        onChange={(e) => setCourierNote(e.target.value)}
+                        placeholder="Mis. pagar hijau, hubungi saat sampai"
+                        className="w-full h-9 px-3 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-main)]"
+                      />
+                    </div>
+                  </div>
+                  <div className="space-y-1.5">
+                    <label className="block text-[10px] font-bold text-[var(--text-muted)]">
+                      Waktu Pengantaran
+                    </label>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setDeliveryScheduleType('now')}
+                        className={cn(
+                          'px-2.5 py-2 rounded-lg border text-left text-[11px] font-semibold cursor-pointer',
+                          deliveryScheduleType === 'now'
+                            ? 'bg-emerald-500/15 border-emerald-500 text-emerald-700 dark:text-emerald-300'
+                            : 'bg-[var(--bg-card)] border-[var(--border-main)] text-[var(--text-muted)]'
+                        )}
+                      >
+                        Kirim Sekarang / Sesuai Jam Buka
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDeliveryScheduleType('po_schedule')}
+                        className={cn(
+                          'px-2.5 py-2 rounded-lg border text-left text-[11px] font-semibold cursor-pointer',
+                          deliveryScheduleType === 'po_schedule'
+                            ? 'bg-amber-500/15 border-amber-500 text-amber-700 dark:text-amber-300'
+                            : 'bg-[var(--bg-card)] border-[var(--border-main)] text-[var(--text-muted)]'
+                        )}
+                      >
+                        Jadwal PO (Pilih Tanggal &amp; Slot)
+                      </button>
+                    </div>
+                    {deliveryScheduleType === 'po_schedule' && (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                        <input
+                          type="date"
+                          value={deliveryDate}
+                          onChange={(e) => setDeliveryDate(e.target.value)}
+                          className="h-9 px-3 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-main)]"
+                        />
+                        <select
+                          value={deliveryTimeSlot}
+                          onChange={(e) => setDeliveryTimeSlot(e.target.value)}
+                          className="h-9 px-3 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-main)]"
+                        >
+                          {DELIVERY_TIME_SLOTS.map((s) => (
+                            <option key={s} value={s}>
+                              {s}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Payment Method Picker */}
@@ -935,26 +1788,67 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
                   );
                 })}
               </div>
+              {selectedMethod === 'cod' && (
+                <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-800 dark:text-amber-200 text-[11px] flex items-start gap-2">
+                  <AlertCircle size={15} className="shrink-0 mt-0.5" />
+                  <span>
+                    <strong>Pengingat COD:</strong> Pastikan penerima siap di lokasi &amp; siapkan uang pas sesuai total tagihan saat pesanan tiba.
+                  </span>
+                </div>
+              )}
+              {selectedMethod === 'cash_on_pickup' && (
+                <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-emerald-800 dark:text-emerald-200 text-[11px] flex items-start gap-2">
+                  <CheckCircle2 size={15} className="shrink-0 mt-0.5" />
+                  <span>
+                    <strong>Bayar Tunai saat Ambil:</strong> Pesanan akan langsung diteruskan ke penjual. Siapkan uang pas saat mengambil pesanan.
+                  </span>
+                </div>
+              )}
             </div>
 
             {/* Summary */}
             <div className="p-3.5 rounded-2xl bg-[var(--bg-app)] border border-[var(--border-main)] space-y-1.5">
               <div className="flex justify-between text-[var(--text-muted)]">
-                <span>Subtotal ({quantity} item)</span>
-                <span className="tabular-nums font-semibold text-[var(--text-main)]">{formatRupiah(subtotalPreview)}</span>
+                <span>Subtotal ({totalItemQty} item · {cart.length} menu)</span>
+                <span className="tabular-nums font-semibold text-[var(--text-main)]">
+                  {formatRupiah(rawSubtotalPreview)}
+                </span>
+              </div>
+              {appliedPromo && promoEval.eligible && discountRp > 0 && (
+                <div className="flex justify-between text-emerald-600 dark:text-emerald-400 font-semibold">
+                  <span>Diskon Promo ({appliedPromo.code})</span>
+                  <span className="tabular-nums">-{formatRupiah(discountRp)}</span>
+                </div>
+              )}
+              {appliedPromo && promoEval.eligible && appliedPromo.type === 'shipping' && (
+                <div className="flex justify-between text-emerald-600 dark:text-emerald-400 font-semibold">
+                  <span>Promo Ongkir ({appliedPromo.code})</span>
+                  <span className="tabular-nums">Subsidi s.d. {formatRupiah(appliedPromo.value)}</span>
+                </div>
+              )}
+              <div className="flex justify-between text-[var(--text-muted)]">
+                <span>Pengiriman ({shippingMethod})</span>
+                <span className="tabular-nums">
+                  {isPickupShippingMethod(shippingMethod) || shippingMethod === 'Layanan Digital'
+                    ? 'Gratis (Rp 0)'
+                    : 'Koordinasi penjual'}
+                </span>
               </div>
               {serviceFeePreview > 0 && (
                 <div className="flex justify-between text-[var(--text-muted)]">
                   <span>Biaya Layanan (Gateway Otomatis)</span>
-                  <span className="tabular-nums font-semibold text-[var(--text-main)]">{formatRupiah(serviceFeePreview)}</span>
+                  <span className="tabular-nums font-semibold text-[var(--text-main)]">
+                    {formatRupiah(serviceFeePreview)}
+                  </span>
                 </div>
               )}
-              {(selectedMethod === 'bank_transfer' || selectedMethod === 'ewallet') && subtotalPreview > 0 && (
-                <div className="flex justify-between text-[var(--text-muted)]">
-                  <span>Kode Unik Verifikasi</span>
-                  <span className="tabular-nums">Otomatis saat invoice dibuat</span>
-                </div>
-              )}
+              {(selectedMethod === 'bank_transfer' || selectedMethod === 'ewallet') &&
+                netSubtotalPreview > 0 && (
+                  <div className="flex justify-between text-[var(--text-muted)]">
+                    <span>Kode Unik Verifikasi</span>
+                    <span className="tabular-nums">Otomatis saat invoice dibuat</span>
+                  </div>
+                )}
               <div className="pt-2 border-t border-[var(--border-main)] flex justify-between items-center">
                 <span className="font-bold">Total Bayar</span>
                 <span className="text-lg font-black text-emerald-600 dark:text-emerald-400 tabular-nums">
@@ -963,47 +1857,133 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
               </div>
             </div>
 
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={onClose}
-                className="h-10 px-4 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] font-semibold text-[var(--text-muted)] cursor-pointer"
-              >
-                Batal
-              </button>
-              <button
-                type="submit"
-                disabled={isCreating}
-                className="h-10 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold inline-flex items-center gap-2 disabled:opacity-50 cursor-pointer"
-              >
-                {isCreating ? <Loader2 size={15} className="animate-spin" /> : <ShieldCheck size={15} />}
-                <span>{isCreating ? 'Membuat Tagihan...' : 'Buat Tagihan & Bayar'}</span>
-              </button>
+            <div className="flex flex-wrap justify-between items-center gap-2">
+              {resolvedSellerWa ? (
+                <a
+                  href={buildDirectCheckoutWaUrl()}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="h-10 px-4 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/25 text-emerald-600 dark:text-emerald-400 font-bold inline-flex items-center gap-1.5"
+                >
+                  <MessageCircle size={15} />
+                  <span>Pesan Langsung WA Penjual</span>
+                </a>
+              ) : (
+                <span />
+              )}
+              <div className="flex items-center gap-2 ml-auto">
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="h-10 px-4 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] font-semibold text-[var(--text-muted)] cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={isCreating}
+                  className="h-10 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold inline-flex items-center gap-2 disabled:opacity-50 cursor-pointer"
+                >
+                  {isCreating ? (
+                    <Loader2 size={15} className="animate-spin" />
+                  ) : (
+                    <ShieldCheck size={15} />
+                  )}
+                  <span>{isCreating ? 'Membuat Tagihan...' : 'Buat Tagihan & Bayar'}</span>
+                </button>
+              </div>
             </div>
           </form>
         ) : activeOrder ? (
           <div className="p-5 overflow-y-auto space-y-4 text-xs">
-            {/* Status & Countdown */}
-            <div className="flex flex-wrap items-center justify-between gap-2 p-3.5 rounded-2xl bg-[var(--bg-app)] border border-[var(--border-main)]">
-              <div className="space-y-1">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <span className={cn('px-2.5 py-0.5 rounded-md border text-[10px] font-bold', statusMeta.className)}>
-                    {statusMeta.label}
-                  </span>
-                  <span className="text-[11px] font-semibold text-[var(--text-muted)]">
-                    {PAYMENT_METHOD_LABELS[activeOrder.paymentMethod]}
-                  </span>
+            {/* Store Identity Strip inside Invoice */}
+            <div className="flex flex-wrap items-center justify-between gap-2.5 p-3 rounded-2xl bg-[var(--bg-app)] border border-[var(--border-main)]">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <StoreLogoAvatar
+                  logoUrl={activeOrder.storeLogoUrl || resolvedStoreLogoUrl}
+                  storeName={activeOrder.storeName || activeOrder.sellerPimpinan || resolvedStoreName}
+                  size="md"
+                  rounded="squircle"
+                />
+                <div className="min-w-0">
+                  <p className="font-black text-sm text-[var(--text-main)] truncate">
+                    {normalizeStoreNameSpelling(
+                      activeOrder.storeName || activeOrder.sellerPimpinan || resolvedStoreName
+                    )}
+                  </p>
+                  {(activeOrder.commissionOrigin || resolvedCommissionOrigin) && (
+                    <p className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 truncate">
+                      {activeOrder.commissionOrigin || resolvedCommissionOrigin}
+                    </p>
+                  )}
+                  <p className="text-[10px] text-[var(--text-muted)] truncate">
+                    {activeOrder.shippingMethod}
+                    {activeOrder.poBatchSlot ? ` · ${activeOrder.poBatchSlot}` : ''}
+                  </p>
                 </div>
-                <p className="text-[11px] text-[var(--text-muted)]">
-                  Dibuat: {formatOrderDate(activeOrder.createdAt)}
-                </p>
               </div>
-              {remainingText && (
-                <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-500/10 border border-amber-500/25 text-amber-600 dark:text-amber-400 font-mono font-bold text-xs">
-                  <Clock size={13} />
-                  <span>{remainingText}</span>
+              <button
+                type="button"
+                onClick={() => setIsLpjReceiptOpen(true)}
+                className="h-8 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+              >
+                <Printer size={13} />
+                <span>Nota Digital Siap LPJ</span>
+              </button>
+            </div>
+
+            {/* Status & Countdown */}
+            <div className="p-3.5 rounded-2xl bg-[var(--bg-app)] border border-[var(--border-main)] space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className={cn('px-2.5 py-0.5 rounded-md border text-[10px] font-bold', statusMeta.className)}>
+                      {statusMeta.label}
+                    </span>
+                    <span className="text-[11px] font-semibold text-[var(--text-muted)]">
+                      {PAYMENT_METHOD_LABELS[activeOrder.paymentMethod]}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-[var(--text-muted)]">
+                    Dibuat: {formatOrderDate(activeOrder.createdAt)}
+                  </p>
                 </div>
-              )}
+                {remainingText && (
+                  <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-500/10 border border-amber-500/25 text-amber-600 dark:text-amber-400 font-mono font-bold text-xs">
+                    <Clock size={13} />
+                    <span>{remainingText}</span>
+                  </div>
+                )}
+              </div>
+              {(() => {
+                const progressIdx = getOrderProgressIndex(displayOrderStatus);
+                if (progressIdx < 0) return null;
+                return (
+                  <div className="grid grid-cols-4 gap-1.5 pt-2 border-t border-[var(--border-main)]">
+                    {ORDER_PROGRESS_STEPS.map((st, idx) => {
+                      const active = idx <= progressIdx;
+                      return (
+                        <div key={st.key} className="space-y-1">
+                          <div
+                            className={cn(
+                              'h-1.5 rounded-full transition-colors',
+                              active ? 'bg-emerald-500' : 'bg-[var(--border-main)]'
+                            )}
+                          />
+                          <p
+                            className={cn(
+                              'text-[9px] font-bold leading-tight',
+                              active ? 'text-emerald-600 dark:text-emerald-400' : 'text-[var(--text-muted)]'
+                            )}
+                          >
+                            {st.label}
+                          </p>
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
             </div>
 
             {warningMsg && (
@@ -1215,31 +2195,37 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
               </div>
             )}
 
-            {/* COD Note */}
-            {activeOrder.paymentMethod === 'cod' && (
-              <div className="p-3.5 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] space-y-1">
-                <p className="font-bold text-xs flex items-center gap-1.5">
-                  <Banknote size={15} className="text-emerald-500" /> Bayar di Tempat (COD)
+            {/* COD / Cash on Pickup Note */}
+            {(activeOrder.paymentMethod === 'cod' || activeOrder.paymentMethod === 'cash_on_pickup') && (
+              <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/30 space-y-1">
+                <p className="font-bold text-xs flex items-center gap-1.5 text-amber-800 dark:text-amber-200">
+                  <Banknote size={15} className="text-amber-600 dark:text-amber-400" />
+                  <span>{PAYMENT_METHOD_LABELS[activeOrder.paymentMethod]}</span>
                 </p>
-                <p className="text-[var(--text-muted)]">
-                  Silakan koordinasikan jadwal pengambilan atau pengantaran dengan penjual. Pembayaran tunai dilakukan saat barang diterima.
+                <p className="text-amber-900/90 dark:text-amber-100/90">
+                  {activeOrder.paymentMethod === 'cod'
+                    ? 'Pastikan penerima siap di lokasi & siapkan uang pas saat pesanan tiba. Klik "Kirim Ringkasan ke WA Penjual" di bawah untuk konfirmasi cepat.'
+                    : 'Silakan ambil pesanan sesuai jadwal pengambilan dan siapkan uang pas saat pembayaran tunai di lokasi.'}
                 </p>
               </div>
             )}
 
-            {paymentConfig?.instructions && activeOrder.paymentMethod !== 'cod' && (
+            {paymentConfig?.instructions &&
+              activeOrder.paymentMethod !== 'cod' &&
+              activeOrder.paymentMethod !== 'cash_on_pickup' && (
               <p className="text-[11px] text-[var(--text-muted)] bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl p-3 leading-relaxed">
                 {paymentConfig.instructions}
               </p>
             )}
 
-            {/* Manual Payment Confirmation Form (STRICT: only for non-gateway, non-COD, non-expired orders) */}
+            {/* Manual Payment Confirmation Form (STRICT: only for non-gateway, non-COD/cash-on-pickup, non-expired orders) */}
             {user &&
               activeOrder.buyerUid === user.uid &&
               !isAutomatedGatewayOrder &&
               !activeOrderExpired &&
               (activeOrder.status === 'menunggu_pembayaran' || activeOrder.status === 'menunggu_verifikasi') &&
-              activeOrder.paymentMethod !== 'cod' && (
+              activeOrder.paymentMethod !== 'cod' &&
+              activeOrder.paymentMethod !== 'cash_on_pickup' && (
                 <form
                   onSubmit={handleSubmitConfirmation}
                   className="p-4 rounded-2xl bg-[var(--bg-app)] border border-[var(--border-main)] space-y-2.5"
@@ -1309,19 +2295,38 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
                 className="h-9 px-4 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/25 text-emerald-600 dark:text-emerald-400 font-bold inline-flex items-center gap-1.5"
               >
                 <MessageCircle size={14} />
-                <span>Hubungi / Kirim Bukti ke WA Penjual</span>
+                <span>Kirim Ringkasan ke WA Penjual</span>
               </a>
-              <button
-                type="button"
-                onClick={onClose}
-                className="h-9 px-4 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] font-bold cursor-pointer"
-              >
-                Tutup
-              </button>
+              <div className="flex items-center gap-2 ml-auto">
+                <button
+                  type="button"
+                  onClick={() => setIsLpjReceiptOpen(true)}
+                  className="h-9 px-3.5 rounded-xl bg-[var(--bg-app)] border border-emerald-500/35 text-emerald-600 dark:text-emerald-400 font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Printer size={13} />
+                  <span>Cetak Nota LPJ</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="h-9 px-4 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] font-bold cursor-pointer"
+                >
+                  Tutup
+                </button>
+              </div>
             </div>
           </div>
         ) : null}
       </div>
+
+      <MarketplaceLpjReceiptModal
+        isOpen={isLpjReceiptOpen}
+        onClose={() => setIsLpjReceiptOpen(false)}
+        order={activeOrder}
+        storeLogoUrl={activeOrder?.storeLogoUrl || resolvedStoreLogoUrl}
+        storeName={activeOrder?.storeName || activeOrder?.sellerPimpinan || resolvedStoreName}
+        commissionOrigin={activeOrder?.commissionOrigin || resolvedCommissionOrigin}
+      />
     </div>
   );
 };

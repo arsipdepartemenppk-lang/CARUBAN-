@@ -29,8 +29,97 @@ export interface DetectedStoreProductItem {
   promoBadge?: string;
 }
 
+export type MarketplaceMenuCategory = 'Satuan' | 'Paket' | 'Promo';
+
+export interface MarketplaceStorePromo {
+  code: string;
+  title: string;
+  description: string;
+  type: 'fixed' | 'percent' | 'shipping';
+  value: number;
+  minOrder: number;
+  active: boolean;
+  badge?: string;
+}
+
+export type OrderSystemType = 'PO' | 'Ready';
+
+export interface StoreDocument {
+  id: string;
+  slug?: string;
+  name: string;
+  logoUrl: string;
+  bannerUrl?: string;
+  commissionOrigin: string;
+  location: string;
+  address?: string;
+  openHours: string;
+  hoursNote?: string;
+  whatsapp: string;
+  orderSystem: OrderSystemType;
+  websiteUrl: string;
+  lastSyncedAt: string;
+  sellerUid: string;
+  sellerName: string;
+  tingkat: MarketplaceTingkat;
+  banom: MarketplaceBanom;
+  category: MarketplaceCategory;
+  deliveryOptions?: string[];
+  supportsCod?: boolean;
+  codMaxAmount?: number;
+  codAreas?: string;
+  localDeliveryFee?: number;
+  roadshowEnabled?: boolean;
+  description?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface StoreSubItemDocument {
+  id: string;
+  code?: string;
+  title: string;
+  menuCategory: 'Satuan' | 'Paket';
+  price: number;
+  normalPrice?: number;
+  unit: string;
+  status: MarketplaceStatus;
+  imageUrl?: string;
+  description?: string;
+  itemsText?: string;
+  promoBadge?: string;
+  category?: MarketplaceCategory;
+  stock?: number;
+  updatedAt?: string;
+}
+
+export interface StoreSubPromoDocument {
+  id: string;
+  title: string;
+  code: string;
+  type: 'fixed' | 'percent' | 'shipping';
+  value: number;
+  minOrder: number;
+  description: string;
+  badge?: string;
+  active: boolean;
+  updatedAt?: string;
+}
+
 export interface MarketplaceItem {
   id: string;
+  storeId?: string;
+  storeLogoUrl?: string;
+  storeBannerUrl?: string;
+  commissionOrigin?: string;
+  orderSystem?: OrderSystemType;
+  code?: string;
+  storeSlug?: string;
+  menuCategory?: MarketplaceMenuCategory;
+  normalPrice?: number;
+  itemsText?: string;
+  promoCode?: string;
+  isCatalogSeed?: boolean;
   title: string;
   category: MarketplaceCategory;
   price: number;
@@ -60,27 +149,41 @@ export interface MarketplaceItem {
   updatedAt: string;
 }
 
+export interface MarketplaceCartEntry {
+  item: MarketplaceItem;
+  variant?: MarketplaceProductVariant | null;
+  quantity: number;
+}
+
 export type PaymentMethodId =
   | 'midtrans'
   | 'xendit'
   | 'qris'
   | 'bank_transfer'
   | 'ewallet'
-  | 'cod';
+  | 'cod'
+  | 'cash_on_pickup';
 
 export type PaymentProvider = 'midtrans' | 'xendit' | 'manual';
 
 export type ShippingMethod =
   | 'Ambil di Sekretariat'
+  | 'Ambil di Toko / Rumah Penjual'
+  | 'Kurir Lokal (Pesan-Antar)'
   | 'Kurir Lokal'
+  | 'Kurir Instan / Ojek Online'
   | 'Ekspedisi'
+  | 'Titip Drop Roadshow'
   | 'Layanan Digital';
+
+export type DeliveryScheduleType = 'now' | 'po_schedule';
 
 export type MarketplaceOrderStatus =
   | 'menunggu_pembayaran'
   | 'menunggu_verifikasi'
   | 'lunas'
   | 'diproses'
+  | 'siap_diambil'
   | 'selesai'
   | 'kedaluwarsa'
   | 'dibatalkan';
@@ -219,6 +322,11 @@ export interface MarketplaceOrder {
   buyerPhone: string;
   shippingMethod: ShippingMethod;
   shippingAddress?: string;
+  locationLandmark?: string;
+  courierNote?: string;
+  deliveryScheduleType?: DeliveryScheduleType;
+  deliveryDate?: string;
+  deliveryTimeSlot?: string;
   notes?: string;
   unitPrice: number;
   quantity: number;
@@ -250,32 +358,93 @@ export interface MarketplaceOrder {
   payment_channel?: string;
   payment_ref_id?: string;
   ledger_status?: OrderLedgerStatus;
+  storeId?: string;
+  storeName?: string;
+  storeLogoUrl?: string;
+  commissionOrigin?: string;
+  poBatchSlot?: string;
+  promoCode?: string;
+  discountAmountRp?: number;
   createdAt: string;
   updatedAt: string;
 }
 
 export const MANUAL_DELIVERY_OPTIONS = [
-  'Ambil di Toko / Sekretariat',
-  'Antar Kurir Lokal',
-  'Bayar di Tempat (COD)',
-  'Ekspedisi Luar Kota',
-  'Pre-Order Acara',
+  'Ambil di Sekretariat',
+  'Ambil di Toko / Rumah Penjual',
+  'Kurir Lokal (Pesan-Antar)',
+  'Kurir Instan / Ojek Online',
+  'Ekspedisi',
+  'Titip Drop Roadshow',
 ] as const;
 
-export const SHIPPING_OPTIONS: { id: ShippingMethod; desc: string }[] = [
-  { id: 'Ambil di Sekretariat', desc: 'Gratis — ambil langsung di sekretariat pimpinan' },
-  { id: 'Kurir Lokal', desc: 'Antar area Kabupaten Cirebon (ongkir koordinasi penjual)' },
-  { id: 'Ekspedisi', desc: 'JNE / J&T / SiCepat (ongkir koordinasi penjual)' },
-  { id: 'Layanan Digital', desc: 'Untuk jasa desain, file, atau dokumen digital' },
+export const PO_BATCH_SLOTS = [
+  'Sesi 1 (07:00 - 12:00 WIB)',
+  'Sesi 2 (15:30 - 21:00 WIB)',
+  'Jumat Sesi 1 (07:00 - 11:30 WIB)',
+  'Batch Berikutnya / Koordinasi WA',
+] as const;
+
+export const DELIVERY_TIME_SLOTS = [
+  'Slot Pagi (07:00 - 12:00 WIB)',
+  'Slot Sore (15:30 - 21:00 WIB)',
+] as const;
+
+export function isDeliveryShippingMethod(method: ShippingMethod): boolean {
+  return (
+    method === 'Kurir Lokal (Pesan-Antar)' ||
+    method === 'Kurir Lokal' ||
+    method === 'Kurir Instan / Ojek Online' ||
+    method === 'Ekspedisi'
+  );
+}
+
+export function isPickupShippingMethod(method: ShippingMethod): boolean {
+  return method === 'Ambil di Sekretariat' || method === 'Ambil di Toko / Rumah Penjual';
+}
+
+export const SHIPPING_OPTIONS: { id: ShippingMethod; desc: string; isFree?: boolean }[] = [
+  {
+    id: 'Ambil di Sekretariat',
+    desc: 'Gratis — pilih jadwal/slot pengambilan di sekretariat',
+    isFree: true,
+  },
+  {
+    id: 'Ambil di Toko / Rumah Penjual',
+    desc: 'Gratis — ambil langsung ke alamat toko sesuai jam buka',
+    isFree: true,
+  },
+  {
+    id: 'Kurir Lokal (Pesan-Antar)',
+    desc: 'Antar area sekitar / Kab. Cirebon (ongkir tetap atau koordinasi penjual)',
+  },
+  {
+    id: 'Kurir Instan / Ojek Online',
+    desc: 'GoSend / GrabExpress / Maxim — diatur pembeli atau penjual',
+  },
+  {
+    id: 'Ekspedisi',
+    desc: 'JNE / J&T / SiCepat (ongkir koordinasi penjual)',
+  },
+  {
+    id: 'Titip Drop Roadshow',
+    desc: 'Titip pengantaran saat ada jadwal kunjungan pimpinan',
+  },
+  {
+    id: 'Layanan Digital',
+    desc: 'Untuk jasa desain, file, atau dokumen digital',
+    isFree: true,
+  },
 ];
 
 export const PAYMENT_METHOD_LABELS: Record<PaymentMethodId, string> = {
-  xendit: 'Xendit (Gateway Utama Sementara)',
+  xendit: 'Xendit (Gateway Otomatis)',
   midtrans: 'Gateway Otomatis (Midtrans)',
-  qris: 'QRIS',
+  qris: 'QRIS Resmi',
   bank_transfer: 'Transfer Bank',
   ewallet: 'E-Wallet',
-  cod: 'Bayar di Tempat (COD)',
+  cod: 'COD (Bayar di Tempat)',
+  cash_on_pickup: 'Bayar Tunai saat Ambil',
 };
 
 export const ORDER_STATUS_META: Record<
@@ -283,7 +452,7 @@ export const ORDER_STATUS_META: Record<
   { label: string; className: string }
 > = {
   menunggu_pembayaran: {
-    label: 'Menunggu Pembayaran',
+    label: 'Menunggu Konfirmasi',
     className: 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/25',
   },
   menunggu_verifikasi: {
@@ -298,6 +467,10 @@ export const ORDER_STATUS_META: Record<
     label: 'Diproses',
     className: 'bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border-indigo-500/25',
   },
+  siap_diambil: {
+    label: 'Siap Diambil / Dalam Pengantaran',
+    className: 'bg-teal-500/10 text-teal-600 dark:text-teal-400 border-teal-500/25',
+  },
   selesai: {
     label: 'Selesai',
     className: 'bg-emerald-600/15 text-emerald-700 dark:text-emerald-300 border-emerald-600/30',
@@ -311,6 +484,30 @@ export const ORDER_STATUS_META: Record<
     className: 'bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-500/25',
   },
 };
+
+export const ORDER_PROGRESS_STEPS: { key: 'confirm' | 'process' | 'ready' | 'done'; label: string }[] = [
+  { key: 'confirm', label: 'Menunggu Konfirmasi' },
+  { key: 'process', label: 'Diproses' },
+  { key: 'ready', label: 'Siap Diambil / Diantar' },
+  { key: 'done', label: 'Selesai' },
+];
+
+export function getOrderProgressIndex(status: MarketplaceOrderStatus): number {
+  switch (status) {
+    case 'menunggu_pembayaran':
+    case 'menunggu_verifikasi':
+    case 'lunas':
+      return 0;
+    case 'diproses':
+      return 1;
+    case 'siap_diambil':
+      return 2;
+    case 'selesai':
+      return 3;
+    default:
+      return -1;
+  }
+}
 
 export const DEFAULT_PAYMENT_CONFIG: Omit<MarketplacePaymentConfig, 'updatedAt' | 'updatedBy'> = {
   qrisPayload: '',

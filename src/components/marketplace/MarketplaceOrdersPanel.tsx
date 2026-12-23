@@ -14,6 +14,7 @@ import {
   Trash2,
   X,
   Save,
+  Printer,
 } from 'lucide-react';
 import { deleteDoc, doc, updateDoc } from 'firebase/firestore';
 import { db, auth } from '../../firebase';
@@ -21,14 +22,20 @@ import { authFetch } from '../../utils/authFetch';
 import { handleFirestoreError, OperationType } from '../../utils/firebaseUtils';
 import { useToast } from '../Toast';
 import { cn } from '../../lib/utils';
+import { StoreLogoAvatar } from './StoreLogoAvatar';
+import { MarketplaceLpjReceiptModal } from './MarketplaceLpjReceiptModal';
 import {
   formatOrderDate,
   formatRupiah,
+  getOrderProgressIndex,
+  isDeliveryShippingMethod,
   isOrderExpired,
   isSafeHttpUrl,
   normalizeWhatsApp,
+  ORDER_PROGRESS_STEPS,
   ORDER_STATUS_META,
   PAYMENT_METHOD_LABELS,
+  PO_BATCH_SLOTS,
   SHIPPING_OPTIONS,
   type MarketplaceOrder,
   type MarketplaceOrderStatus,
@@ -61,18 +68,21 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
   const [editBuyerName, setEditBuyerName] = useState('');
   const [editBuyerPhone, setEditBuyerPhone] = useState('');
   const [editShippingMethod, setEditShippingMethod] = useState<ShippingMethod>('Ambil di Sekretariat');
+  const [editPoBatchSlot, setEditPoBatchSlot] = useState<string>(PO_BATCH_SLOTS[0]);
   const [editShippingAddress, setEditShippingAddress] = useState('');
   const [editNotes, setEditNotes] = useState('');
   const [editSellerNote, setEditSellerNote] = useState('');
   const [savingEdit, setSavingEdit] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<MarketplaceOrder | null>(null);
   const [deletingOrder, setDeletingOrder] = useState(false);
+  const [lpjOrder, setLpjOrder] = useState<MarketplaceOrder | null>(null);
 
   const openEditModal = (order: MarketplaceOrder) => {
     setEditingOrder(order);
     setEditBuyerName(order.buyerName || '');
     setEditBuyerPhone(order.buyerPhone || '');
     setEditShippingMethod(order.shippingMethod || 'Ambil di Sekretariat');
+    setEditPoBatchSlot(order.poBatchSlot || PO_BATCH_SLOTS[0]);
     setEditShippingAddress(order.shippingAddress || '');
     setEditNotes(order.notes || '');
     setEditSellerNote(order.sellerNote || '');
@@ -144,10 +154,10 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
       return;
     }
     if (
-      (editShippingMethod === 'Kurir Lokal' || editShippingMethod === 'Ekspedisi') &&
+      isDeliveryShippingMethod(editShippingMethod) &&
       cleanAddress.length < 5
     ) {
-      showToast('Alamat pengiriman wajib diisi minimal 5 karakter untuk metode kurir/ekspedisi.', 'error');
+      showToast('Alamat pengiriman wajib diisi minimal 5 karakter untuk layanan antar.', 'error');
       return;
     }
 
@@ -158,6 +168,9 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
         buyerName: cleanName,
         buyerPhone: cleanPhone,
         shippingMethod: editShippingMethod,
+        ...(editShippingMethod === 'Ambil di Sekretariat' && editPoBatchSlot
+          ? { poBatchSlot: editPoBatchSlot.slice(0, 120) }
+          : {}),
         shippingAddress: cleanAddress,
         notes: cleanNotes,
         updatedAt: nowIso,
@@ -510,15 +523,61 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
         const contactWa = normalizeWhatsApp(
           mode === 'buyer' ? order.sellerWhatsapp : order.buyerPhone
         );
-        const waText = encodeURIComponent(
-          `Assalamu'alaikum, terkait pesanan Marketplace Pimpinan *${order.orderId}* (${order.itemTitle} x${order.quantity}).`
-        );
+        const scheduleLabel =
+          order.deliveryScheduleType === 'po_schedule'
+            ? `Jadwal PO${order.deliveryDate ? ` (${order.deliveryDate})` : ''}${order.deliveryTimeSlot ? ` · ${order.deliveryTimeSlot}` : ''}`
+            : order.deliveryScheduleType === 'now'
+              ? 'Kirim Sekarang / Sesuai Jam Buka'
+              : order.poBatchSlot || '';
+        const waSummaryLines = [
+          `Assalamu'alaikum, ringkasan pesanan Marketplace Pimpinan *${order.orderId}*:`,
+          `• Produk: ${order.itemTitle}${order.variantName ? ` (${order.variantName})` : ''} x${order.quantity}`,
+          ...(order.promoCode ? [`• Promo: ${order.promoCode}`] : []),
+          `• Total: *${formatRupiah(order.totalAmount)}*`,
+          `• Metode Bayar: ${PAYMENT_METHOD_LABELS[order.paymentMethod]}`,
+          `• Pengiriman: ${order.shippingMethod}${scheduleLabel ? ` (${scheduleLabel})` : ''}`,
+          ...(order.shippingAddress ? [`• Alamat: ${order.shippingAddress}`] : []),
+          ...(order.locationLandmark ? [`• Patokan / Maps: ${order.locationLandmark}`] : []),
+          ...(order.courierNote ? [`• Catatan Kurir: ${order.courierNote}`] : []),
+          ...(order.notes ? [`• Catatan: ${order.notes}`] : []),
+        ];
+        const waText = encodeURIComponent(waSummaryLines.join('\n'));
+        const progressIdx = getOrderProgressIndex(displayStatus);
+        const isPayLaterMethod =
+          order.paymentMethod === 'cod' || order.paymentMethod === 'cash_on_pickup';
 
         return (
           <div
             key={order.orderId}
             className="bg-[var(--bg-card)] border border-[var(--border-main)] rounded-2xl p-4 space-y-3"
           >
+            {progressIdx >= 0 && (
+              <div className="grid grid-cols-4 gap-1.5 pb-2 border-b border-[var(--border-main)]">
+                {ORDER_PROGRESS_STEPS.map((st, idx) => {
+                  const active = idx <= progressIdx;
+                  return (
+                    <div key={st.key} className="space-y-1">
+                      <div
+                        className={cn(
+                          'h-1.5 rounded-full transition-colors',
+                          active ? 'bg-emerald-500' : 'bg-[var(--border-main)]'
+                        )}
+                      />
+                      <p
+                        className={cn(
+                          'text-[9px] sm:text-[10px] font-bold leading-tight truncate',
+                          active
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : 'text-[var(--text-muted)]'
+                        )}
+                      >
+                        {st.label}
+                      </p>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
             <div className="flex flex-wrap items-start justify-between gap-2 pb-2.5 border-b border-[var(--border-main)]">
               <div className="space-y-0.5 min-w-0">
                 <div className="flex items-center gap-2 flex-wrap">
@@ -570,8 +629,19 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
                 </p>
                 <p className="text-[var(--text-muted)]">
                   Pengiriman: <strong className="text-[var(--text-main)]">{order.shippingMethod}</strong>
+                  {scheduleLabel ? ` · ${scheduleLabel}` : ''}
                   {order.shippingAddress ? ` — ${order.shippingAddress}` : ''}
                 </p>
+                {order.locationLandmark && (
+                  <p className="text-[var(--text-muted)]">
+                    Patokan / Maps: <span className="text-[var(--text-main)]">{order.locationLandmark}</span>
+                  </p>
+                )}
+                {order.courierNote && (
+                  <p className="text-[var(--text-muted)]">
+                    Catatan Kurir: <span className="text-[var(--text-main)]">{order.courierNote}</span>
+                  </p>
+                )}
                 {order.notes && (
                   <p className="text-[var(--text-muted)]">Catatan Pembeli: {order.notes}</p>
                 )}
@@ -626,9 +696,21 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
               <div className="p-2.5 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] space-y-1">
                 {mode === 'buyer' ? (
                   <>
-                    <p className="text-[10px] font-bold text-[var(--text-muted)] uppercase">Penjual</p>
-                    <p className="font-bold truncate">{order.sellerPimpinan}</p>
-                    <p className="text-[11px] text-[var(--text-muted)] truncate">{order.sellerName}</p>
+                    <p className="text-[10px] font-bold text-[var(--text-muted)] uppercase">Penjual / Toko</p>
+                    <div className="flex items-center gap-2 min-w-0">
+                      <StoreLogoAvatar
+                        logoUrl={order.storeLogoUrl}
+                        storeName={order.storeName || order.sellerPimpinan}
+                        size="xs"
+                        rounded="squircle"
+                      />
+                      <div className="min-w-0">
+                        <p className="font-bold truncate">{order.storeName || order.sellerPimpinan}</p>
+                        <p className="text-[11px] text-[var(--text-muted)] truncate">
+                          {order.commissionOrigin || order.sellerName}
+                        </p>
+                      </div>
+                    </div>
                   </>
                 ) : (
                   <>
@@ -670,6 +752,14 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
                       : 'Detail Invoice'}
                   </span>
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setLpjOrder(order)}
+                  className="h-8 px-3 rounded-lg bg-emerald-600/10 border border-emerald-500/30 text-emerald-600 dark:text-emerald-400 font-bold inline-flex items-center gap-1.5 hover:bg-emerald-600/20 cursor-pointer"
+                >
+                  <Printer size={12} />
+                  <span>Nota LPJ</span>
+                </button>
                 {contactWa && (
                   <a
                     href={`https://wa.me/${contactWa}?text=${waText}`}
@@ -678,7 +768,7 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
                     className="h-8 px-3 rounded-lg bg-emerald-500/10 border border-emerald-500/25 text-emerald-600 dark:text-emerald-400 font-bold inline-flex items-center gap-1.5"
                   >
                     <MessageCircle size={13} />
-                    <span>{mode === 'buyer' ? 'Chat Penjual' : 'Chat Pembeli'}</span>
+                    <span>{mode === 'buyer' ? 'Kirim Ringkasan ke WA Penjual' : 'Chat Pembeli'}</span>
                   </a>
                 )}
               </div>
@@ -720,7 +810,9 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
                     )}
 
                     {mode === 'buyer' &&
-                      (displayStatus === 'lunas' || displayStatus === 'diproses') && (
+                      (displayStatus === 'lunas' ||
+                        displayStatus === 'diproses' ||
+                        displayStatus === 'siap_diambil') && (
                         <button
                           type="button"
                           disabled={isBusy}
@@ -735,9 +827,11 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
                     {mode === 'seller' &&
                       isAdmin &&
                       !isAutomated &&
-                      ((order.paymentMethod !== 'cod' && displayStatus === 'menunggu_verifikasi') ||
-                        (order.paymentMethod === 'cod' &&
-                          (displayStatus === 'menunggu_pembayaran' || displayStatus === 'diproses'))) && (
+                      ((!isPayLaterMethod && displayStatus === 'menunggu_verifikasi') ||
+                        (isPayLaterMethod &&
+                          (displayStatus === 'menunggu_pembayaran' ||
+                            displayStatus === 'diproses' ||
+                            displayStatus === 'siap_diambil'))) && (
                         <button
                           type="button"
                           disabled={isBusy}
@@ -745,14 +839,14 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
                           className="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold inline-flex items-center gap-1 disabled:opacity-50 cursor-pointer"
                         >
                           <CheckCircle2 size={13} />
-                          <span>{order.paymentMethod === 'cod' ? 'Verifikasi Lunas (Tunai)' : 'Verifikasi Lunas'}</span>
+                          <span>{isPayLaterMethod ? 'Verifikasi Lunas (Tunai)' : 'Verifikasi Lunas'}</span>
                         </button>
                       )}
 
                     {mode === 'seller' &&
                       !isAdmin &&
                       !isAutomated &&
-                      order.paymentMethod !== 'cod' &&
+                      !isPayLaterMethod &&
                       displayStatus === 'menunggu_verifikasi' && (
                         <span className="text-[11px] font-semibold text-sky-600 dark:text-sky-400">
                           Menunggu verifikasi Admin / Bendahara PC
@@ -761,7 +855,7 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
 
                     {mode === 'seller' &&
                       !isAutomated &&
-                      order.paymentMethod !== 'cod' &&
+                      !isPayLaterMethod &&
                       displayStatus === 'menunggu_pembayaran' && (
                         <span className="text-[11px] font-semibold text-amber-600 dark:text-amber-400">
                           Menunggu bukti bayar pembeli
@@ -771,7 +865,7 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
                     {mode === 'seller' &&
                       isAdmin &&
                       order.ledger_status === 'HELD' &&
-                      (displayStatus === 'lunas' || displayStatus === 'diproses') && (
+                      (displayStatus === 'lunas' || displayStatus === 'diproses' || displayStatus === 'siap_diambil') && (
                         <button
                           type="button"
                           disabled={isBusy}
@@ -783,8 +877,8 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
                       )}
 
                     {mode === 'seller' &&
-                      ((displayStatus === 'lunas') ||
-                        (order.paymentMethod === 'cod' && displayStatus === 'menunggu_pembayaran')) && (
+                      (displayStatus === 'lunas' ||
+                        (isPayLaterMethod && displayStatus === 'menunggu_pembayaran')) && (
                         <button
                           type="button"
                           disabled={isBusy}
@@ -795,7 +889,18 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
                         </button>
                       )}
 
-                    {mode === 'seller' && displayStatus === 'diproses' && (
+                    {mode === 'seller' && (displayStatus === 'diproses' || displayStatus === 'lunas') && (
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => handleUpdateStatus(order, 'siap_diambil')}
+                        className="h-8 px-3 rounded-lg bg-teal-600 hover:bg-teal-500 text-white font-bold inline-flex items-center gap-1 disabled:opacity-50 cursor-pointer"
+                      >
+                        <Package size={13} /> Siap Diambil / Diantar
+                      </button>
+                    )}
+
+                    {mode === 'seller' && (displayStatus === 'diproses' || displayStatus === 'siap_diambil') && (
                       <button
                         type="button"
                         disabled={isBusy}
@@ -909,10 +1014,29 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
                 </select>
               </div>
 
+              {editShippingMethod === 'Ambil di Sekretariat' && (
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-bold text-[var(--text-main)]">
+                    Slot Batch PO Pengambilan
+                  </label>
+                  <select
+                    value={editPoBatchSlot}
+                    onChange={(e) => setEditPoBatchSlot(e.target.value)}
+                    className="w-full h-9 px-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-xs text-[var(--text-main)] focus:outline-none focus:border-emerald-500"
+                  >
+                    {PO_BATCH_SLOTS.map((slot) => (
+                      <option key={slot} value={slot}>
+                        {slot}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
               <div className="space-y-1">
                 <label className="block text-[11px] font-bold text-[var(--text-main)]">
                   Alamat / Detail Pengambilan{' '}
-                  {(editShippingMethod === 'Kurir Lokal' || editShippingMethod === 'Ekspedisi') && (
+                  {isDeliveryShippingMethod(editShippingMethod) && (
                     <span className="text-rose-500">*</span>
                   )}
                 </label>
@@ -1021,6 +1145,14 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
           </div>
         </div>
       )}
+      <MarketplaceLpjReceiptModal
+        isOpen={Boolean(lpjOrder)}
+        onClose={() => setLpjOrder(null)}
+        order={lpjOrder}
+        storeLogoUrl={lpjOrder?.storeLogoUrl}
+        storeName={lpjOrder?.storeName || lpjOrder?.sellerPimpinan}
+        commissionOrigin={lpjOrder?.commissionOrigin}
+      />
     </div>
   );
 };

@@ -42,7 +42,16 @@ import {
   PkStrukturItem,
 } from './pkService';
 
-export const TARGET_DRIVE_FOLDER_ID = '1z2m705-gE8pzaXhWwV2VU_y4n-YoWLFx';
+import {
+  attachSpHintsAndDeduplicate,
+  DEFAULT_PK_DRIVE_FOLDER_ID,
+  extractCleanDriveFolderId,
+  type DriveFolderEntry,
+  type ParsedDrivePkRecord as ParserDrivePkRecord,
+  type SpOnlyHint,
+} from '../utils/skDocumentParser';
+
+export const TARGET_DRIVE_FOLDER_ID = DEFAULT_PK_DRIVE_FOLDER_ID;
 export const TARGET_DRIVE_FOLDER_URL = `https://drive.google.com/drive/folders/${TARGET_DRIVE_FOLDER_ID}?usp=drive_link`;
 
 export interface ParsedDrivePkRecord {
@@ -77,13 +86,7 @@ export interface ParsedDrivePkRecord {
 export { normalizeInstitutionMatchKey };
 
 export function extractDriveFolderId(input?: string): string {
-  const raw = (input || '').trim();
-  if (!raw) return TARGET_DRIVE_FOLDER_ID;
-  const folderMatch = raw.match(/\/folders\/([a-zA-Z0-9_-]+)/);
-  if (folderMatch) return folderMatch[1];
-  const idMatch = raw.match(/[?&]id=([a-zA-Z0-9_-]+)/);
-  if (idMatch) return idMatch[1];
-  return raw;
+  return extractCleanDriveFolderId(input, TARGET_DRIVE_FOLDER_ID);
 }
 
 export function evaluateSkActiveStatus(
@@ -124,9 +127,16 @@ function enrichParsedDriveRecord(rec: ParsedDrivePkRecord): ParsedDrivePkRecord 
   };
 }
 
+export interface DriveScanProgressInfo {
+  processed: number;
+  total: number;
+  folderName: string;
+}
+
 export async function scanKomisariatFromDriveFolder(
   folderUrlOrId?: string,
-  refresh = false
+  refresh = false,
+  onProgress?: (info: DriveScanProgressInfo) => void
 ): Promise<{
   folderId: string;
   folderName: string;
@@ -140,32 +150,82 @@ export async function scanKomisariatFromDriveFolder(
   );
   const payload = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(payload?.error || 'Gagal membaca folder SK Google Drive');
+    throw new Error(payload?.error || `Gagal membaca folder SK Google Drive (HTTP ${res.status})`);
   }
-  const records: ParsedDrivePkRecord[] = Array.isArray(payload.records)
-    ? payload.records
-        .filter(
-          (rec: ParsedDrivePkRecord) =>
-            Array.isArray(rec.strukturKepengurusan) &&
-            rec.strukturKepengurusan.length > 0 &&
-            !isPengesahanOnlyRecord({
-              struktur: rec.struktur,
-              strukturKepengurusan: rec.strukturKepengurusan,
-              namaKetua: rec.namaKetua,
-              namaSekretaris: rec.namaSekretaris,
-              nomorSp: rec.nomor_sk,
-              fileSpUrl: rec.fileSpUrl,
-              fileName: rec.driveFileName,
-            })
-        )
-        .map((rec: ParsedDrivePkRecord) => enrichParsedDriveRecord(rec))
-    : [];
+
+  const folderName = String(payload.folderName || 'Folder SK Komisariat');
+  const totalFilesScanned = Number(payload.totalFilesScanned || 0);
+  let skippedWithoutStrukturCount = Number(payload.skippedWithoutStrukturCount || 0);
+  let finalRawRecords: ParsedDrivePkRecord[] = Array.isArray(payload.records) ? payload.records : [];
+
+  if (payload.hasMore && Array.isArray(payload.remainingFiles) && payload.remainingFiles.length > 0) {
+    const remaining: DriveFolderEntry[] = payload.remainingFiles;
+    const accumulatedRaw: ParserDrivePkRecord[] = Array.isArray(payload.rawRecords)
+      ? [...payload.rawRecords]
+      : [];
+    const accumulatedHints: SpOnlyHint[] = Array.isArray(payload.spHints)
+      ? [...payload.spHints]
+      : [];
+
+    let processedCount = Number(payload.processedCount || accumulatedRaw.length);
+    onProgress?.({
+      processed: processedCount,
+      total: totalFilesScanned || processedCount + remaining.length,
+      folderName,
+    });
+
+    const CHUNK_SIZE = 18;
+    for (let i = 0; i < remaining.length; i += CHUNK_SIZE) {
+      const chunk = remaining.slice(i, i + CHUNK_SIZE);
+      const batchRes = await authFetch('/api/drive-pk/parse-batch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ files: chunk }),
+      });
+      const batchData = await batchRes.json().catch(() => ({}));
+      if (!batchRes.ok) {
+        throw new Error(batchData?.error || `Gagal memproses berkas lanjutan Google Drive (HTTP ${batchRes.status})`);
+      }
+      if (Array.isArray(batchData.rawRecords)) {
+        accumulatedRaw.push(...batchData.rawRecords);
+      }
+      if (Array.isArray(batchData.spHints)) {
+        accumulatedHints.push(...batchData.spHints);
+      }
+      skippedWithoutStrukturCount += Number(batchData.skippedWithoutStrukturCount || 0);
+      processedCount += chunk.length;
+      onProgress?.({
+        processed: Math.min(processedCount, totalFilesScanned || processedCount),
+        total: totalFilesScanned || processedCount,
+        folderName,
+      });
+    }
+
+    finalRawRecords = attachSpHintsAndDeduplicate(accumulatedRaw, accumulatedHints);
+  }
+
+  const records: ParsedDrivePkRecord[] = finalRawRecords
+    .filter(
+      (rec: ParsedDrivePkRecord) =>
+        Array.isArray(rec.strukturKepengurusan) &&
+        rec.strukturKepengurusan.length > 0 &&
+        !isPengesahanOnlyRecord({
+          struktur: rec.struktur,
+          strukturKepengurusan: rec.strukturKepengurusan,
+          namaKetua: rec.namaKetua,
+          namaSekretaris: rec.namaSekretaris,
+          nomorSp: rec.nomor_sk,
+          fileSpUrl: rec.fileSpUrl,
+          fileName: rec.driveFileName,
+        })
+    )
+    .map((rec: ParsedDrivePkRecord) => enrichParsedDriveRecord(rec));
 
   return {
     folderId: payload.folderId || folderId,
-    folderName: payload.folderName || 'Folder SK Komisariat',
-    totalFilesScanned: Number(payload.totalFilesScanned || records.length),
-    skippedWithoutStrukturCount: Number(payload.skippedWithoutStrukturCount || 0),
+    folderName,
+    totalFilesScanned: totalFilesScanned || records.length,
+    skippedWithoutStrukturCount,
     records,
   };
 }

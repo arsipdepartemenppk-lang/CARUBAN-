@@ -242,6 +242,12 @@ export const DataMasterPK: React.FC = () => {
   const [driveUrlInput, setDriveUrlInput] = useState(TARGET_DRIVE_FOLDER_URL);
   const [isDriveScanning, setIsDriveScanning] = useState(false);
   const [isDriveSaving, setIsDriveSaving] = useState(false);
+  const [driveScanError, setDriveScanError] = useState<string | null>(null);
+  const [driveScanProgress, setDriveScanProgress] = useState<{
+    processed: number;
+    total: number;
+    folderName: string;
+  } | null>(null);
   const [scannedDriveRecords, setScannedDriveRecords] = useState<ParsedDrivePkRecord[]>([]);
   const [scannedFolderMeta, setScannedFolderMeta] = useState<{
     folderName: string;
@@ -268,8 +274,14 @@ export const DataMasterPK: React.FC = () => {
 
   const handleScanDriveFolder = async (forceRefresh = false) => {
     setIsDriveScanning(true);
+    setDriveScanError(null);
+    setDriveScanProgress(null);
     try {
-      const result = await scanKomisariatFromDriveFolder(driveUrlInput.trim() || TARGET_DRIVE_FOLDER_URL, forceRefresh);
+      const result = await scanKomisariatFromDriveFolder(
+        driveUrlInput.trim() || TARGET_DRIVE_FOLDER_URL,
+        forceRefresh,
+        (prog) => setDriveScanProgress(prog)
+      );
       setScannedDriveRecords(result.records);
       setScannedFolderMeta({
         folderName: result.folderName,
@@ -285,9 +297,12 @@ export const DataMasterPK: React.FC = () => {
         'success'
       );
     } catch (err: any) {
-      showToast('Gagal membaca folder Google Drive: ' + (err?.message || 'error'), 'error');
+      const msg = err?.message || 'Gagal menghubungi server pemindai Google Drive';
+      setDriveScanError(msg);
+      showToast('Gagal membaca folder Google Drive: ' + msg, 'error');
     } finally {
       setIsDriveScanning(false);
+      setDriveScanProgress(null);
     }
   };
 
@@ -2589,11 +2604,31 @@ export const DataMasterPK: React.FC = () => {
                 </div>
               )}
 
+              {driveScanError && (
+                <div className="px-3.5 py-2.5 rounded-xl bg-rose-500/10 border border-rose-500/25 text-xs text-rose-600 dark:text-rose-400 flex items-start justify-between gap-3 shrink-0">
+                  <div className="space-y-0.5">
+                    <p className="font-bold">Gagal memindai folder Google Drive</p>
+                    <p className="text-[11px] opacity-90">{driveScanError}</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleScanDriveFolder(true)}
+                    className="px-2.5 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 font-bold text-[11px] shrink-0 cursor-pointer"
+                  >
+                    Coba Lagi
+                  </button>
+                </div>
+              )}
+
               <div className="flex-1 overflow-y-auto border border-[var(--border-main)] rounded-2xl">
                 {isDriveScanning ? (
                   <div className="py-16 text-center text-xs text-[var(--text-muted)] space-y-2">
                     <Loader2 size={28} className="animate-spin text-teal-500 mx-auto" />
-                    <p className="font-bold text-[var(--text-main)]">Membaca dokumen SK Komisariat &amp; Susunan Pengurus dari Google Drive...</p>
+                    <p className="font-bold text-[var(--text-main)]">
+                      {driveScanProgress
+                        ? `Membaca SK Google Drive (${driveScanProgress.processed}/${driveScanProgress.total} berkas)...`
+                        : 'Membaca dokumen SK Komisariat & Susunan Pengurus dari Google Drive...'}
+                    </p>
                     <p>Mengekstrak Nama Lembaga, Periode Masa Khidmat, Nomor SP (bila ada), dan Struktur Kepengurusan.</p>
                   </div>
                 ) : scannedDriveRecords.length === 0 ? (

@@ -38,7 +38,7 @@ import { isFirebaseIamPermissionError } from './src/utils/firebaseServerErrors';
 import {
   buildPublicVerificationSlug,
   parseFirestoreRestDocument,
-} from './src/utils/publicVerification';
+} from './src/utils/publicVerificationPure';
 import { injectShareMetaTags, resolveShareOrigin } from './src/utils/shareMetaTags';
 import {
   buildGeocodeCandidates,

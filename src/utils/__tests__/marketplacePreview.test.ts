@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   extractImagesFromBundleCode,
+  extractLogoUrlFromHtml,
   extractProductsFromBundleCode,
   extractStorePreviewFromHtml,
   normalizeExternalUrl,
@@ -10,6 +11,7 @@ import {
   looksLikeWebpageUrl,
   normalizeStoreInputUrl,
 } from '../../components/marketplace/MarketplaceImage';
+import { getStoreInitials, normalizeStoreNameSpelling } from '../../data/marketplaceStores';
 
 describe('marketplace store preview helpers', () => {
   it('normalizes valid external store URLs and rejects unsafe schemes', () => {
@@ -164,5 +166,65 @@ describe('marketplace store preview helpers', () => {
     expect(isLikelyIframeEmbeddable('https://wa.me/628123456789')).toBe(false);
     expect(isLikelyIframeEmbeddable('https://cdn.example.com/menu.jpg')).toBe(false);
     expect(isLikelyIframeEmbeddable('javascript:alert(1)')).toBe(false);
+  });
+
+  it('extracts store logo with strict priority: header img > apple-touch-icon > largest favicon > og:image', () => {
+    const base = 'https://rice-bowl.arsipdepartemenppk.workers.dev/';
+    const withHeaderLogo = `
+      <html>
+        <head>
+          <meta property="og:image" content="/og-food.jpg" />
+          <link rel="apple-touch-icon" sizes="180x180" href="/apple-icon.png" />
+          <link rel="icon" sizes="32x32" href="/favicon-32.png" />
+        </head>
+        <body>
+          <header><img src="/img/brand-logo.png" alt="Logo Toko" /></header>
+        </body>
+      </html>
+    `;
+    expect(extractLogoUrlFromHtml(withHeaderLogo, base, `${base}og-food.jpg`)).toEqual({
+      logoUrl: 'https://rice-bowl.arsipdepartemenppk.workers.dev/img/brand-logo.png',
+      logoSource: 'header_img',
+    });
+
+    const withAppleIcon = `
+      <html>
+        <head>
+          <meta property="og:image" content="/og-food.jpg" />
+          <link rel="icon" sizes="32x32" href="/favicon-32.png" />
+          <link rel="apple-touch-icon" sizes="120x120" href="/apple-120.png" />
+          <link rel="apple-touch-icon" sizes="180x180" href="/apple-180.png" />
+        </head>
+      </html>
+    `;
+    expect(extractLogoUrlFromHtml(withAppleIcon, base, `${base}og-food.jpg`)).toEqual({
+      logoUrl: 'https://rice-bowl.arsipdepartemenppk.workers.dev/apple-180.png',
+      logoSource: 'apple_touch_icon',
+    });
+
+    const withFaviconsOnly = `
+      <html>
+        <head>
+          <meta property="og:image" content="/og-food.jpg" />
+          <link rel="icon" sizes="16x16" href="/fav-16.png" />
+          <link rel="icon" sizes="192x192" href="/fav-192.png" />
+        </head>
+      </html>
+    `;
+    expect(extractLogoUrlFromHtml(withFaviconsOnly, base, `${base}og-food.jpg`)).toEqual({
+      logoUrl: 'https://rice-bowl.arsipdepartemenppk.workers.dev/fav-192.png',
+      logoSource: 'favicon',
+    });
+
+    expect(extractLogoUrlFromHtml('<html><head></head><body></body></html>', base, `${base}og-food.jpg`)).toEqual({
+      logoUrl: `${base}og-food.jpg`,
+      logoSource: 'og_image',
+    });
+  });
+
+  it('normalizes Rise bowl Syifaudin spelling and builds clean store initials', () => {
+    expect(normalizeStoreNameSpelling('Rise bowl Syifaudin')).toBe('Rice Bowl Syifaudin');
+    expect(getStoreInitials('Rice Bowl Syifaudin')).toBe('RS');
+    expect(getStoreInitials('Toko Pelajar Cirebon')).toBe('PC');
   });
 });

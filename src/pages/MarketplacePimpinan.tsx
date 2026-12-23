@@ -25,6 +25,9 @@ import {
   RotateCcw,
   Wallet,
   Landmark,
+  ShoppingCart,
+  Sparkles,
+  Copy,
 } from 'lucide-react';
 import {
   collection,
@@ -57,19 +60,34 @@ import {
   looksLikeWebpageUrl,
   normalizeStoreInputUrl,
 } from '../components/marketplace/MarketplaceImage';
+import { StoreLogoAvatar } from '../components/marketplace/StoreLogoAvatar';
+import { fetchUnifiedStoresFromFirestore } from '../services/marketplaceStoreSync';
+import {
+  buildBidirectionalCheckoutLink,
+  buildMarketplaceStoreGroups,
+  findStoreItemByCode,
+  inferMenuCategory,
+  matchOfficialStore,
+  normalizeStoreNameSpelling,
+  type MarketplaceStoreGroup,
+} from '../data/marketplaceStores';
 import {
   formatRupiah,
   isSafeHttpUrl,
   normalizeWhatsApp,
   type GatewayConfigStatus,
   type MarketplaceBanom,
+  type MarketplaceCartEntry,
   type MarketplaceCategory,
   type MarketplaceItem,
+  type MarketplaceMenuCategory,
   type MarketplaceOrder,
   type MarketplacePaymentConfig,
   type MarketplaceProductVariant,
   type MarketplaceStatus,
   type MarketplaceTingkat,
+  type ShippingMethod,
+  type StoreDocument,
 } from '../types/marketplacePayment';
 
 const CATEGORIES: MarketplaceCategory[] = [
@@ -134,6 +152,7 @@ export default function MarketplacePimpinan() {
   const canSell = Boolean(user) && isPROrAbove(role);
 
   const [items, setItems] = useState<MarketplaceItem[]>([]);
+  const [firestoreStores, setFirestoreStores] = useState<StoreDocument[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<'Semua' | MarketplaceCategory>('Semua');
@@ -143,8 +162,11 @@ export default function MarketplacePimpinan() {
   const [showMineOnly, setShowMineOnly] = useState(false);
   const [activeStoreFilter, setActiveStoreFilter] = useState<{
     sellerUid?: string;
+    slug?: string;
     name: string;
   } | null>(null);
+  const [storeViewTab, setStoreViewTab] = useState<'katalog' | 'web_asli'>('katalog');
+  const [storeMenuTab, setStoreMenuTab] = useState<'Semua' | MarketplaceMenuCategory>('Semua');
 
   const [selectedDetail, setSelectedDetail] = useState<MarketplaceItem | null>(null);
   const [selectedDetailVariant, setSelectedDetailVariant] =
@@ -176,16 +198,33 @@ export default function MarketplacePimpinan() {
   >({});
   const [checkoutItem, setCheckoutItem] = useState<MarketplaceItem | null>(null);
   const [checkoutVariant, setCheckoutVariant] = useState<MarketplaceProductVariant | null>(null);
+  const [checkoutCart, setCheckoutCart] = useState<MarketplaceCartEntry[]>([]);
+  const [checkoutPromoCode, setCheckoutPromoCode] = useState('');
+  const [checkoutShippingMethod, setCheckoutShippingMethod] = useState<ShippingMethod | undefined>(
+    undefined
+  );
+  const [checkoutStoreSlug, setCheckoutStoreSlug] = useState<string>('');
+  const [storeCartBySlug, setStoreCartBySlug] = useState<Record<string, MarketplaceCartEntry[]>>(
+    {}
+  );
   const [invoiceOrderId, setInvoiceOrderId] = useState<string | null>(null);
   const [invoiceOrderFallback, setInvoiceOrderFallback] = useState<MarketplaceOrder | null>(null);
   const [isCheckoutOpen, setIsCheckoutOpen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [pendingDeepLinkNotice, setPendingDeepLinkNotice] = useState<string | null>(null);
 
   useEffect(() => {
     if (!user) {
       setLoading(false);
       return;
     }
+    let mounted = true;
+    fetchUnifiedStoresFromFirestore(50)
+      .then((rows) => {
+        if (mounted) setFirestoreStores(rows);
+      })
+      .catch(() => {});
+
     const q = query(
       collection(db, 'marketplace_items'),
       orderBy('createdAt', 'desc'),
@@ -206,7 +245,10 @@ export default function MarketplacePimpinan() {
         setLoading(false);
       }
     );
-    return () => unsub();
+    return () => {
+      mounted = false;
+      unsub();
+    };
   }, [user]);
 
   // Load merchant payment config + server gateway capability status
@@ -540,9 +582,219 @@ export default function MarketplacePimpinan() {
     setSelectedGalleryUrl(gallery[0] || item.imageUrl || '');
   };
 
+  const storeGroups = useMemo(
+    () => buildMarketplaceStoreGroups(items, firestoreStores),
+    [items, firestoreStores]
+  );
+
+  const activeStoreGroup: MarketplaceStoreGroup | null = useMemo(() => {
+    if (!activeStoreFilter) return null;
+    if (activeStoreFilter.slug) {
+      const bySlug = storeGroups.find((g) => g.slug === activeStoreFilter.slug);
+      if (bySlug) return bySlug;
+    }
+    const targetName = normalizeStoreNameSpelling(activeStoreFilter.name).toLowerCase();
+    return (
+      storeGroups.find(
+        (g) =>
+          g.profile.name.toLowerCase() === targetName ||
+          (activeStoreFilter.sellerUid &&
+            g.profile.sellerUid === activeStoreFilter.sellerUid &&
+            g.profile.name.toLowerCase().includes(targetName))
+      ) || null
+    );
+  }, [activeStoreFilter, storeGroups]);
+
+  const checkoutStoreGroup: MarketplaceStoreGroup | null = useMemo(() => {
+    if (checkoutStoreSlug) {
+      const bySlug = storeGroups.find((g) => g.slug === checkoutStoreSlug);
+      if (bySlug) return bySlug;
+    }
+    const refItem = checkoutCart[0]?.item || checkoutItem;
+    if (!refItem) return activeStoreGroup;
+    const match = matchOfficialStore({
+      slug: refItem.storeSlug,
+      storeName: refItem.storeName || refItem.pimpinanName,
+      storeUrl: refItem.storeUrl,
+    });
+    if (match) {
+      return storeGroups.find((g) => g.slug === match.profile.slug) || null;
+    }
+    const refName = normalizeStoreNameSpelling(refItem.storeName || refItem.pimpinanName).toLowerCase();
+    return storeGroups.find((g) => g.profile.name.toLowerCase() === refName) || null;
+  }, [checkoutStoreSlug, checkoutCart, checkoutItem, storeGroups, activeStoreGroup]);
+
+  // Arah 2: Two-way deep-link URL reader (?toko=syifaudin&item=kode_menu&qty=1&promo=POHEMAT&shipping=kurir)
+  useEffect(() => {
+    const tokoParam = (searchParams.get('toko') || searchParams.get('store') || '').trim();
+    const itemParams = searchParams.getAll('item').flatMap((v) => v.split(',')).map((v) => v.trim()).filter(Boolean);
+    const itemsPairParam = (searchParams.get('items') || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const qtyParams = searchParams.getAll('qty').flatMap((v) => v.split(',')).map((v) => Math.max(1, parseInt(v.trim(), 10) || 1));
+    const promoParam = (searchParams.get('promo') || '').trim().toUpperCase();
+    const shippingRaw = (searchParams.get('shipping') || '').trim().toLowerCase();
+
+    if (!tokoParam && itemParams.length === 0 && itemsPairParam.length === 0) return;
+    if (user && loading) return;
+
+    const matchedStore =
+      storeGroups.find((g) => {
+        const official = matchOfficialStore({ slug: tokoParam });
+        if (official && g.slug === official.profile.slug) return true;
+        return g.slug === tokoParam.toLowerCase() || g.profile.name.toLowerCase().includes(tokoParam.toLowerCase());
+      }) ||
+      (tokoParam ? storeGroups.find((g) => g.slug === 'syifaudin') : null) ||
+      null;
+
+    if (!matchedStore) return;
+
+    const resolvedCart: MarketplaceCartEntry[] = [];
+
+    // Format 1: ?items=teriyaki:2,pkg-kenyang:1
+    for (const pair of itemsPairParam) {
+      const [codeRaw, qtyRaw] = pair.split(':');
+      const found = findStoreItemByCode(matchedStore.purchasableItems, codeRaw || '');
+      if (found) {
+        const q = Math.max(1, Math.min(100, parseInt(qtyRaw || '1', 10) || 1));
+        const existing = resolvedCart.find((e) => e.item.id === found.id);
+        if (existing) existing.quantity += q;
+        else resolvedCart.push({ item: found, variant: null, quantity: q });
+      }
+    }
+
+    // Format 2: ?item=teriyaki&qty=1 (or comma-separated)
+    itemParams.forEach((code, idx) => {
+      const foundPromo = matchedStore.promos.find((p) => p.code.toUpperCase() === code.toUpperCase());
+      if (foundPromo) return;
+      const found = findStoreItemByCode(matchedStore.purchasableItems, code);
+      if (found) {
+        const q = Math.max(1, Math.min(100, qtyParams[idx] ?? qtyParams[0] ?? 1));
+        const existing = resolvedCart.find((e) => e.item.id === found.id);
+        if (existing) existing.quantity += q;
+        else resolvedCart.push({ item: found, variant: null, quantity: q });
+      }
+    });
+
+    let resolvedShipping: ShippingMethod | undefined;
+    if (shippingRaw.includes('kurir')) resolvedShipping = 'Kurir Lokal';
+    else if (shippingRaw.includes('ekspedisi')) resolvedShipping = 'Ekspedisi';
+    else if (shippingRaw.includes('ambil') || shippingRaw.includes('sekretariat'))
+      resolvedShipping = 'Ambil di Sekretariat';
+
+    const autoPromo =
+      promoParam ||
+      itemParams.find((c) => matchedStore.promos.some((p) => p.code.toUpperCase() === c.toUpperCase())) ||
+      '';
+
+    setActiveTab('katalog');
+    setShowMineOnly(false);
+    setActiveStoreFilter({
+      sellerUid: matchedStore.profile.sellerUid,
+      slug: matchedStore.slug,
+      name: matchedStore.profile.name,
+    });
+    setStoreMenuTab('Semua');
+
+    if (resolvedCart.length > 0) {
+      setStoreCartBySlug((prev) => ({
+        ...prev,
+        [matchedStore.slug]: resolvedCart,
+      }));
+      setCheckoutStoreSlug(matchedStore.slug);
+      setCheckoutCart(resolvedCart);
+      setCheckoutItem(resolvedCart[0].item);
+      setCheckoutVariant(null);
+      setCheckoutPromoCode(autoPromo.toUpperCase());
+      setCheckoutShippingMethod(resolvedShipping);
+      setInvoiceOrderId(null);
+      setInvoiceOrderFallback(null);
+
+      if (user) {
+        setIsCheckoutOpen(true);
+        setPendingDeepLinkNotice(null);
+        showToast(
+          `${resolvedCart.length} menu dari ${matchedStore.profile.name}${autoPromo ? ` + promo ${autoPromo.toUpperCase()}` : ''} otomatis masuk keranjang Checkout.`,
+          'success'
+        );
+      } else {
+        setPendingDeepLinkNotice(
+          `${resolvedCart.length} menu dari ${matchedStore.profile.name}${autoPromo ? ` (promo ${autoPromo.toUpperCase()})` : ''} siap di-checkout. Silakan masuk terlebih dahulu.`
+        );
+      }
+    } else if (autoPromo) {
+      setCheckoutPromoCode(autoPromo.toUpperCase());
+      showToast(`Promo ${autoPromo.toUpperCase()} siap dipakai di ${matchedStore.profile.name}.`, 'info');
+    }
+
+    const nextParams = new URLSearchParams(searchParams);
+    ['toko', 'store', 'item', 'items', 'qty', 'promo', 'shipping'].forEach((k) =>
+      nextParams.delete(k)
+    );
+    setSearchParams(nextParams, { replace: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams, storeGroups, user, loading]);
+
+  const addItemToStoreCart = (
+    group: MarketplaceStoreGroup,
+    item: MarketplaceItem,
+    variant?: MarketplaceProductVariant | null,
+    qty = 1
+  ) => {
+    if (item.status === 'Habis') {
+      showToast('Produk ini sedang habis.', 'info');
+      return;
+    }
+    if (inferMenuCategory(item) === 'Promo') {
+      const code = (item.promoCode || item.code || '').toUpperCase();
+      setCheckoutPromoCode(code);
+      showToast(`Promo ${code || item.title} dipilih. Silakan lanjutkan checkout menu!`, 'success');
+      return;
+    }
+    setStoreCartBySlug((prev) => {
+      const existingList = prev[group.slug] || [];
+      const key = `${item.id}::${variant?.name || ''}`;
+      const match = existingList.find((e) => `${e.item.id}::${e.variant?.name || ''}` === key);
+      const nextList = match
+        ? existingList.map((e) =>
+            `${e.item.id}::${e.variant?.name || ''}` === key
+              ? { ...e, quantity: Math.min(1000, e.quantity + qty) }
+              : e
+          )
+        : [...existingList, { item, variant: variant || null, quantity: Math.max(1, qty) }];
+      return { ...prev, [group.slug]: nextList };
+    });
+    showToast(`${item.title} ditambahkan ke keranjang ${group.profile.name}.`, 'success');
+  };
+
+  const openCheckoutForStoreCart = (group: MarketplaceStoreGroup, promoCodeOverride?: string) => {
+    if (!user) {
+      showToast('Silakan masuk terlebih dahulu untuk melakukan checkout.', 'info');
+      return;
+    }
+    const cartEntries = storeCartBySlug[group.slug] || [];
+    if (cartEntries.length === 0) {
+      showToast('Pilih minimal 1 menu ke keranjang terlebih dahulu.', 'info');
+      return;
+    }
+    setSelectedDetail(null);
+    setInvoiceOrderId(null);
+    setInvoiceOrderFallback(null);
+    setCheckoutStoreSlug(group.slug);
+    setCheckoutCart(cartEntries);
+    setCheckoutItem(cartEntries[0].item);
+    setCheckoutVariant(cartEntries[0].variant || null);
+    if (promoCodeOverride !== undefined) {
+      setCheckoutPromoCode(promoCodeOverride.toUpperCase());
+    }
+    setIsCheckoutOpen(true);
+  };
+
   const openCheckoutForItem = (
     item: MarketplaceItem,
-    variant?: MarketplaceProductVariant | null
+    variant?: MarketplaceProductVariant | null,
+    promoOverride?: string
   ) => {
     if (!user) {
       showToast('Silakan masuk terlebih dahulu untuk melakukan pembelian.', 'info');
@@ -561,16 +813,42 @@ export default function MarketplacePimpinan() {
       showToast(`Varian "${defaultVar.name}" sedang habis. Pilih varian lain.`, 'info');
       return;
     }
+
+    const official = matchOfficialStore({
+      slug: item.storeSlug,
+      storeName: item.storeName || item.pimpinanName,
+      storeUrl: item.storeUrl,
+    });
+    const matchedGroup = official
+      ? storeGroups.find((g) => g.slug === official.profile.slug)
+      : storeGroups.find(
+          (g) =>
+            g.profile.name.toLowerCase() ===
+            normalizeStoreNameSpelling(item.storeName || item.pimpinanName).toLowerCase()
+        );
+    const existingCart = matchedGroup ? storeCartBySlug[matchedGroup.slug] || [] : [];
+    const entryKey = `${item.id}::${defaultVar?.name || ''}`;
+    const alreadyInCart = existingCart.some(
+      (e) => `${e.item.id}::${e.variant?.name || ''}` === entryKey
+    );
+    const nextCart: MarketplaceCartEntry[] = alreadyInCart
+      ? existingCart
+      : [{ item, variant: defaultVar, quantity: Math.max(1, item.minOrder || 1) }, ...existingCart];
+
     setSelectedDetail(null);
     setInvoiceOrderId(null);
     setInvoiceOrderFallback(null);
+    setCheckoutStoreSlug(matchedGroup?.slug || '');
+    setCheckoutCart(nextCart);
     setCheckoutItem(item);
     setCheckoutVariant(defaultVar);
+    if (promoOverride !== undefined) setCheckoutPromoCode(promoOverride.toUpperCase());
     setIsCheckoutOpen(true);
   };
 
   const openInvoiceForOrder = (order: MarketplaceOrder) => {
     setCheckoutItem(null);
+    setCheckoutCart([]);
     setInvoiceOrderId(order.orderId);
     setInvoiceOrderFallback(order);
     setIsCheckoutOpen(true);
@@ -645,23 +923,48 @@ export default function MarketplacePimpinan() {
   };
 
   const allStoreItems = useMemo(() => {
+    if (activeStoreGroup) return activeStoreGroup.items;
     if (!activeStoreFilter) return [];
-    const targetName = activeStoreFilter.name.toLowerCase();
+    const targetName = normalizeStoreNameSpelling(activeStoreFilter.name).toLowerCase();
     return items.filter((item) => {
-      if (getItemStoreKey(item) !== targetName) return false;
+      if (normalizeStoreNameSpelling(getItemStoreKey(item)).toLowerCase() !== targetName) {
+        return false;
+      }
       if (activeStoreFilter.sellerUid && item.sellerUid !== activeStoreFilter.sellerUid) {
         return false;
       }
       return true;
     });
-  }, [items, activeStoreFilter]);
+  }, [items, activeStoreFilter, activeStoreGroup]);
+
+  const filteredStoreItems = useMemo(() => {
+    if (!activeStoreGroup) return [];
+    const term = searchTerm.trim().toLowerCase();
+    return activeStoreGroup.items.filter((item) => {
+      const mc = inferMenuCategory(item);
+      if (storeMenuTab !== 'Semua' && mc !== storeMenuTab) return false;
+      if (!term) return true;
+      return (
+        item.title.toLowerCase().includes(term) ||
+        (item.description || '').toLowerCase().includes(term) ||
+        (item.promoBadge || '').toLowerCase().includes(term) ||
+        (item.promoCode || '').toLowerCase().includes(term) ||
+        (item.code || '').toLowerCase().includes(term)
+      );
+    });
+  }, [activeStoreGroup, storeMenuTab, searchTerm]);
 
   const filteredItems = useMemo(() => {
     const term = searchTerm.trim().toLowerCase();
     const list = items.filter((item) => {
       if (showMineOnly && user && item.sellerUid !== user.uid) return false;
       if (activeStoreFilter) {
-        if (getItemStoreKey(item) !== activeStoreFilter.name.toLowerCase()) return false;
+        if (
+          normalizeStoreNameSpelling(getItemStoreKey(item)).toLowerCase() !==
+          normalizeStoreNameSpelling(activeStoreFilter.name).toLowerCase()
+        ) {
+          return false;
+        }
         if (activeStoreFilter.sellerUid && item.sellerUid !== activeStoreFilter.sellerUid) {
           return false;
         }
@@ -676,7 +979,7 @@ export default function MarketplacePimpinan() {
       return (
         item.title.toLowerCase().includes(term) ||
         item.pimpinanName.toLowerCase().includes(term) ||
-        (item.storeName || '').toLowerCase().includes(term) ||
+        normalizeStoreNameSpelling(item.storeName || '').toLowerCase().includes(term) ||
         (item.storeAddress || '').toLowerCase().includes(term) ||
         (item.promoBadge || '').toLowerCase().includes(term) ||
         item.sellerName.toLowerCase().includes(term) ||
@@ -704,7 +1007,52 @@ export default function MarketplacePimpinan() {
     user,
   ]);
 
+  const filteredStoreGroups = useMemo(() => {
+    const term = searchTerm.trim().toLowerCase();
+    return storeGroups.filter((group) => {
+      if (showMineOnly && user && group.profile.sellerUid !== user.uid) return false;
+      if (selectedCategory !== 'Semua' && group.profile.category !== selectedCategory) return false;
+      if (selectedTingkat !== 'Semua' && group.profile.tingkat !== selectedTingkat) return false;
+      if (selectedBanom !== 'Semua' && group.profile.banom !== selectedBanom) return false;
+      if (!term) return true;
+      return (
+        group.profile.name.toLowerCase().includes(term) ||
+        group.profile.location.toLowerCase().includes(term) ||
+        group.profile.pimpinanName.toLowerCase().includes(term) ||
+        group.items.some((i) => i.title.toLowerCase().includes(term)) ||
+        group.promos.some((p) => p.code.toLowerCase().includes(term))
+      );
+    });
+  }, [storeGroups, searchTerm, selectedCategory, selectedTingkat, selectedBanom, showMineOnly, user]);
+
   const activeStoreMeta = useMemo(() => {
+    if (activeStoreGroup) {
+      return {
+        storeId: activeStoreGroup.storeId,
+        name: activeStoreGroup.profile.name,
+        logoUrl: activeStoreGroup.profile.logoUrl,
+        bannerUrl: activeStoreGroup.profile.bannerUrl || activeStoreGroup.profile.coverImageUrl || '',
+        commissionOrigin:
+          activeStoreGroup.profile.commissionOrigin || activeStoreGroup.profile.pimpinanName,
+        orderSystem: activeStoreGroup.profile.orderSystem,
+        pimpinanName: activeStoreGroup.profile.pimpinanName,
+        sellerName: activeStoreGroup.profile.sellerName,
+        storeHours: activeStoreGroup.profile.hours,
+        hoursNote: activeStoreGroup.profile.hoursNote,
+        prepTime: activeStoreGroup.profile.prepTime,
+        storeAddress: activeStoreGroup.profile.address,
+        location: activeStoreGroup.profile.location,
+        deliveryOptions: activeStoreGroup.profile.deliveryOptions,
+        storeUrl: activeStoreGroup.profile.storeUrl,
+        whatsapp: activeStoreGroup.profile.whatsapp,
+        whatsappDisplay: activeStoreGroup.profile.whatsappDisplay,
+        count: activeStoreGroup.purchasableItems.length,
+        satuanCount: activeStoreGroup.satuanItems.length,
+        paketCount: activeStoreGroup.paketItems.length,
+        promoCount: activeStoreGroup.promos.length,
+        description: activeStoreGroup.profile.description,
+      };
+    }
     if (!activeStoreFilter || allStoreItems.length === 0) return null;
     const sample =
       allStoreItems.find((i) => i.storeAddress || i.storeHours || i.storeUrl || i.prepTime) ||
@@ -715,24 +1063,40 @@ export default function MarketplacePimpinan() {
         ? normalizeStoreInputUrl(sample.imageUrl)
         : '');
     return {
-      name: activeStoreFilter.name,
+      storeId: sample.storeId || '',
+      name: normalizeStoreNameSpelling(activeStoreFilter.name),
+      logoUrl: sample.storeLogoUrl || '',
+      bannerUrl: sample.storeBannerUrl || '',
+      commissionOrigin: sample.commissionOrigin || sample.pimpinanName,
+      orderSystem: sample.orderSystem || (sample.status === 'Pre-Order' ? 'PO' : 'Ready'),
       pimpinanName: sample.pimpinanName,
       sellerName: sample.sellerName,
       storeHours: sample.storeHours,
+      hoursNote: undefined,
       prepTime: sample.prepTime,
       storeAddress: sample.storeAddress,
+      location: sample.storeAddress || sample.pimpinanName,
       deliveryOptions: Array.isArray(sample.deliveryOptions) ? sample.deliveryOptions : [],
       storeUrl: normalizedStoreUrl,
       whatsapp: normalizeWhatsApp(sample.whatsapp),
+      whatsappDisplay: sample.whatsapp,
       count: allStoreItems.length,
+      satuanCount: allStoreItems.length,
+      paketCount: 0,
+      promoCount: 0,
+      description: sample.description || '',
     };
-  }, [activeStoreFilter, allStoreItems]);
+  }, [activeStoreFilter, activeStoreGroup, allStoreItems]);
 
   const stats = useMemo(() => {
-    const tersedia = items.filter((i) => i.status === 'Tersedia').length;
-    const storeCount = new Set(items.map((i) => getItemStoreKey(i)).filter(Boolean)).size;
-    return { total: items.length, tersedia, pimpinanCount: storeCount };
-  }, [items]);
+    const totalMenus = storeGroups.reduce((acc, g) => acc + g.purchasableItems.length, 0);
+    const activePromos = storeGroups.reduce((acc, g) => acc + g.promos.length, 0);
+    return {
+      total: Math.max(items.length, totalMenus),
+      tersedia: activePromos,
+      pimpinanCount: storeGroups.length,
+    };
+  }, [items, storeGroups]);
 
   const openCreateModal = () => {
     setEditingItem(null);
@@ -744,11 +1108,33 @@ export default function MarketplacePimpinan() {
     setIsFormOpen(true);
   };
 
-  const openStorefrontFilter = (item: MarketplaceItem) => {
-    const label = (item.storeName || item.pimpinanName).trim();
-    if (!label) return;
+  const openStoreGroup = (group: MarketplaceStoreGroup) => {
     setShowMineOnly(false);
-    setActiveStoreFilter({ sellerUid: item.sellerUid, name: label });
+    setStoreViewTab('katalog');
+    setStoreMenuTab('Semua');
+    setActiveStoreFilter({
+      sellerUid: group.profile.sellerUid,
+      slug: group.slug,
+      name: group.profile.name,
+    });
+    setSelectedDetail(null);
+  };
+
+  const openStorefrontFilter = (item: MarketplaceItem) => {
+    const correctedName = normalizeStoreNameSpelling(item.storeName || item.pimpinanName).trim();
+    const official = matchOfficialStore({
+      slug: item.storeSlug,
+      storeName: correctedName,
+      storeUrl: item.storeUrl,
+    });
+    if (!correctedName && !official) return;
+    setShowMineOnly(false);
+    setStoreMenuTab('Semua');
+    setActiveStoreFilter({
+      sellerUid: item.sellerUid,
+      slug: official?.profile.slug || item.storeSlug,
+      name: official?.profile.name || correctedName,
+    });
     setSelectedDetail(null);
   };
 
@@ -781,8 +1167,9 @@ export default function MarketplacePimpinan() {
     const wa = normalizeWhatsApp(item.whatsapp);
     if (!wa) return '';
     const unitPrice = Math.max(0, item.price + (variant?.priceDelta || 0));
-    const storeLabel = item.storeName
-      ? `${item.storeName} (${item.pimpinanName})`
+    const normalizedStoreName = normalizeStoreNameSpelling(item.storeName);
+    const storeLabel = normalizedStoreName
+      ? `${normalizedStoreName} (${item.pimpinanName})`
       : item.pimpinanName;
     const variantPart = variant?.name ? ` — Varian: ${variant.name}` : '';
     const text = encodeURIComponent(
@@ -858,11 +1245,11 @@ export default function MarketplacePimpinan() {
       {/* Clean KPI Strip */}
       <div className="grid grid-cols-3 border border-[var(--border-main)] rounded-2xl divide-x divide-[var(--border-main)] bg-[var(--bg-card)]">
         <div className="p-3.5 sm:p-4">
-          <p className="text-[11px] font-semibold text-[var(--text-muted)]">Total Produk</p>
+          <p className="text-[11px] font-semibold text-[var(--text-muted)]">Total Menu / Produk</p>
           <p className="text-xl sm:text-2xl font-black tabular-nums mt-0.5">{stats.total}</p>
         </div>
         <div className="p-3.5 sm:p-4">
-          <p className="text-[11px] font-semibold text-[var(--text-muted)]">Siap Pesan</p>
+          <p className="text-[11px] font-semibold text-[var(--text-muted)]">Promo Aktif</p>
           <p className="text-xl sm:text-2xl font-black text-emerald-500 tabular-nums mt-0.5">
             {stats.tersedia}
           </p>
@@ -1115,105 +1502,649 @@ export default function MarketplacePimpinan() {
             </div>
           </div>
 
-          {/* Storefront Active Banner */}
-          {activeStoreFilter && (
-            <div className="p-4 rounded-2xl bg-[var(--bg-card)] border border-emerald-500/35 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="flex items-start gap-3 min-w-0">
-                <div className="w-10 h-10 rounded-xl bg-emerald-600/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
-                  <Store size={19} />
-                </div>
-                <div className="min-w-0 space-y-0.5">
-                  <p className="text-xs font-semibold text-emerald-600 dark:text-emerald-400">
-                    Etalase Toko
-                  </p>
-                  <h2 className="text-sm sm:text-base font-black text-[var(--text-main)] truncate">
-                    {activeStoreMeta?.name || activeStoreFilter.name}
-                  </h2>
-                  <p className="text-[11px] text-[var(--text-muted)] truncate">
-                    {activeStoreMeta
-                      ? [
-                          activeStoreMeta.pimpinanName,
-                          activeStoreMeta.storeHours ? `Buka ${activeStoreMeta.storeHours}` : '',
-                          activeStoreMeta.prepTime ? activeStoreMeta.prepTime : '',
-                          activeStoreMeta.storeAddress || '',
-                          `${activeStoreMeta.count} produk`,
-                        ]
-                          .filter(Boolean)
-                          .join(' · ')
-                      : 'Menampilkan produk toko terpilih'}
-                  </p>
-                  {activeStoreMeta && activeStoreMeta.deliveryOptions.length > 0 && (
-                    <p className="text-[10px] text-[var(--text-muted)] inline-flex items-center gap-1 truncate">
-                      <Truck size={11} className="text-emerald-500 shrink-0" />
-                      <span className="truncate">
-                        {activeStoreMeta.deliveryOptions.join(' · ')}
-                      </span>
-                    </p>
-                  )}
-                </div>
+          {/* Deep-link notice when user isn't logged in yet */}
+          {pendingDeepLinkNotice && !user && (
+            <div className="p-3.5 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-700 dark:text-amber-300 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <ShoppingCart size={15} className="shrink-0" />
+                <span className="font-semibold">{pendingDeepLinkNotice}</span>
               </div>
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
-                {activeStoreMeta?.whatsapp && (
-                  <a
-                    href={`https://wa.me/${activeStoreMeta.whatsapp}?text=${encodeURIComponent(
-                      `Assalamu'alaikum, saya ingin bertanya tentang katalog di *${activeStoreMeta.name}* melalui Marketplace Pimpinan Caruban Core.`
-                    )}`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="h-9 px-3 rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] text-xs font-bold inline-flex items-center gap-1.5 hover:border-emerald-500/40"
-                  >
-                    <MessageCircle size={13} className="text-emerald-500" />
-                    <span>Chat Toko</span>
-                  </a>
-                )}
-                {activeStoreMeta?.storeUrl && isSafeHttpUrl(activeStoreMeta.storeUrl) && (
-                  <a
-                    href={activeStoreMeta.storeUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="h-9 px-3 rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] text-xs font-bold inline-flex items-center gap-1.5 hover:border-emerald-500/40"
-                  >
-                    <ExternalLink size={13} className="text-emerald-500" />
-                    <span>Website Toko</span>
-                  </a>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setActiveStoreFilter(null)}
-                  className="h-9 px-3.5 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-xs font-bold inline-flex items-center gap-1.5 hover:border-emerald-500/40 cursor-pointer"
-                >
-                  <ArrowLeft size={13} />
-                  <span>Semua Toko</span>
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={() => setPendingDeepLinkNotice(null)}
+                className="p-1 rounded-lg hover:bg-amber-500/20 cursor-pointer"
+              >
+                <X size={13} />
+              </button>
             </div>
           )}
 
-          {/* Product Grid */}
-          {!user ? (
-            <div className="bg-[var(--bg-card)] border border-[var(--border-main)] rounded-3xl p-10 text-center space-y-2">
+          {/* Unified Store Page: Full Profile Header + 2 Tabs (Katalog Terintegrasi / Web Toko Asli) */}
+          {activeStoreFilter && activeStoreMeta && (
+            <div className="space-y-4">
+              <div className="rounded-3xl bg-[var(--bg-card)] border border-emerald-500/35 overflow-hidden">
+                {activeStoreMeta.bannerUrl &&
+                  isSafeImageUrl(activeStoreMeta.bannerUrl) &&
+                  activeStoreMeta.bannerUrl !== activeStoreMeta.logoUrl && (
+                    <div className="h-28 sm:h-36 w-full bg-[var(--bg-app)] relative overflow-hidden">
+                      <img
+                        src={activeStoreMeta.bannerUrl}
+                        alt={`Banner ${activeStoreMeta.name}`}
+                        className="w-full h-full object-cover"
+                      />
+                      <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-black/15 to-transparent" />
+                    </div>
+                  )}
+
+                <div className="p-4 sm:p-5 space-y-4">
+                  <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
+                    <div className="flex items-start gap-3.5 min-w-0">
+                      <StoreLogoAvatar
+                        logoUrl={activeStoreMeta.logoUrl}
+                        storeName={activeStoreMeta.name}
+                        size="xl"
+                        rounded="squircle"
+                      />
+                      <div className="min-w-0 space-y-1.5">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="px-2 py-0.5 rounded-md bg-emerald-500/10 border border-emerald-500/25 text-emerald-600 dark:text-emerald-400 text-[10px] font-bold">
+                            {activeStoreMeta.commissionOrigin}
+                          </span>
+                          <span className="px-2 py-0.5 rounded-md bg-sky-500/10 border border-sky-500/25 text-sky-600 dark:text-sky-400 text-[10px] font-bold">
+                            {activeStoreMeta.orderSystem === 'PO' ? 'Buka · Sistem PO' : 'Ready Stock'}
+                          </span>
+                          {activeStoreMeta.promoCount > 0 && (
+                            <span className="px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/25 text-[10px] font-bold inline-flex items-center gap-1">
+                              <Sparkles size={10} /> {activeStoreMeta.promoCount} Promo Aktif
+                            </span>
+                          )}
+                        </div>
+                        <h2 className="text-lg sm:text-xl font-black text-[var(--text-main)]">
+                          {activeStoreMeta.name}
+                        </h2>
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[var(--text-muted)]">
+                          {(activeStoreMeta.storeAddress || activeStoreMeta.location) && (
+                            <span className="inline-flex items-center gap-1">
+                              <MapPin size={12} className="text-emerald-500 shrink-0" />
+                              {activeStoreMeta.storeAddress || activeStoreMeta.location}
+                            </span>
+                          )}
+                          {activeStoreMeta.storeHours && (
+                            <span className="inline-flex items-center gap-1">
+                              <Clock size={12} className="text-emerald-500 shrink-0" />
+                              {activeStoreMeta.storeHours}
+                            </span>
+                          )}
+                          {activeStoreMeta.whatsappDisplay && (
+                            <span className="inline-flex items-center gap-1">
+                              <MessageCircle size={12} className="text-emerald-500 shrink-0" />
+                              WA: {activeStoreMeta.whatsappDisplay}
+                            </span>
+                          )}
+                        </div>
+                        {activeStoreMeta.hoursNote && (
+                          <p className="text-[10px] text-[var(--text-muted)]">
+                            {activeStoreMeta.hoursNote}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      {activeStoreMeta.storeUrl && isSafeHttpUrl(activeStoreMeta.storeUrl) && (
+                        <a
+                          href={activeStoreMeta.storeUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="h-9 px-3 rounded-xl border border-teal-500/30 bg-teal-500/10 text-teal-600 dark:text-teal-400 text-xs font-bold inline-flex items-center gap-1.5 hover:bg-teal-500/20"
+                        >
+                          <ExternalLink size={13} />
+                          <span>Buka Web Asli</span>
+                        </a>
+                      )}
+                      {activeStoreMeta.whatsapp && (
+                        <a
+                          href={`https://wa.me/${activeStoreMeta.whatsapp}?text=${encodeURIComponent(
+                            `Assalamu'alaikum, saya ingin memesan dari *${activeStoreMeta.name}* melalui Marketplace Pimpinan Caruban Core.`
+                          )}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="h-9 px-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-xs font-bold inline-flex items-center gap-1.5 hover:bg-emerald-500/20"
+                        >
+                          <MessageCircle size={13} />
+                          <span>Pesan Langsung WA</span>
+                        </a>
+                      )}
+                      {activeStoreGroup && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const link = buildBidirectionalCheckoutLink({
+                              storeSlug: activeStoreGroup.slug,
+                              itemCode:
+                                activeStoreGroup.paketItems[0]?.code ||
+                                activeStoreGroup.satuanItems[0]?.code,
+                              qty: 1,
+                              promoCode: activeStoreGroup.promos[0]?.code,
+                            });
+                            navigator.clipboard
+                              .writeText(link)
+                              .then(() =>
+                                showToast('Link Checkout 2 Arah berhasil disalin!', 'success')
+                              )
+                              .catch(() => showToast('Gagal menyalin link checkout.', 'error'));
+                          }}
+                          title="Salin link deep-link untuk tombol Checkout via Caruban Core di web toko"
+                          className="h-9 px-3 rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] text-[var(--text-main)] text-xs font-bold inline-flex items-center gap-1.5 hover:border-emerald-500/40 cursor-pointer"
+                        >
+                          <Copy size={13} className="text-emerald-500" />
+                          <span className="hidden sm:inline">Link 2 Arah</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setActiveStoreFilter(null)}
+                        className="h-9 px-3.5 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-xs font-bold inline-flex items-center gap-1.5 hover:border-emerald-500/40 cursor-pointer"
+                      >
+                        <ArrowLeft size={13} />
+                        <span>Semua Toko</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Primary 2 Tabs: Katalog Terintegrasi & Web Toko Asli */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-[var(--border-main)]">
+                    <div className="inline-flex items-center gap-1.5 p-1 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)]">
+                      <button
+                        type="button"
+                        onClick={() => setStoreViewTab('katalog')}
+                        className={cn(
+                          'h-8 px-3.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors',
+                          storeViewTab === 'katalog'
+                            ? 'bg-emerald-600 text-white'
+                            : 'text-[var(--text-muted)] hover:text-[var(--text-main)]'
+                        )}
+                      >
+                        <Package size={13} />
+                        <span>Katalog Terintegrasi</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setStoreViewTab('web_asli')}
+                        disabled={!activeStoreMeta.storeUrl}
+                        className={cn(
+                          'h-8 px-3.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-40 disabled:cursor-not-allowed',
+                          storeViewTab === 'web_asli'
+                            ? 'bg-emerald-600 text-white'
+                            : 'text-[var(--text-muted)] hover:text-[var(--text-main)]'
+                        )}
+                      >
+                        <Globe size={13} />
+                        <span>Web Toko Asli</span>
+                      </button>
+                    </div>
+
+                    {/* Sub-filter Kategori: Semua / Satuan / Paket / Promo */}
+                    {storeViewTab === 'katalog' && activeStoreGroup && (
+                      <div className="flex items-center gap-1.5 overflow-x-auto">
+                        {(
+                          [
+                            { id: 'Semua', label: `Semua (${activeStoreGroup.items.length})` },
+                            { id: 'Satuan', label: `Satuan (${activeStoreGroup.satuanItems.length})` },
+                            { id: 'Paket', label: `Paket (${activeStoreGroup.paketItems.length})` },
+                            { id: 'Promo', label: `Promo (${activeStoreGroup.promoItems.length})` },
+                          ] as const
+                        ).map((tab) => (
+                          <button
+                            key={tab.id}
+                            type="button"
+                            onClick={() => setStoreMenuTab(tab.id)}
+                            className={cn(
+                              'h-8 px-3 rounded-lg text-xs font-bold whitespace-nowrap cursor-pointer transition-colors',
+                              storeMenuTab === tab.id
+                                ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/35'
+                                : 'bg-[var(--bg-app)] text-[var(--text-muted)] border border-[var(--border-main)] hover:text-[var(--text-main)]'
+                            )}
+                          >
+                            {tab.label}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* TAB 2: Web Toko Asli */}
+              {storeViewTab === 'web_asli' && activeStoreMeta.storeUrl && (
+                <div className="rounded-2xl bg-[var(--bg-card)] border border-[var(--border-main)] p-3 sm:p-4 space-y-3">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <StoreLogoAvatar
+                        logoUrl={activeStoreMeta.logoUrl}
+                        storeName={activeStoreMeta.name}
+                        size="xs"
+                        rounded="full"
+                      />
+                      <span className="text-xs font-bold truncate">
+                        Pratinjau Web Asli: {activeStoreMeta.name}
+                      </span>
+                    </div>
+                    <a
+                      href={activeStoreMeta.storeUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-1.5"
+                    >
+                      <ExternalLink size={12} />
+                      <span>Buka di Tab Baru</span>
+                    </a>
+                  </div>
+                  <StorefrontHomepagePreview
+                    storeUrl={activeStoreMeta.storeUrl}
+                    fallbackTitle={activeStoreMeta.name}
+                  />
+                </div>
+              )}
+
+              {/* TAB 1: Katalog Terintegrasi (foto masing-masing produk, bukan logo toko) */}
+              {storeViewTab === 'katalog' && activeStoreGroup && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+                  {filteredStoreItems.map((item) => {
+                    const mc = inferMenuCategory(item);
+                    const isPromoCard = mc === 'Promo';
+                    const isSeed = Boolean(item.isCatalogSeed);
+                    const canManage = !isSeed && (isAdmin || (user && item.sellerUid === user.uid));
+                    const storeCart = storeCartBySlug[activeStoreGroup.slug] || [];
+                    const inCartQty = storeCart
+                      .filter((e) => e.item.id === item.id)
+                      .reduce((s, e) => s + e.quantity, 0);
+
+                    return (
+                      <div
+                        key={item.id}
+                        className={cn(
+                          'bg-[var(--bg-card)] border rounded-2xl overflow-hidden flex flex-col transition-colors',
+                          isPromoCard
+                            ? 'border-amber-500/35 hover:border-amber-500/60'
+                            : 'border-[var(--border-main)] hover:border-emerald-500/40'
+                        )}
+                      >
+                        <div className="px-3 py-1.5 bg-[var(--bg-app)] border-b border-[var(--border-main)] flex items-center justify-between gap-2 text-[10px]">
+                          <span
+                            className={cn(
+                              'px-2 py-0.5 rounded-md font-bold',
+                              mc === 'Promo'
+                                ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                                : mc === 'Paket'
+                                  ? 'bg-indigo-500/15 text-indigo-600 dark:text-indigo-400'
+                                  : 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
+                            )}
+                          >
+                            {mc}
+                          </span>
+                          {item.promoBadge && (
+                            <span className="font-semibold text-[var(--text-muted)] truncate">
+                              {item.promoBadge}
+                            </span>
+                          )}
+                        </div>
+
+                        {!isPromoCard && item.imageUrl && !looksLikeWebpageUrl(item.imageUrl) ? (
+                          <button
+                            type="button"
+                            onClick={() => openDetailModal(item)}
+                            className="aspect-[16/10] w-full bg-[var(--bg-app)] overflow-hidden flex items-center justify-center cursor-pointer"
+                          >
+                            <MarketplaceImage
+                              imageUrl={item.imageUrl}
+                              storeUrl={item.storeUrl}
+                              storeName={item.storeName || item.pimpinanName}
+                              storeMode={item.storeMode}
+                              alt={item.title}
+                              iconSize={32}
+                            />
+                          </button>
+                        ) : null}
+
+                        <div className="p-4 flex-1 flex flex-col gap-2">
+                          <div className="flex items-start justify-between gap-2">
+                            <h3 className="text-sm font-black text-[var(--text-main)] leading-snug">
+                              {item.title}
+                            </h3>
+                            {!isPromoCard && renderStatusBadge(item.status)}
+                          </div>
+
+                          {item.itemsText && (
+                            <p className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
+                              Isi: {item.itemsText}
+                            </p>
+                          )}
+
+                          {item.description && (
+                            <p className="text-[11px] text-[var(--text-muted)] line-clamp-3 leading-relaxed">
+                              {item.description}
+                            </p>
+                          )}
+
+                          {!isPromoCard ? (
+                            <div className="flex items-baseline gap-2 flex-wrap pt-1">
+                              <p className="text-base font-black text-[var(--text-main)] tabular-nums">
+                                {formatRupiah(item.price)}
+                              </p>
+                              {item.normalPrice && item.normalPrice > item.price && (
+                                <span className="text-[11px] line-through text-[var(--text-muted)] tabular-nums">
+                                  {formatRupiah(item.normalPrice)}
+                                </span>
+                              )}
+                              {item.unit && (
+                                <span className="text-[10px] text-[var(--text-muted)]">
+                                  / {item.unit}
+                                </span>
+                              )}
+                            </div>
+                          ) : (
+                            <div className="pt-1 flex items-center gap-2">
+                              <span className="px-2.5 py-1 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-700 dark:text-amber-300 font-mono text-xs font-black">
+                                {item.promoCode || item.code}
+                              </span>
+                            </div>
+                          )}
+
+                          <div className="mt-auto pt-2.5 border-t border-[var(--border-main)] flex items-center gap-1.5">
+                            {isPromoCard ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const code = (item.promoCode || item.code || '').toUpperCase();
+                                  setCheckoutPromoCode(code);
+                                  if ((storeCartBySlug[activeStoreGroup.slug] || []).length > 0) {
+                                    openCheckoutForStoreCart(activeStoreGroup, code);
+                                  } else {
+                                    setStoreMenuTab('Paket');
+                                    showToast(
+                                      `Kode promo ${code} disiapkan! Pilih menu lalu Checkout.`,
+                                      'success'
+                                    );
+                                  }
+                                }}
+                                className="flex-1 h-8 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                              >
+                                <Tag size={12} />
+                                <span>Pakai Promo</span>
+                              </button>
+                            ) : (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={item.status === 'Habis'}
+                                  onClick={() => addItemToStoreCart(activeStoreGroup, item)}
+                                  className="flex-1 h-8 rounded-lg border border-emerald-500/35 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 text-xs font-bold inline-flex items-center justify-center gap-1 cursor-pointer disabled:opacity-50"
+                                >
+                                  <ShoppingCart size={12} />
+                                  <span>{inCartQty > 0 ? `+ Keranjang (${inCartQty})` : '+ Keranjang'}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={item.status === 'Habis'}
+                                  onClick={() => openCheckoutForItem(item)}
+                                  className="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center justify-center gap-1 cursor-pointer disabled:opacity-50"
+                                >
+                                  <ShoppingBag size={12} />
+                                  <span>Beli</span>
+                                </button>
+                              </>
+                            )}
+                            {canManage && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => openEditModal(item)}
+                                  title="Edit produk"
+                                  className="h-8 w-8 rounded-lg border border-[var(--border-main)] bg-[var(--bg-app)] text-[var(--text-muted)] hover:text-[var(--text-main)] inline-flex items-center justify-center cursor-pointer"
+                                >
+                                  <Edit2 size={13} />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setDeleteTarget(item)}
+                                  title="Hapus produk"
+                                  className="h-8 w-8 rounded-lg border border-rose-500/20 bg-rose-500/10 text-rose-500 hover:bg-rose-500/20 inline-flex items-center justify-center cursor-pointer"
+                                >
+                                  <Trash2 size={13} />
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Floating Store Cart Bar */}
+              {activeStoreGroup &&
+                (storeCartBySlug[activeStoreGroup.slug] || []).length > 0 &&
+                (() => {
+                  const entries = storeCartBySlug[activeStoreGroup.slug] || [];
+                  const qtySum = entries.reduce((s, e) => s + e.quantity, 0);
+                  const subtotalSum = entries.reduce(
+                    (s, e) =>
+                      s +
+                      Math.max(0, e.item.price + (e.variant?.priceDelta || 0)) * e.quantity,
+                    0
+                  );
+                  return (
+                    <div className="sticky bottom-3 z-30 p-3 sm:p-3.5 rounded-2xl bg-[var(--bg-card)] border border-emerald-500/50 shadow-2xl flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex items-center gap-2.5">
+                        <StoreLogoAvatar
+                          logoUrl={activeStoreGroup.profile.logoUrl}
+                          storeName={activeStoreGroup.profile.name}
+                          size="sm"
+                          rounded="squircle"
+                        />
+                        <div>
+                          <p className="text-xs font-black text-[var(--text-main)]">
+                            {qtySum} item ({entries.length} menu) · {activeStoreGroup.profile.name}
+                          </p>
+                          <p className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 tabular-nums">
+                            Estimasi subtotal: {formatRupiah(subtotalSum)}
+                            {checkoutPromoCode ? ` · Promo ${checkoutPromoCode}` : ''}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setStoreCartBySlug((prev) => ({
+                              ...prev,
+                              [activeStoreGroup.slug]: [],
+                            }))
+                          }
+                          className="h-9 px-3 rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] text-xs font-semibold text-[var(--text-muted)] cursor-pointer"
+                        >
+                          Kosongkan
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openCheckoutForStoreCart(activeStoreGroup)}
+                          className="h-9 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <ShoppingBag size={14} />
+                          <span>Checkout Sekarang</span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })()}
+            </div>
+          )}
+
+          {/* Outer Store Directory Cards (shows menu count, active promos, & Lihat Semua Menu) */}
+          {!activeStoreFilter && filteredStoreGroups.length > 0 && (
+            <section className="space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-sm font-black text-[var(--text-main)] flex items-center gap-2">
+                  <Store size={15} className="text-emerald-500" />
+                  <span>Toko &amp; Unit Usaha Pimpinan ({filteredStoreGroups.length})</span>
+                </h2>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {filteredStoreGroups.map((group) => {
+                  const totalMenus = group.purchasableItems.length;
+                  const promoCount = group.promos.length;
+                  return (
+                    <div
+                      key={group.key}
+                      className="bg-[var(--bg-card)] border border-[var(--border-main)] hover:border-emerald-500/45 rounded-2xl p-4 flex flex-col gap-3 transition-colors"
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="flex items-start gap-3 min-w-0">
+                          <StoreLogoAvatar
+                            logoUrl={group.profile.logoUrl}
+                            storeName={group.profile.name}
+                            size="lg"
+                            rounded="squircle"
+                          />
+                          <div className="min-w-0 space-y-1">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <h3 className="text-base font-black text-[var(--text-main)] truncate">
+                                {group.profile.name}
+                              </h3>
+                            </div>
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="px-2 py-0.5 rounded-md bg-emerald-500/10 border border-emerald-500/20 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold">
+                                {group.profile.commissionOrigin}
+                              </span>
+                              <span className="px-2 py-0.5 rounded-md bg-sky-500/10 border border-sky-500/20 text-sky-700 dark:text-sky-300 text-[10px] font-bold">
+                                {group.profile.orderSystem === 'PO' ? 'Buka · PO' : 'Ready'}
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-[var(--text-muted)] truncate">
+                              {group.profile.location}
+                            </p>
+                            {group.profile.hours && (
+                              <p className="text-[11px] text-[var(--text-muted)] inline-flex items-center gap-1">
+                                <Clock size={11} className="text-emerald-500 shrink-0" />
+                                <span>{group.profile.hours}</span>
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                        {promoCount > 0 && (
+                          <span className="px-2 py-1 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-700 dark:text-amber-300 text-[10px] font-bold inline-flex items-center gap-1 shrink-0">
+                            <Sparkles size={11} />
+                            <span>{promoCount} Promo Aktif</span>
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="grid grid-cols-3 gap-2 p-2.5 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-center">
+                        <div>
+                          <p className="text-[10px] font-semibold text-[var(--text-muted)]">Menu Satuan</p>
+                          <p className="text-sm font-black text-[var(--text-main)] tabular-nums">
+                            {group.satuanItems.length}
+                          </p>
+                        </div>
+                        <div>
+                          <p className="text-[10px] font-semibold text-[var(--text-muted)]">Paket</p>
+                          <p className="text-sm font-black text-[var(--text-main)] tabular-nums">
+                            {group.paketItems.length}
+                          </p>
+                        </div>
+                        <div>
+                          <p className="text-[10px] font-semibold text-[var(--text-muted)]">Rentang Harga</p>
+                          <p className="text-xs font-black text-emerald-600 dark:text-emerald-400 tabular-nums leading-tight mt-0.5">
+                            {group.minPrice > 0
+                              ? group.maxPrice > group.minPrice
+                                ? `${formatRupiah(group.minPrice)}–${formatRupiah(group.maxPrice)}`
+                                : formatRupiah(group.minPrice)
+                              : 'Gratis'}
+                          </p>
+                        </div>
+                      </div>
+
+                      {promoCount > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {group.promos.map((p) => (
+                            <span
+                              key={p.code}
+                              className="px-2 py-0.5 rounded-md bg-emerald-500/10 border border-emerald-500/20 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold"
+                            >
+                              {p.code}: {p.badge || p.title}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+
+                      <div className="mt-auto pt-2 border-t border-[var(--border-main)] flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => openStoreGroup(group)}
+                          className="flex-1 min-w-[160px] h-9 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                        >
+                          <ShoppingBag size={14} />
+                          <span>Masuk ke Toko / Lihat Semua Menu</span>
+                        </button>
+                        {group.profile.storeUrl && isSafeHttpUrl(group.profile.storeUrl) && (
+                          <a
+                            href={group.profile.storeUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="h-9 px-3 rounded-xl border border-teal-500/30 bg-teal-500/10 text-teal-600 dark:text-teal-400 text-xs font-bold inline-flex items-center gap-1.5 hover:bg-teal-500/20"
+                          >
+                            <ExternalLink size={13} />
+                            <span>Buka Web Asli</span>
+                          </a>
+                        )}
+                        {group.profile.whatsapp && (
+                          <a
+                            href={`https://wa.me/${group.profile.whatsapp}?text=${encodeURIComponent(
+                              `Assalamu'alaikum, saya ingin bertanya tentang menu di *${group.profile.name}* melalui Marketplace Pimpinan Caruban Core.`
+                            )}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="h-9 px-3 rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] text-[var(--text-main)] hover:border-emerald-500/40 text-xs font-bold inline-flex items-center gap-1.5"
+                          >
+                            <MessageCircle size={13} className="text-emerald-500" />
+                            <span>WA</span>
+                          </a>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
+          {/* Product Grid (shown when not inside a dedicated StoreGroup storefront) */}
+          {!user && !activeStoreFilter ? (
+            <div className="bg-[var(--bg-card)] border border-[var(--border-main)] rounded-3xl p-8 text-center space-y-2">
               <Store size={32} className="mx-auto text-emerald-500/70" />
-              <p className="text-sm font-bold">Masuk untuk melihat katalog Marketplace Pimpinan</p>
+              <p className="text-sm font-bold">Masuk untuk melakukan checkout &amp; melihat produk lainnya</p>
               <p className="text-xs text-[var(--text-muted)]">
                 Katalog produk dan jasa unit usaha pimpinan terhubung langsung dengan database organisasi.
               </p>
             </div>
-          ) : loading ? (
+          ) : activeStoreFilter ? null : loading ? (
             <div className="bg-[var(--bg-card)] border border-[var(--border-main)] rounded-3xl py-16 text-center text-xs text-[var(--text-muted)]">
               <div className="w-7 h-7 border-2 border-emerald-500 border-t-transparent rounded-full animate-spin mx-auto mb-2" />
               Memuat katalog Marketplace Pimpinan...
             </div>
-          ) : filteredItems.length === 0 ? (
+          ) : filteredStoreGroups.length === 0 ? (
             <div className="bg-[var(--bg-card)] border border-dashed border-[var(--border-main)] rounded-3xl py-14 px-6 text-center space-y-3">
               <Package size={36} className="mx-auto text-[var(--text-muted)] opacity-60" />
               <div>
                 <p className="text-sm font-bold text-[var(--text-main)]">
-                  Belum ada produk yang sesuai filter
+                  Belum ada toko yang sesuai filter
                 </p>
                 <p className="text-xs text-[var(--text-muted)] mt-1">
                   {canSell
-                    ? 'Mulai tambahkan produk dari link toko online atau buat toko manual lengkap.'
-                    : 'Produk dari unit usaha PC, PAC, PK, dan PR akan tampil di sini.'}
+                    ? 'Mulai tambahkan toko dari link website atau buat toko manual lengkap.'
+                    : 'Toko dari unit usaha PC, PAC, PK, dan PR akan tampil di sini.'}
                 </p>
               </div>
               <div className="flex items-center justify-center gap-2 flex-wrap">
@@ -1232,180 +2163,172 @@ export default function MarketplacePimpinan() {
                     onClick={openCreateModal}
                     className="h-9 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
                   >
-                    <Plus size={14} /> Tambah Produk / Toko
+                    <Plus size={14} /> Tambah Toko / Produk
                   </button>
                 )}
               </div>
             </div>
           ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
-              {filteredItems.map((item) => {
-                const canManage = isAdmin || (user && item.sellerUid === user.uid);
-                const itemStoreUrl =
-                  normalizeStoreInputUrl(item.storeUrl) ||
-                  (item.imageUrl && looksLikeWebpageUrl(item.imageUrl)
-                    ? normalizeStoreInputUrl(item.imageUrl)
-                    : '');
-                const itemStoreHost = extractHostname(itemStoreUrl);
-                const storeDisplayLabel = item.storeName || itemStoreHost || item.pimpinanName;
-                const variantCount = Array.isArray(item.variants) ? item.variants.length : 0;
-                const priceInfo = getItemPriceRange(item);
+            <section className="hidden" aria-hidden="true">
+              <h2 className="text-sm font-black text-[var(--text-main)]">
+                Produk Terdaftar Lainnya ({filteredItems.length})
+              </h2>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+                {filteredItems.map((item) => {
+                  const canManage = isAdmin || (user && item.sellerUid === user.uid);
+                  const itemStoreUrl =
+                    normalizeStoreInputUrl(item.storeUrl) ||
+                    (item.imageUrl && looksLikeWebpageUrl(item.imageUrl)
+                      ? normalizeStoreInputUrl(item.imageUrl)
+                      : '');
+                  const itemStoreHost = extractHostname(itemStoreUrl);
+                  const storeDisplayLabel =
+                    normalizeStoreNameSpelling(item.storeName) || itemStoreHost || item.pimpinanName;
+                  const variantCount = Array.isArray(item.variants) ? item.variants.length : 0;
+                  const priceInfo = getItemPriceRange(item);
 
-                return (
-                  <div
-                    key={item.id}
-                    className="bg-[var(--bg-card)] border border-[var(--border-main)] rounded-2xl overflow-hidden flex flex-col hover:border-emerald-500/40 transition-colors"
-                  >
-                    {/* Clean Top Store Bar (zero floating badge overlap) */}
-                    <div className="px-3 py-1.5 bg-[var(--bg-app)] border-b border-[var(--border-main)] flex items-center justify-between gap-2 text-[10px]">
-                      <button
-                        type="button"
-                        onClick={() => openStorefrontFilter(item)}
-                        title={`Lihat etalase ${storeDisplayLabel}`}
-                        className="flex items-center gap-1.5 min-w-0 text-left hover:text-emerald-500 transition-colors cursor-pointer"
-                      >
-                        {itemStoreHost ? (
-                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
-                        ) : (
-                          <Store size={11} className="text-emerald-500 shrink-0" />
-                        )}
-                        <span className="font-semibold text-[var(--text-main)] truncate">
-                          {storeDisplayLabel}
-                        </span>
-                      </button>
-                      <span className="font-semibold text-[var(--text-muted)] shrink-0">
-                        {item.tingkat} · {item.banom}
-                      </span>
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={() => openDetailModal(item)}
-                      className="aspect-[4/3] w-full bg-[var(--bg-app)] relative overflow-hidden flex items-center justify-center cursor-pointer"
+                  return (
+                    <div
+                      key={item.id}
+                      className="bg-[var(--bg-card)] border border-[var(--border-main)] rounded-2xl overflow-hidden flex flex-col hover:border-emerald-500/40 transition-colors"
                     >
-                      <MarketplaceImage
-                        imageUrl={getPrimaryImageUrl(item)}
-                        storeUrl={item.storeUrl}
-                        storeName={item.storeName || item.pimpinanName}
-                        storeMode={item.storeMode}
-                        alt={item.title}
-                        iconSize={36}
-                      />
-                    </button>
-
-                    <div className="p-4 flex-1 flex flex-col gap-2">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 inline-flex items-center gap-1 truncate">
-                          <Tag size={11} className="shrink-0" />
-                          <span className="truncate">{item.category}</span>
-                          {item.promoBadge && (
-                            <span className="text-[var(--text-muted)]">· {item.promoBadge}</span>
+                      <div className="px-3 py-1.5 bg-[var(--bg-app)] border-b border-[var(--border-main)] flex items-center justify-between gap-2 text-[10px]">
+                        <button
+                          type="button"
+                          onClick={() => openStorefrontFilter(item)}
+                          title={`Lihat semua menu ${storeDisplayLabel}`}
+                          className="flex items-center gap-1.5 min-w-0 text-left hover:text-emerald-500 transition-colors cursor-pointer"
+                        >
+                          {itemStoreHost ? (
+                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
+                          ) : (
+                            <Store size={11} className="text-emerald-500 shrink-0" />
                           )}
+                          <span className="font-semibold text-[var(--text-main)] truncate">
+                            {storeDisplayLabel}
+                          </span>
+                        </button>
+                        <span className="font-semibold text-[var(--text-muted)] shrink-0">
+                          {item.tingkat} · {item.banom}
                         </span>
-                        {renderStatusBadge(item.status)}
                       </div>
 
                       <button
                         type="button"
                         onClick={() => openDetailModal(item)}
-                        className="text-left cursor-pointer"
+                        className="aspect-[4/3] w-full bg-[var(--bg-app)] relative overflow-hidden flex items-center justify-center cursor-pointer"
                       >
-                        <h3 className="text-sm font-bold text-[var(--text-main)] line-clamp-2 leading-snug hover:text-emerald-500 transition-colors">
-                          {item.title}
-                        </h3>
+                        <MarketplaceImage
+                          imageUrl={getPrimaryImageUrl(item)}
+                          storeUrl={item.storeUrl}
+                          storeName={storeDisplayLabel}
+                          storeMode={item.storeMode}
+                          alt={item.title}
+                          iconSize={36}
+                        />
                       </button>
 
-                      <div className="space-y-1">
-                        <div className="flex items-baseline gap-1.5 flex-wrap">
-                          <p className="text-base font-black text-[var(--text-main)] tabular-nums">
-                            {priceInfo.hasRange
-                              ? `Mulai ${formatRupiah(priceInfo.min)}`
-                              : formatRupiah(priceInfo.min)}
-                          </p>
-                          {item.unit && (
-                            <span className="text-[11px] font-medium text-[var(--text-muted)]">
-                              / {item.unit}
-                            </span>
-                          )}
-                          {variantCount > 0 && (
-                            <span className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400">
-                              · {variantCount} varian
-                            </span>
-                          )}
+                      <div className="p-4 flex-1 flex flex-col gap-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 inline-flex items-center gap-1 truncate">
+                            <Tag size={11} className="shrink-0" />
+                            <span className="truncate">{item.category}</span>
+                            {item.promoBadge && (
+                              <span className="text-[var(--text-muted)]">· {item.promoBadge}</span>
+                            )}
+                          </span>
+                          {renderStatusBadge(item.status)}
                         </div>
 
-                        <p className="text-[11px] text-[var(--text-muted)] flex items-center gap-1 truncate">
-                          <Building2 size={11} className="shrink-0" />
-                          <span className="truncate">
-                            {item.pimpinanName}
-                            {item.storeHours ? ` · ${item.storeHours}` : ''}
-                          </span>
-                        </p>
-                      </div>
-
-                      <div className="mt-auto pt-2.5 border-t border-[var(--border-main)] flex items-center gap-1.5">
                         <button
                           type="button"
-                          disabled={item.status === 'Habis'}
-                          onClick={() => openCheckoutForItem(item)}
-                          className={cn(
-                            'flex-1 h-8 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer',
-                            item.status === 'Habis'
-                              ? 'bg-[var(--bg-app)] text-[var(--text-muted)] cursor-not-allowed opacity-60'
-                              : 'bg-emerald-600 hover:bg-emerald-500 text-white'
-                          )}
+                          onClick={() => openDetailModal(item)}
+                          className="text-left cursor-pointer"
                         >
-                          <ShoppingBag size={13} />
-                          <span>{item.status === 'Habis' ? 'Habis' : 'Beli'}</span>
+                          <h3 className="text-sm font-bold text-[var(--text-main)] line-clamp-2 leading-snug hover:text-emerald-500 transition-colors">
+                            {item.title}
+                          </h3>
                         </button>
-                        {isSafeHttpUrl(itemStoreUrl) ? (
-                          <a
-                            href={itemStoreUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            title={`Buka halaman utama toko (${itemStoreHost})`}
-                            className="h-8 px-2.5 rounded-lg border border-[var(--border-main)] bg-[var(--bg-app)] text-teal-600 dark:text-teal-400 hover:border-teal-500/40 text-[11px] font-bold inline-flex items-center justify-center gap-1"
+
+                        <div className="space-y-1">
+                          <div className="flex items-baseline gap-1.5 flex-wrap">
+                            <p className="text-base font-black text-[var(--text-main)] tabular-nums">
+                              {priceInfo.hasRange
+                                ? `Mulai ${formatRupiah(priceInfo.min)}`
+                                : formatRupiah(priceInfo.min)}
+                            </p>
+                            {item.unit && (
+                              <span className="text-[11px] font-medium text-[var(--text-muted)]">
+                                / {item.unit}
+                              </span>
+                            )}
+                            {variantCount > 0 && (
+                              <span className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400">
+                                · {variantCount} varian
+                              </span>
+                            )}
+                          </div>
+
+                          <p className="text-[11px] text-[var(--text-muted)] flex items-center gap-1 truncate">
+                            <Building2 size={11} className="shrink-0" />
+                            <span className="truncate">
+                              {item.pimpinanName}
+                              {item.storeHours ? ` · ${item.storeHours}` : ''}
+                            </span>
+                          </p>
+                        </div>
+
+                        <div className="mt-auto pt-2.5 border-t border-[var(--border-main)] flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={item.status === 'Habis'}
+                            onClick={() => openCheckoutForItem(item)}
+                            className={cn(
+                              'flex-1 h-8 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer',
+                              item.status === 'Habis'
+                                ? 'bg-[var(--bg-app)] text-[var(--text-muted)] cursor-not-allowed opacity-60'
+                                : 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                            )}
                           >
-                            <ExternalLink size={12} />
-                            <span className="hidden sm:inline">Toko</span>
-                          </a>
-                        ) : (
+                            <ShoppingBag size={13} />
+                            <span>{item.status === 'Habis' ? 'Habis' : 'Beli'}</span>
+                          </button>
                           <button
                             type="button"
                             onClick={() => openStorefrontFilter(item)}
-                            title={`Lihat semua produk di ${storeDisplayLabel}`}
+                            title={`Lihat semua menu di ${storeDisplayLabel}`}
                             className="h-8 px-2.5 rounded-lg border border-[var(--border-main)] bg-[var(--bg-app)] text-[var(--text-main)] hover:border-emerald-500/40 text-[11px] font-bold inline-flex items-center justify-center gap-1 cursor-pointer"
                           >
                             <Store size={12} className="text-emerald-500" />
-                            <span className="hidden sm:inline">Etalase</span>
+                            <span className="hidden sm:inline">Menu</span>
                           </button>
-                        )}
-                        {canManage && (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => openEditModal(item)}
-                              title="Edit produk"
-                              className="h-8 w-8 rounded-lg border border-[var(--border-main)] bg-[var(--bg-app)] text-[var(--text-muted)] hover:text-[var(--text-main)] inline-flex items-center justify-center cursor-pointer"
-                            >
-                              <Edit2 size={13} />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setDeleteTarget(item)}
-                              title="Hapus produk"
-                              className="h-8 w-8 rounded-lg border border-rose-500/20 bg-rose-500/10 text-rose-500 hover:bg-rose-500/20 inline-flex items-center justify-center cursor-pointer"
-                            >
-                              <Trash2 size={13} />
-                            </button>
-                          </>
-                        )}
+                          {canManage && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => openEditModal(item)}
+                                title="Edit produk"
+                                className="h-8 w-8 rounded-lg border border-[var(--border-main)] bg-[var(--bg-app)] text-[var(--text-muted)] hover:text-[var(--text-main)] inline-flex items-center justify-center cursor-pointer"
+                              >
+                                <Edit2 size={13} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setDeleteTarget(item)}
+                                title="Hapus produk"
+                                className="h-8 w-8 rounded-lg border border-rose-500/20 bg-rose-500/10 text-rose-500 hover:bg-rose-500/20 inline-flex items-center justify-center cursor-pointer"
+                              >
+                                <Trash2 size={13} />
+                              </button>
+                            </>
+                          )}
+                        </div>
                       </div>
                     </div>
-                  </div>
-                );
-              })}
-            </div>
+                  );
+                })}
+              </div>
+            </section>
           )}
         </>
       )}
@@ -1413,7 +2336,11 @@ export default function MarketplacePimpinan() {
       {/* Detail Modal */}
       {activeDetail &&
         (() => {
-          const canManageDetail = isAdmin || (user && activeDetail.sellerUid === user.uid);
+          const canManageDetail =
+            !activeDetail.isCatalogSeed &&
+            (isAdmin || (user && activeDetail.sellerUid === user.uid));
+          const detailStoreDisplayName =
+            normalizeStoreNameSpelling(activeDetail.storeName) || activeDetail.pimpinanName;
           const galleryList = getItemGallery(activeDetail);
           const detailStoreUrl =
             normalizeStoreInputUrl(activeDetail.storeUrl) ||
@@ -1434,13 +2361,21 @@ export default function MarketplacePimpinan() {
               activeDetailVariant.stock !== undefined &&
               activeDetailVariant.stock <= 0
           );
-          const storeKey = getItemStoreKey(activeDetail);
-          const allOtherStoreItems = items.filter(
-            (i) =>
-              i.id !== activeDetail.id &&
-              i.sellerUid === activeDetail.sellerUid &&
-              getItemStoreKey(i) === storeKey
-          );
+          const storeKey = normalizeStoreNameSpelling(getItemStoreKey(activeDetail)).toLowerCase();
+          const detailStoreGroup =
+            (activeDetail.storeSlug
+              ? storeGroups.find((g) => g.slug === activeDetail.storeSlug)
+              : null) ||
+            storeGroups.find((g) => g.profile.name.toLowerCase() === storeKey) ||
+            null;
+          const allOtherStoreItems = detailStoreGroup
+            ? detailStoreGroup.purchasableItems.filter((i) => i.id !== activeDetail.id)
+            : items.filter(
+                (i) =>
+                  i.id !== activeDetail.id &&
+                  i.sellerUid === activeDetail.sellerUid &&
+                  normalizeStoreNameSpelling(getItemStoreKey(i)).toLowerCase() === storeKey
+              );
           const otherStoreItems = allOtherStoreItems.slice(0, 4);
           const waOrderUrl = buildOrderUrl(activeDetail, activeDetailVariant);
 
@@ -1496,7 +2431,7 @@ export default function MarketplacePimpinan() {
                       <MarketplaceImage
                         imageUrl={activeDetailImage}
                         storeUrl={activeDetail.storeUrl}
-                        storeName={activeDetail.storeName || activeDetail.pimpinanName}
+                        storeName={detailStoreDisplayName}
                         storeMode={activeDetail.storeMode}
                         alt={activeDetail.title}
                         iconSize={48}
@@ -1549,7 +2484,7 @@ export default function MarketplacePimpinan() {
                             <MarketplaceImage
                               imageUrl={url}
                               storeUrl={activeDetail.storeUrl}
-                              storeName={activeDetail.storeName || activeDetail.pimpinanName}
+                              storeName={detailStoreDisplayName}
                               storeMode={activeDetail.storeMode}
                               alt={`Galeri ${idx + 1}`}
                               iconSize={16}
@@ -1634,7 +2569,7 @@ export default function MarketplacePimpinan() {
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
                         <p className="font-black text-[var(--text-main)] truncate">
-                          {activeDetail.storeName || activeDetail.pimpinanName}
+                          {detailStoreDisplayName}
                         </p>
                         <p className="text-[11px] text-[var(--text-muted)]">
                           {activeDetail.pimpinanName} · Penjual: {activeDetail.sellerName} ·{' '}
@@ -1702,7 +2637,7 @@ export default function MarketplacePimpinan() {
                         storeUrl={detailStoreUrl}
                         productImageUrl={activeDetail.imageUrl}
                         fallbackTitle={activeDetail.title}
-                        fallbackSeller={activeDetail.storeName || activeDetail.pimpinanName}
+                        fallbackSeller={detailStoreDisplayName}
                       />
                     </div>
                   )}
@@ -1712,7 +2647,7 @@ export default function MarketplacePimpinan() {
                     <div className="space-y-2 pt-1">
                       <div className="flex items-center justify-between gap-2">
                         <p className="text-[11px] font-bold text-[var(--text-muted)]">
-                          Produk Lain di {activeDetail.storeName || activeDetail.pimpinanName}
+                          Produk Lain di {detailStoreDisplayName}
                         </p>
                         {allOtherStoreItems.length > 4 && (
                           <button
@@ -1817,6 +2752,11 @@ export default function MarketplacePimpinan() {
           setIsFormOpen(false);
           setEditingItem(null);
         }}
+        onSaved={() => {
+          fetchUnifiedStoresFromFirestore(50)
+            .then((rows) => setFirestoreStores(rows))
+            .catch(() => {});
+        }}
         editingItem={editingItem}
         user={user}
         userData={userData}
@@ -1865,14 +2805,43 @@ export default function MarketplacePimpinan() {
         onClose={() => {
           setIsCheckoutOpen(false);
           setCheckoutVariant(null);
+          setCheckoutShippingMethod(undefined);
         }}
         item={checkoutItem}
         initialVariant={checkoutVariant}
+        initialCart={checkoutCart}
+        storeCatalogItems={checkoutStoreGroup?.purchasableItems || []}
+        availablePromos={checkoutStoreGroup?.promos || []}
+        initialPromoCode={checkoutPromoCode}
+        initialShippingMethod={checkoutShippingMethod}
+        storeUrl={checkoutStoreGroup?.profile.storeUrl}
+        storeDisplayName={checkoutStoreGroup?.profile.name}
+        storeId={checkoutStoreGroup?.storeId}
+        storeLogoUrl={checkoutStoreGroup?.profile.logoUrl}
+        commissionOrigin={checkoutStoreGroup?.profile.commissionOrigin}
+        openHours={checkoutStoreGroup?.profile.hours}
+        orderSystem={checkoutStoreGroup?.profile.orderSystem}
+        storeAddress={checkoutStoreGroup?.profile.address}
+        storeDeliveryOptions={checkoutStoreGroup?.profile.deliveryOptions}
+        storeSupportsCod={checkoutStoreGroup?.profile.supportsCod}
+        storeCodMaxAmount={checkoutStoreGroup?.profile.codMaxAmount}
+        storeCodAreas={checkoutStoreGroup?.profile.codAreas}
+        storeLocalDeliveryFee={checkoutStoreGroup?.profile.localDeliveryFee}
+        storeRoadshowEnabled={checkoutStoreGroup?.profile.roadshowEnabled}
         existingOrder={activeInvoiceOrder}
         user={user}
         userData={userData}
         paymentConfig={paymentConfig}
         gatewayStatus={gatewayStatus}
+        onCartChanged={(nextCart) => {
+          setCheckoutCart(nextCart);
+          if (checkoutStoreGroup) {
+            setStoreCartBySlug((prev) => ({
+              ...prev,
+              [checkoutStoreGroup.slug]: nextCart,
+            }));
+          }
+        }}
         onOrderCreated={(newOrder) => {
           setMyOrders((prev) => [
             newOrder,

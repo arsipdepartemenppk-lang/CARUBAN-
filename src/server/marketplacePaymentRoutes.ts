@@ -9,7 +9,8 @@ export type PaymentMethodId =
   | 'qris'
   | 'bank_transfer'
   | 'ewallet'
-  | 'cod';
+  | 'cod'
+  | 'cash_on_pickup';
 
 export type GatewayOrderStatus =
   | 'menunggu_pembayaran'
@@ -1430,6 +1431,7 @@ export function registerMarketplacePaymentRoutes(
         'bank_transfer',
         'ewallet',
         'cod',
+        'cash_on_pickup',
       ];
       if (!VALID_ID_RE.test(orderId)) {
         return res.status(400).json({ ok: false, error: 'Format Order ID tidak valid.' });

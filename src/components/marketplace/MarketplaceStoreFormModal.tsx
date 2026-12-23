@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  AlertCircle,
   Check,
   Clock,
   Globe,
@@ -15,7 +16,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { addDoc, collection, doc, updateDoc } from 'firebase/firestore';
+import { addDoc, collection, deleteField, doc, getDoc, updateDoc } from 'firebase/firestore';
 import { db, auth } from '../../firebase';
 import { authFetch } from '../../utils/authFetch';
 import { handleFirestoreError, OperationType } from '../../utils/firebaseUtils';
@@ -30,6 +31,9 @@ import {
   normalizeStoreInputUrl,
   primeStorePreviewCache,
 } from './MarketplaceImage';
+import { StoreLogoAvatar } from './StoreLogoAvatar';
+import { saveUnifiedStoreToFirestore, slugifyStoreId } from '../../services/marketplaceStoreSync';
+import { inferMenuCategory, normalizeStoreNameSpelling } from '../../data/marketplaceStores';
 import {
   MANUAL_DELIVERY_OPTIONS,
   formatRupiah,
@@ -42,6 +46,7 @@ import {
   type MarketplaceProductVariant,
   type MarketplaceStatus,
   type MarketplaceTingkat,
+  type StoreDocument,
   type StoreMode,
 } from '../../types/marketplacePayment';
 
@@ -103,10 +108,20 @@ interface FormState {
   galleryUrls: string[];
   storeUrl: string;
   storeName: string;
+  logoUrl: string;
+  logoSource: string;
+  bannerUrl: string;
+  commissionOrigin: string;
+  orderSystem: 'PO' | 'Ready';
   storeAddress: string;
   storeHours: string;
   prepTime: string;
   deliveryOptions: string[];
+  supportsCod: boolean;
+  codMaxAmount: string;
+  codAreas: string;
+  localDeliveryFee: string;
+  roadshowEnabled: boolean;
   variants: VariantDraft[];
   promoBadge: string;
   sellerName: string;
@@ -130,10 +145,24 @@ const createEmptyForm = (): FormState => ({
   galleryUrls: [],
   storeUrl: '',
   storeName: '',
+  logoUrl: '',
+  logoSource: '',
+  bannerUrl: '',
+  commissionOrigin: '',
+  orderSystem: 'PO',
   storeAddress: '',
   storeHours: '',
   prepTime: '',
-  deliveryOptions: ['Ambil di Toko / Sekretariat', 'Antar Kurir Lokal'],
+  deliveryOptions: [
+    'Ambil di Sekretariat',
+    'Ambil di Toko / Rumah Penjual',
+    'Kurir Lokal (Pesan-Antar)',
+  ],
+  supportsCod: true,
+  codMaxAmount: '100000',
+  codAreas: '',
+  localDeliveryFee: '0',
+  roadshowEnabled: false,
   variants: [],
   promoBadge: '',
   sellerName: '',
@@ -146,6 +175,7 @@ const createEmptyForm = (): FormState => ({
 interface MarketplaceStoreFormModalProps {
   isOpen: boolean;
   onClose: () => void;
+  onSaved?: () => void;
   editingItem: MarketplaceItem | null;
   user: { uid: string; displayName?: string | null } | null;
   userData: Record<string, any> | null;
@@ -156,6 +186,7 @@ interface MarketplaceStoreFormModalProps {
 export const MarketplaceStoreFormModal: React.FC<MarketplaceStoreFormModalProps> = ({
   isOpen,
   onClose,
+  onSaved,
   editingItem,
   user,
   userData,
@@ -164,74 +195,175 @@ export const MarketplaceStoreFormModal: React.FC<MarketplaceStoreFormModalProps>
 }) => {
   const { showToast } = useToast();
   const isFetchingRef = useRef(false);
+  const editingItemRef = useRef<MarketplaceItem | null>(editingItem);
+  const userDataRef = useRef<Record<string, any> | null>(userData);
+  const formContainerRef = useRef<HTMLFormElement | null>(null);
+  const hydratedStoreIdRef = useRef<string | null>(null);
+  const hydratedStoreSellerUidRef = useRef<string | null>(null);
+  const hydratedStoreExistsRef = useRef<boolean>(false);
+
+  editingItemRef.current = editingItem;
+  userDataRef.current = userData;
 
   const [form, setForm] = useState<FormState>(createEmptyForm);
   const [isSaving, setIsSaving] = useState(false);
   const [isBulkImporting, setIsBulkImporting] = useState(false);
+  const [isHydratingStore, setIsHydratingStore] = useState(false);
   const [isFetchingPreview, setIsFetchingPreview] = useState(false);
   const [isUploadingPhoto, setIsUploadingPhoto] = useState(false);
+  const [isUploadingLogo, setIsUploadingLogo] = useState(false);
   const [isUploadingGallery, setIsUploadingGallery] = useState(false);
   const [previewNotice, setPreviewNotice] = useState('');
   const [previewNoticeTone, setPreviewNoticeTone] = useState<'success' | 'warning' | 'error'>('success');
+  const [formError, setFormError] = useState('');
   const [detectedProducts, setDetectedProducts] = useState<ExtendedDetectedProduct[]>([]);
   const [selectedDetectedIndex, setSelectedDetectedIndex] = useState<number | null>(null);
   const [selectedDetectedIndices, setSelectedDetectedIndices] = useState<number[]>([]);
   const [importProgress, setImportProgress] = useState<{ done: number; total: number } | null>(null);
   const [keepOpenForMore, setKeepOpenForMore] = useState(false);
 
+  const editingItemId = editingItem?.id ?? null;
+  const currentUid = user?.uid ?? null;
+
   useEffect(() => {
     if (!isOpen) return;
+    let cancelled = false;
+
     setPreviewNotice('');
     setPreviewNoticeTone('success');
+    setFormError('');
     setDetectedProducts([]);
     setSelectedDetectedIndex(null);
     setSelectedDetectedIndices([]);
     setImportProgress(null);
     setKeepOpenForMore(false);
+    hydratedStoreIdRef.current = null;
+    hydratedStoreSellerUidRef.current = null;
+    hydratedStoreExistsRef.current = false;
 
-    if (editingItem) {
+    const currentItem = editingItemRef.current;
+    const currentUserData = userDataRef.current;
+
+    if (currentItem) {
       const hasLink = Boolean(
-        editingItem.storeUrl ||
-          (editingItem.imageUrl && looksLikeWebpageUrl(editingItem.imageUrl))
+        currentItem.storeUrl ||
+          (currentItem.imageUrl && looksLikeWebpageUrl(currentItem.imageUrl))
       );
       const inferredMode: StoreMode =
-        editingItem.storeMode === 'manual' ? 'manual' : hasLink ? 'link' : 'manual';
+        currentItem.storeMode === 'manual' ? 'manual' : hasLink ? 'link' : 'manual';
 
       setForm({
         storeMode: inferredMode,
-        title: editingItem.title || '',
-        category: editingItem.category || 'Atribut & Seragam',
-        price: String(editingItem.price ?? ''),
-        unit: editingItem.unit || 'pcs',
-        stock: editingItem.stock !== undefined ? String(editingItem.stock) : '',
-        minOrder: editingItem.minOrder !== undefined ? String(editingItem.minOrder) : '1',
-        status: editingItem.status || 'Tersedia',
-        description: editingItem.description || '',
-        imageUrl: editingItem.imageUrl || '',
-        galleryUrls: Array.isArray(editingItem.galleryUrls) ? editingItem.galleryUrls : [],
-        storeUrl: editingItem.storeUrl || '',
-        storeName: editingItem.storeName || '',
-        storeAddress: editingItem.storeAddress || '',
-        storeHours: editingItem.storeHours || '',
-        prepTime: editingItem.prepTime || '',
+        title: currentItem.title || '',
+        category: currentItem.category || 'Atribut & Seragam',
+        price: String(currentItem.price ?? ''),
+        unit: currentItem.unit || 'pcs',
+        stock: currentItem.stock !== undefined ? String(currentItem.stock) : '',
+        minOrder: currentItem.minOrder !== undefined ? String(currentItem.minOrder) : '1',
+        status: currentItem.status || 'Tersedia',
+        description: currentItem.description || '',
+        imageUrl: currentItem.imageUrl || '',
+        galleryUrls: Array.isArray(currentItem.galleryUrls) ? currentItem.galleryUrls : [],
+        storeUrl: currentItem.storeUrl || '',
+        storeName: currentItem.storeName || '',
+        logoUrl: currentItem.storeLogoUrl || '',
+        logoSource: currentItem.storeLogoUrl ? 'saved' : '',
+        bannerUrl: currentItem.storeBannerUrl || '',
+        commissionOrigin: currentItem.commissionOrigin || currentItem.pimpinanName || '',
+        orderSystem:
+          currentItem.orderSystem || (currentItem.status === 'Pre-Order' ? 'PO' : 'Ready'),
+        storeAddress: currentItem.storeAddress || '',
+        storeHours: currentItem.storeHours || '',
+        prepTime: currentItem.prepTime || '',
         deliveryOptions:
-          Array.isArray(editingItem.deliveryOptions) && editingItem.deliveryOptions.length > 0
-            ? editingItem.deliveryOptions
-            : ['Ambil di Toko / Sekretariat', 'Antar Kurir Lokal'],
-        variants: Array.isArray(editingItem.variants)
-          ? editingItem.variants.map((v) => ({
+          Array.isArray(currentItem.deliveryOptions) && currentItem.deliveryOptions.length > 0
+            ? currentItem.deliveryOptions
+            : ['Ambil di Sekretariat', 'Ambil di Toko / Rumah Penjual', 'Kurir Lokal (Pesan-Antar)'],
+        supportsCod: true,
+        codMaxAmount: '100000',
+        codAreas: '',
+        localDeliveryFee: '0',
+        roadshowEnabled: Boolean(
+          currentItem.deliveryOptions?.includes('Titip Drop Roadshow')
+        ),
+        variants: Array.isArray(currentItem.variants)
+          ? currentItem.variants.map((v) => ({
               name: v.name || '',
               priceDelta: String(v.priceDelta ?? 0),
               stock: v.stock !== undefined ? String(v.stock) : '',
             }))
           : [],
-        promoBadge: editingItem.promoBadge || '',
-        sellerName: editingItem.sellerName || '',
-        pimpinanName: editingItem.pimpinanName || '',
-        tingkat: editingItem.tingkat || 'PAC',
-        banom: editingItem.banom || 'Bersama',
-        whatsapp: editingItem.whatsapp || '',
+        promoBadge: currentItem.promoBadge || '',
+        sellerName: currentItem.sellerName || '',
+        pimpinanName: currentItem.pimpinanName || '',
+        tingkat: currentItem.tingkat || 'PAC',
+        banom: currentItem.banom || 'Bersama',
+        whatsapp: currentItem.whatsapp || '',
       });
+
+      const candidateStoreId =
+        currentItem.storeId && /^[a-zA-Z0-9_-]{4,80}$/.test(currentItem.storeId)
+          ? currentItem.storeId
+          : slugifyStoreId(currentItem.storeName || currentItem.pimpinanName || '');
+
+      if (candidateStoreId && /^[a-zA-Z0-9_-]{4,80}$/.test(candidateStoreId)) {
+        setIsHydratingStore(true);
+        getDoc(doc(db, 'stores', candidateStoreId))
+          .then((snap) => {
+            if (cancelled || !snap.exists()) return;
+            const sd = snap.data() as Omit<StoreDocument, 'id'>;
+            hydratedStoreIdRef.current = snap.id;
+            hydratedStoreSellerUidRef.current = sd.sellerUid || null;
+            hydratedStoreExistsRef.current = true;
+            setForm((prev) => {
+              const mergedDelivery =
+                Array.isArray(sd.deliveryOptions) && sd.deliveryOptions.length > 0
+                  ? sd.deliveryOptions.slice(0, 6)
+                  : prev.deliveryOptions;
+              const roadshow =
+                sd.roadshowEnabled !== undefined
+                  ? Boolean(sd.roadshowEnabled)
+                  : mergedDelivery.includes('Titip Drop Roadshow');
+              const finalDelivery = roadshow
+                ? Array.from(new Set([...mergedDelivery, 'Titip Drop Roadshow'])).slice(0, 6)
+                : mergedDelivery;
+              return {
+                ...prev,
+                storeName: prev.storeName || sd.name || '',
+                logoUrl: sd.logoUrl || prev.logoUrl,
+                logoSource: sd.logoUrl ? 'saved' : prev.logoSource,
+                bannerUrl: sd.bannerUrl || prev.bannerUrl,
+                commissionOrigin: sd.commissionOrigin || prev.commissionOrigin,
+                orderSystem:
+                  sd.orderSystem === 'PO' || sd.orderSystem === 'Ready'
+                    ? sd.orderSystem
+                    : prev.orderSystem,
+                storeAddress: prev.storeAddress || sd.address || sd.location || '',
+                storeHours: prev.storeHours || sd.openHours || '',
+                storeUrl: prev.storeUrl || sd.websiteUrl || '',
+                deliveryOptions: finalDelivery,
+                supportsCod:
+                  sd.supportsCod !== undefined ? Boolean(sd.supportsCod) : prev.supportsCod,
+                codMaxAmount:
+                  sd.codMaxAmount !== undefined && Number.isFinite(Number(sd.codMaxAmount))
+                    ? String(Math.max(0, Math.round(Number(sd.codMaxAmount))))
+                    : prev.codMaxAmount,
+                codAreas: sd.codAreas !== undefined ? String(sd.codAreas || '') : prev.codAreas,
+                localDeliveryFee:
+                  sd.localDeliveryFee !== undefined && Number.isFinite(Number(sd.localDeliveryFee))
+                    ? String(Math.max(0, Math.round(Number(sd.localDeliveryFee))))
+                    : prev.localDeliveryFee,
+                roadshowEnabled: roadshow,
+              };
+            });
+          })
+          .catch(() => {
+            // Keep item defaults if store document cannot be read
+          })
+          .finally(() => {
+            if (!cancelled) setIsHydratingStore(false);
+          });
+      }
     } else {
       const defaultTingkat: MarketplaceTingkat =
         role === 'PC' || role === 'admin' || role === 'developer'
@@ -242,18 +374,25 @@ export const MarketplaceStoreFormModal: React.FC<MarketplaceStoreFormModalProps>
               ? 'PK'
               : 'PR';
       const defaultBanom: MarketplaceBanom =
-        userData?.banom === 'IPNU' || userData?.banom === 'IPPNU' ? userData.banom : 'Bersama';
+        currentUserData?.banom === 'IPNU' || currentUserData?.banom === 'IPPNU'
+          ? currentUserData.banom
+          : 'Bersama';
 
       setForm({
         ...createEmptyForm(),
-        sellerName: userData?.displayName || user?.displayName || '',
-        pimpinanName: userData?.asalPimpinan || '',
+        sellerName: currentUserData?.displayName || user?.displayName || '',
+        pimpinanName: currentUserData?.asalPimpinan || '',
         tingkat: defaultTingkat,
         banom: defaultBanom,
-        whatsapp: userData?.phoneNumber || userData?.noHp || '',
+        whatsapp: currentUserData?.phoneNumber || currentUserData?.noHp || '',
       });
+      setIsHydratingStore(false);
     }
-  }, [isOpen, editingItem, user, userData, role]);
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, editingItemId, currentUid, role]);
 
   if (!isOpen) return null;
 
@@ -489,14 +628,28 @@ export const MarketplaceStoreFormModal: React.FC<MarketplaceStoreFormModalProps>
 
         const incomingVariants = mapVariantsDraft(firstProd?.variants);
 
+        const extractedLogo = String(p.logoUrl || p.iconUrl || '').trim();
+        const safeLogo = extractedLogo && isSafeImageUrl(extractedLogo) ? extractedLogo : '';
+        const extractedBanner =
+          p.bannerUrl && String(p.bannerUrl) !== safeLogo && isSafeImageUrl(String(p.bannerUrl))
+            ? String(p.bannerUrl)
+            : '';
+
         return {
           ...prev,
           storeMode: p.isDirectImage ? prev.storeMode : 'link',
           storeUrl: p.isDirectImage ? prev.storeUrl : p.sourceUrl || normalized,
           storeName:
             shouldFill(prev.storeName) && p.storeName
-              ? String(p.storeName).slice(0, 140)
+              ? normalizeStoreNameSpelling(String(p.storeName)).slice(0, 140)
               : prev.storeName,
+          logoUrl: (forceFillAll || !prev.logoUrl) && safeLogo ? safeLogo : prev.logoUrl,
+          logoSource:
+            (forceFillAll || !prev.logoUrl) && safeLogo
+              ? String(p.logoSource || 'auto')
+              : prev.logoSource,
+          bannerUrl: (forceFillAll || !prev.bannerUrl) && extractedBanner ? extractedBanner : prev.bannerUrl,
+          orderSystem: p.suggestedStatus === 'Pre-Order' ? 'PO' : prev.orderSystem,
           storeAddress:
             shouldFill(prev.storeAddress) && p.storeAddress
               ? String(p.storeAddress).slice(0, 300)
@@ -584,6 +737,22 @@ export const MarketplaceStoreFormModal: React.FC<MarketplaceStoreFormModalProps>
     }
   };
 
+  const handleStoreLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !user) return;
+    setIsUploadingLogo(true);
+    try {
+      const uploadedUrl = await uploadMedia(file, 'marketplace', user.uid);
+      setForm((prev) => ({ ...prev, logoUrl: uploadedUrl, logoSource: 'manual' }));
+      showToast('Logo toko berhasil diperbarui.', 'success');
+    } catch (err: any) {
+      showToast(err?.message || 'Gagal mengunggah logo toko.', 'error');
+    } finally {
+      setIsUploadingLogo(false);
+    }
+  };
+
   const handleGalleryUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files || []);
     e.target.value = '';
@@ -619,7 +788,11 @@ export const MarketplaceStoreFormModal: React.FC<MarketplaceStoreFormModalProps>
       const next = exists
         ? prev.deliveryOptions.filter((o) => o !== option)
         : [...prev.deliveryOptions, option];
-      return { ...prev, deliveryOptions: next.slice(0, 6) };
+      return {
+        ...prev,
+        deliveryOptions: next.slice(0, 6),
+        ...(option === 'Titip Drop Roadshow' ? { roadshowEnabled: !exists } : {}),
+      };
     });
   };
 
@@ -657,7 +830,7 @@ export const MarketplaceStoreFormModal: React.FC<MarketplaceStoreFormModalProps>
     });
   };
 
-  const buildSanitizedPayload = (overrides?: Partial<FormState>) => {
+  const buildSanitizedPayload = (overrides?: Partial<FormState>, forUpdate = false) => {
     const src = { ...form, ...(overrides || {}) };
     const now = new Date().toISOString();
     const title = src.title.trim();
@@ -707,6 +880,10 @@ export const MarketplaceStoreFormModal: React.FC<MarketplaceStoreFormModalProps>
       .filter((u) => isSafeImageUrl(u))
       .slice(0, 4);
 
+    const cleanStoreName = src.storeName.trim()
+      ? normalizeStoreNameSpelling(src.storeName.trim()).slice(0, 140)
+      : '';
+
     const payload: Record<string, any> = {
       title: title.slice(0, 160),
       category: src.category,
@@ -731,33 +908,62 @@ export const MarketplaceStoreFormModal: React.FC<MarketplaceStoreFormModalProps>
 
     if (stockNum !== undefined && Number.isFinite(stockNum)) {
       payload.stock = stockNum;
+    } else if (forUpdate) {
+      payload.stock = deleteField();
     }
+
     if (minOrderNum !== undefined && Number.isFinite(minOrderNum) && minOrderNum >= 1) {
       payload.minOrder = minOrderNum;
+    } else if (forUpdate) {
+      payload.minOrder = deleteField();
     }
-    if (src.storeName.trim()) {
-      payload.storeName = src.storeName.trim().slice(0, 140);
+
+    if (cleanStoreName) {
+      payload.storeName = cleanStoreName;
+    } else if (forUpdate) {
+      payload.storeName = '';
     }
+
     if (src.storeAddress.trim()) {
       payload.storeAddress = src.storeAddress.trim().slice(0, 300);
+    } else if (forUpdate) {
+      payload.storeAddress = '';
     }
+
     if (src.storeHours.trim()) {
       payload.storeHours = src.storeHours.trim().slice(0, 80);
+    } else if (forUpdate) {
+      payload.storeHours = '';
     }
+
     if (src.prepTime.trim()) {
       payload.prepTime = src.prepTime.trim().slice(0, 80);
+    } else if (forUpdate) {
+      payload.prepTime = '';
     }
+
     if (src.promoBadge.trim()) {
       payload.promoBadge = src.promoBadge.trim().slice(0, 40);
+    } else if (forUpdate) {
+      payload.promoBadge = '';
     }
+
     if (cleanGallery.length > 0) {
       payload.galleryUrls = cleanGallery;
+    } else if (forUpdate) {
+      payload.galleryUrls = deleteField();
     }
+
     if (src.deliveryOptions.length > 0) {
       payload.deliveryOptions = src.deliveryOptions.slice(0, 6).map((d) => String(d).slice(0, 60));
+    } else if (forUpdate) {
+      payload.deliveryOptions = deleteField();
     }
+
     if (cleanVariants.length > 0) {
       payload.variants = cleanVariants;
+    } else if (forUpdate) {
+      payload.variants = deleteField();
     }
 
     return payload;
@@ -828,13 +1034,92 @@ export const MarketplaceStoreFormModal: React.FC<MarketplaceStoreFormModalProps>
       }
 
       if (imported > 0) {
-        showToast(
-          failed > 0
-            ? `${imported} menu terbit, ${failed} gagal diimpor.`
-            : `${imported} produk/menu dari link toko berhasil diterbitkan!`,
-          failed > 0 ? 'info' : 'success'
-        );
-        if (failed === 0) onClose();
+        // Also persist unified store record (1 Toko = 1 Induk Data) with separated logo & items
+        let storeSyncFailed = false;
+        try {
+          const cleanStoreName = normalizeStoreNameSpelling(form.storeName.trim() || pimpinanName);
+          const storeId = hydratedStoreIdRef.current || slugifyStoreId(cleanStoreName);
+          const safeCodMax = Math.max(
+            0,
+            Math.min(100_000_000, Math.round(Number(form.codMaxAmount || 0) || 0))
+          );
+          const safeLocalFee = Math.max(
+            0,
+            Math.min(5_000_000, Math.round(Number(form.localDeliveryFee || 0) || 0))
+          );
+          await saveUnifiedStoreToFirestore({
+            storeId,
+            preserveCreatedAt: hydratedStoreExistsRef.current,
+            store: {
+              slug: slugifyStoreId(cleanStoreName),
+              name: cleanStoreName,
+              logoUrl: form.logoUrl.trim(),
+              bannerUrl: form.bannerUrl.trim(),
+              commissionOrigin: form.commissionOrigin.trim() || pimpinanName,
+              location: form.storeAddress.trim() || pimpinanName,
+              address: form.storeAddress.trim(),
+              openHours: form.storeHours.trim() || 'Hubungi Penjual',
+              whatsapp: waClean,
+              orderSystem: form.orderSystem,
+              websiteUrl: form.storeUrl.trim(),
+              sellerUid:
+                hydratedStoreSellerUidRef.current || (editingItem ? editingItem.sellerUid : user.uid),
+              sellerName,
+              tingkat: form.tingkat,
+              banom: form.banom,
+              category: form.category,
+              deliveryOptions: form.deliveryOptions,
+              supportsCod: form.supportsCod,
+              codMaxAmount: safeCodMax,
+              codAreas: form.codAreas.trim(),
+              localDeliveryFee: safeLocalFee,
+              roadshowEnabled:
+                form.roadshowEnabled || form.deliveryOptions.includes('Titip Drop Roadshow'),
+              description: form.description.trim(),
+            },
+            items: targets.map((prod, idx) => {
+              const mc = inferMenuCategory({
+                title: prod.title,
+                description: prod.description,
+                promoBadge: prod.promoBadge,
+              });
+              return {
+                id: `item-${slugifyStoreId(prod.title)}-${idx + 1}`.slice(0, 70),
+                code: `${mc === 'Paket' ? 'PKT' : 'STN'}-${idx + 1}`,
+                title: prod.title,
+                menuCategory: mc === 'Paket' ? 'Paket' : 'Satuan',
+                price: Math.max(0, Math.round(Number(prod.price || 0))),
+                unit: prod.unit || form.unit || 'porsi',
+                status: prod.status || form.status,
+                imageUrl:
+                  prod.imageUrl && isSafeImageUrl(prod.imageUrl) && prod.imageUrl !== form.logoUrl
+                    ? prod.imageUrl
+                    : '',
+                description: prod.description || '',
+                promoBadge: prod.promoBadge || '',
+              };
+            }),
+          });
+        } catch (storeErr) {
+          storeSyncFailed = true;
+          console.warn('Unified store sync notice:', storeErr);
+        }
+
+        onSaved?.();
+        if (storeSyncFailed) {
+          showToast(
+            `${imported} menu terbit, namun sinkronisasi profil toko/logo/COD gagal disimpan.`,
+            'info'
+          );
+        } else {
+          showToast(
+            failed > 0
+              ? `${imported} menu terbit, ${failed} gagal diimpor.`
+              : `${imported} produk/menu dari link toko berhasil diterbitkan sebagai 1 toko utuh!`,
+            failed > 0 ? 'info' : 'success'
+          );
+        }
+        if (failed === 0 && !storeSyncFailed) onClose();
       } else {
         showToast('Seluruh produk gagal diimpor. Periksa koneksi & izin akun.', 'error');
       }
@@ -850,44 +1135,172 @@ export const MarketplaceStoreFormModal: React.FC<MarketplaceStoreFormModalProps>
     }
   };
 
+  const reportValidationError = (msg: string) => {
+    setFormError(msg);
+    showToast(msg, 'error');
+    formContainerRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user || !canSell) return;
+    setFormError('');
 
     const title = form.title.trim();
-    const price = Math.round(Number(form.price));
+    const rawPrice = form.price.trim();
+    const price = Math.round(Number(rawPrice));
     const waClean = normalizeWhatsApp(form.whatsapp);
     const sellerName = form.sellerName.trim();
     const pimpinanName = form.pimpinanName.trim();
 
-    if (!title || !sellerName || !pimpinanName) {
-      showToast('Nama produk, penjual, dan asal pimpinan wajib diisi.', 'error');
-      return;
-    }
     if (form.storeMode === 'manual' && !form.storeName.trim()) {
-      showToast('Untuk Toko Manual, isi Nama Toko / Usaha Anda.', 'error');
-      return;
-    }
-    if (!Number.isFinite(price) || price < 0 || price > 1_000_000_000) {
-      showToast('Harga produk harus berupa angka yang valid.', 'error');
+      reportValidationError('Untuk Toko Manual, isi Nama Toko / Usaha Anda.');
       return;
     }
     if (waClean.length < 6 || waClean.length > 30) {
-      showToast('Nomor WhatsApp aktif wajib diisi dengan benar.', 'error');
+      reportValidationError('Nomor WhatsApp aktif wajib diisi dengan benar (minimal 6 digit).');
+      return;
+    }
+    if (!title) {
+      reportValidationError('Nama produk / menu / jasa wajib diisi.');
+      return;
+    }
+    if (rawPrice === '' || !Number.isFinite(price) || price < 0 || price > 1_000_000_000) {
+      reportValidationError('Harga produk wajib diisi dengan angka valid (0 – Rp 1.000.000.000).');
+      return;
+    }
+    if (form.stock.trim() !== '') {
+      const sNum = Number(form.stock);
+      if (!Number.isFinite(sNum) || sNum < 0 || sNum > 100_000) {
+        reportValidationError('Stok harus antara 0 sampai 100.000.');
+        return;
+      }
+    }
+    if (form.minOrder.trim() !== '') {
+      const mNum = Number(form.minOrder);
+      if (!Number.isFinite(mNum) || mNum < 1 || mNum > 1000) {
+        reportValidationError('Min. Order harus antara 1 sampai 1.000.');
+        return;
+      }
+    }
+    if (form.supportsCod && form.codMaxAmount.trim() !== '') {
+      const codNum = Number(form.codMaxAmount);
+      if (!Number.isFinite(codNum) || codNum < 0 || codNum > 100_000_000) {
+        reportValidationError('Batas maksimal COD harus antara Rp 0 sampai Rp 100.000.000.');
+        return;
+      }
+    }
+    if (form.localDeliveryFee.trim() !== '') {
+      const feeNum = Number(form.localDeliveryFee);
+      if (!Number.isFinite(feeNum) || feeNum < 0 || feeNum > 5_000_000) {
+        reportValidationError('Estimasi ongkir lokal harus antara Rp 0 sampai Rp 5.000.000.');
+        return;
+      }
+    }
+    if (!sellerName) {
+      reportValidationError('Nama penjual wajib diisi.');
+      return;
+    }
+    if (!pimpinanName) {
+      reportValidationError('Asal pimpinan wajib diisi.');
       return;
     }
 
     setIsSaving(true);
     try {
-      const payload = buildSanitizedPayload();
+      const isEdit = Boolean(editingItem);
+      const payload = buildSanitizedPayload(undefined, isEdit);
 
       if (editingItem) {
         await updateDoc(doc(db, 'marketplace_items', editingItem.id), payload);
-        showToast('Produk marketplace berhasil diperbarui.', 'success');
-        onClose();
       } else {
         await addDoc(collection(db, 'marketplace_items'), payload);
-        showToast('Produk berhasil ditambahkan ke Marketplace Pimpinan.', 'success');
+      }
+
+      // Sync unified store induk record (stores/{storeId}) with separate logoUrl & item
+      let storeSyncErrorMsg = '';
+      try {
+        const cleanStoreName = normalizeStoreNameSpelling(form.storeName.trim() || pimpinanName);
+        const storeId =
+          hydratedStoreIdRef.current || editingItem?.storeId || slugifyStoreId(cleanStoreName);
+        const mc = inferMenuCategory({
+          title,
+          description: form.description,
+          promoBadge: form.promoBadge,
+        });
+        const safeCodMax = Math.max(
+          0,
+          Math.min(100_000_000, Math.round(Number(form.codMaxAmount || 0) || 0))
+        );
+        const safeLocalFee = Math.max(
+          0,
+          Math.min(5_000_000, Math.round(Number(form.localDeliveryFee || 0) || 0))
+        );
+        const savedStoreId = await saveUnifiedStoreToFirestore({
+          storeId,
+          preserveCreatedAt: hydratedStoreExistsRef.current,
+          store: {
+            slug: slugifyStoreId(cleanStoreName),
+            name: cleanStoreName,
+            logoUrl: form.logoUrl.trim(),
+            bannerUrl: form.bannerUrl.trim(),
+            commissionOrigin: form.commissionOrigin.trim() || pimpinanName,
+            location: form.storeAddress.trim() || pimpinanName,
+            address: form.storeAddress.trim(),
+            openHours: form.storeHours.trim() || 'Hubungi Penjual',
+            whatsapp: waClean,
+            orderSystem: form.orderSystem,
+            websiteUrl: form.storeUrl.trim(),
+            sellerUid:
+              hydratedStoreSellerUidRef.current || (editingItem ? editingItem.sellerUid : user.uid),
+            sellerName,
+            tingkat: form.tingkat,
+            banom: form.banom,
+            category: form.category,
+            deliveryOptions: form.deliveryOptions,
+            supportsCod: form.supportsCod,
+            codMaxAmount: safeCodMax,
+            codAreas: form.codAreas.trim(),
+            localDeliveryFee: safeLocalFee,
+            roadshowEnabled:
+              form.roadshowEnabled || form.deliveryOptions.includes('Titip Drop Roadshow'),
+            description: form.description.trim(),
+          },
+          items: [
+            {
+              id: `item-${slugifyStoreId(title)}`.slice(0, 70),
+              title,
+              menuCategory: mc === 'Paket' ? 'Paket' : 'Satuan',
+              price: Number.isFinite(price) ? price : 0,
+              unit: form.unit.trim() || 'pcs',
+              status: form.status,
+              imageUrl:
+                typeof payload.imageUrl === 'string' && payload.imageUrl !== form.logoUrl
+                  ? payload.imageUrl
+                  : '',
+              description: form.description.trim(),
+              promoBadge: form.promoBadge.trim(),
+            },
+          ],
+        });
+        hydratedStoreIdRef.current = savedStoreId;
+        hydratedStoreExistsRef.current = true;
+      } catch (storeErr: any) {
+        console.warn('Unified store save warning:', storeErr);
+        storeSyncErrorMsg =
+          'Produk tersimpan, tetapi sinkronisasi profil toko/logo/COD belum berhasil. Periksa izin pemilik toko atau coba simpan ulang.';
+      }
+
+      onSaved?.();
+
+      if (storeSyncErrorMsg) {
+        setFormError(storeSyncErrorMsg);
+        showToast(storeSyncErrorMsg, 'info');
+      } else if (editingItem) {
+        showToast('Toko & produk marketplace berhasil diperbarui.', 'success');
+        onClose();
+      } else {
+        showToast('Toko & produk berhasil disimpan ke Marketplace Pimpinan.', 'success');
         if (keepOpenForMore) {
           setForm((prev) => ({
             ...prev,
@@ -903,6 +1316,7 @@ export const MarketplaceStoreFormModal: React.FC<MarketplaceStoreFormModalProps>
           setPreviewNotice(
             'Produk tersimpan! Profil toko Anda dipertahankan — silakan isi produk berikutnya.'
           );
+          setPreviewNoticeTone('success');
         } else {
           onClose();
         }
@@ -923,6 +1337,7 @@ export const MarketplaceStoreFormModal: React.FC<MarketplaceStoreFormModalProps>
         } catch {
           // keep fallback
         }
+        setFormError(msg);
         showToast(msg, 'error');
       }
     } finally {
@@ -940,7 +1355,7 @@ export const MarketplaceStoreFormModal: React.FC<MarketplaceStoreFormModalProps>
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4"
+      className="fixed inset-0 z-[1050] bg-black/65 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4"
       onClick={onClose}
     >
       <div
@@ -948,9 +1363,17 @@ export const MarketplaceStoreFormModal: React.FC<MarketplaceStoreFormModalProps>
         onClick={(e) => e.stopPropagation()}
       >
         <div className="px-5 py-4 border-b border-[var(--border-main)] flex items-center justify-between bg-[var(--bg-app)] shrink-0">
-          <div>
-            <h2 className="text-base font-black">
-              {editingItem ? 'Edit Toko & Produk Marketplace' : 'Buat Toko / Tambah Produk'}
+          <div className="min-w-0 pr-3">
+            <h2 className="text-base font-black flex items-center gap-2">
+              <span>
+                {editingItem ? 'Edit Toko & Produk Marketplace' : 'Buat Toko / Tambah Produk'}
+              </span>
+              {isHydratingStore && (
+                <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-600 dark:text-emerald-400">
+                  <Loader2 size={11} className="animate-spin" />
+                  Memuat profil...
+                </span>
+              )}
             </h2>
             <p className="text-[11px] text-[var(--text-muted)]">
               Pilih impor otomatis dari link toko online atau buat toko lokal manual dengan etalase lengkap.
@@ -960,13 +1383,36 @@ export const MarketplaceStoreFormModal: React.FC<MarketplaceStoreFormModalProps>
             type="button"
             onClick={onClose}
             aria-label="Tutup form"
-            className="p-1.5 rounded-lg hover:bg-[var(--bg-card)] text-[var(--text-muted)] cursor-pointer"
+            className="p-1.5 rounded-lg hover:bg-[var(--bg-card)] text-[var(--text-muted)] shrink-0 cursor-pointer"
           >
             <X size={18} />
           </button>
         </div>
 
-        <form onSubmit={handleSave} className="p-5 space-y-4 overflow-y-auto text-xs">
+        <form
+          id="marketplace-store-form"
+          ref={formContainerRef}
+          noValidate
+          onSubmit={handleSave}
+          className="p-5 space-y-4 overflow-y-auto flex-1 min-h-0 text-xs"
+        >
+          {formError && (
+            <div
+              role="alert"
+              className="p-3 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-rose-600 dark:text-rose-400 text-[11px] font-semibold flex items-start gap-2"
+            >
+              <AlertCircle size={15} className="shrink-0 mt-0.5" />
+              <span className="flex-1">{formError}</span>
+              <button
+                type="button"
+                onClick={() => setFormError('')}
+                aria-label="Tutup pesan error"
+                className="p-0.5 hover:opacity-75 cursor-pointer"
+              >
+                <X size={13} />
+              </button>
+            </div>
+          )}
           {/* Store Mode Segmented Switch */}
           <div className="grid grid-cols-2 gap-2 p-1.5 rounded-2xl bg-[var(--bg-app)] border border-[var(--border-main)]">
             <button
@@ -1214,17 +1660,114 @@ export const MarketplaceStoreFormModal: React.FC<MarketplaceStoreFormModalProps>
             </div>
           )}
 
-          {/* Store Identity & Operations Section */}
+          {/* Store Identity & Operations Section (Pratinjau & Konfirmasi) */}
           <div className="space-y-3 p-3.5 rounded-2xl bg-[var(--bg-app)] border border-[var(--border-main)]">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
               <p className="font-bold text-[var(--text-main)] flex items-center gap-1.5">
                 <Store size={14} className="text-emerald-500" />
                 <span>
                   {form.storeMode === 'manual'
                     ? 'Profil & Layanan Toko Manual *'
-                    : 'Identitas & Lokasi Toko'}
+                    : 'Pratinjau & Identitas Toko (1 Induk Data)'}
                 </span>
               </p>
+              <span className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400">
+                Logo terpisah dari foto produk
+              </span>
+            </div>
+
+            {/* Store Logo Preview & Manual Upload / Replace */}
+            <div className="p-3 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] flex items-center gap-3 flex-wrap">
+              <StoreLogoAvatar
+                logoUrl={form.logoUrl}
+                storeName={form.storeName || form.title || 'Toko'}
+                size="lg"
+                rounded="squircle"
+              />
+              <div className="flex-1 min-w-[160px] space-y-1.5">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="font-bold text-[var(--text-main)] text-xs">Logo Toko</span>
+                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-semibold">
+                    {form.logoUrl
+                      ? form.logoSource === 'manual'
+                        ? 'Upload manual'
+                        : form.logoSource === 'header_img'
+                          ? 'Dari header web'
+                          : form.logoSource === 'apple_touch_icon'
+                            ? 'Apple Touch Icon'
+                            : form.logoSource === 'favicon'
+                              ? 'Favicon resolusi tinggi'
+                              : 'Otomatis'
+                      : 'Fallback inisial'}
+                  </span>
+                </div>
+                <p className="text-[10px] text-[var(--text-muted)] leading-snug">
+                  Tampil di kartu luar toko, header toko, checkout, dan kop Nota Digital Siap LPJ.
+                </p>
+                <div className="flex items-center gap-2 flex-wrap pt-0.5">
+                  <label className="h-7 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[11px] inline-flex items-center gap-1.5 cursor-pointer">
+                    {isUploadingLogo ? (
+                      <Loader2 size={12} className="animate-spin" />
+                    ) : (
+                      <Upload size={12} />
+                    )}
+                    <span>{isUploadingLogo ? 'Mengunggah...' : 'Ganti / Upload Logo'}</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={handleStoreLogoUpload}
+                      disabled={isUploadingLogo}
+                      className="hidden"
+                    />
+                  </label>
+                  {form.logoUrl && (
+                    <button
+                      type="button"
+                      onClick={() => setForm((prev) => ({ ...prev, logoUrl: '', logoSource: '' }))}
+                      className="h-7 px-2 rounded-lg border border-[var(--border-main)] text-[10px] font-semibold text-[var(--text-muted)] hover:text-rose-500 cursor-pointer"
+                    >
+                      Gunakan Inisial
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="font-bold text-[var(--text-muted)] block mb-1">
+                  Asal Pimpinan Komisariat
+                </label>
+                <input
+                  type="text"
+                  value={form.commissionOrigin}
+                  onChange={(e) => setForm({ ...form, commissionOrigin: e.target.value })}
+                  placeholder="Contoh: PK IPNU IPPNU SMK / MA ..."
+                  className="w-full h-9 px-3 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-main)]"
+                />
+              </div>
+              <div>
+                <label className="font-bold text-[var(--text-muted)] block mb-1">
+                  Sistem Pemesanan
+                </label>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {(['PO', 'Ready'] as const).map((sys) => (
+                    <button
+                      key={sys}
+                      type="button"
+                      onClick={() => setForm({ ...form, orderSystem: sys })}
+                      className={cn(
+                        'h-9 rounded-xl border font-bold text-[11px] cursor-pointer transition-colors',
+                        form.orderSystem === sys
+                          ? 'bg-emerald-600 border-emerald-600 text-white'
+                          : 'bg-[var(--bg-card)] border-[var(--border-main)] text-[var(--text-muted)]'
+                      )}
+                    >
+                      {sys === 'PO' ? 'Pre-Order (PO)' : 'Ready Stock'}
+                    </button>
+                  ))}
+                </div>
+              </div>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -1339,6 +1882,93 @@ export const MarketplaceStoreFormModal: React.FC<MarketplaceStoreFormModalProps>
                     </button>
                   );
                 })}
+              </div>
+              {form.deliveryOptions.length === 0 ? (
+                <p className="text-[10px] text-amber-600 dark:text-amber-400 font-medium mt-1.5">
+                  Belum ada opsi layanan dipilih. Pilih minimal 1 layanan agar pembeli bisa memilih cara terima pesanan.
+                </p>
+              ) : (
+                <p className="text-[10px] text-[var(--text-muted)] mt-1.5">
+                  Opsi yang Anda aktifkan akan otomatis muncul di layar Checkout pembeli.
+                </p>
+              )}
+            </div>
+
+            {/* COD & Local Delivery Fee Settings (saved to stores/{storeId}) */}
+            <div className="p-3 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="inline-flex items-center gap-2 text-[11px] font-bold text-[var(--text-main)] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={form.supportsCod}
+                    onChange={(e) => setForm({ ...form, supportsCod: e.target.checked })}
+                    className="rounded border-[var(--border-main)] accent-emerald-600"
+                  />
+                  <span>Aktifkan COD (Bayar di Tempat)</span>
+                </label>
+                <label className="inline-flex items-center gap-2 text-[11px] font-bold text-[var(--text-muted)] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={form.roadshowEnabled}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      setForm((prev) => ({
+                        ...prev,
+                        roadshowEnabled: next,
+                        deliveryOptions: next
+                          ? Array.from(new Set([...prev.deliveryOptions, 'Titip Drop Roadshow'])).slice(0, 6)
+                          : prev.deliveryOptions.filter((o) => o !== 'Titip Drop Roadshow'),
+                      }));
+                    }}
+                    className="rounded border-[var(--border-main)] accent-emerald-600"
+                  />
+                  <span>Titip Drop Roadshow</span>
+                </label>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <div>
+                  <label className="block text-[10px] font-semibold text-[var(--text-muted)] mb-1">
+                    Batas Maks. COD (Rp)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={100000000}
+                    disabled={!form.supportsCod}
+                    value={form.codMaxAmount}
+                    onChange={(e) => setForm({ ...form, codMaxAmount: e.target.value })}
+                    placeholder="100000 (0 = bebas)"
+                    className="w-full h-8 px-2.5 rounded-lg bg-[var(--bg-app)] border border-[var(--border-main)] text-[11px] text-[var(--text-main)] disabled:opacity-50"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-semibold text-[var(--text-muted)] mb-1">
+                    Area Layanan COD
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={300}
+                    disabled={!form.supportsCod}
+                    value={form.codAreas}
+                    onChange={(e) => setForm({ ...form, codAreas: e.target.value })}
+                    placeholder="Mis. Pegagan, Palimanan"
+                    className="w-full h-8 px-2.5 rounded-lg bg-[var(--bg-app)] border border-[var(--border-main)] text-[11px] text-[var(--text-main)] disabled:opacity-50"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-semibold text-[var(--text-muted)] mb-1">
+                    Ongkir Lokal Est. (Rp)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={5000000}
+                    value={form.localDeliveryFee}
+                    onChange={(e) => setForm({ ...form, localDeliveryFee: e.target.value })}
+                    placeholder="0 = koordinasi WA"
+                    className="w-full h-8 px-2.5 rounded-lg bg-[var(--bg-app)] border border-[var(--border-main)] text-[11px] text-[var(--text-main)]"
+                  />
+                </div>
               </div>
             </div>
           </div>
@@ -1753,53 +2383,64 @@ export const MarketplaceStoreFormModal: React.FC<MarketplaceStoreFormModalProps>
             </div>
           </div>
 
-          {/* Footer Action Bar */}
-          <div className="pt-3 border-t border-[var(--border-main)] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            {!editingItem ? (
-              <label className="inline-flex items-center gap-2 text-[11px] font-medium text-[var(--text-muted)] cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={keepOpenForMore}
-                  onChange={(e) => setKeepOpenForMore(e.target.checked)}
-                  className="accent-emerald-600 cursor-pointer"
-                />
-                <span>Simpan lalu tambah menu lain di toko ini</span>
-              </label>
-            ) : (
-              <span />
-            )}
-
-            <div className="flex items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={onClose}
-                disabled={isSaving || isBulkImporting}
-                className="h-9 px-4 rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] font-bold hover:border-emerald-500/40 disabled:opacity-50 cursor-pointer"
-              >
-                Batal
-              </button>
-              <button
-                type="submit"
-                disabled={
-                  isSaving || isBulkImporting || isUploadingPhoto || isUploadingGallery || !canSell
-                }
-                className="h-9 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
-              >
-                {isSaving ? (
-                  <>
-                    <Loader2 size={14} className="animate-spin" />
-                    <span>Menyimpan...</span>
-                  </>
-                ) : (
-                  <>
-                    <Check size={14} />
-                    <span>{editingItem ? 'Simpan Perubahan' : 'Terbitkan Produk'}</span>
-                  </>
-                )}
-              </button>
-            </div>
-          </div>
         </form>
+
+        {/* Sticky Footer Action Bar */}
+        <div className="px-5 py-3.5 border-t border-[var(--border-main)] bg-[var(--bg-app)] shrink-0 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+          {!editingItem ? (
+            <label className="inline-flex items-center gap-2 text-[11px] font-medium text-[var(--text-muted)] cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={keepOpenForMore}
+                onChange={(e) => setKeepOpenForMore(e.target.checked)}
+                className="accent-emerald-600 cursor-pointer"
+              />
+              <span>Simpan lalu tambah menu lain di toko ini</span>
+            </label>
+          ) : (
+            <span className="text-[10px] text-[var(--text-muted)]">
+              {isHydratingStore
+                ? 'Menyelaraskan data toko dari server...'
+                : 'Perubahan profil, logo, dan COD berlaku untuk seluruh toko.'}
+            </span>
+          )}
+
+          <div className="flex items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              disabled={isSaving || isBulkImporting}
+              className="h-9 px-4 rounded-xl border border-[var(--border-main)] bg-[var(--bg-card)] font-bold hover:border-emerald-500/40 disabled:opacity-50 cursor-pointer"
+            >
+              Batal
+            </button>
+            <button
+              type="submit"
+              form="marketplace-store-form"
+              disabled={
+                isSaving ||
+                isBulkImporting ||
+                isUploadingPhoto ||
+                isUploadingLogo ||
+                isUploadingGallery ||
+                !canSell
+              }
+              className="h-9 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+            >
+              {isSaving ? (
+                <>
+                  <Loader2 size={14} className="animate-spin" />
+                  <span>Menyimpan...</span>
+                </>
+              ) : (
+                <>
+                  <Check size={14} />
+                  <span>{editingItem ? 'Simpan Perubahan' : 'Terbitkan Produk'}</span>
+                </>
+              )}
+            </button>
+          </div>
+        </div>
       </div>
     </div>
   );

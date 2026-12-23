@@ -2163,14 +2163,17 @@ service cloud.firestore {
                'orderId', 'itemId', 'itemTitle', 'itemImageUrl', 'variantName',
                'sellerUid', 'sellerName', 'sellerPimpinan', 'sellerWhatsapp',
                'buyerUid', 'buyerName', 'buyerEmail', 'buyerPhone',
-               'shippingMethod', 'shippingAddress', 'notes',
+               'shippingMethod', 'shippingAddress', 'locationLandmark', 'courierNote',
+               'deliveryScheduleType', 'deliveryDate', 'deliveryTimeSlot', 'notes',
                'unitPrice', 'quantity', 'subtotal', 'shippingFee', 'uniqueCode', 'totalAmount',
                'paymentMethod', 'paymentProvider', 'paymentUrl', 'status',
                'paymentRef', 'proofUrl', 'proofNote', 'sellerNote',
                'expiresAt', 'paidAt', 'createdAt', 'updatedAt',
                'unit_tier', 'subtotal_amount_rp', 'shipping_amount_rp', 'gateway_fee_rp',
                'gross_amount_rp', 'commission_percent_snapshot', 'commission_amount_rp',
-               'seller_net_amount_rp', 'payment_channel', 'payment_ref_id', 'ledger_status'
+               'seller_net_amount_rp', 'payment_channel', 'payment_ref_id', 'ledger_status',
+               'storeId', 'storeName', 'storeLogoUrl', 'commissionOrigin',
+               'poBatchSlot', 'promoCode', 'discountAmountRp'
              ]) &&
              data.orderId is string && isValidId(data.orderId) &&
              data.itemId is string && data.itemId.size() > 0 && data.itemId.size() <= 160 &&
@@ -2185,18 +2188,33 @@ service cloud.firestore {
              data.buyerName is string && data.buyerName.size() > 0 && data.buyerName.size() <= 140 &&
              (!('buyerEmail' in data) || (data.buyerEmail is string && data.buyerEmail.size() <= 160)) &&
              data.buyerPhone is string && data.buyerPhone.size() >= 6 && data.buyerPhone.size() <= 30 &&
-             data.shippingMethod in ['Ambil di Sekretariat', 'Kurir Lokal', 'Ekspedisi', 'Layanan Digital'] &&
+             data.shippingMethod in ['Ambil di Sekretariat', 'Ambil di Toko / Rumah Penjual', 'Kurir Lokal (Pesan-Antar)', 'Kurir Lokal', 'Kurir Instan / Ojek Online', 'Ekspedisi', 'Titip Drop Roadshow', 'Layanan Digital'] &&
              (!('shippingAddress' in data) || (data.shippingAddress is string && data.shippingAddress.size() <= 500)) &&
+             (!('locationLandmark' in data) || (data.locationLandmark is string && data.locationLandmark.size() <= 400)) &&
+             (!('courierNote' in data) || (data.courierNote is string && data.courierNote.size() <= 400)) &&
+             (!('deliveryScheduleType' in data) || (data.deliveryScheduleType in ['now', 'po_schedule'])) &&
+             (!('deliveryDate' in data) || (data.deliveryDate is string && data.deliveryDate.size() <= 40)) &&
+             (!('deliveryTimeSlot' in data) || (data.deliveryTimeSlot is string && data.deliveryTimeSlot.size() <= 80)) &&
              (!('notes' in data) || (data.notes is string && data.notes.size() <= 600)) &&
+             (!('storeId' in data) || (data.storeId is string && data.storeId.size() <= 80)) &&
+             (!('storeName' in data) || (data.storeName is string && data.storeName.size() <= 140)) &&
+             (!('storeLogoUrl' in data) || (data.storeLogoUrl is string && data.storeLogoUrl.size() <= 120000)) &&
+             (!('commissionOrigin' in data) || (data.commissionOrigin is string && data.commissionOrigin.size() <= 180)) &&
+             (!('poBatchSlot' in data) || (data.poBatchSlot is string && data.poBatchSlot.size() <= 120)) &&
+             (!('promoCode' in data) || (data.promoCode is string && data.promoCode.size() <= 40)) &&
+             (!('discountAmountRp' in data) || (data.discountAmountRp is number && data.discountAmountRp >= 0 && data.discountAmountRp <= data.subtotal)) &&
              data.unitPrice is number && data.unitPrice >= 0 && data.unitPrice <= 1000000000 &&
              data.quantity is int && data.quantity >= 1 && data.quantity <= 1000 &&
              data.subtotal is number && data.subtotal == data.unitPrice * data.quantity &&
              data.shippingFee is number && data.shippingFee >= 0 && data.shippingFee <= 50000000 &&
              data.uniqueCode is int && data.uniqueCode >= 0 && data.uniqueCode <= 999 &&
              (!('gateway_fee_rp' in data) || (data.gateway_fee_rp is number && data.gateway_fee_rp >= 0 && data.gateway_fee_rp <= 50000000)) &&
+             data.totalAmount is number && data.totalAmount >= 0 && data.totalAmount <= 2000000000 &&
              (
-               (!('gateway_fee_rp' in data) && data.totalAmount is number && data.totalAmount == data.subtotal + data.shippingFee + data.uniqueCode) ||
-               (('gateway_fee_rp' in data) && data.totalAmount is number && data.totalAmount == data.subtotal + data.shippingFee + data.uniqueCode + data.gateway_fee_rp)
+               (!('discountAmountRp' in data) && !('gateway_fee_rp' in data) && data.totalAmount == data.subtotal + data.shippingFee + data.uniqueCode) ||
+               (!('discountAmountRp' in data) && ('gateway_fee_rp' in data) && data.totalAmount == data.subtotal + data.shippingFee + data.uniqueCode + data.gateway_fee_rp) ||
+               (('discountAmountRp' in data) && !('gateway_fee_rp' in data) && data.totalAmount == data.subtotal - data.discountAmountRp + data.shippingFee + data.uniqueCode) ||
+               (('discountAmountRp' in data) && ('gateway_fee_rp' in data) && data.totalAmount == data.subtotal - data.discountAmountRp + data.shippingFee + data.uniqueCode + data.gateway_fee_rp)
              ) &&
              (!('unit_tier' in data) || (data.unit_tier in ['PC', 'PAC', 'PK', 'PR'])) &&
              (!('subtotal_amount_rp' in data) || (data.subtotal_amount_rp is number && data.subtotal_amount_rp >= 0)) &&
@@ -2208,10 +2226,10 @@ service cloud.firestore {
              (!('payment_channel' in data) || (data.payment_channel is string && data.payment_channel.size() <= 80)) &&
              (!('payment_ref_id' in data) || (data.payment_ref_id is string && data.payment_ref_id.size() <= 160)) &&
              (!('ledger_status' in data) || (data.ledger_status in ['NONE', 'HELD', 'POSTED', 'REVERSED'])) &&
-             data.paymentMethod in ['midtrans', 'xendit', 'qris', 'bank_transfer', 'ewallet', 'cod'] &&
+             data.paymentMethod in ['midtrans', 'xendit', 'qris', 'bank_transfer', 'ewallet', 'cod', 'cash_on_pickup'] &&
              data.paymentProvider in ['midtrans', 'xendit', 'manual'] &&
              (!('paymentUrl' in data) || (data.paymentUrl is string && data.paymentUrl.size() <= 1000 && (data.paymentUrl == '' || data.paymentUrl.matches('^https://.*')))) &&
-             data.status in ['menunggu_pembayaran', 'menunggu_verifikasi', 'lunas', 'diproses', 'selesai', 'kedaluwarsa', 'dibatalkan'] &&
+             data.status in ['menunggu_pembayaran', 'menunggu_verifikasi', 'lunas', 'diproses', 'siap_diambil', 'selesai', 'kedaluwarsa', 'dibatalkan'] &&
              (!('paymentRef' in data) || (data.paymentRef is string && data.paymentRef.size() <= 160)) &&
              (!('proofUrl' in data) || (data.proofUrl is string && data.proofUrl.size() <= 1000)) &&
              (!('proofNote' in data) || (data.proofNote is string && data.proofNote.size() <= 500)) &&
@@ -2220,7 +2238,7 @@ service cloud.firestore {
              (!('paidAt' in data) || (data.paidAt is string && data.paidAt.size() <= 64)) &&
              data.createdAt is string && data.createdAt.size() <= 64 &&
              data.updatedAt is string && data.updatedAt.size() <= 64 &&
-             data.size() <= 46;
+             data.size() <= 59;
     }
 
     match /marketplace_orders/{orderId} {
@@ -2262,14 +2280,15 @@ service cloud.firestore {
                          (
                            resource.data.sellerUid == request.auth.uid &&
                            !(resource.data.status in ['selesai', 'kedaluwarsa', 'dibatalkan']) &&
-                           request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'sellerNote', 'buyerName', 'buyerPhone', 'shippingMethod', 'shippingAddress', 'notes', 'paidAt', 'ledger_status', 'updatedAt']) &&
+                           request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'sellerNote', 'buyerName', 'buyerPhone', 'shippingMethod', 'poBatchSlot', 'shippingAddress', 'locationLandmark', 'courierNote', 'deliveryScheduleType', 'deliveryDate', 'deliveryTimeSlot', 'notes', 'paidAt', 'ledger_status', 'updatedAt']) &&
                            (
                              request.resource.data.status == resource.data.status ||
-                             (resource.data.paymentProvider == 'manual' && resource.data.paymentMethod != 'cod' && resource.data.status == 'menunggu_verifikasi' && request.resource.data.status == 'lunas') ||
-                             (resource.data.paymentMethod == 'cod' && resource.data.status in ['menunggu_pembayaran', 'diproses'] && request.resource.data.status == 'lunas') ||
-                             (resource.data.paymentMethod == 'cod' && resource.data.status == 'menunggu_pembayaran' && request.resource.data.status == 'diproses') ||
-                             (resource.data.status == 'lunas' && request.resource.data.status == 'diproses') ||
-                             (resource.data.status == 'diproses' && request.resource.data.status == 'selesai') ||
+                             (resource.data.paymentProvider == 'manual' && !(resource.data.paymentMethod in ['cod', 'cash_on_pickup']) && resource.data.status == 'menunggu_verifikasi' && request.resource.data.status == 'lunas') ||
+                             (resource.data.paymentMethod in ['cod', 'cash_on_pickup'] && resource.data.status in ['menunggu_pembayaran', 'diproses', 'siap_diambil'] && request.resource.data.status == 'lunas') ||
+                             (resource.data.paymentMethod in ['cod', 'cash_on_pickup'] && resource.data.status == 'menunggu_pembayaran' && request.resource.data.status == 'diproses') ||
+                             (resource.data.status == 'lunas' && request.resource.data.status in ['diproses', 'siap_diambil']) ||
+                             (resource.data.status == 'diproses' && request.resource.data.status in ['siap_diambil', 'selesai']) ||
+                             (resource.data.status == 'siap_diambil' && request.resource.data.status == 'selesai') ||
                              (resource.data.status in ['menunggu_pembayaran', 'menunggu_verifikasi'] && request.resource.data.status == 'dibatalkan')
                            )
                          ) ||
@@ -2277,12 +2296,12 @@ service cloud.firestore {
                            resource.data.buyerUid == request.auth.uid &&
                            !(resource.data.status in ['selesai', 'kedaluwarsa', 'dibatalkan']) &&
                            request.resource.data.status == resource.data.status &&
-                           request.resource.data.diff(resource.data).affectedKeys().hasOnly(['buyerName', 'buyerPhone', 'shippingMethod', 'shippingAddress', 'notes', 'updatedAt'])
+                           request.resource.data.diff(resource.data).affectedKeys().hasOnly(['buyerName', 'buyerPhone', 'shippingMethod', 'poBatchSlot', 'shippingAddress', 'locationLandmark', 'courierNote', 'deliveryScheduleType', 'deliveryDate', 'deliveryTimeSlot', 'notes', 'updatedAt'])
                          ) ||
                          (
                            resource.data.buyerUid == request.auth.uid &&
                            resource.data.paymentProvider == 'manual' &&
-                           resource.data.paymentMethod != 'cod' &&
+                           !(resource.data.paymentMethod in ['cod', 'cash_on_pickup']) &&
                            resource.data.status in ['menunggu_pembayaran', 'menunggu_verifikasi'] &&
                            request.resource.data.status == 'menunggu_verifikasi' &&
                            (
@@ -2293,7 +2312,7 @@ service cloud.firestore {
                          ) ||
                          (
                            resource.data.buyerUid == request.auth.uid &&
-                           resource.data.status in ['lunas', 'diproses'] &&
+                           resource.data.status in ['lunas', 'diproses', 'siap_diambil'] &&
                            request.resource.data.status == 'selesai' &&
                            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'ledger_status', 'updatedAt'])
                          ) ||
@@ -2311,6 +2330,137 @@ service cloud.firestore {
           resource.data.status in ['selesai', 'kedaluwarsa', 'dibatalkan']
         )
       );
+    }
+
+    // ===============================================================
+    // Marketplace Caruban Core - Unified Stores (1 Toko = 1 Induk Data)
+    // ===============================================================
+    function isValidStore(data) {
+      return data.keys().hasAll([
+               'name', 'commissionOrigin', 'location', 'openHours',
+               'whatsapp', 'orderSystem', 'lastSyncedAt',
+               'sellerUid', 'sellerName', 'tingkat', 'banom', 'category'
+             ]) &&
+             data.keys().hasOnly([
+               'slug', 'name', 'logoUrl', 'bannerUrl', 'commissionOrigin',
+               'location', 'address', 'openHours', 'hoursNote', 'whatsapp',
+               'orderSystem', 'websiteUrl', 'lastSyncedAt',
+               'sellerUid', 'sellerName', 'tingkat', 'banom', 'category',
+               'deliveryOptions', 'supportsCod', 'codMaxAmount', 'codAreas',
+               'localDeliveryFee', 'roadshowEnabled',
+               'description', 'createdAt', 'updatedAt'
+             ]) &&
+             (!('slug' in data) || (data.slug is string && data.slug.size() <= 80)) &&
+             data.name is string && data.name.size() > 0 && data.name.size() <= 140 &&
+             (!('logoUrl' in data) || (data.logoUrl is string && data.logoUrl.size() <= 120000)) &&
+             (!('bannerUrl' in data) || (data.bannerUrl is string && data.bannerUrl.size() <= 120000)) &&
+             data.commissionOrigin is string && data.commissionOrigin.size() <= 180 &&
+             data.location is string && data.location.size() <= 200 &&
+             (!('address' in data) || (data.address is string && data.address.size() <= 400)) &&
+             data.openHours is string && data.openHours.size() <= 160 &&
+             (!('hoursNote' in data) || (data.hoursNote is string && data.hoursNote.size() <= 240)) &&
+             data.whatsapp is string && data.whatsapp.size() <= 30 &&
+             data.orderSystem in ['PO', 'Ready'] &&
+             (!('websiteUrl' in data) || (data.websiteUrl is string && data.websiteUrl.size() <= 1000)) &&
+             data.lastSyncedAt is string && data.lastSyncedAt.size() <= 64 &&
+             data.sellerUid is string && data.sellerUid.size() > 0 && data.sellerUid.size() <= 160 &&
+             data.sellerName is string && data.sellerName.size() <= 140 &&
+             data.tingkat in ['PC', 'PAC', 'PK', 'PR'] &&
+             data.banom in ['IPNU', 'IPPNU', 'Bersama'] &&
+             data.category is string && data.category.size() <= 60 &&
+             (!('deliveryOptions' in data) || (data.deliveryOptions is list && data.deliveryOptions.size() <= 10)) &&
+             (!('supportsCod' in data) || data.supportsCod is bool) &&
+             (!('codMaxAmount' in data) || (data.codMaxAmount is number && data.codMaxAmount >= 0 && data.codMaxAmount <= 100000000)) &&
+             (!('codAreas' in data) || (data.codAreas is string && data.codAreas.size() <= 300)) &&
+             (!('localDeliveryFee' in data) || (data.localDeliveryFee is number && data.localDeliveryFee >= 0 && data.localDeliveryFee <= 5000000)) &&
+             (!('roadshowEnabled' in data) || data.roadshowEnabled is bool) &&
+             (!('description' in data) || (data.description is string && data.description.size() <= 800)) &&
+             (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 64)) &&
+             (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64)) &&
+             data.size() <= 27;
+    }
+
+    function isValidStoreItem(data) {
+      return data.keys().hasAll(['title', 'menuCategory', 'price', 'unit', 'status']) &&
+             data.keys().hasOnly([
+               'code', 'title', 'menuCategory', 'price', 'normalPrice',
+               'unit', 'status', 'imageUrl', 'description', 'itemsText',
+               'promoBadge', 'updatedAt'
+             ]) &&
+             (!('code' in data) || (data.code is string && data.code.size() <= 40)) &&
+             data.title is string && data.title.size() > 0 && data.title.size() <= 140 &&
+             data.menuCategory in ['Satuan', 'Paket'] &&
+             data.price is number && data.price >= 0 && data.price <= 1000000000 &&
+             (!('normalPrice' in data) || (data.normalPrice is number && data.normalPrice >= 0 && data.normalPrice <= 1000000000)) &&
+             data.unit is string && data.unit.size() <= 40 &&
+             data.status in ['Tersedia', 'Pre-Order', 'Habis'] &&
+             (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 120000)) &&
+             (!('description' in data) || (data.description is string && data.description.size() <= 500)) &&
+             (!('itemsText' in data) || (data.itemsText is string && data.itemsText.size() <= 300)) &&
+             (!('promoBadge' in data) || (data.promoBadge is string && data.promoBadge.size() <= 40)) &&
+             (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64)) &&
+             data.size() <= 12;
+    }
+
+    function isValidStorePromo(data) {
+      return data.keys().hasAll(['title', 'code', 'type', 'value', 'minOrder', 'active']) &&
+             data.keys().hasOnly([
+               'title', 'code', 'type', 'value', 'minOrder',
+               'description', 'badge', 'active', 'updatedAt'
+             ]) &&
+             data.title is string && data.title.size() > 0 && data.title.size() <= 140 &&
+             data.code is string && data.code.size() > 0 && data.code.size() <= 40 &&
+             data.type in ['fixed', 'percent', 'shipping'] &&
+             data.value is number && data.value >= 0 && data.value <= 100000000 &&
+             data.minOrder is number && data.minOrder >= 0 && data.minOrder <= 1000000000 &&
+             (!('description' in data) || (data.description is string && data.description.size() <= 300)) &&
+             (!('badge' in data) || (data.badge is string && data.badge.size() <= 40)) &&
+             data.active is bool &&
+             (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64)) &&
+             data.size() <= 9;
+    }
+
+    function isStoreOwner(storeId) {
+      return isSignedIn() && (
+        isAdmin() ||
+        get(/databases/$(database)/documents/stores/$(storeId)).data.sellerUid == request.auth.uid
+      );
+    }
+
+    match /stores/{storeId} {
+      allow get: if isValidId(storeId) && isSignedIn();
+      allow list: if isSignedIn();
+      allow create: if isValidId(storeId) &&
+                       isSignedIn() &&
+                       isValidStore(request.resource.data) &&
+                       request.resource.data.sellerUid == request.auth.uid;
+      allow update: if isValidId(storeId) &&
+                       isSignedIn() &&
+                       isValidStore(request.resource.data) &&
+                       request.resource.data.sellerUid == resource.data.sellerUid &&
+                       (isAdmin() || resource.data.sellerUid == request.auth.uid);
+      allow delete: if isValidId(storeId) && isSignedIn() && (
+        isAdmin() ||
+        resource.data.sellerUid == request.auth.uid
+      );
+
+      match /items/{itemId} {
+        allow get, list: if isValidId(storeId) && isSignedIn();
+        allow create, update: if isValidId(storeId) &&
+                                 isValidId(itemId) &&
+                                 isStoreOwner(storeId) &&
+                                 isValidStoreItem(request.resource.data);
+        allow delete: if isValidId(storeId) && isValidId(itemId) && isStoreOwner(storeId);
+      }
+
+      match /promos/{promoId} {
+        allow get, list: if isValidId(storeId) && isSignedIn();
+        allow create, update: if isValidId(storeId) &&
+                                 isValidId(promoId) &&
+                                 isStoreOwner(storeId) &&
+                                 isValidStorePromo(request.resource.data);
+        allow delete: if isValidId(storeId) && isValidId(promoId) && isStoreOwner(storeId);
+      }
     }
   }
 }

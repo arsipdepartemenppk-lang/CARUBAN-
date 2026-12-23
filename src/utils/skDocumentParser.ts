@@ -1,0 +1,1175 @@
+import JSZip from 'jszip';
+import { IPNU_ZONES, IPPNU_ZONES } from '../constants/zones';
+import {
+  computeMasterPkStatusAktif,
+  flatStrukturToGrouped,
+  formatPacInduk,
+  inferJenisLembaga,
+  JenisLembaga,
+  KelengkapanArsipSk,
+  mapStatusAktifToLegacyStatus,
+  MasterPkStatusAktif,
+  MasterPkStrukturGrouped,
+  normalizeInstitutionMatchKey,
+  PkStrukturItem,
+} from './masterPkUtils';
+
+export type ParsedSkStrukturItem = PkStrukturItem & {
+  kategori: 'Pelindung & Pembina' | 'Badan Pengurus Harian' | 'Departemen' | 'Lembaga';
+};
+
+export interface ParsedDrivePkRecord {
+  driveFileId: string;
+  driveFileName: string;
+  driveFileUrl: string;
+  folderName?: string;
+  namaPK: string;
+  jenisLembaga: JenisLembaga;
+  pacInduk: string;
+  organisasi: 'IPNU' | 'IPPNU';
+  kecamatan: string;
+  zona: string;
+  koorzon: string;
+  namaKetua: string;
+  namaSekretaris: string;
+  namaPembina: string;
+  strukturKepengurusan: ParsedSkStrukturItem[];
+  struktur: MasterPkStrukturGrouped;
+  nomor_sk: string;
+  masaKhidmat: string;
+  tgl_mulai_sk: string;
+  tgl_berakhir_sk: string;
+  kelengkapanArsip: KelengkapanArsipSk;
+  fileSpUrl: string;
+  fileLampiranUrl: string;
+  statusAktif: MasterPkStatusAktif;
+  status: 'Aktif' | 'Vakum' | 'Non Aktif';
+  status_sk: 'active' | 'expired';
+}
+
+export interface SpOnlyHint {
+  namaPK: string;
+  organisasi: 'IPNU' | 'IPPNU';
+  masaKhidmat: string;
+  nomor_sk: string;
+  tgl_mulai_sk: string;
+  tgl_berakhir_sk: string;
+  fileSpUrl: string;
+}
+
+export interface DriveFolderEntry {
+  id: string;
+  name: string;
+  webViewLink: string;
+  isFolder: boolean;
+  isGoogleDoc?: boolean;
+  folderName?: string;
+}
+
+export interface ExtractedDocContent {
+  plainText: string;
+  lampiranRows: { cells: string[][] }[];
+  lampiranTailLines: string[];
+}
+
+export const DRIVE_ID_REGEX = /^[a-zA-Z0-9_-]{8,100}$/;
+export const DEFAULT_PK_DRIVE_FOLDER_ID = '1z2m705-gE8pzaXhWwV2VU_y4n-YoWLFx';
+
+const MONTHS_ID: Record<string, number> = {
+  januari: 1, jan: 1,
+  februari: 2, pebruari: 2, feb: 2,
+  maret: 3, mar: 3,
+  april: 4, apr: 4,
+  mei: 5, may: 5,
+  juni: 6, jun: 6,
+  juli: 7, jul: 7,
+  agustus: 8, agust: 8, agu: 8, aug: 8,
+  september: 9, sep: 9, sept: 9,
+  oktober: 10, okt: 10, oct: 10,
+  november: 11, nopember: 11, nov: 11,
+  desember: 12, des: 12, dec: 12,
+};
+
+const HIJRI_MONTHS_REGEX =
+  /(muharram|safar|sapar|rabi|robi|jumadil|rajab|rojab|sya['’`]?ban|ramadhan|romadhon|ramadan|syawal|dzul|zul)/i;
+
+const UPPERCASE_WORDS = new Set([
+  'PK', 'IPNU', 'IPPNU', 'SMA', 'SMAN', 'SMK', 'SMKN', 'MA', 'MAN', 'MANU',
+  'MTS', 'MTSN', 'SMP', 'SMPN', 'IT', 'NU', 'DH', 'BIQ', 'BPC', 'KHAS', 'KH', 'PP',
+]);
+
+const DECREE_NOISE_LABEL_REGEX =
+  /^(Lampiran|Nomor|Tentang|Menimbang|Mengingat|Memperhatikan|Memutuskan|Menetapkan|Pertama|Kedua|Ketiga|Keempat|Kelima|Ditetapkan|Pada\s+tanggal|Tembusan|Surat\s+Pengesahan|Masa\s+Khidmat|Berlaku|Bismillah|Assalamu|Dengan\s+senantiasa|Wallahul|Salinan|Arsip|Ketua\s+Umum|Sekretaris\s+Umum|Pimpinan\s+Cabang|Tanggal|Hijriyah|Hijriah|Masehi)/i;
+
+const DECREE_NOISE_VALUE_REGEX =
+  /^(Bahwa\b|Undang|Peraturan|Keputusan|Kongres|Konferensi|Mengesahkan\b|Berlaku\b|Ditetapkan\b|Surat\s+Pengesahan|Assalamu|Bismillah|Wallahul|Menimbang\b|Mengingat\b|Memutuskan\b|Tembusan\b|Jakarta\b|Cirebon\b|Arsip\b)/i;
+
+export function decodeHtmlEntities(str: string): string {
+  return str
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'");
+}
+
+export function extractCleanDriveFolderId(
+  raw?: string,
+  fallbackId = DEFAULT_PK_DRIVE_FOLDER_ID
+): string {
+  let cleaned = String(raw || '')
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .trim();
+  if (!cleaned) return fallbackId;
+  const embedded = cleaned.match(/https?:\/\/[^\s<>"'`]+/i);
+  if (embedded) {
+    cleaned = embedded[0];
+  }
+  const folderMatch = cleaned.match(/\/folders\/([a-zA-Z0-9_-]+)/);
+  if (folderMatch) return folderMatch[1];
+  const idMatch = cleaned.match(/[?&]id=([a-zA-Z0-9_-]+)/);
+  if (idMatch) return idMatch[1];
+  return cleaned.replace(/[/?#].*$/, '').trim() || fallbackId;
+}
+
+function parseIndoDateToIso(raw?: string): string {
+  if (!raw) return '';
+  const cleaned = raw.replace(/\s+/g, ' ').replace(/[.,]/g, ' ').trim();
+  const match = cleaned.match(/(\d{1,2})\s+([A-Za-z]+)\s+(\d{4})/);
+  if (!match) return '';
+  const day = parseInt(match[1], 10);
+  const monthKey = match[2].toLowerCase();
+  const year = parseInt(match[3], 10);
+  const month = MONTHS_ID[monthKey];
+  if (!month || day < 1 || day > 31 || year < 1990 || year > 2100) return '';
+  return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+export function evaluateSkValidityStatus(
+  tglBerakhir?: string,
+  masaKhidmat?: string
+): {
+  statusAktif: MasterPkStatusAktif;
+  status: 'Aktif' | 'Vakum' | 'Non Aktif';
+  status_sk: 'active' | 'expired';
+} {
+  const statusAktif = computeMasterPkStatusAktif(tglBerakhir, masaKhidmat);
+  return {
+    statusAktif,
+    status: mapStatusAktifToLegacyStatus(statusAktif),
+    status_sk: statusAktif === 'Perlu Revitalisasi' ? 'expired' : 'active',
+  };
+}
+
+function formatInstitutionName(raw: string, organisasi: 'IPNU' | 'IPPNU'): string {
+  let cleaned = raw
+    .replace(/\bDESA\b\s+/gi, '')
+    .replace(/\bKABUPATEN\s+CIREBON\b/gi, '')
+    .replace(/\bKECAMATAN\s+[A-Za-z\s]+$/i, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  cleaned = cleaned
+    .replace(/^(PIMPINAN\s+KOMISARIAT|PK)\s+/i, '')
+    .replace(
+      /^(IKATAN\s+PELAJAR\s+(?:PUTRI\s+)?NAHDLATUL\s+ULAMA|IPNU\s*\/?\s*IPPNU|IPNU|IPPNU)\s+/i,
+      ''
+    )
+    .trim();
+
+  const words = cleaned
+    .split(' ')
+    .filter(Boolean)
+    .map((w) => {
+      const upper = w.toUpperCase().replace(/[^A-Z0-9]/g, '');
+      if (UPPERCASE_WORDS.has(upper)) {
+        if (upper === 'MTS') return 'MTs';
+        if (upper === 'MTSN') return 'MTsN';
+        return w.toUpperCase();
+      }
+      if (/^[0-9]+$/.test(w)) return w;
+      if (w.includes('-')) {
+        return w
+          .split('-')
+          .map((part) => part.charAt(0).toUpperCase() + part.slice(1).toLowerCase())
+          .join('-');
+      }
+      return w.charAt(0).toUpperCase() + w.slice(1).toLowerCase();
+    });
+
+  const body = words.join(' ').trim();
+  if (!body) return `PK ${organisasi}`;
+  return `PK ${organisasi} ${body}`;
+}
+
+function matchZonaAndKecamatan(
+  rawKec: string,
+  organisasi: 'IPNU' | 'IPPNU'
+): {
+  kecamatan: string;
+  zona: string;
+  koorzon: string;
+} {
+  const zones = organisasi === 'IPNU' ? IPNU_ZONES : IPPNU_ZONES;
+  const norm = rawKec.toLowerCase().replace(/[^a-z]/g, '');
+  if (norm) {
+    for (const z of zones) {
+      for (const k of z.kecamatan) {
+        const kNorm = k.toLowerCase().replace(/[^a-z]/g, '');
+        if (kNorm === norm || norm.includes(kNorm) || kNorm.includes(norm)) {
+          return { kecamatan: k, zona: z.zona, koorzon: z.koorzon };
+        }
+      }
+    }
+  }
+  return {
+    kecamatan: rawKec ? rawKec.trim() : 'Kab. Cirebon',
+    zona: 'Zona 1',
+    koorzon: 'Koorzon 1',
+  };
+}
+
+function extractLinesFromXmlParagraphs(xmlFragment: string): string[] {
+  return (xmlFragment.match(/<w:p\b[\s\S]*?<\/w:p>/g) || [])
+    .map((p) =>
+      decodeHtmlEntities(
+        p
+          .replace(/<w:tab\b[^>]*\/>/g, ' ')
+          .replace(/<w:br\b[^>]*\/>/g, '\n')
+          .replace(/<[^>]+>/g, '')
+      )
+        .replace(/\s+/g, ' ')
+        .trim()
+    )
+    .filter(Boolean);
+}
+
+export async function extractDocxContent(bytes: Uint8Array): Promise<ExtractedDocContent> {
+  const zip = await JSZip.loadAsync(bytes);
+  const docFile = zip.file('word/document.xml');
+  if (!docFile) throw new Error('word/document.xml not found');
+  const xml = await docFile.async('string');
+
+  const cleanedXml = xml
+    .replace(/<wp:posOffset>[^<]*<\/wp:posOffset>/g, '')
+    .replace(/<w:drawing>[\s\S]*?<\/w:drawing>/g, '')
+    .replace(/<w:pict>[\s\S]*?<\/w:pict>/g, '');
+
+  const plainText = decodeHtmlEntities(
+    cleanedXml
+      .replace(/<\/w:tc>/g, ' | ')
+      .replace(/<\/w:tr>/g, '\n')
+      .replace(/<\/w:p>/g, '\n')
+      .replace(/<w:tab\b[^>]*\/>/g, ' ')
+      .replace(/<[^>]+>/g, '')
+  )
+    .split('\n')
+    .map((l) => l.replace(/\s+/g, ' ').trim())
+    .filter(Boolean)
+    .join('\n');
+
+  const lampRegex =
+    /(?:Lampiran\s*(?:Nomor|SP|SK|:)|(?:^|>)[^<]*(?:SUSUNAN|STRUKTUR)\s+(?:KE)?PENGURUS(?:AN)?|BADAN\s+PENGURUS\s+HARIAN)/gi;
+  let startIdx = -1;
+  let m: RegExpExecArray | null;
+  while ((m = lampRegex.exec(cleanedXml)) !== null) {
+    const pStart = cleanedXml.lastIndexOf('<w:p', m.index);
+    const beforeInPara = cleanedXml
+      .slice(pStart > -1 ? pStart : Math.max(0, m.index - 300), m.index)
+      .replace(/<[^>]+>/g, '');
+    if (
+      /mengesahkan\s*$/i.test(beforeInPara) ||
+      /(?:pada|dalam|di|sebagaimana)\s*$/i.test(beforeInPara)
+    ) {
+      continue;
+    }
+    startIdx = m.index;
+  }
+
+  const hasSuratPengesahan = /SURAT\s+PENGESAHAN/i.test(plainText);
+  if (startIdx === -1) {
+    if (hasSuratPengesahan) {
+      return { plainText, lampiranRows: [], lampiranTailLines: [] };
+    }
+    startIdx = 0;
+  }
+
+  const tailXml = cleanedXml.slice(startIdx);
+  const tables = tailXml.match(/<w:tbl\b[\s\S]*?<\/w:tbl>/g) || [];
+  const lampiranRows: { cells: string[][] }[] = [];
+  for (const tbl of tables) {
+    const rows = tbl.match(/<w:tr\b[\s\S]*?<\/w:tr>/g) || [];
+    for (const row of rows) {
+      const cells = (row.match(/<w:tc\b[\s\S]*?<\/w:tc>/g) || []).map((cell) =>
+        extractLinesFromXmlParagraphs(cell)
+      );
+      if (cells.some((c) => c.length > 0)) {
+        lampiranRows.push({ cells });
+      }
+    }
+  }
+
+  const afterLastTbl =
+    tables.length > 0 ? tailXml.slice(tailXml.lastIndexOf('</w:tbl>') + 8) : tailXml;
+  const lampiranTailLines = extractLinesFromXmlParagraphs(afterLastTbl);
+
+  return { plainText, lampiranRows, lampiranTailLines };
+}
+
+export function extractLegacyDocContent(bytes: Uint8Array): ExtractedDocContent {
+  const latin = new TextDecoder('latin1').decode(bytes);
+  const startMatch = latin.search(/SURAT\s+PENGESAHAN|PIMPINAN\s+KOMISARIAT/i);
+  const slice = startMatch > -1 ? latin.slice(startMatch) : latin;
+  const cleaned = slice
+    .replace(/\x07\x07/g, '\n')
+    .replace(/\x07/g, ' | ')
+    .replace(/\r/g, '\n')
+    .replace(/[^\x20-\x7E\n]/g, ' ');
+
+  const lines = cleaned
+    .split('\n')
+    .map((l) => l.replace(/\s+/g, ' ').trim())
+    .filter(
+      (l) =>
+        l.length > 1 &&
+        !/^(bjbj|Normal|Default Paragraph|Times New Roman|Calibri|Cambria|Symbol)/i.test(l)
+    );
+
+  const plainLines: string[] = [];
+  let sawLampiran = false;
+  for (const line of lines) {
+    if (/Lampiran/i.test(line)) sawLampiran = true;
+    plainLines.push(line);
+    if (sawLampiran && /KABUPATEN CIREBON/i.test(line) && plainLines.length > 20) {
+      break;
+    }
+  }
+
+  const plainText = plainLines.join('\n');
+  const findSusunanLine = (linesArr: string[]) => {
+    for (let idx = linesArr.length - 1; idx >= 0; idx--) {
+      const l = linesArr[idx];
+      if (/mengesahkan\s+(?:susunan|struktur)/i.test(l)) continue;
+      if (
+        /^Lampiran\b/i.test(l) ||
+        /(?:SUSUNAN|STRUKTUR)\s+(?:KE)?PENGURUS(?:AN)?/i.test(l) ||
+        /^BADAN\s+PENGURUS\s+HARIAN/i.test(l)
+      ) {
+        return idx;
+      }
+    }
+    return -1;
+  };
+  const susunanStartLine = findSusunanLine(plainLines);
+  const hasSuratPengesahan = /SURAT\s+PENGESAHAN/i.test(plainText);
+  if (susunanStartLine === -1 && hasSuratPengesahan) {
+    return { plainText, lampiranRows: [], lampiranTailLines: [] };
+  }
+  const startLine = susunanStartLine > -1 ? susunanStartLine : 0;
+  const lampLines = plainLines.slice(startLine);
+
+  const lampiranRows: { cells: string[][] }[] = [];
+  const lampiranTailLines: string[] = [];
+
+  for (const l of lampLines) {
+    if (l.includes(' | ')) {
+      const parts = l.split(' | ').map((p) => [p.trim()]).filter((p) => p[0]);
+      if (parts.length > 0) lampiranRows.push({ cells: parts });
+    } else {
+      lampiranTailLines.push(l);
+    }
+  }
+
+  return { plainText, lampiranRows, lampiranTailLines };
+}
+
+function unescapePdfLiteral(raw: string): string {
+  return raw
+    .replace(/\\n/g, '\n')
+    .replace(/\\r/g, '\r')
+    .replace(/\\t/g, ' ')
+    .replace(/\\([()\\])/g, '$1')
+    .replace(/\\([0-7]{1,3})/g, (_, oct) => String.fromCharCode(parseInt(oct, 8)));
+}
+
+function extractTextOperatorsFromPdfStream(streamText: string, outLines: string[]): void {
+  const operatorRe = /\[([\s\S]*?)\]\s*TJ|\(([^()]*(?:\\.[^()]*)*)\)\s*Tj/g;
+  let currentLine = '';
+  let m: RegExpExecArray | null;
+  while ((m = operatorRe.exec(streamText)) !== null) {
+    if (m[1] !== undefined) {
+      const litRe = /\(([^()]*(?:\\.[^()]*)*)\)/g;
+      let lm: RegExpExecArray | null;
+      while ((lm = litRe.exec(m[1])) !== null) {
+        currentLine += unescapePdfLiteral(lm[1]);
+      }
+      currentLine += ' ';
+    } else if (m[2] !== undefined) {
+      currentLine += unescapePdfLiteral(m[2]) + ' ';
+    }
+    if (currentLine.includes('\n')) {
+      const parts = currentLine.split('\n');
+      for (let i = 0; i < parts.length - 1; i++) {
+        const clean = parts[i].replace(/\s+/g, ' ').trim();
+        if (clean) outLines.push(clean);
+      }
+      currentLine = parts[parts.length - 1];
+    }
+  }
+  const tail = currentLine.replace(/\s+/g, ' ').trim();
+  if (tail) outLines.push(tail);
+}
+
+export async function extractPdfContentLite(bytes: Uint8Array): Promise<ExtractedDocContent> {
+  const rawLatin = new TextDecoder('latin1').decode(bytes);
+  const allLines: string[] = [];
+  const streamRe = /stream\r?\n([\s\S]*?)\r?\n?endstream/g;
+  let match: RegExpExecArray | null;
+  let foundStreams = 0;
+
+  while ((match = streamRe.exec(rawLatin)) !== null && foundStreams < 80) {
+    foundStreams++;
+    const bodyStart = match.index + match[0].indexOf(match[1]);
+    const bodyEnd = bodyStart + match[1].length;
+    const chunkBytes = bytes.slice(bodyStart, bodyEnd);
+    let textStream = match[1];
+
+    if (typeof DecompressionStream !== 'undefined' && chunkBytes.length > 2) {
+      try {
+        const ds = new DecompressionStream('deflate');
+        const writer = ds.writable.getWriter();
+        writer.write(chunkBytes).catch(() => {});
+        writer.close().catch(() => {});
+        const decompressed = await new Response(ds.readable).arrayBuffer();
+        textStream = new TextDecoder('latin1').decode(decompressed);
+      } catch {
+        // Not deflate-compressed or incomplete stream; inspect raw stream
+      }
+    }
+    extractTextOperatorsFromPdfStream(textStream, allLines);
+  }
+
+  if (allLines.length === 0) {
+    extractTextOperatorsFromPdfStream(rawLatin, allLines);
+  }
+
+  const plainText = allLines.join('\n');
+  let susunanStartLine = -1;
+  for (let idx = allLines.length - 1; idx >= 0; idx--) {
+    const l = allLines[idx];
+    if (/mengesahkan\s+(?:susunan|struktur)/i.test(l)) continue;
+    if (
+      /^Lampiran\b/i.test(l) ||
+      /(?:SUSUNAN|STRUKTUR)\s+(?:KE)?PENGURUS(?:AN)?/i.test(l) ||
+      /^BADAN\s+PENGURUS\s+HARIAN/i.test(l)
+    ) {
+      susunanStartLine = idx;
+      break;
+    }
+  }
+  if (susunanStartLine === -1 && /SURAT\s+PENGESAHAN/i.test(plainText)) {
+    return {
+      plainText,
+      lampiranRows: [],
+      lampiranTailLines: [],
+    };
+  }
+  const startLine = susunanStartLine > -1 ? susunanStartLine : 0;
+  return {
+    plainText,
+    lampiranRows: [],
+    lampiranTailLines: allLines.slice(startLine),
+  };
+}
+
+function classifyRoleCategory(jabatan: string): ParsedSkStrukturItem['kategori'] {
+  const j = jabatan.toLowerCase();
+  if (j.includes('pelindung') || j.includes('pembina')) return 'Pelindung & Pembina';
+  if (j.includes('departemen')) return 'Departemen';
+  if (
+    j.includes('lembaga') ||
+    j.includes('corp') ||
+    j.includes('brigade') ||
+    j.includes('cbp') ||
+    j.includes('kpp')
+  ) {
+    return 'Lembaga';
+  }
+  return 'Badan Pengurus Harian';
+}
+
+function cleanPersonName(val: string): string {
+  return val
+    .replace(/^[:\-\.\s]+/, '')
+    .replace(/^\d+\.\s*/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function isSkFooterNoise(line: string): boolean {
+  const lower = line.trim().toLowerCase();
+  return (
+    !lower ||
+    lower === ':' ||
+    lower === 'pc ipnu' ||
+    lower === 'pc ippnu' ||
+    lower === 'kabupaten cirebon' ||
+    lower === 'ketua' ||
+    lower === 'sekretaris' ||
+    lower === 'ahmad yusuf' ||
+    lower === 'sihabudin' ||
+    /^nia\.?\s*10\./i.test(lower) ||
+    /^pc\.?\s*ipp?nu/i.test(lower)
+  );
+}
+
+export function parseStrukturFromContent(content: ExtractedDocContent): ParsedSkStrukturItem[] {
+  const items: ParsedSkStrukturItem[] = [];
+
+  const pushEntry = (
+    rawJabatan: string,
+    rawNama: string,
+    forcedCategory?: ParsedSkStrukturItem['kategori']
+  ) => {
+    const jabatan = rawJabatan.replace(/[:]+$/g, '').replace(/\s+/g, ' ').trim();
+    const nama = cleanPersonName(rawNama);
+    if (!jabatan || !nama || isSkFooterNoise(nama)) return;
+    if (DECREE_NOISE_LABEL_REGEX.test(jabatan) || DECREE_NOISE_VALUE_REGEX.test(nama)) return;
+    if (nama.length < 2 || nama.length > 90) return;
+    if (/^[-–—_./\\:]+$/.test(nama) || /^\d+$/.test(nama)) return;
+    const kategori = forcedCategory || classifyRoleCategory(jabatan);
+    items.push({ jabatan, nama, kategori });
+  };
+
+  for (const row of content.lampiranRows) {
+    const nonEmptyCells = row.cells.filter((c) =>
+      c.some((line) => line.replace(/[:|\s]/g, '').length > 0)
+    );
+    if (nonEmptyCells.length === 0) continue;
+
+    if (nonEmptyCells.length >= 2) {
+      const labelLines = nonEmptyCells[0].map((l) => l.replace(/:/g, '').trim()).filter(Boolean);
+      const valueLines = nonEmptyCells[nonEmptyCells.length - 1]
+        .map((l) => l.replace(/^:\s*/, '').trim())
+        .filter((l) => l && l !== ':');
+
+      if (labelLines.length > 0 && valueLines.length > 0) {
+        if (
+          labelLines.some((l) =>
+            /^(AHMAD YUSUF|SIHABUDIN|NIA\.|PC\.?\s*IPP?NU|PIMPINAN\s+CABANG)/i.test(l)
+          )
+        ) {
+          continue;
+        }
+        if (
+          valueLines.some((l) =>
+            /^(AHMAD YUSUF|SIHABUDIN|NIA\.|PC\.?\s*IPP?NU|PIMPINAN\s+CABANG)/i.test(l)
+          )
+        ) {
+          continue;
+        }
+        if (
+          /^(?:Ketua|Sekretaris)(?:\s+Umum)?$/i.test(labelLines[0]) &&
+          /^(?:Sekretaris|Ketua)(?:\s+Umum)?$/i.test(valueLines[0])
+        ) {
+          continue;
+        }
+
+        if (labelLines.length > 1 && labelLines.length === valueLines.length) {
+          for (let i = 0; i < labelLines.length; i++) {
+            pushEntry(labelLines[i], valueLines[i]);
+          }
+        } else if (labelLines.length === 1) {
+          const jLabel = labelLines[0];
+          for (const v of valueLines) {
+            pushEntry(jLabel, v);
+          }
+        } else {
+          const maxLen = Math.max(labelLines.length, valueLines.length);
+          for (let i = 0; i < maxLen; i++) {
+            const lbl = labelLines[Math.min(i, labelLines.length - 1)];
+            const val = valueLines[Math.min(i, valueLines.length - 1)];
+            if (lbl && val && !valueLines.includes(lbl)) {
+              pushEntry(lbl, val);
+            }
+          }
+        }
+        continue;
+      }
+    }
+
+    if (nonEmptyCells.length === 1) {
+      for (const line of nonEmptyCells[0]) {
+        const colonIdx = line.indexOf(':');
+        if (colonIdx > 0 && colonIdx < 45) {
+          const left = line.slice(0, colonIdx).trim();
+          const right = line.slice(colonIdx + 1).trim();
+          if (left && right && !/^(Lampiran|Nomor)/i.test(left)) {
+            pushEntry(left, right);
+          }
+        }
+      }
+    }
+  }
+
+  let currentSectionCategory: ParsedSkStrukturItem['kategori'] | null = null;
+  let currentUnitTitle = '';
+  let inSusunan = false;
+
+  const lines = content.lampiranTailLines;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim();
+    if (!line) continue;
+
+    if (
+      /(?:SUSUNAN|STRUKTUR)\s+(?:KE)?PENGURUS(?:AN)?/i.test(line) &&
+      !/mengesahkan/i.test(line)
+    ) {
+      inSusunan = true;
+      continue;
+    }
+    if (/^Lampiran/i.test(line)) {
+      inSusunan = true;
+      continue;
+    }
+    if (
+      /^(PC\.?\s*IPP?NU|KABUPATEN CIREBON|AHMAD YUSUF|SIHABUDIN)/i.test(line) &&
+      (items.length > 0 || currentUnitTitle)
+    ) {
+      break;
+    }
+
+    if (/^BADAN PENGURUS HARIAN/i.test(line)) {
+      currentSectionCategory = 'Badan Pengurus Harian';
+      currentUnitTitle = '';
+      inSusunan = true;
+      continue;
+    }
+    if (/^DEPARTEMEN[\s\-–]*DEPARTEMEN/i.test(line)) {
+      currentSectionCategory = 'Departemen';
+      currentUnitTitle = '';
+      inSusunan = true;
+      continue;
+    }
+    if (/^LEMBAGA[\s\-–]*LEMBAGA/i.test(line)) {
+      currentSectionCategory = 'Lembaga';
+      currentUnitTitle = '';
+      inSusunan = true;
+      continue;
+    }
+
+    const inlineMatch = line.match(
+      /^(PELINDUNG|DEWAN PEMBINA|PEMBINA|KETUA|WAKIL KETUA(?:\s*[0-9IVX]+)?|SEKRETARIS|WAKIL SEKRETARIS(?:\s*[0-9IVX]+)?|BENDAHARA|WAKIL BENDAHARA(?:\s*[0-9IVX]+)?)\s*:\s*(.+)$/i
+    );
+    if (inlineMatch) {
+      inSusunan = true;
+      pushEntry(inlineMatch[1], inlineMatch[2]);
+      continue;
+    }
+
+    const subRoleMatch = line.match(
+      /^(Ko+rdinator|Ketua|Komandan|Direktur|Sekretaris|Anggota)\s*:\s*(.+)$/i
+    );
+    if (subRoleMatch && currentUnitTitle) {
+      const rolePrefix = subRoleMatch[1];
+      const personName = cleanPersonName(subRoleMatch[2]);
+      if (personName) {
+        pushEntry(
+          `${currentUnitTitle} (${rolePrefix})`,
+          personName,
+          currentSectionCategory || classifyRoleCategory(currentUnitTitle)
+        );
+      }
+      continue;
+    }
+
+    if (
+      /^(Departemen\s+.+|Lembaga\s+.+|Corp(?:s)?\s+Brigade\s+Pembangunan.*|CBP\b.*|KPP\b.*)$/i.test(
+        line
+      )
+    ) {
+      const unitColon = line.match(/^((?:Departemen|Lembaga)\s+[^:]+)\s*:\s*(.+)$/i);
+      const cat = classifyRoleCategory(line);
+      currentSectionCategory = cat;
+      if (unitColon) {
+        currentUnitTitle = unitColon[1].trim();
+        pushEntry(currentUnitTitle, unitColon[2], cat);
+      } else {
+        currentUnitTitle = line.trim();
+      }
+      inSusunan = true;
+      continue;
+    }
+
+    if (
+      currentUnitTitle &&
+      !isSkFooterNoise(line) &&
+      !/MASA KHIDMAT|IKATAN PELAJAR/i.test(line)
+    ) {
+      pushEntry(
+        currentUnitTitle,
+        line,
+        currentSectionCategory || classifyRoleCategory(currentUnitTitle)
+      );
+      continue;
+    }
+
+    if (
+      inSusunan &&
+      /^(PELINDUNG|DEWAN PEMBINA|PEMBINA|KETUA|WAKIL KETUA(?:\s*[0-9IVX]+)?|SEKRETARIS|WAKIL SEKRETARIS|BENDAHARA|WAKIL BENDAHARA)\s*:?$/i.test(
+        line
+      )
+    ) {
+      const nextLine = lines[i + 1]?.trim();
+      if (
+        nextLine &&
+        !/^(PELINDUNG|DEWAN PEMBINA|KETUA|SEKRETARIS|BENDAHARA|DEPARTEMEN|LEMBAGA)/i.test(nextLine)
+      ) {
+        const cleanVal = nextLine.replace(/^:\s*/, '').trim();
+        if (cleanVal && !isSkFooterNoise(cleanVal)) {
+          pushEntry(line.replace(/:/g, '').trim(), cleanVal);
+          i++;
+        }
+      }
+    }
+  }
+
+  const seen = new Set<string>();
+  return items.filter((item) => {
+    const key = `${item.jabatan.toLowerCase()}::${item.nama.toLowerCase()}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+function parseDocumentCommonFields(
+  plainText: string,
+  meta: { driveFileId: string; driveFileName: string; driveFileUrl: string; folderName?: string }
+) {
+  const combinedSource = `${plainText}\n${meta.driveFileName}\n${meta.folderName || ''}`;
+  const isIpnuAndIppnu = /\bIPNU\s*(?:&|\/|DAN|-)\s*IPPNU\b/i.test(combinedSource);
+  const isIppnu =
+    /IKATAN\s+PELAJAR\s+PUTRI\s+NAHDLATUL\s+ULAMA/i.test(combinedSource) ||
+    /PC\.?\s*IPPNU/i.test(combinedSource) ||
+    /PIMPINAN\s+KOMISARIAT\s+IPPNU/i.test(plainText) ||
+    /\bPK\.?\s*IPPNU\b/i.test(plainText) ||
+    /PK\.?\s*IPPNU/i.test(meta.driveFileName) ||
+    (!isIpnuAndIppnu && /\bIPPNU\b/i.test(meta.driveFileName));
+  const organisasi: 'IPNU' | 'IPPNU' = isIppnu ? 'IPPNU' : 'IPNU';
+
+  const nomorMatch =
+    plainText.match(/Lampiran\s+(?:Nomor\s+SP|SP\s+Nomor)\s*:\s*([0-9A-Za-z./\-]+)/i) ||
+    plainText.match(/SURAT\s+PENGESAHAN[\s\S]{0,160}?Nomor\s*:\s*([0-9A-Za-z./\-]+)/i) ||
+    plainText.match(/Nomor\s+SP\s*:\s*([0-9A-Za-z./\-]+)/i);
+  const rawNomor = (nomorMatch?.[1] || '').trim();
+  const nomor_sk = rawNomor && rawNomor !== '-' ? rawNomor : '-';
+
+  const khidmatMatch =
+    plainText.match(/MASA\s+KHIDMAT\s*[:\s]*(\d{4}\s*[-–]\s*\d{4})/i) ||
+    meta.driveFileName.match(/(?:MASA\s*KHIDMAT\s*[:\s\-_]*)?(\d{4}\s*[-–]\s*\d{4})/i);
+  const masaKhidmat = (khidmatMatch?.[1] || '').replace(/\s+/g, '').replace('–', '-');
+
+  let rawLembaga = '';
+  const tentangMatch = plainText.match(
+    /(?:SUSUNAN|STRUKTUR)\s+(?:KE)?PENGURUS(?:AN)?\s+PIMPINAN\s+KOMISARIAT\s+IKATAN\s+PELAJAR\s+(?:PUTRI\s+)?NAHDLATUL\s+ULAMA\s+([^\n]+(?:\n(?!(?:MASA\s+KHIDMAT|Bismillah|PELINDUNG))[^\n]+)?)/i
+  );
+  if (tentangMatch?.[1]) {
+    rawLembaga = tentangMatch[1].replace(/\n/g, ' ').trim();
+  }
+  if (!rawLembaga) {
+    const shortHeaderMatch = plainText.match(
+      /(?:SUSUNAN|STRUKTUR)\s+(?:KE)?PENGURUS(?:AN)?\s+PIMPINAN\s+KOMISARIAT\s+(?:IPNU|IPPNU)?\s*([^\n]+?)(?:\s+MASA\s+KHIDMAT|\n)/i
+    );
+    if (shortHeaderMatch?.[1]) {
+      rawLembaga = shortHeaderMatch[1].trim();
+    }
+  }
+  if (!rawLembaga) {
+    const menimbangMatch = plainText.match(
+      /Pimpinan\s+Komisariat\s+(?:IPNU|IPPNU)?\s*([^\n,]+?)\s*(?:Kecamatan|Kabupaten|,|\n)/i
+    );
+    if (menimbangMatch?.[1]) {
+      rawLembaga = menimbangMatch[1].trim();
+    }
+  }
+  if (!rawLembaga) {
+    rawLembaga = meta.driveFileName
+      .replace(/\.[^/.]+$/, '')
+      .replace(/_/g, ' ')
+      .replace(/^\d+\s+/, '')
+      .replace(
+        /^(?:Surat\s+Pengesah(?:an)?|SP|Susunan\s+(?:Ke)?pengurus(?:an)?)\s*[-–:]?\s*/i,
+        ''
+      )
+      .replace(/\b\d{4}\s*[-–]\s*\d{4}\b/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+  const namaPK = formatInstitutionName(rawLembaga, organisasi);
+
+  const kecMatch =
+    plainText.match(/Kecamatan\s+([A-Za-z\s]{3,35}?)(?=\s+(?:Kabupaten|Masa|,|\.|\n|MASA))/i) ||
+    plainText.match(/Kec\.\s*([A-Za-z\s]{3,35}?)(?=\s+(?:Kabupaten|Nomor|,|\.|\n))/i);
+  const rawKec = (kecMatch?.[1] || '').trim();
+  const zoneInfo = matchZonaAndKecamatan(rawKec, organisasi);
+
+  let tgl_mulai_sk = '';
+  let tgl_berakhir_sk = '';
+
+  const berlakuRange = plainText.match(
+    /berlaku\s+mulai\s+tanggal\s+([^\n]+?)\s+sampai\s+(?:dengan\s+)?(?:tanggal\s+)?(\d{1,2}\s+[A-Za-z]+\s+\d{4})/i
+  );
+  if (berlakuRange) {
+    const startPart = berlakuRange[1].trim();
+    if (!/ditetapkan/i.test(startPart)) {
+      tgl_mulai_sk = parseIndoDateToIso(startPart);
+    }
+    tgl_berakhir_sk = parseIndoDateToIso(berlakuRange[2]);
+  }
+
+  if (!tgl_mulai_sk) {
+    const ditetapkanBlock =
+      plainText.match(/Ditetapkan\s+di\s+[^\n]+[\s\S]{0,160}/i)?.[0] ||
+      plainText.match(/Pada\s*tanggal\s*:?[\s\S]{0,140}/i)?.[0] ||
+      plainText.match(/Cirebon\s*:\s*\d{1,2}\s+[^\n]+[\s\S]{0,80}/i)?.[0] ||
+      '';
+    const candidateDates = ditetapkanBlock.match(/\d{1,2}\s+[A-Za-z]+\s+\d{4}/g) || [];
+    for (const d of candidateDates) {
+      if (HIJRI_MONTHS_REGEX.test(d)) continue;
+      const iso = parseIndoDateToIso(d);
+      if (iso) {
+        tgl_mulai_sk = iso;
+        break;
+      }
+    }
+  }
+
+  if (!tgl_berakhir_sk && masaKhidmat) {
+    const m = masaKhidmat.match(/(\d{4})\s*[-–]\s*(\d{4})/);
+    if (m) {
+      if (!tgl_mulai_sk) tgl_mulai_sk = `${m[1]}-01-01`;
+      tgl_berakhir_sk = `${m[2]}-12-31`;
+    }
+  }
+
+  return {
+    organisasi,
+    nomor_sk,
+    masaKhidmat,
+    namaPK,
+    zoneInfo,
+    tgl_mulai_sk,
+    tgl_berakhir_sk,
+  };
+}
+
+export function parseSkTextToRecord(
+  content: ExtractedDocContent,
+  meta: {
+    driveFileId: string;
+    driveFileName: string;
+    driveFileUrl: string;
+    folderName?: string;
+    description?: string;
+  }
+): ParsedDrivePkRecord | null {
+  const { plainText } = content;
+  if (!plainText || plainText.length < 60) return null;
+
+  const folderHint = (meta.folderName || '').trim();
+  const descHint = (meta.description || '').trim();
+  const hasSusunanFolder = /susunan\s+(?:ke)?pengurus(?:an)?/i.test(folderHint);
+  const hasSusunanTag = /TIPE\s*:\s*SUSUNAN_PENGURUS/i.test(`${plainText}\n${descHint}`);
+  const hasSusunanHeading =
+    /(?:SUSUNAN|STRUKTUR)\s+(?:KE)?PENGURUS(?:AN)?/i.test(plainText) ||
+    /BADAN\s+PENGURUS\s+HARIAN/i.test(plainText);
+  const hasSuratPengesahan = /SURAT\s+PENGESAHAN/i.test(plainText);
+
+  const isSkDoc =
+    hasSuratPengesahan ||
+    hasSusunanFolder ||
+    hasSusunanTag ||
+    (hasSusunanHeading &&
+      /PIMPINAN\s+KOMISARIAT|PK\.?\s*IPP?NU/i.test(
+        `${plainText}\n${meta.driveFileName}\n${folderHint}`
+      ));
+  if (!isSkDoc) return null;
+
+  const strukturKepengurusan = parseStrukturFromContent(content);
+  const hasRealUnitPengurus = strukturKepengurusan.some(
+    (s) =>
+      s.kategori === 'Badan Pengurus Harian' ||
+      s.kategori === 'Departemen' ||
+      s.kategori === 'Lembaga'
+  );
+  const fileNameIndicatesSp =
+    /(?:^|[\s_\-])(?:surat[\s_\-]*pengesahan|sp)(?:[\s_\-.]|$)/i.test(meta.driveFileName);
+  const hasSuratPengesahanOnly =
+    (hasSuratPengesahan || fileNameIndicatesSp) &&
+    (strukturKepengurusan.length < 2 || !hasRealUnitPengurus);
+  if (strukturKepengurusan.length === 0 || hasSuratPengesahanOnly) {
+    return null;
+  }
+
+  const common = parseDocumentCommonFields(plainText, meta);
+  const { statusAktif, status, status_sk } = evaluateSkValidityStatus(
+    common.tgl_berakhir_sk,
+    common.masaKhidmat
+  );
+
+  const isSusunanArchiveOnly =
+    hasSusunanFolder ||
+    hasSusunanTag ||
+    !hasSuratPengesahan ||
+    !common.nomor_sk ||
+    common.nomor_sk === '-';
+
+  const kelengkapanArsip: KelengkapanArsipSk = isSusunanArchiveOnly
+    ? 'Arsip Susunan Pengurus'
+    : 'SK Lengkap';
+  const finalNomorSp = common.nomor_sk && common.nomor_sk !== '-' ? common.nomor_sk : '-';
+  const fileSpUrl = kelengkapanArsip === 'SK Lengkap' ? meta.driveFileUrl : '';
+  const fileLampiranUrl = meta.driveFileUrl;
+
+  const groupedStruktur = flatStrukturToGrouped(strukturKepengurusan);
+  const ketuaItem = strukturKepengurusan.find((s) => /^ketua$/i.test(s.jabatan));
+  const sekItem = strukturKepengurusan.find((s) => /^sekretaris$/i.test(s.jabatan));
+  const pembinaItems = strukturKepengurusan.filter((s) => /pembina/i.test(s.jabatan));
+
+  const jenisLembaga = inferJenisLembaga(common.namaPK);
+  const pacInduk = formatPacInduk(common.zoneInfo.kecamatan, common.organisasi);
+
+  return {
+    driveFileId: meta.driveFileId,
+    driveFileName: meta.driveFileName,
+    driveFileUrl: meta.driveFileUrl,
+    folderName: folderHint || undefined,
+    namaPK: common.namaPK,
+    jenisLembaga,
+    pacInduk,
+    organisasi: common.organisasi,
+    kecamatan: common.zoneInfo.kecamatan,
+    zona: common.zoneInfo.zona,
+    koorzon: common.zoneInfo.koorzon,
+    namaKetua: ketuaItem?.nama || '',
+    namaSekretaris: sekItem?.nama || '',
+    namaPembina: pembinaItems.map((p) => p.nama).join(', '),
+    strukturKepengurusan,
+    struktur: groupedStruktur,
+    nomor_sk: finalNomorSp,
+    masaKhidmat: common.masaKhidmat,
+    tgl_mulai_sk: common.tgl_mulai_sk,
+    tgl_berakhir_sk: common.tgl_berakhir_sk,
+    kelengkapanArsip,
+    fileSpUrl,
+    fileLampiranUrl,
+    statusAktif,
+    status,
+    status_sk,
+  };
+}
+
+export function parseSpOnlyHint(
+  content: ExtractedDocContent,
+  meta: { driveFileId: string; driveFileName: string; driveFileUrl: string; folderName?: string }
+): SpOnlyHint | null {
+  if (!/SURAT\s+PENGESAHAN/i.test(content.plainText)) return null;
+  const common = parseDocumentCommonFields(content.plainText, meta);
+  if (!common.namaPK || !common.nomor_sk || common.nomor_sk === '-') return null;
+  return {
+    namaPK: common.namaPK,
+    organisasi: common.organisasi,
+    masaKhidmat: common.masaKhidmat,
+    nomor_sk: common.nomor_sk,
+    tgl_mulai_sk: common.tgl_mulai_sk,
+    tgl_berakhir_sk: common.tgl_berakhir_sk,
+    fileSpUrl: meta.driveFileUrl,
+  };
+}
+
+export async function extractBufferAndParseWithSpHint(
+  bytes: Uint8Array,
+  fileName: string,
+  meta: { driveFileId: string; driveFileUrl: string; folderName?: string; isGoogleDoc?: boolean },
+  customPdfExtractor?: (bytes: Uint8Array) => Promise<ExtractedDocContent>
+): Promise<{ record: ParsedDrivePkRecord | null; spHint: SpOnlyHint | null }> {
+  const lower = fileName.toLowerCase();
+  let content: ExtractedDocContent;
+  if (lower.endsWith('.docx') || meta.isGoogleDoc) {
+    content = await extractDocxContent(bytes);
+  } else if (lower.endsWith('.doc')) {
+    content = extractLegacyDocContent(bytes);
+  } else if (lower.endsWith('.pdf')) {
+    content = customPdfExtractor
+      ? await customPdfExtractor(bytes)
+      : await extractPdfContentLite(bytes);
+  } else {
+    return { record: null, spHint: null };
+  }
+
+  const record = parseSkTextToRecord(content, {
+    driveFileId: meta.driveFileId,
+    driveFileName: fileName,
+    driveFileUrl: meta.driveFileUrl,
+    folderName: meta.folderName,
+  });
+  const spHint = !record
+    ? parseSpOnlyHint(content, {
+        driveFileId: meta.driveFileId,
+        driveFileName: fileName,
+        driveFileUrl: meta.driveFileUrl,
+        folderName: meta.folderName,
+      })
+    : null;
+  return { record, spHint };
+}
+
+export function parseDriveFolderEntriesHtml(html: string): {
+  folderName: string;
+  entries: DriveFolderEntry[];
+} {
+  const titleMatch = html.match(/<title>([^<]+)<\/title>/i);
+  const folderName = decodeHtmlEntities((titleMatch?.[1] || 'Folder SK Komisariat').trim());
+  const rawBlocks = html.split('<div class="flip-entry"').slice(1);
+  if (
+    rawBlocks.length === 0 &&
+    /ServiceLogin|accounts\.google\.com|Sign in|Request access|Akses ditolak/i.test(html)
+  ) {
+    throw new Error(
+      "Folder Google Drive tidak dapat diakses publik. Pastikan izin folder disetel 'Siapa saja yang memiliki link'."
+    );
+  }
+  const entries: DriveFolderEntry[] = [];
+
+  for (const block of rawBlocks) {
+    const idMatch = block.match(/id="entry-([a-zA-Z0-9_-]+)"/);
+    const hrefMatch = block.match(/<a[^>]+href="([^"]+)"/);
+    const nameMatch = block.match(/<div class="flip-entry-title">([^<]+)<\/div>/);
+    const iconMatch = block.match(/<div class="flip-entry-list-icon"><img[^>]+src="([^"]+)"/);
+    if (!idMatch || !nameMatch) continue;
+    const id = idMatch[1];
+    const name = decodeHtmlEntities(nameMatch[1].trim());
+    const webViewLink = decodeHtmlEntities(
+      hrefMatch?.[1] || `https://drive.google.com/file/d/${id}/view`
+    );
+    const iconUrl = iconMatch?.[1] || '';
+    const isFolder =
+      webViewLink.includes('/drive/folders/') || iconUrl.includes('google-apps.folder');
+    const isGoogleDoc =
+      !isFolder &&
+      (webViewLink.includes('docs.google.com/document/') ||
+        iconUrl.includes('google-apps.document') ||
+        iconUrl.includes('type=document'));
+    entries.push({ id, name, webViewLink, isFolder, isGoogleDoc, folderName });
+  }
+  return { folderName, entries };
+}
+
+export function selectUniqueSkFiles(entries: DriveFolderEntry[]): DriveFolderEntry[] {
+  const candidates = entries.filter((e) => {
+    if (e.isFolder) return false;
+    const n = e.name.trim();
+    if (!e.isGoogleDoc && !/\.(docx|doc|pdf)$/i.test(n)) return false;
+    if (n.includes('~$')) return false;
+    if (/^PEDOMAN\b/i.test(n)) return false;
+    return true;
+  });
+
+  const byKey = new Map<string, DriveFolderEntry>();
+  const rankExt = (entry: DriveFolderEntry) => {
+    const name = entry.name;
+    const lower = name.toLowerCase();
+    let score = lower.endsWith('.docx')
+      ? 30
+      : entry.isGoogleDoc
+        ? 25
+        : lower.endsWith('.pdf')
+          ? 20
+          : 10;
+    if (!/^salinan\s+/i.test(name)) score += 100;
+    if (/(?:susunan|struktur)/i.test(name)) score += 10;
+    return score;
+  };
+
+  for (const c of candidates) {
+    const normFolder = (c.folderName || 'root').toLowerCase().replace(/[^a-z0-9]/g, '');
+    const normBase = c.name
+      .replace(/^Salinan\s+/i, '')
+      .replace(/\.[^/.]+$/, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]/g, '');
+    const normKey = `${normFolder}::${normBase}`;
+    const existing = byKey.get(normKey);
+    if (!existing || rankExt(c) > rankExt(existing)) {
+      byKey.set(normKey, c);
+    }
+  }
+  return Array.from(byKey.values());
+}
+
+export function attachSpHintsAndDeduplicate(
+  parsedRaw: ParsedDrivePkRecord[],
+  spHints: SpOnlyHint[]
+): ParsedDrivePkRecord[] {
+  const cloned = parsedRaw.map((r) => ({ ...r }));
+
+  for (const rec of cloned) {
+    if (rec.kelengkapanArsip === 'SK Lengkap' && rec.fileSpUrl && rec.nomor_sk !== '-') continue;
+    const recInstKey = normalizeInstitutionMatchKey(rec.namaPK);
+    const matchedHint = spHints.find((h) => {
+      if (h.organisasi !== rec.organisasi) return false;
+      if (normalizeInstitutionMatchKey(h.namaPK) !== recInstKey) return false;
+      if (rec.masaKhidmat && h.masaKhidmat) {
+        return rec.masaKhidmat === h.masaKhidmat;
+      }
+      return true;
+    });
+    if (matchedHint) {
+      rec.nomor_sk = matchedHint.nomor_sk || rec.nomor_sk;
+      rec.fileSpUrl = matchedHint.fileSpUrl;
+      rec.kelengkapanArsip = 'SK Lengkap';
+      if (matchedHint.tgl_mulai_sk && !rec.tgl_mulai_sk) rec.tgl_mulai_sk = matchedHint.tgl_mulai_sk;
+      if (matchedHint.tgl_berakhir_sk) {
+        rec.tgl_berakhir_sk = matchedHint.tgl_berakhir_sk;
+        const evaluated = evaluateSkValidityStatus(rec.tgl_berakhir_sk, rec.masaKhidmat);
+        rec.statusAktif = evaluated.statusAktif;
+        rec.status = evaluated.status;
+        rec.status_sk = evaluated.status_sk;
+      }
+    }
+  }
+
+  const byPeriod = new Map<string, ParsedDrivePkRecord>();
+  for (const rec of cloned) {
+    const instKey = normalizeInstitutionMatchKey(rec.namaPK);
+    const periodKey =
+      (rec.masaKhidmat || '').replace(/[^0-9]/g, '') ||
+      (rec.nomor_sk && rec.nomor_sk !== '-' ? rec.nomor_sk.toLowerCase() : '') ||
+      rec.driveFileId;
+    const compositeKey = `${instKey}::${rec.organisasi}::${periodKey}`;
+    const existing = byPeriod.get(compositeKey);
+    if (!existing) {
+      byPeriod.set(compositeKey, rec);
+    } else {
+      const scoreOf = (r: ParsedDrivePkRecord) =>
+        (r.kelengkapanArsip === 'SK Lengkap' ? '2' : '1') +
+        '_' +
+        (r.tgl_berakhir_sk || '0000-00-00') +
+        '_' +
+        String(r.strukturKepengurusan.length).padStart(3, '0') +
+        (r.namaKetua ? '1' : '0');
+      if (scoreOf(rec) > scoreOf(existing)) {
+        byPeriod.set(compositeKey, rec);
+      }
+    }
+  }
+
+  return Array.from(byPeriod.values()).sort((a, b) => {
+    const nameCmp = a.namaPK.localeCompare(b.namaPK, 'id');
+    if (nameCmp !== 0) return nameCmp;
+    return String(b.tgl_berakhir_sk || b.masaKhidmat || '').localeCompare(
+      String(a.tgl_berakhir_sk || a.masaKhidmat || '')
+    );
+  });
+}
