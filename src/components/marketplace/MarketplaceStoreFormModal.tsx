@@ -1146,4 +1146,558 @@ export const MarketplaceStoreFormModal: React.FC<MarketplaceStoreFormModalProps>
                   required
                   type="tel"
                   value={form.whatsapp}
-                  onChange={(e) => setForm
+                  onChange={(e) => setForm({ ...form, whatsapp: e.target.value })}
+                  placeholder="081234567890"
+                  className="w-full h-9 px-3 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-main)]"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="sm:col-span-1">
+                <label className="font-bold text-[var(--text-muted)] flex items-center gap-1 mb-1">
+                  <Clock size={11} className="text-emerald-500" /> Jam Buka
+                </label>
+                <input
+                  type="text"
+                  value={form.storeHours}
+                  onChange={(e) => setForm({ ...form, storeHours: e.target.value })}
+                  placeholder="08.00 – 20.00 WIB"
+                  className="w-full h-9 px-3 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-main)]"
+                />
+              </div>
+              <div className="sm:col-span-1">
+                <label className="font-bold text-[var(--text-muted)] block mb-1">
+                  Estimasi Siap / PO
+                </label>
+                <input
+                  type="text"
+                  value={form.prepTime}
+                  onChange={(e) => setForm({ ...form, prepTime: e.target.value })}
+                  placeholder="Siap ± 20 menit / PO H-1"
+                  className="w-full h-9 px-3 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-main)]"
+                />
+              </div>
+              <div className="sm:col-span-1">
+                <label className="font-bold text-[var(--text-muted)] block mb-1">
+                  Label Sorotan
+                </label>
+                <input
+                  list="marketplace-promo-list"
+                  type="text"
+                  value={form.promoBadge}
+                  onChange={(e) => setForm({ ...form, promoBadge: e.target.value })}
+                  placeholder="Mis. Favorit / Hemat Rp 2.000"
+                  className="w-full h-9 px-3 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-main)]"
+                />
+                <datalist id="marketplace-promo-list">
+                  {PROMO_HIGHLIGHTS.map((h) => (
+                    <option key={h} value={h} />
+                  ))}
+                </datalist>
+              </div>
+            </div>
+
+            <div>
+              <label className="font-bold text-[var(--text-muted)] flex items-center gap-1 mb-1">
+                <MapPin size={11} className="text-emerald-500" /> Alamat Toko / Lokasi Pengambilan
+              </label>
+              <input
+                type="text"
+                value={form.storeAddress}
+                onChange={(e) => setForm({ ...form, storeAddress: e.target.value })}
+                placeholder="Contoh: Jl. Sunan Gunung Jati No. 12, Palimanan, Kab. Cirebon"
+                className="w-full h-9 px-3 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-main)]"
+              />
+            </div>
+
+            {/* Delivery & Service Options */}
+            <div>
+              <label className="font-bold text-[var(--text-muted)] flex items-center gap-1 mb-1.5">
+                <Truck size={11} className="text-emerald-500" /> Layanan Pengambilan &amp; Pengiriman Toko
+              </label>
+              <div className="flex flex-wrap gap-1.5">
+                {MANUAL_DELIVERY_OPTIONS.map((opt) => {
+                  const selected = form.deliveryOptions.includes(opt);
+                  return (
+                    <button
+                      key={opt}
+                      type="button"
+                      onClick={() => toggleDeliveryOption(opt)}
+                      className={cn(
+                        'h-7 px-2.5 rounded-lg border text-[11px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer',
+                        selected
+                          ? 'bg-emerald-600 border-emerald-600 text-white'
+                          : 'bg-[var(--bg-card)] border-[var(--border-main)] text-[var(--text-muted)] hover:text-[var(--text-main)]'
+                      )}
+                    >
+                      {selected && <Check size={11} />}
+                      <span>{opt}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+
+          {/* Product Details */}
+          <div className="space-y-3">
+            <div>
+              <label className="font-bold text-[var(--text-muted)] block mb-1">
+                Nama Produk / Menu / Jasa *
+              </label>
+              <input
+                required
+                type="text"
+                value={form.title}
+                onChange={(e) => setForm({ ...form, title: e.target.value })}
+                placeholder="Contoh: Rice Bowl Ayam Teriyaki atau Jas Almamater IPNU"
+                className="w-full h-9 px-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-[var(--text-main)]"
+              />
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="font-bold text-[var(--text-muted)] block mb-1">Kategori</label>
+                <select
+                  value={form.category}
+                  onChange={(e) =>
+                    setForm({ ...form, category: e.target.value as MarketplaceCategory })
+                  }
+                  className="w-full h-9 px-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-[var(--text-main)]"
+                >
+                  {CATEGORIES.map((c) => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="font-bold text-[var(--text-muted)] block mb-1">
+                  Status Ketersediaan
+                </label>
+                <select
+                  value={form.status}
+                  onChange={(e) =>
+                    setForm({ ...form, status: e.target.value as MarketplaceStatus })
+                  }
+                  className="w-full h-9 px-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-[var(--text-main)]"
+                >
+                  {STATUS_OPTIONS.map((s) => (
+                    <option key={s} value={s}>
+                      {s}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div>
+                <label className="font-bold text-[var(--text-muted)] block mb-1">Harga (Rp) *</label>
+                <input
+                  required
+                  type="number"
+                  min={0}
+                  value={form.price}
+                  onChange={(e) => setForm({ ...form, price: e.target.value })}
+                  placeholder="15000"
+                  className="w-full h-9 px-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-[var(--text-main)]"
+                />
+              </div>
+              <div>
+                <label className="font-bold text-[var(--text-muted)] block mb-1">Satuan</label>
+                <input
+                  list="marketplace-unit-list"
+                  type="text"
+                  value={form.unit}
+                  onChange={(e) => setForm({ ...form, unit: e.target.value })}
+                  placeholder="porsi / pcs"
+                  className="w-full h-9 px-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-[var(--text-main)]"
+                />
+                <datalist id="marketplace-unit-list">
+                  {UNIT_SUGGESTIONS.map((u) => (
+                    <option key={u} value={u} />
+                  ))}
+                </datalist>
+              </div>
+              <div>
+                <label className="font-bold text-[var(--text-muted)] block mb-1">Stok</label>
+                <input
+                  type="number"
+                  min={0}
+                  value={form.stock}
+                  onChange={(e) => setForm({ ...form, stock: e.target.value })}
+                  placeholder="opsional"
+                  className="w-full h-9 px-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-[var(--text-main)]"
+                />
+              </div>
+              <div>
+                <label className="font-bold text-[var(--text-muted)] block mb-1">Min. Order</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={1000}
+                  value={form.minOrder}
+                  onChange={(e) => setForm({ ...form, minOrder: e.target.value })}
+                  placeholder="1"
+                  className="w-full h-9 px-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-[var(--text-main)]"
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Product Variants Section */}
+          <div className="space-y-2.5 p-3.5 rounded-2xl bg-[var(--bg-app)] border border-[var(--border-main)]">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <label className="font-bold text-[var(--text-main)] flex items-center gap-1.5">
+                <Layers size={13} className="text-emerald-500" />
+                <span>Varian Menu / Rasa / Ukuran (Opsional)</span>
+              </label>
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => addPresetVariants('food')}
+                  className="h-7 px-2 rounded-lg border border-[var(--border-main)] bg-[var(--bg-card)] text-[10px] font-semibold hover:border-emerald-500/40 cursor-pointer"
+                >
+                  + Preset Level Pedas
+                </button>
+                <button
+                  type="button"
+                  onClick={() => addPresetVariants('size')}
+                  className="h-7 px-2 rounded-lg border border-[var(--border-main)] bg-[var(--bg-card)] text-[10px] font-semibold hover:border-emerald-500/40 cursor-pointer"
+                >
+                  + Preset Ukuran
+                </button>
+                <button
+                  type="button"
+                  onClick={() => addVariantRow('', '0')}
+                  className="h-7 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Plus size={11} /> Tambah Varian
+                </button>
+              </div>
+            </div>
+
+            {form.variants.length === 0 ? (
+              <p className="text-[11px] text-[var(--text-muted)]">
+                Belum ada varian. Gunakan tombol di atas jika produk memiliki pilihan rasa, tingkat pedas, topping, atau ukuran.
+              </p>
+            ) : (
+              <div className="space-y-2">
+                {form.variants.map((v, idx) => (
+                  <div key={idx} className="grid grid-cols-12 gap-2 items-center">
+                    <input
+                      type="text"
+                      value={v.name}
+                      onChange={(e) => {
+                        const next = [...form.variants];
+                        next[idx] = { ...next[idx], name: e.target.value };
+                        setForm({ ...form, variants: next });
+                      }}
+                      placeholder="Nama varian (mis. Ekstra Keju)"
+                      className="col-span-6 h-8 px-2.5 rounded-lg bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-main)]"
+                    />
+                    <input
+                      type="number"
+                      value={v.priceDelta}
+                      onChange={(e) => {
+                        const next = [...form.variants];
+                        next[idx] = { ...next[idx], priceDelta: e.target.value };
+                        setForm({ ...form, variants: next });
+                      }}
+                      placeholder="+Harga (0)"
+                      title="Selisih harga dari harga dasar (boleh 0)"
+                      className="col-span-3 h-8 px-2.5 rounded-lg bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-main)]"
+                    />
+                    <input
+                      type="number"
+                      min={0}
+                      value={v.stock}
+                      onChange={(e) => {
+                        const next = [...form.variants];
+                        next[idx] = { ...next[idx], stock: e.target.value };
+                        setForm({ ...form, variants: next });
+                      }}
+                      placeholder="Stok"
+                      className="col-span-2 h-8 px-2 rounded-lg bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-main)]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setForm((prev) => ({
+                          ...prev,
+                          variants: prev.variants.filter((_, i) => i !== idx),
+                        }))
+                      }
+                      aria-label="Hapus varian"
+                      className="col-span-1 h-8 rounded-lg bg-rose-500/10 text-rose-500 hover:bg-rose-500/20 inline-flex items-center justify-center cursor-pointer"
+                    >
+                      <Trash2 size={12} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Photo & Multi-Photo Gallery */}
+          <div className="space-y-2.5 p-3.5 rounded-2xl bg-[var(--bg-app)] border border-[var(--border-main)]">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <label className="font-bold text-[var(--text-main)] flex items-center gap-1.5">
+                <ImagePlus size={13} className="text-emerald-500" />
+                <span>Foto Produk &amp; Galeri Menu</span>
+              </label>
+              <div className="flex items-center gap-3">
+                <label className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer">
+                  {isUploadingPhoto ? (
+                    <Loader2 size={12} className="animate-spin" />
+                  ) : (
+                    <Upload size={12} />
+                  )}
+                  <span>{isUploadingPhoto ? 'Mengunggah...' : 'Upload Foto Utama'}</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    disabled={isUploadingPhoto}
+                    onChange={handleProductPhotoUpload}
+                    className="hidden"
+                  />
+                </label>
+                <label className="inline-flex items-center gap-1 text-[11px] font-bold text-teal-600 dark:text-teal-400 hover:underline cursor-pointer">
+                  {isUploadingGallery ? (
+                    <Loader2 size={12} className="animate-spin" />
+                  ) : (
+                    <Plus size={12} />
+                  )}
+                  <span>
+                    {isUploadingGallery
+                      ? 'Mengunggah...'
+                      : `Tambah Galeri (${form.galleryUrls.length}/4)`}
+                  </span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    multiple
+                    disabled={isUploadingGallery || form.galleryUrls.length >= 4}
+                    onChange={handleGalleryUpload}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+            </div>
+
+            <input
+              type="text"
+              value={form.imageUrl}
+              onChange={(e) => setForm({ ...form, imageUrl: e.target.value })}
+              onBlur={() => {
+                if (form.imageUrl.trim() && looksLikeWebpageUrl(form.imageUrl)) {
+                  fetchStorePreview(form.imageUrl, !form.title.trim());
+                }
+              }}
+              placeholder="URL Foto Produk (https://...) atau klik Upload Foto Utama di atas"
+              className="w-full h-9 px-3 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-main)]"
+            />
+
+            {form.imageUrl.trim() &&
+              isSafeImageUrl(form.imageUrl) &&
+              !looksLikeWebpageUrl(form.imageUrl) && (
+                <div className="flex items-center gap-3 p-2 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)]">
+                  <div className="w-16 h-16 rounded-lg overflow-hidden bg-[var(--bg-app)] shrink-0 flex items-center justify-center">
+                    <MarketplaceImage
+                      imageUrl={form.imageUrl}
+                      storeUrl={form.storeUrl}
+                      storeName={form.storeName}
+                      storeMode={form.storeMode}
+                      alt={form.title || form.storeName || 'Pratinjau foto utama'}
+                      iconSize={24}
+                    />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="font-bold text-[11px] text-[var(--text-main)]">
+                      Foto Utama Produk
+                    </p>
+                    <p className="text-[10px] text-[var(--text-muted)] truncate">
+                      {form.imageUrl}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setForm((prev) => ({ ...prev, imageUrl: '' }))}
+                    aria-label="Hapus foto utama"
+                    className="h-8 w-8 rounded-lg bg-rose-500/10 text-rose-500 hover:bg-rose-500/20 inline-flex items-center justify-center shrink-0 cursor-pointer"
+                  >
+                    <Trash2 size={13} />
+                  </button>
+                </div>
+              )}
+
+            {form.galleryUrls.length > 0 && (
+              <div className="grid grid-cols-4 gap-2 pt-1">
+                {form.galleryUrls.map((url, idx) => (
+                  <div
+                    key={`${url}-${idx}`}
+                    className="relative aspect-square rounded-xl overflow-hidden bg-[var(--bg-card)] border border-[var(--border-main)]"
+                  >
+                    <img
+                      src={url}
+                      alt={`Foto galeri ${idx + 1}`}
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover"
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setForm((prev) => ({
+                          ...prev,
+                          galleryUrls: prev.galleryUrls.filter((_, i) => i !== idx),
+                        }))
+                      }
+                      aria-label={`Hapus foto galeri ${idx + 1}`}
+                      className="absolute top-1 right-1 w-6 h-6 rounded-full bg-black/70 text-white hover:bg-rose-600 inline-flex items-center justify-center cursor-pointer"
+                    >
+                      <X size={12} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Description */}
+          <div>
+            <label className="font-bold text-[var(--text-muted)] block mb-1">
+              Deskripsi Produk / Menu / Jasa
+            </label>
+            <textarea
+              rows={3}
+              value={form.description}
+              onChange={(e) => setForm({ ...form, description: e.target.value })}
+              placeholder="Tuliskan detail bahan, kemasan, isi paket, ketentuan PO, atau informasi ukuran..."
+              className="w-full p-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-[var(--text-main)] resize-y"
+            />
+          </div>
+
+          {/* Seller & Pimpinan Identity */}
+          <div className="space-y-3 p-3.5 rounded-2xl bg-[var(--bg-app)] border border-[var(--border-main)]">
+            <p className="font-bold text-[var(--text-main)]">Data Penjual &amp; Asal Pimpinan *</p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="font-bold text-[var(--text-muted)] block mb-1">
+                  Nama Penjual *
+                </label>
+                <input
+                  required
+                  type="text"
+                  value={form.sellerName}
+                  onChange={(e) => setForm({ ...form, sellerName: e.target.value })}
+                  placeholder="Nama lengkap penjual / penanggung jawab"
+                  className="w-full h-9 px-3 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-main)]"
+                />
+              </div>
+              <div>
+                <label className="font-bold text-[var(--text-muted)] block mb-1">
+                  Asal Pimpinan *
+                </label>
+                <input
+                  required
+                  type="text"
+                  value={form.pimpinanName}
+                  onChange={(e) => setForm({ ...form, pimpinanName: e.target.value })}
+                  placeholder="Contoh: PAC IPNU IPPNU Palimanan"
+                  className="w-full h-9 px-3 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-main)]"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="font-bold text-[var(--text-muted)] block mb-1">
+                  Tingkat Pimpinan
+                </label>
+                <select
+                  value={form.tingkat}
+                  onChange={(e) =>
+                    setForm({ ...form, tingkat: e.target.value as MarketplaceTingkat })
+                  }
+                  className="w-full h-9 px-3 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-main)]"
+                >
+                  {TINGKAT_OPTIONS.map((t) => (
+                    <option key={t} value={t}>
+                      {t}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="font-bold text-[var(--text-muted)] block mb-1">Banom</label>
+                <select
+                  value={form.banom}
+                  onChange={(e) =>
+                    setForm({ ...form, banom: e.target.value as MarketplaceBanom })
+                  }
+                  className="w-full h-9 px-3 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-main)]"
+                >
+                  {BANOM_OPTIONS.map((b) => (
+                    <option key={b} value={b}>
+                      {b}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+          </div>
+
+          {/* Footer Action Bar */}
+          <div className="pt-3 border-t border-[var(--border-main)] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            {!editingItem ? (
+              <label className="inline-flex items-center gap-2 text-[11px] font-medium text-[var(--text-muted)] cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={keepOpenForMore}
+                  onChange={(e) => setKeepOpenForMore(e.target.checked)}
+                  className="accent-emerald-600 cursor-pointer"
+                />
+                <span>Simpan lalu tambah menu lain di toko ini</span>
+              </label>
+            ) : (
+              <span />
+            )}
+
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={onClose}
+                disabled={isSaving || isBulkImporting}
+                className="h-9 px-4 rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] font-bold hover:border-emerald-500/40 disabled:opacity-50 cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                disabled={
+                  isSaving || isBulkImporting || isUploadingPhoto || isUploadingGallery || !canSell
+                }
+                className="h-9 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+              >
+                {isSaving ? (
+                  <>
+                    <Loader2 size={14} className="animate-spin" />
+                    <span>Menyimpan...</span>
+                  </>
+                ) : (
+                  <>
+                    <Check size={14} />
+                    <span>{editingItem ? 'Simpan Perubahan' : 'Terbitkan Produk'}</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+};
