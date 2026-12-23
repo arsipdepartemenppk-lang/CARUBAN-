@@ -934,7 +934,10 @@ export function buildMarketplaceStoreGroups(
           commissionOrigin,
           orderSystem,
           pimpinanName: sample?.pimpinanName || commissionOrigin,
-          sellerUid: fsStore?.sellerUid || sample?.sellerUid || '',
+          sellerUid:
+            fsStore?.sellerUid ||
+            sample?.sellerUid ||
+            `store-${storeId || normalizeSlugToken(storeName) || 'marketplace'}`,
           sellerName: fsStore?.sellerName || sample?.sellerName || '',
           tingkat: fsStore?.tingkat || sample?.tingkat || 'PC',
           banom: fsStore?.banom || sample?.banom || 'Bersama',

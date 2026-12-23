@@ -444,6 +444,17 @@ function isCallerDeveloper(user?: express.Request['authUser']): boolean {
   return user.role === 'developer';
 }
 
+export function isAuthorizedManualVerifier(input: {
+  callerUid?: string | null;
+  callerIsAdmin: boolean;
+  orderSellerUid?: string | null;
+}): boolean {
+  if (input.callerIsAdmin) return true;
+  const caller = String(input.callerUid || '').trim();
+  const seller = String(input.orderSellerUid || '').trim();
+  return Boolean(caller && seller && caller === seller);
+}
+
 export function registerMarketplacePaymentRoutes(
   app: express.Express,
   requireAuth: express.RequestHandler,
@@ -2146,28 +2157,50 @@ export function registerMarketplacePaymentRoutes(
     }
   });
 
-  // Admin/Developer manual payment verification (QRIS / Bank Transfer / E-Wallet / COD)
+  // Seller / Admin / Developer manual payment verification (QRIS / Bank Transfer / E-Wallet / COD)
   app.post('/api/marketplace/payment/verify-manual/:orderId', requireAuth, async (req, res) => {
     try {
       const user = req.authUser!;
-      if (!isCallerAdmin(user)) {
-        return res.status(403).json({
-          ok: false,
-          error: 'Hanya Admin atau Developer yang berwenang memverifikasi pembayaran manual.',
-        });
-      }
+      const callerIsAdmin = isCallerAdmin(user);
       const orderId = sanitizeText(req.params.orderId, 80);
       if (!VALID_ID_RE.test(orderId)) {
         return res.status(400).json({ ok: false, error: 'Order ID tidak valid.' });
       }
       const body = req.body || {};
       let row = await getPaymentRow(orderId);
-      if (!row) {
+      if (row) {
+        if (
+          !isAuthorizedManualVerifier({
+            callerUid: user.uid,
+            callerIsAdmin,
+            orderSellerUid: row.seller_uid,
+          })
+        ) {
+          return res.status(403).json({
+            ok: false,
+            error:
+              'Hanya penjual terkait, Admin, atau Developer yang berwenang memverifikasi pembayaran manual.',
+          });
+        }
+      } else {
         // Safely materialize a server ledger row if a legacy manual order was only saved in Firestore
         const subtotal = parseStrictNonNegativeInt(body.subtotal);
         const sellerUid = sanitizeText(body.sellerUid || '', 160);
         if (subtotal === null || !sellerUid) {
           return res.status(404).json({ ok: false, error: 'Transaksi tidak ditemukan di server.' });
+        }
+        if (
+          !isAuthorizedManualVerifier({
+            callerUid: user.uid,
+            callerIsAdmin,
+            orderSellerUid: sellerUid,
+          })
+        ) {
+          return res.status(403).json({
+            ok: false,
+            error:
+              'Hanya penjual terkait, Admin, atau Developer yang berwenang memverifikasi pembayaran manual.',
+          });
         }
         const shippingFee = parseStrictNonNegativeInt(body.shippingFee ?? 0) ?? 0;
         const uniqueCode = parseStrictNonNegativeInt(body.uniqueCode ?? 0) ?? 0;

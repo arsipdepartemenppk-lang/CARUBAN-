@@ -713,16 +713,38 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
 
     const isSingleUndiscounted = cart.length === 1 && discountRp === 0;
     const firstEntry = cart[0];
-    const orderUnitPrice = isSingleUndiscounted
-      ? getCartEntryUnitPrice(firstEntry)
-      : netSubtotalPreview;
-    const orderQuantity = isSingleUndiscounted ? firstEntry.quantity : 1;
+    const safeOrderUnitPrice = Math.max(
+      0,
+      Math.round(
+        isSingleUndiscounted ? getCartEntryUnitPrice(firstEntry) : netSubtotalPreview
+      )
+    );
+    const safeOrderQuantity = Math.max(
+      1,
+      Math.min(1000, Math.round(isSingleUndiscounted ? firstEntry.quantity : 1))
+    );
+    const safeItemId = (leadItem.id || 'item-marketplace').trim().slice(0, 160);
     const summaryTitle =
       cart.length === 1
         ? firstEntry.variant
           ? `${firstEntry.item.title} (${firstEntry.variant.name})`
           : firstEntry.item.title
         : `${firstEntry.item.title} + ${cart.length - 1} menu lainnya`;
+    const safeItemTitle = (summaryTitle || 'Pesanan Marketplace').trim().slice(0, 160);
+    const safeSellerUid = (
+      leadItem.sellerUid ||
+      (resolvedStoreId ? `store-${resolvedStoreId}` : 'official-marketplace')
+    )
+      .trim()
+      .slice(0, 160);
+    const safeSellerName = (leadItem.sellerName || resolvedStoreName || 'Penjual Marketplace')
+      .trim()
+      .slice(0, 140);
+    const safeSellerPimpinan = (resolvedStoreName || leadItem.pimpinanName || 'Pimpinan IPNU IPPNU')
+      .trim()
+      .slice(0, 180);
+    const safeSellerWhatsapp =
+      resolvedSellerWa.length >= 6 ? resolvedSellerWa.slice(0, 30) : '62800000000';
 
     const cartNotesLines: string[] = [];
     if (cart.length > 1 || discountRp > 0 || (appliedPromo && promoEval.eligible)) {
@@ -758,13 +780,13 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           orderId,
-          itemId: leadItem.id,
-          itemTitle: summaryTitle.slice(0, 160),
-          sellerUid: leadItem.sellerUid,
-          sellerUnitId: leadItem.sellerUid,
+          itemId: safeItemId,
+          itemTitle: safeItemTitle,
+          sellerUid: safeSellerUid,
+          sellerUnitId: safeSellerUid,
           unitTier: leadItem.tingkat,
-          unitPrice: orderUnitPrice,
-          quantity: orderQuantity,
+          unitPrice: safeOrderUnitPrice,
+          quantity: safeOrderQuantity,
           shippingFee: 0,
           method: selectedMethod,
           buyerName: nameClean,
@@ -825,20 +847,48 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
           : '';
 
       const nowIso = new Date().toISOString();
+      const safeSubtotal = Math.max(
+        0,
+        Math.round(Number(gwData.subtotal ?? safeOrderUnitPrice * safeOrderQuantity))
+      );
+      const safeShippingFee = Math.max(0, Math.round(Number(gwData.shippingFee ?? 0)));
+      const safeUniqueCode = Math.max(
+        0,
+        Math.min(999, Math.round(Number(gwData.uniqueCode ?? 0)))
+      );
+      const safeGatewayFee = Math.max(0, Math.round(Number(gwData.gateway_fee_rp ?? 0)));
+      const safeTotalAmount =
+        safeSubtotal + safeShippingFee + safeUniqueCode + safeGatewayFee;
+      const safeCommissionPct = Math.max(
+        0,
+        Math.min(25, Number(gwData.commission_percent_snapshot ?? 0) || 0)
+      );
+      const safeCommissionRp = Math.max(
+        0,
+        Math.min(safeSubtotal, Math.round(Number(gwData.commission_amount_rp ?? 0) || 0))
+      );
+      const safeSellerNetRp = Math.max(
+        0,
+        Math.min(
+          safeSubtotal,
+          Math.round(Number(gwData.seller_net_amount_rp ?? safeSubtotal) || 0)
+        )
+      );
+
       // Note: discountAmountRp is intentionally omitted when gwData.subtotal is already net
       // discounted so Firestore's strict totalAmount arithmetic rule remains 100% consistent.
       const orderPayload: Omit<MarketplaceOrder, 'id'> = {
         orderId,
-        itemId: leadItem.id.slice(0, 160),
-        itemTitle: summaryTitle.slice(0, 160),
+        itemId: safeItemId,
+        itemTitle: safeItemTitle,
         itemImageUrl: safeThumb,
         ...(cart.length === 1 && firstEntry.variant
           ? { variantName: firstEntry.variant.name.slice(0, 80) }
           : {}),
-        sellerUid: leadItem.sellerUid.slice(0, 160),
-        sellerName: leadItem.sellerName.slice(0, 140),
-        sellerPimpinan: (resolvedStoreName || leadItem.pimpinanName).slice(0, 180),
-        sellerWhatsapp: resolvedSellerWa.slice(0, 30) || '62000000',
+        sellerUid: safeSellerUid,
+        sellerName: safeSellerName,
+        sellerPimpinan: safeSellerPimpinan,
+        sellerWhatsapp: safeSellerWhatsapp,
         ...(resolvedStoreId ? { storeId: resolvedStoreId } : {}),
         ...(resolvedStoreName ? { storeName: resolvedStoreName.slice(0, 140) } : {}),
         ...(safeStoreLogoUrl ? { storeLogoUrl: safeStoreLogoUrl } : {}),
@@ -873,25 +923,34 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
             }
           : {}),
         notes: combinedNotes,
-        unitPrice: orderUnitPrice,
-        quantity: orderQuantity,
-        subtotal: gwData.subtotal,
-        shippingFee: gwData.shippingFee || 0,
-        uniqueCode: gwData.uniqueCode || 0,
-        totalAmount: gwData.totalAmount,
+        unitPrice: safeOrderUnitPrice,
+        quantity: safeOrderQuantity,
+        subtotal: safeSubtotal,
+        shippingFee: safeShippingFee,
+        uniqueCode: safeUniqueCode,
+        totalAmount: safeTotalAmount,
         paymentMethod: selectedMethod,
         paymentProvider: gwData.provider || 'manual',
         paymentUrl: verifiedPaymentUrl,
         status: 'menunggu_pembayaran',
         expiresAt: gwData.expiresAt || new Date(Date.now() + 86400000).toISOString(),
         unit_tier: gwData.unit_tier || leadItem.tingkat,
-        subtotal_amount_rp: Number(gwData.subtotal_amount_rp ?? gwData.subtotal ?? 0),
-        shipping_amount_rp: Number(gwData.shipping_amount_rp ?? gwData.shippingFee ?? 0),
-        gateway_fee_rp: Number(gwData.gateway_fee_rp ?? 0),
-        gross_amount_rp: Number(gwData.gross_amount_rp ?? gwData.totalAmount ?? 0),
-        commission_percent_snapshot: Number(gwData.commission_percent_snapshot ?? 0),
-        commission_amount_rp: Number(gwData.commission_amount_rp ?? 0),
-        seller_net_amount_rp: Number(gwData.seller_net_amount_rp ?? gwData.subtotal ?? 0),
+        subtotal_amount_rp: Math.max(
+          0,
+          Math.round(Number(gwData.subtotal_amount_rp ?? safeSubtotal))
+        ),
+        shipping_amount_rp: Math.max(
+          0,
+          Math.round(Number(gwData.shipping_amount_rp ?? safeShippingFee))
+        ),
+        gateway_fee_rp: safeGatewayFee,
+        gross_amount_rp: Math.max(
+          0,
+          Math.round(Number(gwData.gross_amount_rp ?? safeTotalAmount))
+        ),
+        commission_percent_snapshot: safeCommissionPct,
+        commission_amount_rp: safeCommissionRp,
+        seller_net_amount_rp: safeSellerNetRp,
         payment_channel: String(gwData.payment_channel || selectedMethod).slice(0, 80),
         ...(gwData.payment_ref_id ? { payment_ref_id: String(gwData.payment_ref_id).slice(0, 160) } : {}),
         ledger_status: gwData.ledger_status || 'NONE',
@@ -1004,8 +1063,15 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
           `marketplace_orders/${activeOrder.orderId}`,
           auth
         );
-      } catch {
-        showToast('Gagal membatalkan tagihan.', 'error');
+      } catch (formatted: unknown) {
+        let msg = 'Gagal membatalkan tagihan.';
+        try {
+          const parsed = JSON.parse(formatted instanceof Error ? formatted.message : '');
+          if (parsed?.userFriendlyMessage) msg = parsed.userFriendlyMessage;
+        } catch {
+          // Keep default fallback
+        }
+        showToast(msg, 'error');
       }
     } finally {
       setIsCanceling(false);
@@ -1079,8 +1145,15 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
           `marketplace_orders/${activeOrder.orderId}`,
           auth
         );
-      } catch {
-        showToast('Gagal mengirim konfirmasi pembayaran.', 'error');
+      } catch (formatted: unknown) {
+        let msg = 'Gagal mengirim konfirmasi pembayaran.';
+        try {
+          const parsed = JSON.parse(formatted instanceof Error ? formatted.message : '');
+          if (parsed?.userFriendlyMessage) msg = parsed.userFriendlyMessage;
+        } catch {
+          // Keep default fallback
+        }
+        showToast(msg, 'error');
       }
     } finally {
       setIsConfirming(false);

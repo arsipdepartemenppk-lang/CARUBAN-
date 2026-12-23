@@ -760,14 +760,17 @@ function parseDocumentCommonFields(
 
   const nomorMatch =
     plainText.match(/Lampiran\s+(?:Nomor\s+SP|SP\s+Nomor)\s*:\s*([0-9A-Za-z./\-]+)/i) ||
-    plainText.match(/SURAT\s+PENGESAHAN[\s\S]{0,160}?Nomor\s*:\s*([0-9A-Za-z./\-]+)/i) ||
-    plainText.match(/Nomor\s+SP\s*:\s*([0-9A-Za-z./\-]+)/i);
+    plainText.match(/SURAT\s+PENGESAHAN[\s\S]{0,200}?Nomor\s*:\s*([0-9A-Za-z./\-]+)/i) ||
+    plainText.match(/Nomor\s+(?:SP|Surat\s+Pengesahan)\s*:\s*([0-9A-Za-z./\-]+)/i) ||
+    (/(?:SURAT\s+PENGESAHAN|\bSP\b)/i.test(`${plainText}\n${meta.driveFileName}`)
+      ? plainText.match(/\bNomor\s*:\s*([0-9A-Za-z./\-]+)/i)
+      : null);
   const rawNomor = (nomorMatch?.[1] || '').trim();
   const nomor_sk = rawNomor && rawNomor !== '-' ? rawNomor : '-';
 
   const khidmatMatch =
-    plainText.match(/MASA\s+KHIDMAT\s*[:\s]*(\d{4}\s*[-–]\s*\d{4})/i) ||
-    meta.driveFileName.match(/(?:MASA\s*KHIDMAT\s*[:\s\-_]*)?(\d{4}\s*[-–]\s*\d{4})/i);
+    plainText.match(/MASA\s+(?:KHIDMAT|BAKTI)\s*[:\s]*(\d{4}\s*[-–]\s*\d{4})/i) ||
+    meta.driveFileName.match(/(?:MASA\s*(?:KHIDMAT|BAKTI)\s*[:\s\-_]*)?(\d{4}\s*[-–]\s*\d{4})/i);
   const masaKhidmat = (khidmatMatch?.[1] || '').replace(/\s+/g, '').replace('–', '-');
 
   let rawLembaga = '';
@@ -787,7 +790,7 @@ function parseDocumentCommonFields(
   }
   if (!rawLembaga) {
     const menimbangMatch = plainText.match(
-      /Pimpinan\s+Komisariat\s+(?:IPNU|IPPNU)?\s*([^\n,]+?)\s*(?:Kecamatan|Kabupaten|,|\n)/i
+      /Pimpinan\s+Komisariat\s+(?:Ikatan\s+Pelajar\s+(?:Putri\s+)?Nahdlatul\s+Ulama\s+|IPNU\s+|IPPNU\s+)?([^\n,]+?)(?:\s+(?:Kecamatan|Kec\.|Kabupaten|Masa\s+Khidmat|Masa\s+Bakti)|,|\n|$)/i
     );
     if (menimbangMatch?.[1]) {
       rawLembaga = menimbangMatch[1].trim();
@@ -799,7 +802,7 @@ function parseDocumentCommonFields(
       .replace(/_/g, ' ')
       .replace(/^\d+\s+/, '')
       .replace(
-        /^(?:Surat\s+Pengesah(?:an)?|SP|Susunan\s+(?:Ke)?pengurus(?:an)?)\s*[-–:]?\s*/i,
+        /^(?:Surat\s+Pengesah(?:an)?|Surat\s+Keputusan|SP|SK|Susunan\s+(?:Ke)?pengurus(?:an)?)\s*[-–:]?\s*/i,
         ''
       )
       .replace(/\b\d{4}\s*[-–]\s*\d{4}\b/g, '')
@@ -1023,6 +1026,153 @@ export async function extractBufferAndParseWithSpHint(
       })
     : null;
   return { record, spHint };
+}
+
+export function parseSpUploadContent(
+  content: ExtractedDocContent,
+  meta: {
+    driveFileId: string;
+    driveFileName: string;
+    driveFileUrl: string;
+    folderName?: string;
+    description?: string;
+  }
+): { record: ParsedDrivePkRecord | null; isSpOnly: boolean; isScanOnly: boolean } {
+  const fullRecord = parseSkTextToRecord(content, meta);
+  if (fullRecord) {
+    const fileIndicatesSp = /(?:surat[\s_\-]*pengesahan|\bsp\b)/i.test(
+      `${content.plainText}\n${meta.driveFileName}`
+    );
+    return {
+      record: {
+        ...fullRecord,
+        kelengkapanArsip: fileIndicatesSp ? 'SK Lengkap' : fullRecord.kelengkapanArsip,
+        fileSpUrl: fullRecord.fileSpUrl || (fileIndicatesSp ? meta.driveFileUrl : ''),
+      },
+      isSpOnly: false,
+      isScanOnly: false,
+    };
+  }
+
+  const plainText = String(content.plainText || '').trim();
+  const isScanLike =
+    plainText.length < 25 ||
+    !/SURAT\s+PENGESAHAN|PIMPINAN\s+KOMISARIAT|MASA\s+(?:KHIDMAT|BAKTI)|IPNU|IPPNU|NOMOR|SUSUNAN|PENGURUS/i.test(
+      `${plainText}\n${meta.driveFileName}`
+    );
+
+  if (isScanLike && plainText.length < 25) {
+    return { record: null, isSpOnly: true, isScanOnly: true };
+  }
+
+  const common = parseDocumentCommonFields(plainText, meta);
+  const strukturKepengurusan = parseStrukturFromContent(content);
+  const groupedStruktur = flatStrukturToGrouped(strukturKepengurusan);
+  const ketuaItem = strukturKepengurusan.find((s) => /^ketua$/i.test(s.jabatan));
+  const sekItem = strukturKepengurusan.find((s) => /^sekretaris$/i.test(s.jabatan));
+  const pembinaItems = strukturKepengurusan.filter((s) => /pembina/i.test(s.jabatan));
+  const { statusAktif, status, status_sk } = evaluateSkValidityStatus(
+    common.tgl_berakhir_sk,
+    common.masaKhidmat
+  );
+  const jenisLembaga = inferJenisLembaga(common.namaPK);
+  const pacInduk = formatPacInduk(common.zoneInfo.kecamatan, common.organisasi);
+
+  const hasUsefulMetadata =
+    Boolean(common.nomor_sk && common.nomor_sk !== '-') ||
+    Boolean(common.masaKhidmat) ||
+    Boolean(common.tgl_mulai_sk) ||
+    Boolean(common.tgl_berakhir_sk) ||
+    strukturKepengurusan.length > 0 ||
+    /SURAT\s+PENGESAHAN|PIMPINAN\s+KOMISARIAT|\bPK\b/i.test(plainText);
+
+  if (!hasUsefulMetadata) {
+    return { record: null, isSpOnly: true, isScanOnly: true };
+  }
+
+  return {
+    record: {
+      driveFileId: meta.driveFileId,
+      driveFileName: meta.driveFileName,
+      driveFileUrl: meta.driveFileUrl,
+      folderName: meta.folderName || undefined,
+      namaPK: common.namaPK,
+      jenisLembaga,
+      pacInduk,
+      organisasi: common.organisasi,
+      kecamatan: common.zoneInfo.kecamatan,
+      zona: common.zoneInfo.zona,
+      koorzon: common.zoneInfo.koorzon,
+      namaKetua: ketuaItem?.nama || '',
+      namaSekretaris: sekItem?.nama || '',
+      namaPembina: pembinaItems.map((p) => p.nama).join(', '),
+      strukturKepengurusan,
+      struktur: groupedStruktur,
+      nomor_sk: common.nomor_sk,
+      masaKhidmat: common.masaKhidmat,
+      tgl_mulai_sk: common.tgl_mulai_sk,
+      tgl_berakhir_sk: common.tgl_berakhir_sk,
+      kelengkapanArsip: 'SK Lengkap',
+      fileSpUrl: meta.driveFileUrl,
+      fileLampiranUrl: meta.driveFileUrl,
+      statusAktif,
+      status,
+      status_sk,
+    },
+    isSpOnly: strukturKepengurusan.length < 2,
+    isScanOnly: false,
+  };
+}
+
+export async function extractBufferForSpUpload(
+  bytes: Uint8Array,
+  fileName: string,
+  meta: {
+    driveFileId: string;
+    driveFileUrl: string;
+    folderName?: string;
+    isGoogleDoc?: boolean;
+    overridePlainText?: string;
+  },
+  customPdfExtractor?: (bytes: Uint8Array) => Promise<ExtractedDocContent>
+): Promise<{ record: ParsedDrivePkRecord | null; isSpOnly: boolean; isScanOnly: boolean }> {
+  const lower = fileName.toLowerCase();
+  if (/\.(jpg|jpeg|png|webp)$/i.test(lower)) {
+    return { record: null, isSpOnly: true, isScanOnly: true };
+  }
+
+  let content: ExtractedDocContent;
+  if (lower.endsWith('.docx') || meta.isGoogleDoc) {
+    content = await extractDocxContent(bytes);
+  } else if (lower.endsWith('.doc')) {
+    content = extractLegacyDocContent(bytes);
+  } else if (lower.endsWith('.pdf')) {
+    content = customPdfExtractor
+      ? await customPdfExtractor(bytes)
+      : await extractPdfContentLite(bytes);
+    const override = String(meta.overridePlainText || '').trim();
+    if (override.length > content.plainText.length) {
+      const overrideLines = override
+        .split('\n')
+        .map((l) => l.replace(/\s+/g, ' ').trim())
+        .filter(Boolean);
+      content = {
+        plainText: override,
+        lampiranRows: content.lampiranRows,
+        lampiranTailLines:
+          content.lampiranTailLines.length > 0 ? content.lampiranTailLines : overrideLines,
+      };
+    }
+  } else {
+    throw new Error('Format berkas SP harus .pdf, .docx, .doc, atau gambar (.jpg/.png/.webp).');
+  }
+
+  return parseSpUploadContent(content, {
+    driveFileId: meta.driveFileId,
+    driveFileName: fileName,
+    driveFileUrl: meta.driveFileUrl,
+    folderName: meta.folderName,
+  });
 }
 
 export function parseDriveFolderEntriesHtml(html: string): {

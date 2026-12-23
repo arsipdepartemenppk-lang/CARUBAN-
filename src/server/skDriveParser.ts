@@ -9,6 +9,7 @@ import {
   DriveFolderEntry,
   evaluateSkValidityStatus,
   extractBufferAndParseWithSpHint,
+  extractBufferForSpUpload,
   extractCleanDriveFolderId,
   ExtractedDocContent,
   ParsedDrivePkRecord,
@@ -376,22 +377,30 @@ export function registerSkDriveParserRoutes(
     try {
       const file = req.file;
       if (!file) {
-        return res.status(400).json({ error: 'Berkas SK (.docx / .doc / .pdf) wajib diunggah' });
+        return res.status(400).json({ error: 'Berkas Surat Pengesahan (SP) (.pdf / .docx / .doc / gambar) wajib diunggah' });
       }
-      const parsed = await extractAndParseSkBuffer(file.buffer, file.originalname, {
-        driveFileId: '',
-        driveFileUrl: '',
+      const overridePlainText =
+        typeof req.body?.extractedText === 'string' ? req.body.extractedText : undefined;
+      const result = await extractBufferForSpUpload(
+        file.buffer,
+        file.originalname,
+        {
+          driveFileId: '',
+          driveFileUrl: '',
+          overridePlainText,
+        },
+        extractPdfContentWithPdfjs
+      );
+      return res.json({
+        ok: true,
+        record: result.record,
+        isSpOnly: result.isSpOnly,
+        isScanOnly: result.isScanOnly,
       });
-      if (!parsed || parsed.strukturKepengurusan.length === 0) {
-        return res.status(422).json({
-          error:
-            'Dokumen tidak memiliki data Struktur Kepengurusan (Surat Pengesahan tanpa struktur tidak dimasukkan).',
-        });
-      }
-      return res.json({ ok: true, record: parsed });
     } catch (error: any) {
-      console.error('SK Upload Parse Error:', error);
-      return res.status(500).json({ error: error?.message || 'Gagal membaca berkas SK' });
+      console.error('SP Upload Parse Error:', error);
+      const statusCode = /Format berkas SP/i.test(String(error?.message || '')) ? 400 : 500;
+      return res.status(statusCode).json({ error: error?.message || 'Gagal membaca berkas Surat Pengesahan (SP)' });
     }
   });
 }

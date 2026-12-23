@@ -14,6 +14,7 @@ import { syncAllData, SyncReport } from '../services/dataSyncService';
 import { useFirebase } from '../components/FirebaseProvider';
 import { useToast } from '../components/Toast';
 import { ConfirmDialog } from '../components/ConfirmDialog';
+import { FilePreviewModal } from '../components/FilePreviewModal';
 import { PaginationFooter } from '../components/PaginationFooter';
 import { MasterPkDetailModal } from '../components/MasterPkDetailModal';
 import {
@@ -50,10 +51,10 @@ import {
 import {
   evaluateSkActiveStatus,
   ParsedDrivePkRecord,
-  parseUploadedSkFile,
   saveParsedRecordsToMasterPK,
   scanKomisariatFromDriveFolder,
   TARGET_DRIVE_FOLDER_URL,
+  uploadAndParseSpFile,
 } from '../services/drivePkImport';
 import {
   ALL_MASTER_PK_ZONAS,
@@ -93,6 +94,7 @@ const INITIAL_PK_DATA = {
   masaKhidmat: '',
   tgl_mulai_sk: '',
   tgl_berakhir_sk: '',
+  driveFileName: '',
   driveFileUrl: '',
   fileSpUrl: '',
   fileLampiranUrl: '',
@@ -257,6 +259,8 @@ export const DataMasterPK: React.FC = () => {
   const [selectedStrukturPk, setSelectedStrukturPk] = useState<MasterPK | null>(null);
   const [selectedDetailPreviewOnly, setSelectedDetailPreviewOnly] = useState(false);
   const [isParsingUpload, setIsParsingUpload] = useState(false);
+  const [spUploadProgress, setSpUploadProgress] = useState<number | null>(null);
+  const [previewSpModal, setPreviewSpModal] = useState<{ url: string; fileName?: string; title?: string } | null>(null);
   const [syncReport, setSyncReport] = useState<SyncReport | null>(null);
   const [isSyncModalOpen, setIsSyncModalOpen] = useState(false);
   const [isMergeConfirmOpen, setIsMergeConfirmOpen] = useState(false);
@@ -428,51 +432,103 @@ export const DataMasterPK: React.FC = () => {
     }
   };
 
-  const handleReadLocalSkFile = async (
+  const handleUploadSpFile = async (
     file: File,
     mode: 'fill_form' | 'preview_drive'
   ) => {
     setIsParsingUpload(true);
+    setSpUploadProgress(0);
     try {
-      const parsed = await parseUploadedSkFile(file);
+      const { uploaded, parsed } = await uploadAndParseSpFile(
+        file,
+        user?.uid || 'system',
+        (progress) => setSpUploadProgress(progress)
+      );
+
       if (mode === 'fill_form') {
-        setFormData((prev: any) => ({
-          ...prev,
-          namaPK: parsed.namaPK || prev.namaPK,
-          jenisLembaga: parsed.jenisLembaga || prev.jenisLembaga || inferJenisLembaga(parsed.namaPK || prev.namaPK),
-          statusArsipTerakhir: parsed.kelengkapanArsip || prev.statusArsipTerakhir,
-          organisasi: parsed.organisasi || prev.organisasi,
-          kecamatan: parsed.kecamatan || prev.kecamatan,
-          zona: parsed.zona || prev.zona,
-          koorzon: parsed.koorzon || prev.koorzon,
-          namaKetua: parsed.namaKetua || prev.namaKetua,
-          namaSekretaris: parsed.namaSekretaris || prev.namaSekretaris,
-          namaPembina: parsed.namaPembina || prev.namaPembina,
-          strukturKepengurusan: parsed.strukturKepengurusan || [],
-          nomor_sk: parsed.nomor_sk || prev.nomor_sk,
-          masaKhidmat: parsed.masaKhidmat || prev.masaKhidmat,
-          tgl_mulai_sk: parsed.tgl_mulai_sk || prev.tgl_mulai_sk,
-          tgl_berakhir_sk: parsed.tgl_berakhir_sk || prev.tgl_berakhir_sk,
-          driveFileUrl: parsed.driveFileUrl || prev.driveFileUrl || '',
-          fileSpUrl: parsed.fileSpUrl ?? prev.fileSpUrl ?? '',
-          fileLampiranUrl: parsed.fileLampiranUrl || prev.fileLampiranUrl || '',
-          status: parsed.status || prev.status,
-        }));
-        showToast(
-          `Berhasil membaca SK "${parsed.namaPK}" (Ketua: ${parsed.namaKetua || '-'}, ${parsed.strukturKepengurusan.length} pengurus).`,
-          'success'
-        );
+        setFormData((prev: any) => {
+          const parsedStruktur = Array.isArray(parsed.strukturKepengurusan)
+            ? parsed.strukturKepengurusan
+            : [];
+          const nextNamaPk = editingId
+            ? prev.namaPK || parsed.namaPK
+            : parsed.namaPK || prev.namaPK;
+          const nextNomorSp =
+            parsed.nomor_sk && parsed.nomor_sk !== '-' ? parsed.nomor_sk : prev.nomor_sk;
+          const nextEnd = parsed.tgl_berakhir_sk || prev.tgl_berakhir_sk;
+          const nextStart = parsed.tgl_mulai_sk || prev.tgl_mulai_sk;
+          const nextMasaKhidmat = parsed.masaKhidmat || prev.masaKhidmat;
+
+          return {
+            ...prev,
+            namaPK: nextNamaPk,
+            jenisLembaga:
+              parsed.jenisLembaga ||
+              prev.jenisLembaga ||
+              inferJenisLembaga(nextNamaPk),
+            statusArsipTerakhir: 'SK Lengkap',
+            organisasi: parsed.organisasi || prev.organisasi,
+            kecamatan:
+              parsed.kecamatan && parsed.kecamatan !== 'Kab. Cirebon'
+                ? parsed.kecamatan
+                : prev.kecamatan,
+            zona: parsed.zona || prev.zona,
+            koorzon: parsed.koorzon || prev.koorzon,
+            namaKetua: parsed.namaKetua || prev.namaKetua,
+            namaSekretaris: parsed.namaSekretaris || prev.namaSekretaris,
+            namaPembina: parsed.namaPembina || prev.namaPembina,
+            strukturKepengurusan:
+              parsedStruktur.length > 0 ? parsedStruktur : prev.strukturKepengurusan || [],
+            nomor_sk: nextNomorSp,
+            masaKhidmat: nextMasaKhidmat,
+            tgl_mulai_sk: nextStart,
+            tgl_berakhir_sk: nextEnd,
+            driveFileName: uploaded.fileName || file.name,
+            driveFileUrl: prev.driveFileUrl || uploaded.url,
+            fileSpUrl: uploaded.url,
+            fileLampiranUrl: prev.fileLampiranUrl || parsed.fileLampiranUrl || uploaded.url,
+            status: nextEnd
+              ? evaluateSkActiveStatus(nextStart, nextEnd, nextMasaKhidmat)
+              : parsed.status || prev.status,
+          };
+        });
+
+        if (parsed.isScanOnly) {
+          showToast(
+            'Surat Pengesahan (SP) berhasil diunggah & ditautkan. Silakan lengkapi/periksa Nomor SP dan tanggal masa berlaku.',
+            'success'
+          );
+        } else if (parsed.strukturKepengurusan.length > 0) {
+          showToast(
+            `Surat Pengesahan (SP) "${parsed.namaPK || formData.namaPK}" berhasil diunggah & dibaca (${parsed.strukturKepengurusan.length} pengurus).`,
+            'success'
+          );
+        } else {
+          showToast(
+            `Surat Pengesahan (SP) berhasil diunggah & ditautkan${parsed.nomor_sk && parsed.nomor_sk !== '-' ? ` (No. SP: ${parsed.nomor_sk})` : ''}.`,
+            'success'
+          );
+        }
       } else {
         setScannedDriveRecords((prev) => {
-          const filtered = prev.filter((item) => item.namaPK.toLowerCase() !== parsed.namaPK.toLowerCase());
+          const filtered = prev.filter(
+            (item) => item.namaPK.toLowerCase() !== parsed.namaPK.toLowerCase()
+          );
           return [parsed, ...filtered];
         });
-        showToast(`SK "${parsed.namaPK}" berhasil dibaca dan siap disimpan ke Master PK.`, 'success');
+        showToast(
+          `Surat Pengesahan (SP) "${parsed.namaPK || file.name}" berhasil diunggah & siap disimpan ke Master PK.`,
+          'success'
+        );
       }
     } catch (err: any) {
-      showToast('Gagal membaca berkas SK: ' + (err?.message || 'error'), 'error');
+      showToast(
+        'Gagal mengunggah Surat Pengesahan (SP): ' + (err?.message || 'error'),
+        'error'
+      );
     } finally {
       setIsParsingUpload(false);
+      setSpUploadProgress(null);
     }
   };
 
@@ -837,6 +893,7 @@ export const DataMasterPK: React.FC = () => {
       masaKhidmat: pk.masaKhidmat || '',
       tgl_mulai_sk: pk.tgl_mulai_sk || '',
       tgl_berakhir_sk: pk.tgl_berakhir_sk || '',
+      driveFileName: pk.driveFileName || '',
       driveFileUrl: pk.driveFileUrl || '',
       fileSpUrl: pk.fileSpUrl || '',
       fileLampiranUrl: pk.fileLampiranUrl || '',
@@ -1370,7 +1427,7 @@ export const DataMasterPK: React.FC = () => {
           {canManageMasterPk && (
             <HeaderIconButton
               icon={<FileText size={17} />}
-              label="Sinkronisasi Drive SK"
+              label="Sinkronisasi Drive SP"
               tone="teal"
               onClick={() => {
                 setIsDriveModalOpen(true);
@@ -1589,11 +1646,11 @@ export const DataMasterPK: React.FC = () => {
           <select
             value={selectedKelengkapan}
             onChange={(e) => setSelectedKelengkapan(e.target.value)}
-            aria-label="Filter Kelengkapan Arsip SK"
+            aria-label="Filter Kelengkapan Arsip SP"
             className="h-9 bg-[var(--bg-card)] border border-[var(--border-main)] rounded-xl px-2.5 text-xs font-semibold text-[var(--text-main)] focus:outline-none focus:border-teal-500 cursor-pointer"
           >
-            <option value="Semua">Semua Arsip SK</option>
-            <option value="SK Lengkap">SK Lengkap</option>
+            <option value="Semua">Semua Arsip SP</option>
+            <option value="SK Lengkap">SP Lengkap</option>
             <option value="Arsip Susunan Pengurus">Arsip Susunan Pengurus</option>
           </select>
 
@@ -2023,7 +2080,7 @@ export const DataMasterPK: React.FC = () => {
                           )}
                         >
                           {arsipStatus === 'SK Lengkap' ? <FileCheck2 size={11} /> : <FileText size={11} />}
-                          {arsipStatus}
+                          {arsipStatus === 'SK Lengkap' ? 'SP Lengkap' : arsipStatus}
                         </span>
                         <span className="text-[10px] font-bold text-[var(--text-muted)]">
                           {p.periodesCount && p.periodesCount > 1
@@ -2116,15 +2173,19 @@ export const DataMasterPK: React.FC = () => {
                 <div className="flex items-center gap-2">
                   <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-teal-500/10 hover:bg-teal-500/20 text-teal-600 dark:text-teal-400 border border-teal-500/30 text-[11px] font-bold cursor-pointer transition-colors">
                     {isParsingUpload ? <Loader2 size={13} className="animate-spin" /> : <Upload size={13} />}
-                    <span>{isParsingUpload ? 'Membaca SK...' : 'Baca dari File SK'}</span>
+                    <span>
+                      {isParsingUpload
+                        ? `Mengunggah SP${spUploadProgress !== null ? ` (${spUploadProgress}%)` : '...'}`
+                        : 'Upload Surat SP'}
+                    </span>
                     <input
                       type="file"
-                      accept=".docx,.doc,.pdf"
+                      accept=".pdf,.docx,.doc,.jpg,.jpeg,.png,.webp"
                       className="hidden"
                       disabled={isParsingUpload}
                       onChange={(e) => {
                         const f = e.target.files?.[0];
-                        if (f) void handleReadLocalSkFile(f, 'fill_form');
+                        if (f) void handleUploadSpFile(f, 'fill_form');
                         e.target.value = '';
                       }}
                     />
@@ -2190,7 +2251,7 @@ export const DataMasterPK: React.FC = () => {
                   </div>
 
                   <div>
-                    <label className="text-[11px] font-bold text-[var(--text-muted)] block mb-1">Status Keaktifan SK</label>
+                    <label className="text-[11px] font-bold text-[var(--text-muted)] block mb-1">Status Keaktifan SP</label>
                     <select
                       value={formData.status}
                       onChange={(e) => setFormData({ ...formData, status: e.target.value as any })}
@@ -2203,7 +2264,7 @@ export const DataMasterPK: React.FC = () => {
                   </div>
 
                   <div>
-                    <label className="text-[11px] font-bold text-[var(--text-muted)] block mb-1">Nomor SK</label>
+                    <label className="text-[11px] font-bold text-[var(--text-muted)] block mb-1">Nomor SP (Surat Pengesahan)</label>
                     <input
                       type="text"
                       value={formData.nomor_sk || ''}
@@ -2214,7 +2275,7 @@ export const DataMasterPK: React.FC = () => {
                   </div>
 
                   <div>
-                    <label className="text-[11px] font-bold text-[var(--text-muted)] block mb-1">Tanggal Mulai SK</label>
+                    <label className="text-[11px] font-bold text-[var(--text-muted)] block mb-1">Tanggal Mulai SP</label>
                     <input
                       type="date"
                       value={formData.tgl_mulai_sk || ''}
@@ -2224,7 +2285,7 @@ export const DataMasterPK: React.FC = () => {
                   </div>
 
                   <div>
-                    <label className="text-[11px] font-bold text-[var(--text-muted)] block mb-1">Tanggal Berakhir SK</label>
+                    <label className="text-[11px] font-bold text-[var(--text-muted)] block mb-1">Tanggal Berakhir SP</label>
                     <input
                       type="date"
                       value={formData.tgl_berakhir_sk || ''}
@@ -2240,6 +2301,77 @@ export const DataMasterPK: React.FC = () => {
                   </div>
                 </div>
 
+                {/* Dokumen Surat Pengesahan (SP) Attachment Box */}
+                <div className="p-3 rounded-2xl bg-[var(--bg-app)] border border-[var(--border-main)] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                  <div className="min-w-0 space-y-0.5">
+                    <p className="text-xs font-black text-[var(--text-main)] flex items-center gap-1.5">
+                      <FileCheck2 size={14} className={formData.fileSpUrl ? 'text-emerald-500' : 'text-teal-500'} />
+                      Berkas Surat Pengesahan (SP)
+                    </p>
+                    <p className="text-[11px] text-[var(--text-muted)] truncate">
+                      {formData.fileSpUrl
+                        ? formData.driveFileName || 'Berkas Surat Pengesahan (SP) sudah terunggah dan terlampir.'
+                        : 'Belum ada file SP diunggah. Unggah PDF, DOCX/DOC, atau scan gambar SP (maks. 15 MB).'}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                    {formData.fileSpUrl && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPreviewSpModal({
+                              url: formData.fileSpUrl,
+                              fileName: formData.driveFileName || `SP_${formData.namaPK || 'PK'}.pdf`,
+                              title: `Surat Pengesahan (SP) — ${formData.namaPK || 'Komisariat'}`,
+                            })
+                          }
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 border border-emerald-500/25 text-[11px] font-bold transition-colors"
+                        >
+                          <Eye size={12} /> Pratinjau SP
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setFormData((prev: any) => ({
+                              ...prev,
+                              fileSpUrl: '',
+                              driveFileName: '',
+                              statusArsipTerakhir:
+                                prev.nomor_sk && prev.nomor_sk !== '-' ? 'SK Lengkap' : 'Arsip Susunan Pengurus',
+                            }))
+                          }
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-500 border border-rose-500/25 text-[11px] font-bold transition-colors"
+                          title="Lepas berkas SP"
+                        >
+                          <Trash2 size={12} /> Hapus SP
+                        </button>
+                      </>
+                    )}
+                    <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-[11px] font-bold cursor-pointer transition-colors">
+                      {isParsingUpload ? <Loader2 size={12} className="animate-spin" /> : <Upload size={12} />}
+                      <span>
+                        {isParsingUpload
+                          ? `Mengunggah${spUploadProgress !== null ? ` ${spUploadProgress}%` : '...'}`
+                          : formData.fileSpUrl
+                            ? 'Ganti File SP'
+                            : 'Upload File SP'}
+                      </span>
+                      <input
+                        type="file"
+                        accept=".pdf,.docx,.doc,.jpg,.jpeg,.png,.webp"
+                        className="hidden"
+                        disabled={isParsingUpload}
+                        onChange={(e) => {
+                          const f = e.target.files?.[0];
+                          if (f) void handleUploadSpFile(f, 'fill_form');
+                          e.target.value = '';
+                        }}
+                      />
+                    </label>
+                  </div>
+                </div>
+
                 {/* Struktur Kepengurusan Editor */}
                 <div className="p-3 rounded-2xl bg-[var(--bg-app)] border border-[var(--border-main)] space-y-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2249,7 +2381,7 @@ export const DataMasterPK: React.FC = () => {
                         Struktur Kepengurusan ({(formData.strukturKepengurusan || []).length} Entri)
                       </p>
                       <p className="text-[10px] text-[var(--text-muted)]">
-                        Susunan Pelindung, Pembina, BPH, Departemen, dan Lembaga dari SK.
+                        Susunan Pelindung, Pembina, BPH, Departemen, dan Lembaga dari SP / Lampiran.
                       </p>
                     </div>
                     <button
@@ -2272,7 +2404,7 @@ export const DataMasterPK: React.FC = () => {
                   <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
                     {(formData.strukturKepengurusan || []).length === 0 ? (
                       <p className="text-[11px] text-[var(--text-muted)] text-center py-4">
-                        Belum ada daftar struktur kepengurusan. Klik &quot;Baca dari File SK&quot; atau &quot;Tambah Pengurus&quot;.
+                        Belum ada daftar struktur kepengurusan. Klik &quot;Upload Surat SP&quot; atau &quot;Tambah Pengurus&quot;.
                       </p>
                     ) : (
                       (formData.strukturKepengurusan || []).map((row: PkStrukturItem, idx: number) => (
@@ -2528,10 +2660,10 @@ export const DataMasterPK: React.FC = () => {
                 <div>
                   <h3 className="text-base font-black text-[var(--text-main)] flex items-center gap-2">
                     <FileText size={18} className="text-teal-500" />
-                    Sinkronisasi Drive SK Komisariat &amp; Arsip Pengurus
+                    Sinkronisasi Drive SP Komisariat &amp; Arsip Pengurus
                   </h3>
                   <p className="text-xs text-[var(--text-muted)] mt-1">
-                    Mendukung <strong>SK Lengkap</strong> (dengan Nomor SP) maupun file <strong>Arsip Susunan Pengurus</strong> (tanpa halaman SP / dari folder <em>SK Komisariat - Susunan Kepengurusan</em>) dan otomatis menyatukan riwayat periode ke lembaga induk yang sama.
+                    Mendukung <strong>Surat Pengesahan (SP)</strong> (dengan Nomor SP) maupun file <strong>Arsip Susunan Pengurus</strong> (tanpa halaman SP / dari folder <em>SK Komisariat - Susunan Kepengurusan</em>) dan otomatis menyatukan riwayat periode ke lembaga induk yang sama.
                   </p>
                 </div>
                 <button
@@ -2548,7 +2680,7 @@ export const DataMasterPK: React.FC = () => {
                   type="text"
                   value={driveUrlInput}
                   onChange={(e) => setDriveUrlInput(e.target.value)}
-                  placeholder="Tempel link folder Google Drive SK Komisariat..."
+                  placeholder="Tempel link folder Google Drive SP/SK Komisariat..."
                   className="flex-1 bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-xs text-[var(--text-main)] font-mono focus:outline-none focus:ring-1 focus:ring-teal-500"
                 />
                 <button
@@ -2558,19 +2690,19 @@ export const DataMasterPK: React.FC = () => {
                   className="min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-xs font-bold whitespace-nowrap disabled:opacity-50"
                 >
                   {isDriveScanning ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
-                  <span>{isDriveScanning ? 'Membaca SK...' : 'Pindai Ulang Drive'}</span>
+                  <span>{isDriveScanning ? 'Membaca SP...' : 'Pindai Ulang Drive'}</span>
                 </button>
                 <label className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-xs font-bold text-[var(--text-main)] hover:bg-teal-500/10 cursor-pointer whitespace-nowrap">
                   {isParsingUpload ? <Loader2 size={14} className="animate-spin" /> : <Upload size={14} className="text-teal-500" />}
-                  <span>Unggah 1 File SK</span>
+                  <span>Unggah 1 File SP</span>
                   <input
                     type="file"
-                    accept=".docx,.doc,.pdf"
+                    accept=".pdf,.docx,.doc,.jpg,.jpeg,.png,.webp"
                     className="hidden"
                     disabled={isParsingUpload}
                     onChange={(e) => {
                       const f = e.target.files?.[0];
-                      if (f) void handleReadLocalSkFile(f, 'preview_drive');
+                      if (f) void handleUploadSpFile(f, 'preview_drive');
                       e.target.value = '';
                     }}
                   />
@@ -2633,7 +2765,7 @@ export const DataMasterPK: React.FC = () => {
                   </div>
                 ) : scannedDriveRecords.length === 0 ? (
                   <div className="py-12 text-center text-xs text-[var(--text-muted)]">
-                    Belum ada SK terbaca. Klik &quot;Pindai Ulang Drive&quot; atau unggah 1 file SK (.docx/.pdf).
+                    Belum ada SP/SK terbaca. Klik &quot;Pindai Ulang Drive&quot; atau unggah 1 file Surat Pengesahan (SP) (.pdf/.docx/gambar).
                   </div>
                 ) : (
                   <table className="w-full text-left border-collapse text-xs">
@@ -2676,7 +2808,7 @@ export const DataMasterPK: React.FC = () => {
                                     : 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20'
                                 )}
                               >
-                                {kelengkapanLabel}
+                                {kelengkapanLabel === 'SK Lengkap' ? 'SP Lengkap' : kelengkapanLabel}
                               </span>
                               <p className="text-[10px] font-mono text-[var(--text-muted)] mt-0.5">
                                 SP: {rec.nomor_sk || '-'}
@@ -2729,7 +2861,10 @@ export const DataMasterPK: React.FC = () => {
                                 }}
                                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-teal-500/10 text-teal-600 dark:text-teal-400 border border-teal-500/25 text-[10px] font-bold hover:bg-teal-500/20"
                               >
-                                <Network size={11} /> Lihat ({rec.strukturKepengurusan.length} Pengurus)
+                                <Network size={11} />{' '}
+                                {rec.strukturKepengurusan.length > 0
+                                  ? `Lihat (${rec.strukturKepengurusan.length} Pengurus)`
+                                  : 'Surat Pengesahan (SP)'}
                               </button>
                             </td>
                             <td className="py-2.5 px-3.5">
@@ -2893,9 +3028,17 @@ export const DataMasterPK: React.FC = () => {
       <ConfirmDialog
         isOpen={!!deleteConfirmId}
         title="Hapus Komisariat"
-        message="Yakin ingin menghapus data komisariat beserta seluruh riwayat periode SK-nya?"
+        message="Yakin ingin menghapus data komisariat beserta seluruh riwayat periode SP-nya?"
         onConfirm={handleDelete}
         onCancel={() => setDeleteConfirmId(null)}
+      />
+
+      <FilePreviewModal
+        isOpen={Boolean(previewSpModal)}
+        onClose={() => setPreviewSpModal(null)}
+        fileUrl={previewSpModal?.url || ''}
+        fileName={previewSpModal?.fileName}
+        title={previewSpModal?.title || 'Pratinjau Surat Pengesahan (SP)'}
       />
 
       {/* Merge Duplicate Master PK Confirmation */}

@@ -6,6 +6,7 @@ import {
   DRIVE_ID_REGEX,
   type DriveFolderEntry,
   extractBufferAndParseWithSpHint,
+  extractBufferForSpUpload,
   extractCleanDriveFolderId,
   type ParsedDrivePkRecord as ParsedDrivePkRecordWorker,
   parseDriveFolderEntriesHtml,
@@ -3763,7 +3764,7 @@ export default {
       });
     }
 
-    // 0e. POST /api/drive-pk/parse-upload (Upload manual 1 berkas SK .docx/.doc/.pdf)
+    // 0e. POST /api/drive-pk/parse-upload (Upload manual 1 berkas SP .pdf/.docx/.doc/gambar)
     if (pathname === '/api/drive-pk/parse-upload' && method === 'POST') {
       const auth = await requireAuth(request, env);
       if ('response' in auth) return auth.response;
@@ -3773,37 +3774,37 @@ export default {
         const fileEntry = formData.get('file');
         if (!fileEntry || typeof fileEntry === 'string') {
           return jsonResponse(
-            { ok: false, error: 'Berkas SK (.docx / .doc / .pdf) wajib diunggah' },
+            { ok: false, error: 'Berkas Surat Pengesahan (SP) (.pdf / .docx / .doc / gambar) wajib diunggah' },
             400
           );
         }
         const file = fileEntry as File;
         if (file.size > 15 * 1024 * 1024) {
           return jsonResponse(
-            { ok: false, error: 'Ukuran berkas SK maksimal 15 MB.' },
+            { ok: false, error: 'Ukuran berkas Surat Pengesahan (SP) maksimal 15 MB.' },
             413
           );
         }
+        const extractedTextEntry = formData.get('extractedText');
+        const overridePlainText =
+          typeof extractedTextEntry === 'string' ? extractedTextEntry : undefined;
         const bytes = new Uint8Array(await file.arrayBuffer());
-        const { record } = await extractBufferAndParseWithSpHint(bytes, file.name, {
+        const result = await extractBufferForSpUpload(bytes, file.name, {
           driveFileId: '',
           driveFileUrl: '',
+          overridePlainText,
         });
-        if (!record || record.strukturKepengurusan.length === 0) {
-          return jsonResponse(
-            {
-              ok: false,
-              error:
-                'Dokumen tidak memiliki data Struktur Kepengurusan (Surat Pengesahan tanpa struktur tidak dimasukkan).',
-            },
-            422
-          );
-        }
-        return jsonResponse({ ok: true, record });
+        return jsonResponse({
+          ok: true,
+          record: result.record,
+          isSpOnly: result.isSpOnly,
+          isScanOnly: result.isScanOnly,
+        });
       } catch (err: any) {
+        const msg = String(err?.message || 'Gagal membaca berkas Surat Pengesahan (SP)');
         return jsonResponse(
-          { ok: false, error: err?.message || 'Gagal membaca berkas SK' },
-          500
+          { ok: false, error: msg },
+          /Format berkas SP/i.test(msg) ? 400 : 500
         );
       }
     }
@@ -4797,17 +4798,12 @@ export default {
       }
     }
 
-    // 7. POST /api/marketplace/payment/verify-manual/:orderId (Admin/Dev only)
+    // 7. POST /api/marketplace/payment/verify-manual/:orderId (Seller / Admin / Dev)
     const verifyManualMatch = pathname.match(/^\/api\/marketplace\/payment\/verify-manual\/([^/]+)$/);
     if (verifyManualMatch && method === 'POST') {
       const auth = await requireAuth(request, env);
       if ('response' in auth) return auth.response;
-      if (!isCallerAdmin(auth.user)) {
-        return jsonResponse(
-          { ok: false, error: 'Hanya Admin atau Developer yang berwenang memverifikasi pembayaran manual.' },
-          403
-        );
-      }
+      const callerIsAdmin = isCallerAdmin(auth.user);
       if (!env.DB) return dbMissingResponse();
 
       let rawId: string;
@@ -4824,11 +4820,33 @@ export default {
 
       try {
         let row = await getPaymentRow(env.DB, orderId);
-        if (!row) {
+        if (row) {
+          const isOrderSeller = Boolean(row.seller_uid && row.seller_uid === auth.user.uid);
+          if (!callerIsAdmin && !isOrderSeller) {
+            return jsonResponse(
+              {
+                ok: false,
+                error:
+                  'Hanya penjual terkait, Admin, atau Developer yang berwenang memverifikasi pembayaran manual.',
+              },
+              403
+            );
+          }
+        } else {
           const subtotal = parseStrictNonNegativeInt(body.subtotal);
           const sellerUid = sanitizeText(body.sellerUid || '', 160);
           if (subtotal === null || !sellerUid) {
             return jsonResponse({ ok: false, error: 'Transaksi tidak ditemukan di server.' }, 404);
+          }
+          if (!callerIsAdmin && sellerUid !== auth.user.uid) {
+            return jsonResponse(
+              {
+                ok: false,
+                error:
+                  'Hanya penjual terkait, Admin, atau Developer yang berwenang memverifikasi pembayaran manual.',
+              },
+              403
+            );
           }
           const shippingFee = parseStrictNonNegativeInt(body.shippingFee ?? 0) ?? 0;
           const uniqueCode = parseStrictNonNegativeInt(body.uniqueCode ?? 0) ?? 0;

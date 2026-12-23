@@ -244,7 +244,7 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
         return;
       }
 
-      // Server-side manual payment verification (Admin/Developer) -> calls finalizeOrderPaid
+      // Server-side manual payment verification (Seller / Admin / Developer) -> calls finalizeOrderPaid
       if (!isAutomated && nextStatus === 'lunas') {
         const vRes = await authFetch(
           `/api/marketplace/payment/verify-manual/${encodeURIComponent(order.orderId)}`,
@@ -278,7 +278,11 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
           ledger_status: vData.ledger_status || 'HELD',
           updatedAt: nowIso,
         };
-        await updateDoc(doc(db, 'marketplace_orders', order.orderId), patch).catch(() => {});
+        try {
+          await updateDoc(doc(db, 'marketplace_orders', order.orderId), patch);
+        } catch (fsErr) {
+          console.warn('Firestore sync after verify-manual notice:', fsErr);
+        }
         onOrderUpdated(order.orderId, {
           ...patch,
           commission_percent_snapshot: vData.commission_percent_snapshot,
@@ -338,8 +342,15 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
           `marketplace_orders/${order.orderId}`,
           auth
         );
-      } catch {
-        showToast('Gagal memperbarui status pesanan.', 'error');
+      } catch (formatted: unknown) {
+        let msg = 'Gagal memperbarui status pesanan.';
+        try {
+          const parsed = JSON.parse(formatted instanceof Error ? formatted.message : '');
+          if (parsed?.userFriendlyMessage) msg = parsed.userFriendlyMessage;
+        } catch {
+          // Keep default fallback message
+        }
+        showToast(msg, 'error');
       }
     } finally {
       setBusyId(null);
@@ -719,11 +730,19 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
                     <p className="text-[11px] text-[var(--text-muted)]">{order.buyerPhone}</p>
                   </>
                 )}
-                {(order.paymentRef || order.proofNote || isSafeHttpUrl(order.proofUrl)) && (
+                {(order.paymentRef ||
+                  order.proofNote ||
+                  isSafeHttpUrl(order.proofUrl) ||
+                  (order.proofUrl &&
+                    (order.proofUrl.startsWith('/api/media/') ||
+                      order.proofUrl.startsWith('/uploads/')))) && (
                   <div className="pt-1.5 mt-1.5 border-t border-[var(--border-main)] text-[11px] space-y-0.5">
                     {order.paymentRef && <p>Ref: <strong>{order.paymentRef}</strong></p>}
                     {order.proofNote && <p className="text-[var(--text-muted)]">{order.proofNote}</p>}
-                    {isSafeHttpUrl(order.proofUrl) && (
+                    {(isSafeHttpUrl(order.proofUrl) ||
+                      (order.proofUrl &&
+                        (order.proofUrl.startsWith('/api/media/') ||
+                          order.proofUrl.startsWith('/uploads/')))) && (
                       <a
                         href={order.proofUrl}
                         target="_blank"
@@ -823,11 +842,12 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
                         </button>
                       )}
 
-                    {/* Strict manual verification: Admin/Developer only via server verify-manual */}
+                    {/* Manual verification: Seller of this order, Admin, or Developer via server verify-manual */}
                     {mode === 'seller' &&
-                      isAdmin &&
                       !isAutomated &&
-                      ((!isPayLaterMethod && displayStatus === 'menunggu_verifikasi') ||
+                      ((!isPayLaterMethod &&
+                        (displayStatus === 'menunggu_verifikasi' ||
+                          displayStatus === 'menunggu_pembayaran')) ||
                         (isPayLaterMethod &&
                           (displayStatus === 'menunggu_pembayaran' ||
                             displayStatus === 'diproses' ||
@@ -839,18 +859,14 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
                           className="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold inline-flex items-center gap-1 disabled:opacity-50 cursor-pointer"
                         >
                           <CheckCircle2 size={13} />
-                          <span>{isPayLaterMethod ? 'Verifikasi Lunas (Tunai)' : 'Verifikasi Lunas'}</span>
+                          <span>
+                            {isPayLaterMethod
+                              ? 'Verifikasi Lunas (Tunai)'
+                              : displayStatus === 'menunggu_pembayaran'
+                                ? 'Verifikasi Lunas (Manual)'
+                                : 'Verifikasi Lunas'}
+                          </span>
                         </button>
-                      )}
-
-                    {mode === 'seller' &&
-                      !isAdmin &&
-                      !isAutomated &&
-                      !isPayLaterMethod &&
-                      displayStatus === 'menunggu_verifikasi' && (
-                        <span className="text-[11px] font-semibold text-sky-600 dark:text-sky-400">
-                          Menunggu verifikasi Admin / Bendahara PC
-                        </span>
                       )}
 
                     {mode === 'seller' &&

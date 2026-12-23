@@ -2283,7 +2283,7 @@ service cloud.firestore {
                            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'sellerNote', 'buyerName', 'buyerPhone', 'shippingMethod', 'poBatchSlot', 'shippingAddress', 'locationLandmark', 'courierNote', 'deliveryScheduleType', 'deliveryDate', 'deliveryTimeSlot', 'notes', 'paidAt', 'ledger_status', 'updatedAt']) &&
                            (
                              request.resource.data.status == resource.data.status ||
-                             (resource.data.paymentProvider == 'manual' && !(resource.data.paymentMethod in ['cod', 'cash_on_pickup']) && resource.data.status == 'menunggu_verifikasi' && request.resource.data.status == 'lunas') ||
+                             (resource.data.paymentProvider == 'manual' && !(resource.data.paymentMethod in ['cod', 'cash_on_pickup']) && resource.data.status in ['menunggu_pembayaran', 'menunggu_verifikasi'] && request.resource.data.status == 'lunas') ||
                              (resource.data.paymentMethod in ['cod', 'cash_on_pickup'] && resource.data.status in ['menunggu_pembayaran', 'diproses', 'siap_diambil'] && request.resource.data.status == 'lunas') ||
                              (resource.data.paymentMethod in ['cod', 'cash_on_pickup'] && resource.data.status == 'menunggu_pembayaran' && request.resource.data.status == 'diproses') ||
                              (resource.data.status == 'lunas' && request.resource.data.status in ['diproses', 'siap_diambil']) ||

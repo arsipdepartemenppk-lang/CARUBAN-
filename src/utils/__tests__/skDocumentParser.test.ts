@@ -2,9 +2,11 @@ import { describe, expect, it } from 'vitest';
 import {
   attachSpHintsAndDeduplicate,
   DEFAULT_PK_DRIVE_FOLDER_ID,
+  extractBufferForSpUpload,
   extractCleanDriveFolderId,
   parseDriveFolderEntriesHtml,
   parseSkTextToRecord,
+  parseSpUploadContent,
   selectUniqueSkFiles,
 } from '../skDocumentParser';
 
@@ -106,5 +108,45 @@ Bendahara : Ilham Akbar
     expect(merged[0].kelengkapanArsip).toBe('SK Lengkap');
     expect(merged[0].nomor_sk).toBe('012/PC/SP/2024');
     expect(merged[0].fileSpUrl).toBe('https://drive.google.com/file/d/file-sp-1/view');
+  });
+
+  it('supports SP-only Surat Pengesahan and scanned SP uploads without rejecting missing structure', async () => {
+    const spOnlyText = `
+SURAT PENGESAHAN
+Nomor : 045/PC/SP/XXII/7354/V/2025
+Pimpinan Cabang IPNU Kabupaten Cirebon mengesahkan
+Pimpinan Komisariat IPNU SMK Plus Palimanan Kecamatan Palimanan
+Masa Khidmat 2025-2026
+berlaku mulai tanggal 10 Mei 2025 sampai dengan tanggal 10 Mei 2026
+    `.trim();
+
+    const spRes = parseSpUploadContent(
+      { plainText: spOnlyText, lampiranRows: [], lampiranTailLines: [] },
+      {
+        driveFileId: '',
+        driveFileName: 'SP_PK_IPNU_SMK_Plus_Palimanan.pdf',
+        driveFileUrl: '/api/media/sp-123',
+      }
+    );
+
+    expect(spRes.isScanOnly).toBe(false);
+    expect(spRes.isSpOnly).toBe(true);
+    expect(spRes.record).not.toBeNull();
+    expect(spRes.record!.namaPK).toBe('PK IPNU SMK Plus Palimanan');
+    expect(spRes.record!.nomor_sk).toBe('045/PC/SP/XXII/7354/V/2025');
+    expect(spRes.record!.masaKhidmat).toBe('2025-2026');
+    expect(spRes.record!.tgl_mulai_sk).toBe('2025-05-10');
+    expect(spRes.record!.tgl_berakhir_sk).toBe('2026-05-10');
+    expect(spRes.record!.fileSpUrl).toBe('/api/media/sp-123');
+    expect(spRes.record!.kelengkapanArsip).toBe('SK Lengkap');
+
+    const imgRes = await extractBufferForSpUpload(
+      new Uint8Array([0xff, 0xd8, 0xff, 0xe0]),
+      'scan_surat_pengesahan.jpg',
+      { driveFileId: '', driveFileUrl: '/api/media/sp-scan' }
+    );
+    expect(imgRes.isScanOnly).toBe(true);
+    expect(imgRes.isSpOnly).toBe(true);
+    expect(imgRes.record).toBeNull();
   });
 });

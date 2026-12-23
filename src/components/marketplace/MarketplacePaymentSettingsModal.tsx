@@ -231,8 +231,15 @@ export const MarketplacePaymentSettingsModal: React.FC<MarketplacePaymentSetting
           'marketplace_payment_config/official',
           auth
         );
-      } catch {
-        showToast('Gagal menyimpan pengaturan pembayaran.', 'error');
+      } catch (formatted: unknown) {
+        let msg = 'Gagal menyimpan pengaturan pembayaran.';
+        try {
+          const parsed = JSON.parse(formatted instanceof Error ? formatted.message : '');
+          if (parsed?.userFriendlyMessage) msg = parsed.userFriendlyMessage;
+        } catch {
+          // Keep default fallback
+        }
+        showToast(msg, 'error');
       }
     } finally {
       setIsSaving(false);

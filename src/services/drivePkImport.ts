@@ -1,6 +1,8 @@
 import { collection, doc, getDocs, limit, query, where } from 'firebase/firestore';
 import { db } from '../firebase';
 import { authFetch } from '../utils/authFetch';
+import { uploadDocumentFile, type UploadedFileResult } from '../utils/uploadUtils';
+import { extractPdfText } from '../utils/skParser';
 import { Workspace } from '../types/workspace';
 import { isValidLatLng, resolveEntityCoordinates } from '../utils/coordinateSync';
 import { BatchedWriteOp, commitBatchedWrites, makeDocRef } from '../utils/firestoreBatch';
@@ -230,36 +232,153 @@ export async function scanKomisariatFromDriveFolder(
   };
 }
 
-export async function parseUploadedSkFile(file: File): Promise<ParsedDrivePkRecord> {
+function buildFallbackSpRecordFromFileName(
+  fileName: string,
+  fileUrl = ''
+): ParsedDrivePkRecord {
+  const stem = fileName
+    .replace(/\.[^/.]+$/, '')
+    .replace(/_/g, ' ')
+    .replace(/^\d+\s+/, '')
+    .replace(
+      /^(?:Surat\s+Pengesah(?:an)?|Surat\s+Keputusan|SP|SK|Lampiran)\s*[-–:]?\s*/i,
+      ''
+    )
+    .replace(/\b\d{4}\s*[-–]\s*\d{4}\b/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const orgMatch = /\bIPPNU\b/i.test(fileName) ? 'IPPNU' : 'IPNU';
+  const mkMatch = fileName.match(/(\d{4}\s*[-–]\s*\d{4})/);
+  const masaKhidmat = (mkMatch?.[1] || '').replace(/\s+/g, '').replace('–', '-');
+  const namaPK = stem
+    ? /^(?:PK|Pimpinan\s+Komisariat)\b/i.test(stem)
+      ? stem
+      : `PK ${orgMatch} ${stem}`
+    : '';
+  return enrichParsedDriveRecord({
+    driveFileId: '',
+    driveFileName: fileName,
+    driveFileUrl: fileUrl,
+    namaPK,
+    organisasi: orgMatch,
+    kecamatan: '',
+    zona: 'Zona 1',
+    koorzon: 'Koorzon 1',
+    namaKetua: '',
+    namaSekretaris: '',
+    namaPembina: '',
+    strukturKepengurusan: [],
+    nomor_sk: '-',
+    masaKhidmat,
+    tgl_mulai_sk: '',
+    tgl_berakhir_sk: '',
+    kelengkapanArsip: 'SK Lengkap',
+    fileSpUrl: fileUrl,
+    fileLampiranUrl: fileUrl,
+    status: 'Aktif',
+    status_sk: 'active',
+  });
+}
+
+export async function parseUploadedSkFile(
+  file: File,
+  uploadedFileUrl = ''
+): Promise<ParsedDrivePkRecord & { isSpOnly?: boolean; isScanOnly?: boolean }> {
   const formData = new FormData();
   formData.append('file', file);
+
+  if (file.name.toLowerCase().endsWith('.pdf')) {
+    try {
+      const clientText = await extractPdfText(file);
+      if (clientText && clientText.trim().length > 0) {
+        formData.append('extractedText', clientText);
+      }
+    } catch {
+      // Fallback to server-side PDF extraction if client pdfjs fails
+    }
+  }
+
   const res = await authFetch('/api/drive-pk/parse-upload', {
     method: 'POST',
     body: formData,
   });
   const payload = await res.json().catch(() => ({}));
-  if (!res.ok || !payload.record) {
-    throw new Error(payload?.error || 'Gagal membaca dokumen SK');
+  if (!res.ok) {
+    throw new Error(payload?.error || 'Gagal membaca berkas Surat Pengesahan (SP)');
   }
+
+  if (!payload.record) {
+    const fallback = buildFallbackSpRecordFromFileName(file.name, uploadedFileUrl);
+    return {
+      ...fallback,
+      isSpOnly: true,
+      isScanOnly: true,
+    };
+  }
+
   const rec = payload.record as ParsedDrivePkRecord;
-  if (
-    !Array.isArray(rec.strukturKepengurusan) ||
-    rec.strukturKepengurusan.length === 0 ||
-    isPengesahanOnlyRecord({
-      struktur: rec.struktur,
-      strukturKepengurusan: rec.strukturKepengurusan,
-      namaKetua: rec.namaKetua,
-      namaSekretaris: rec.namaSekretaris,
-      nomorSp: rec.nomor_sk,
-      fileSpUrl: rec.fileSpUrl,
-      fileName: rec.driveFileName,
-    })
-  ) {
-    throw new Error(
-      'Dokumen tidak memiliki data Struktur Kepengurusan (Surat Pengesahan tanpa struktur tidak dimasukkan).'
-    );
+  const enriched = enrichParsedDriveRecord({
+    ...rec,
+    driveFileName: rec.driveFileName || file.name,
+    driveFileUrl: uploadedFileUrl || rec.driveFileUrl || '',
+    fileSpUrl: uploadedFileUrl || rec.fileSpUrl || '',
+    fileLampiranUrl: rec.fileLampiranUrl || uploadedFileUrl || rec.driveFileUrl || '',
+    kelengkapanArsip:
+      uploadedFileUrl || rec.fileSpUrl || (rec.nomor_sk && rec.nomor_sk !== '-')
+        ? 'SK Lengkap'
+        : rec.kelengkapanArsip || 'SK Lengkap',
+  });
+  return {
+    ...enriched,
+    isSpOnly: Boolean(payload.isSpOnly) || enriched.strukturKepengurusan.length < 2,
+    isScanOnly: Boolean(payload.isScanOnly),
+  };
+}
+
+export async function uploadAndParseSpFile(
+  file: File,
+  userId: string,
+  onProgress?: (progress: number) => void
+): Promise<{
+  uploaded: UploadedFileResult;
+  parsed: ParsedDrivePkRecord & { isSpOnly?: boolean; isScanOnly?: boolean };
+}> {
+  if (!file) {
+    throw new Error('Berkas Surat Pengesahan (SP) belum dipilih.');
   }
-  return enrichParsedDriveRecord(rec);
+  if (file.size > 15 * 1024 * 1024) {
+    throw new Error('Ukuran berkas Surat Pengesahan (SP) maksimal 15 MB.');
+  }
+  if (!/\.(pdf|docx|doc|jpe?g|png|webp)$/i.test(file.name)) {
+    throw new Error('Format berkas SP harus PDF, DOCX, DOC, atau gambar (JPG/PNG/WEBP).');
+  }
+
+  const uploaded = await uploadDocumentFile(file, 'sp-komisariat', userId, onProgress);
+
+  try {
+    if (/\.(jpe?g|png|webp)$/i.test(file.name)) {
+      return {
+        uploaded,
+        parsed: {
+          ...buildFallbackSpRecordFromFileName(uploaded.fileName || file.name, uploaded.url),
+          isSpOnly: true,
+          isScanOnly: true,
+        },
+      };
+    }
+    const parsed = await parseUploadedSkFile(file, uploaded.url);
+    return { uploaded, parsed };
+  } catch (parseErr) {
+    console.warn('SP auto-parse skipped after successful file upload:', parseErr);
+    return {
+      uploaded,
+      parsed: {
+        ...buildFallbackSpRecordFromFileName(uploaded.fileName || file.name, uploaded.url),
+        isSpOnly: true,
+        isScanOnly: true,
+      },
+    };
+  }
 }
 
 function buildPeriodKey(p: { masaKhidmat?: string; nomorSp?: string; driveFileId?: string; id?: string }) {
@@ -354,17 +473,18 @@ export async function saveParsedRecordsToMasterPK(
   const validRecords = records
     .filter(
       (item) =>
-        Array.isArray(item.strukturKepengurusan) &&
-        item.strukturKepengurusan.length > 0 &&
-        !isPengesahanOnlyRecord({
-          struktur: item.struktur,
-          strukturKepengurusan: item.strukturKepengurusan,
-          namaKetua: item.namaKetua,
-          namaSekretaris: item.namaSekretaris,
-          nomorSp: item.nomor_sk,
-          fileSpUrl: item.fileSpUrl,
-          fileName: item.driveFileName,
-        })
+        Boolean(item.fileSpUrl) ||
+        (Array.isArray(item.strukturKepengurusan) &&
+          item.strukturKepengurusan.length > 0 &&
+          !isPengesahanOnlyRecord({
+            struktur: item.struktur,
+            strukturKepengurusan: item.strukturKepengurusan,
+            namaKetua: item.namaKetua,
+            namaSekretaris: item.namaSekretaris,
+            nomorSp: item.nomor_sk,
+            fileSpUrl: item.fileSpUrl,
+            fileName: item.driveFileName,
+          }))
     )
     .map(enrichParsedDriveRecord);
 

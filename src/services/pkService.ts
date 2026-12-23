@@ -322,9 +322,10 @@ function buildParentWritePayload(
 
   const fileSpUrl = String(input.fileSpUrl ?? '').trim();
   const fileLampiranUrl = String(input.fileLampiranUrl ?? input.driveFileUrl ?? '').trim();
-  const statusArsipTerakhir: KelengkapanArsipSk =
-    input.statusArsipTerakhir ||
-    (fileSpUrl || nomorSpTerakhir !== '-' ? 'SK Lengkap' : 'Arsip Susunan Pengurus');
+  const statusArsipTerakhir: KelengkapanArsipSk = fileSpUrl
+    ? 'SK Lengkap'
+    : input.statusArsipTerakhir ||
+      (nomorSpTerakhir !== '-' ? 'SK Lengkap' : 'Arsip Susunan Pengurus');
 
   const payload: Record<string, any> = {};
 
@@ -1060,11 +1061,12 @@ export const pkService = {
               existingMapped?.driveFileUrl ??
               ''
           ).trim();
-          const nextKelengkapan: KelengkapanArsipSk =
-            data.statusArsipTerakhir ||
-            (nextFileSpUrl || nextNomorSp !== '-'
-              ? 'SK Lengkap'
-              : matchedPeriode?.kelengkapanArsip || 'Arsip Susunan Pengurus');
+          const nextKelengkapan: KelengkapanArsipSk = nextFileSpUrl
+            ? 'SK Lengkap'
+            : data.statusArsipTerakhir ||
+              (nextNomorSp !== '-'
+                ? 'SK Lengkap'
+                : matchedPeriode?.kelengkapanArsip || 'Arsip Susunan Pengurus');
 
           const leaders = extractBphLeadersFromGrouped(nextGroupedStruktur);
 

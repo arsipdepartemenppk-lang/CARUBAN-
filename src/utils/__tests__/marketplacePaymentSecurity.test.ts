@@ -7,6 +7,7 @@ import {
   computeEffectiveOrderStatus,
   DEFAULT_COMMISSION_SETTINGS_SERVER,
   extractXenditPaymentChannel,
+  isAuthorizedManualVerifier,
   isStrictHttpsUrl as serverIsStrictHttpsUrl,
   mapXenditStatus,
   verifyMidtransWebhookMatch,
@@ -316,4 +317,38 @@ describe('calculateCommissionSnapshot & Biaya Layanan line item', () => {
     expect(itemSum).toBe(payload.amount);
   });
 });
+
+describe('isAuthorizedManualVerifier (QRIS / bank transfer / e-wallet / COD)', () => {
+  it('allows matching order seller, admin, and developer while blocking unrelated users', () => {
+    expect(
+      isAuthorizedManualVerifier({
+        callerUid: 'seller-uid-1',
+        callerIsAdmin: false,
+        orderSellerUid: 'seller-uid-1',
+      })
+    ).toBe(true);
+    expect(
+      isAuthorizedManualVerifier({
+        callerUid: 'admin-uid-1',
+        callerIsAdmin: true,
+        orderSellerUid: 'seller-uid-1',
+      })
+    ).toBe(true);
+    expect(
+      isAuthorizedManualVerifier({
+        callerUid: 'other-user-2',
+        callerIsAdmin: false,
+        orderSellerUid: 'seller-uid-1',
+      })
+    ).toBe(false);
+    expect(
+      isAuthorizedManualVerifier({
+        callerUid: '',
+        callerIsAdmin: false,
+        orderSellerUid: '',
+      })
+    ).toBe(false);
+  });
+});
+
 

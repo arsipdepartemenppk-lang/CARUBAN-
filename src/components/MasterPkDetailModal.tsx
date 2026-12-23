@@ -356,7 +356,9 @@ export const MasterPkDetailModal: React.FC<MasterPkDetailModalProps> = ({
                     ) : (
                       <FileText size={12} />
                     )}
-                    {activePeriode.kelengkapanArsip}
+                    {activePeriode.kelengkapanArsip === 'SK Lengkap'
+                      ? 'SP Lengkap'
+                      : activePeriode.kelengkapanArsip}
                   </span>
                   <span className="font-mono text-[11px] font-bold text-[var(--text-main)]">
                     No. SP: {activePeriode.nomorSp || '-'}
@@ -966,7 +968,7 @@ export const MasterPkDetailModal: React.FC<MasterPkDetailModalProps> = ({
           onClose={() => setPreviewDoc(null)}
           fileUrl={previewDoc?.url || ''}
           fileName={previewDoc?.fileName}
-          title={previewDoc?.title || 'Pratinjau Dokumen SK'}
+          title={previewDoc?.title || 'Pratinjau Dokumen SP'}
         />
       </div>
     </AnimatePresence>
