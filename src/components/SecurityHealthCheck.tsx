@@ -4,7 +4,7 @@ import {
   RefreshCw, CheckCircle2, XCircle, Search, Filter, Eye, EyeOff, 
   Send, Bell, HardDrive, FileLock2, Fingerprint, Clock, 
   Radio, Copy, Check, Database, AlertOctagon, Terminal, Server,
-  ScanLine, Globe, Activity, Shield, Ban
+  ScanLine, Globe, Activity, Shield, Ban, Mail
 } from 'lucide-react';
 import { collection, getDocs, onSnapshot, query, orderBy, limit } from 'firebase/firestore';
 import { sendPasswordResetEmail } from 'firebase/auth';
@@ -71,6 +71,12 @@ export const SecurityHealthCheck: React.FC<SecurityHealthCheckProps> = ({
   const [integrationsStatus, setIntegrationsStatus] = useState<{
     geminiConfigured: boolean;
     smtpConfigured: boolean;
+    smtpHost?: string | null;
+    smtpPort?: number;
+    smtpSecure?: boolean;
+    smtpFrom?: string | null;
+    smtpMissingFields?: string[];
+    emailProvider?: 'smtp' | 'resend' | 'brevo' | 'smtp_node_only' | 'none';
     whatsappGatewayConfigured: boolean;
     whatsappProvider: string;
     cloudinaryConfigured: boolean;
@@ -80,6 +86,14 @@ export const SecurityHealthCheck: React.FC<SecurityHealthCheckProps> = ({
     publicVerifyRestReady: boolean;
   } | null>(null);
   const [loadingIntegrations, setLoadingIntegrations] = useState(false);
+  const [verifyingSmtp, setVerifyingSmtp] = useState(false);
+  const [sendingTestEmail, setSendingTestEmail] = useState(false);
+  const [smtpTestEmail, setSmtpTestEmail] = useState(currentUser?.email || '');
+  const [smtpFeedback, setSmtpFeedback] = useState<{
+    ok: boolean;
+    title: string;
+    message: string;
+  } | null>(null);
 
   const fetchWafStats = async () => {
     try {
@@ -105,6 +119,79 @@ export const SecurityHealthCheck: React.FC<SecurityHealthCheckProps> = ({
       console.warn('Integrations status fetch notice:', e);
     } finally {
       setLoadingIntegrations(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!smtpTestEmail && currentUser?.email) {
+      setSmtpTestEmail(currentUser.email);
+    }
+  }, [currentUser?.email, smtpTestEmail]);
+
+  const handleVerifySmtp = async () => {
+    setVerifyingSmtp(true);
+    setSmtpFeedback(null);
+    try {
+      const res = await authFetch('/api/system/smtp-verify', { method: 'POST' });
+      const data = await res.json().catch(() => ({}));
+      const ok = Boolean(res.ok && data?.verified);
+      setSmtpFeedback({
+        ok,
+        title: ok ? 'Koneksi Email Terverifikasi' : 'Konfigurasi / Koneksi Belum Aktif',
+        message: String(data?.message || data?.error || 'Tidak ada respons dari server.'),
+      });
+      showToast(
+        String(data?.message || data?.error || 'Verifikasi SMTP selesai.'),
+        ok ? 'success' : 'error'
+      );
+      await fetchIntegrationsStatus();
+    } catch {
+      setSmtpFeedback({
+        ok: false,
+        title: 'Gagal Menghubungi Server',
+        message: 'Tidak dapat memverifikasi koneksi email saat ini.',
+      });
+      showToast('Gagal memverifikasi koneksi SMTP.', 'error');
+    } finally {
+      setVerifyingSmtp(false);
+    }
+  };
+
+  const handleSendTestEmail = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanEmail = smtpTestEmail.trim();
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      showToast('Masukkan alamat email tujuan yang valid.', 'info');
+      return;
+    }
+    setSendingTestEmail(true);
+    setSmtpFeedback(null);
+    try {
+      const res = await authFetch('/api/system/smtp-test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ toEmail: cleanEmail }),
+      });
+      const data = await res.json().catch(() => ({}));
+      const ok = Boolean(res.ok && data?.emailSent);
+      setSmtpFeedback({
+        ok,
+        title: ok ? 'Email Uji Coba Terkirim' : 'Gagal Mengirim Email Uji Coba',
+        message: String(data?.message || data?.error || 'Terjadi kendala pada transport email.'),
+      });
+      showToast(
+        String(data?.message || data?.error || (ok ? 'Email uji coba terkirim.' : 'Gagal mengirim email uji coba.')),
+        ok ? 'success' : 'error'
+      );
+    } catch {
+      setSmtpFeedback({
+        ok: false,
+        title: 'Gagal Menghubungi Server',
+        message: 'Tidak dapat mengirim email uji coba saat ini.',
+      });
+      showToast('Gagal mengirim email uji coba.', 'error');
+    } finally {
+      setSendingTestEmail(false);
     }
   };
 
@@ -674,11 +761,21 @@ export const SecurityHealthCheck: React.FC<SecurityHealthCheckProps> = ({
                 : 'Belum Terkonfigurasi',
             },
             {
-              label: 'Email SMTP (Nodemailer)',
-              ready: Boolean(integrationsStatus?.smtpConfigured),
-              detail: integrationsStatus?.smtpConfigured
-                ? 'SMTP Transport Aktif'
-                : 'Mode Fallback mailto: Aktif',
+              label: 'Email SMTP / Relay',
+              ready: Boolean(
+                integrationsStatus?.smtpConfigured &&
+                  integrationsStatus?.emailProvider !== 'smtp_node_only'
+              ),
+              detail:
+                integrationsStatus?.emailProvider === 'resend'
+                  ? 'Relay Resend HTTPS Aktif'
+                  : integrationsStatus?.emailProvider === 'brevo'
+                    ? 'Relay Brevo HTTPS Aktif'
+                    : integrationsStatus?.emailProvider === 'smtp'
+                      ? 'SMTP Transport Aktif'
+                      : integrationsStatus?.emailProvider === 'smtp_node_only'
+                        ? 'SMTP Lengkap (Butuh Relay di Worker)'
+                        : 'Mode Fallback mailto: Aktif',
             },
             {
               label: 'WhatsApp Gateway',
@@ -744,6 +841,145 @@ export const SecurityHealthCheck: React.FC<SecurityHealthCheckProps> = ({
               </span>
             </div>
           ))}
+        </div>
+
+        {/* Konfigurasi & Uji Kirim Email (SMTP) — tanpa input password/API key di browser */}
+        <div className="mt-4 pt-4 border-t border-[var(--border-main)] space-y-3">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <h4 className="text-sm font-black text-[var(--text-main)] flex items-center gap-1.5">
+                  <Mail size={15} className="text-emerald-400" />
+                  Konfigurasi &amp; Uji Kirim Email (SMTP)
+                </h4>
+                <span
+                  className={cn(
+                    'px-2 py-0.5 rounded-full text-[10px] font-bold border',
+                    integrationsStatus?.emailProvider &&
+                      integrationsStatus.emailProvider !== 'none' &&
+                      integrationsStatus.emailProvider !== 'smtp_node_only'
+                      ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
+                      : integrationsStatus?.emailProvider === 'smtp_node_only'
+                        ? 'bg-sky-500/15 text-sky-400 border-sky-500/30'
+                        : 'bg-amber-500/15 text-amber-400 border-amber-500/30'
+                  )}
+                >
+                  {integrationsStatus?.emailProvider === 'resend'
+                    ? 'Resend HTTPS'
+                    : integrationsStatus?.emailProvider === 'brevo'
+                      ? 'Brevo HTTPS'
+                      : integrationsStatus?.emailProvider === 'smtp'
+                        ? 'Nodemailer SMTP'
+                        : integrationsStatus?.emailProvider === 'smtp_node_only'
+                          ? 'SMTP Siap (Node)'
+                          : 'Belum Lengkap'}
+                </span>
+              </div>
+              <p className="text-[11px] text-[var(--text-muted)]">
+                Kredensial SMTP dan API key hanya dibaca dari variabel lingkungan server agar aman.
+              </p>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => void handleVerifySmtp()}
+              disabled={verifyingSmtp}
+              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shrink-0 cursor-pointer disabled:opacity-50"
+            >
+              <ShieldCheck size={14} className={verifyingSmtp ? 'animate-pulse' : ''} />
+              {verifyingSmtp ? 'Memverifikasi...' : 'Verifikasi Koneksi'}
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+            <div className="p-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)]">
+              <span className="text-[10px] font-bold uppercase text-[var(--text-muted)] block">Host &amp; Port</span>
+              <span className="font-mono font-bold text-[var(--text-main)]">
+                {integrationsStatus?.smtpHost
+                  ? `${integrationsStatus.smtpHost}:${integrationsStatus.smtpPort || 465}`
+                  : integrationsStatus?.emailProvider === 'resend'
+                    ? 'api.resend.com:443'
+                    : integrationsStatus?.emailProvider === 'brevo'
+                      ? 'api.brevo.com:443'
+                      : 'Belum diatur'}
+              </span>
+            </div>
+            <div className="p-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)]">
+              <span className="text-[10px] font-bold uppercase text-[var(--text-muted)] block">Keamanan Transport</span>
+              <span className="font-bold text-[var(--text-main)]">
+                {integrationsStatus?.emailProvider === 'resend' || integrationsStatus?.emailProvider === 'brevo'
+                  ? 'HTTPS / TLS 443'
+                  : integrationsStatus?.smtpHost
+                    ? integrationsStatus.smtpSecure
+                      ? 'SSL/TLS (Implisit)'
+                      : 'STARTTLS'
+                    : 'Belum aktif'}
+              </span>
+            </div>
+            <div className="p-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] min-w-0">
+              <span className="text-[10px] font-bold uppercase text-[var(--text-muted)] block">Pengirim (From)</span>
+              <span className="font-mono text-[11px] font-bold text-[var(--text-main)] truncate block">
+                {integrationsStatus?.smtpFrom || 'Belum diatur'}
+              </span>
+            </div>
+          </div>
+
+          {Array.isArray(integrationsStatus?.smtpMissingFields) &&
+            integrationsStatus.smtpMissingFields.length > 0 && (
+              <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/25 text-[11px] text-amber-300 space-y-1">
+                <p className="font-bold">
+                  Variabel server belum lengkap: {integrationsStatus.smtpMissingFields.join(', ')}
+                </p>
+                <p className="text-amber-200/80">
+                  Untuk Gmail, gunakan App Password 16 karakter pada server. Pada deployment Cloudflare Workers, gunakan <span className="font-mono">RESEND_API_KEY</span> atau <span className="font-mono">BREVO_API_KEY</span> sebagai relay HTTPS.
+                </p>
+              </div>
+            )}
+
+          {integrationsStatus?.emailProvider === 'smtp_node_only' && (
+            <div className="p-3 rounded-xl bg-sky-500/10 border border-sky-500/25 text-[11px] text-sky-300">
+              Variabel SMTP sudah lengkap untuk server Node/Express. Pada Cloudflare Workers, tambahkan <span className="font-mono font-bold">RESEND_API_KEY</span> atau <span className="font-mono font-bold">BREVO_API_KEY</span> di secrets server agar pengiriman email otomatis berjalan tanpa fallback <span className="font-mono">mailto:</span>.
+            </div>
+          )}
+
+          <form onSubmit={handleSendTestEmail} className="flex flex-col sm:flex-row gap-2">
+            <input
+              type="email"
+              value={smtpTestEmail}
+              onChange={(e) => setSmtpTestEmail(e.target.value)}
+              placeholder="Alamat email tujuan uji coba..."
+              className="flex-1 h-9 px-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-xs text-[var(--text-main)] placeholder-[var(--text-muted)] focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+            />
+            <button
+              type="submit"
+              disabled={sendingTestEmail}
+              className="h-9 px-4 rounded-xl bg-[var(--bg-app)] border border-emerald-500/40 hover:bg-emerald-600 hover:text-white text-emerald-400 text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 transition-colors"
+            >
+              <Send size={13} className={sendingTestEmail ? 'animate-pulse' : ''} />
+              {sendingTestEmail ? 'Mengirim...' : 'Kirim Uji Coba'}
+            </button>
+          </form>
+
+          {smtpFeedback && (
+            <div
+              className={cn(
+                'p-3 rounded-xl border text-xs flex items-start gap-2',
+                smtpFeedback.ok
+                  ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                  : 'bg-rose-500/10 border-rose-500/30 text-rose-300'
+              )}
+            >
+              {smtpFeedback.ok ? (
+                <CheckCircle2 size={15} className="shrink-0 mt-0.5" />
+              ) : (
+                <AlertTriangle size={15} className="shrink-0 mt-0.5" />
+              )}
+              <div>
+                <p className="font-bold">{smtpFeedback.title}</p>
+                <p className="text-[11px] opacity-90 mt-0.5">{smtpFeedback.message}</p>
+              </div>
+            </div>
+          )}
         </div>
       </div>
 

@@ -322,7 +322,14 @@ service cloud.firestore {
          isImmutableOnceSet('memberId'))
       );
 
-      allow delete: if isAdmin() && !isProtectedPermanentAdminDoc(resource.data);
+      allow delete: if isAdmin() &&
+        userId != request.auth.uid &&
+        userId != 'PsKdFasIZwTqmTp1IAVk0pS9LBO2' &&
+        (
+          !isProtectedPermanentAdminDoc(resource.data) ||
+          userId.matches('^admin-tetap-.*') ||
+          isSystemAdmin()
+        );
 
       match /kader_logs/{logId} {
         allow read: if isSignedIn() && request.auth.uid == userId;

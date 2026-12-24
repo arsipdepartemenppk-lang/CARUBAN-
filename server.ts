@@ -176,15 +176,34 @@ const escapeHtml = (raw: unknown): string =>
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
 
+const inferSmtpHostFromEmail = (email: string): string => {
+  const lower = email.toLowerCase();
+  if (lower.endsWith('@gmail.com') || lower.endsWith('@googlemail.com')) return 'smtp.gmail.com';
+  if (lower.endsWith('@outlook.com') || lower.endsWith('@hotmail.com') || lower.endsWith('@live.com')) {
+    return 'smtp.office365.com';
+  }
+  if (lower.endsWith('@yahoo.com') || lower.endsWith('@yahoo.co.id')) return 'smtp.mail.yahoo.com';
+  return '';
+};
+
 const resolveSmtpConfig = () => {
   const user = (process.env.SMTP_USER || '').trim();
-  const pass = (process.env.SMTP_PASS || '').trim();
   const explicitHost = (process.env.SMTP_HOST || '').trim();
-  const host = explicitHost || (user.toLowerCase().endsWith('@gmail.com') ? 'smtp.gmail.com' : '');
-  const portRaw = Number(process.env.SMTP_PORT || 587);
-  const port = Number.isFinite(portRaw) && portRaw > 0 ? portRaw : 587;
-  const secure = process.env.SMTP_SECURE === 'true' || port === 465;
+  const host = explicitHost || inferSmtpHostFromEmail(user);
+  const rawPass = (process.env.SMTP_PASS || '').trim();
+  // Gmail App Passwords are often copied with spaces (e.g. "abcd efgh ijkl mnop")
+  const pass = host.toLowerCase() === 'smtp.gmail.com' ? rawPass.replace(/\s+/g, '') : rawPass;
+  const secureEnv = String(process.env.SMTP_SECURE || '').trim().toLowerCase();
+  const portRaw = Number(process.env.SMTP_PORT || (secureEnv === 'true' ? 465 : 587));
+  const port = Number.isFinite(portRaw) && portRaw > 0 && portRaw <= 65535 ? portRaw : 587;
+  const secure = secureEnv === 'true' || port === 465;
   const from = (process.env.SMTP_FROM || user || 'noreply@carubancore.org').trim();
+  const replyTo = (process.env.SMTP_REPLY_TO || '').trim();
+  const missingFields: string[] = [];
+  if (!host) missingFields.push('SMTP_HOST');
+  if (!user) missingFields.push('SMTP_USER');
+  if (!pass) missingFields.push('SMTP_PASS');
+
   return {
     host,
     port,
@@ -192,9 +211,25 @@ const resolveSmtpConfig = () => {
     user,
     pass,
     from,
-    configured: Boolean(host && user && pass),
+    replyTo,
+    missingFields,
+    configured: missingFields.length === 0,
   };
 };
+
+const createSmtpTransporter = (smtp: ReturnType<typeof resolveSmtpConfig>) =>
+  nodemailer.createTransport({
+    host: smtp.host,
+    port: smtp.port,
+    secure: smtp.secure,
+    auth: {
+      user: smtp.user,
+      pass: smtp.pass,
+    },
+    connectionTimeout: 8000,
+    greetingTimeout: 8000,
+    socketTimeout: 10000,
+  });
 
 const fetchPublicFirestoreDoc = async (
   collectionName: 'public_verifications' | 'workspaces',
@@ -414,6 +449,12 @@ async function startServer() {
     res.json({
       geminiConfigured,
       smtpConfigured: smtp.configured,
+      smtpHost: smtp.host || null,
+      smtpPort: smtp.port,
+      smtpSecure: smtp.secure,
+      smtpFrom: smtp.configured ? smtp.from : null,
+      smtpMissingFields: smtp.missingFields,
+      emailProvider: smtp.configured ? 'smtp' : 'none',
       whatsappGatewayConfigured,
       whatsappProvider,
       cloudinaryConfigured: hasCloudinaryConfig,
@@ -426,6 +467,98 @@ async function startServer() {
           : 'ephemeral_tmp',
       publicVerifyRestReady: Boolean(firebaseConfig?.projectId && firebaseConfig?.apiKey),
     });
+  });
+
+  app.post('/api/system/smtp-verify', requireAdmin, async (_req, res) => {
+    const smtp = resolveSmtpConfig();
+    if (!smtp.configured) {
+      return res.status(400).json({
+        ok: false,
+        verified: false,
+        host: smtp.host || null,
+        port: smtp.port,
+        secure: smtp.secure,
+        from: smtp.from,
+        missingFields: smtp.missingFields,
+        message: `Konfigurasi SMTP belum lengkap. Variabel server yang masih kosong: ${smtp.missingFields.join(', ')}.`,
+      });
+    }
+    try {
+      const transporter = createSmtpTransporter(smtp);
+      await transporter.verify();
+      return res.json({
+        ok: true,
+        verified: true,
+        provider: 'smtp',
+        host: smtp.host,
+        port: smtp.port,
+        secure: smtp.secure,
+        from: smtp.from,
+        missingFields: [],
+        message: `Koneksi SMTP terverifikasi ke ${smtp.host}:${smtp.port}.`,
+      });
+    } catch (smtpErr: any) {
+      return res.status(502).json({
+        ok: false,
+        verified: false,
+        provider: 'smtp',
+        host: smtp.host,
+        port: smtp.port,
+        secure: smtp.secure,
+        from: smtp.from,
+        missingFields: [],
+        message: `Verifikasi SMTP gagal: ${smtpErr?.message || 'Tidak dapat terhubung ke server SMTP.'}`,
+      });
+    }
+  });
+
+  app.post('/api/system/smtp-test', requireAdmin, async (req, res) => {
+    const cleanEmail = String(req.body?.toEmail || '').trim().slice(0, 200);
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      return res.status(400).json({ ok: false, emailSent: false, error: 'Alamat email tujuan tidak valid.' });
+    }
+    const smtp = resolveSmtpConfig();
+    if (!smtp.configured) {
+      return res.status(400).json({
+        ok: false,
+        emailSent: false,
+        missingFields: smtp.missingFields,
+        error: `Konfigurasi SMTP belum lengkap. Atur variabel server: ${smtp.missingFields.join(', ')}.`,
+      });
+    }
+    try {
+      const transporter = createSmtpTransporter(smtp);
+      const sentAt = new Date().toLocaleString('id-ID', { timeZone: 'Asia/Jakarta' });
+      const info = await transporter.sendMail({
+        from: smtp.from,
+        ...(smtp.replyTo ? { replyTo: smtp.replyTo } : {}),
+        to: cleanEmail,
+        subject: '[Uji Coba] Konfigurasi Email SMTP Caruban Core',
+        text: `Assalamu'alaikum Wr. Wb.,\n\nIni adalah email uji coba dari Caruban Core untuk memastikan konfigurasi SMTP server (${smtp.host}:${smtp.port}) berjalan normal.\nWaktu kirim: ${sentAt} WIB.`,
+        html: `
+          <div style="font-family:Arial,sans-serif;max-width:560px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:12px;color:#0f172a;">
+            <h2 style="margin:0 0 10px;color:#059669;">Uji Coba SMTP Berhasil</h2>
+            <p style="margin:0 0 12px;font-size:14px;">Assalamu'alaikum Wr. Wb., konfigurasi email SMTP pada server <strong>Caruban Core</strong> aktif dan siap mengirim notifikasi resmi.</p>
+            <p style="margin:0;font-size:12px;color:#475569;">Host: ${escapeHtml(smtp.host)}:${smtp.port} · Waktu: ${escapeHtml(sentAt)} WIB</p>
+          </div>
+        `,
+      });
+      return res.json({
+        ok: true,
+        emailSent: true,
+        provider: 'smtp',
+        to: cleanEmail,
+        from: smtp.from,
+        messageId: info.messageId,
+        message: `Email uji coba berhasil dikirim ke ${cleanEmail}.`,
+      });
+    } catch (smtpErr: any) {
+      return res.status(502).json({
+        ok: false,
+        emailSent: false,
+        error: `Gagal mengirim email uji coba: ${smtpErr?.message || 'Koneksi SMTP ditolak.'}`,
+      });
+    }
   });
 
   // --- Public Letter QR Verification Endpoint (REST single-doc primary + Admin SDK fallback) ---
@@ -2033,20 +2166,10 @@ Aturan:
       };
 
       const smtp = resolveSmtpConfig();
+      let smtpErrorReason = '';
       if (smtp.configured) {
         try {
-          const transporter = nodemailer.createTransport({
-            host: smtp.host,
-            port: smtp.port,
-            secure: smtp.secure,
-            auth: {
-              user: smtp.user,
-              pass: smtp.pass,
-            },
-            connectionTimeout: 8000,
-            greetingTimeout: 8000,
-            socketTimeout: 10000,
-          });
+          const transporter = createSmtpTransporter(smtp);
 
           const htmlBody = `
             <div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:12px;color:#0f172a;">
@@ -2064,6 +2187,7 @@ Aturan:
 
           const info = await transporter.sendMail({
             from: smtp.from,
+            ...(smtp.replyTo ? { replyTo: smtp.replyTo } : {}),
             to: cleanEmail,
             subject: cleanSubject,
             text: textBody,
@@ -2080,7 +2204,8 @@ Aturan:
             emailLog,
           });
         } catch (smtpErr: any) {
-          console.warn('SMTP send notice (falling back to mailto):', smtpErr?.message || smtpErr);
+          smtpErrorReason = String(smtpErr?.message || 'Koneksi SMTP gagal');
+          console.warn('SMTP send notice (falling back to mailto):', smtpErrorReason);
         }
       }
 
@@ -2089,7 +2214,10 @@ Aturan:
         emailSent: false,
         mode: 'mailto_fallback',
         mailtoUrl,
-        message: 'Notifikasi in-app tersimpan; transport SMTP belum aktif sehingga tautan email manual (mailto) disiapkan.',
+        ...(smtpErrorReason ? { smtpError: smtpErrorReason } : {}),
+        message: smtpErrorReason
+          ? `Pengiriman SMTP gagal (${smtpErrorReason}); tautan email manual (mailto) disiapkan.`
+          : 'Notifikasi in-app tersimpan; transport SMTP belum aktif sehingga tautan email manual (mailto) disiapkan.',
         emailLog,
       });
     } catch (err: any) {

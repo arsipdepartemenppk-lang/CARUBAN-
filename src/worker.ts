@@ -5291,10 +5291,13 @@ export default {
       if (bioRes) return bioRes;
     }
 
-    // Security WAF, Deep Audit & System Integrations API (/api/security/*, /api/system/integrations-status)
+    // Security WAF, Deep Audit, System Integrations & Email/SMTP API
     if (
       pathname.startsWith('/api/security/') ||
-      pathname === '/api/system/integrations-status'
+      pathname === '/api/system/integrations-status' ||
+      pathname === '/api/system/smtp-verify' ||
+      pathname === '/api/system/smtp-test' ||
+      pathname === '/api/notifications/send-email'
     ) {
       const secRes = await handleWorkerSecurityRoute(
         request,

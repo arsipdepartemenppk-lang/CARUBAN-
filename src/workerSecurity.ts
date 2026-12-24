@@ -14,8 +14,14 @@ export interface SecurityIntegrationsEnv {
   GEMINI_API_KEY?: string;
   VITE_GEMINI_API_KEY?: string;
   SMTP_HOST?: string;
+  SMTP_PORT?: string;
+  SMTP_SECURE?: string;
   SMTP_USER?: string;
   SMTP_PASS?: string;
+  SMTP_FROM?: string;
+  SMTP_REPLY_TO?: string;
+  RESEND_API_KEY?: string;
+  BREVO_API_KEY?: string;
   WHATSAPP_API_URL?: string;
   WHATSAPP_API_TOKEN?: string;
   WHATSAPP_PROVIDER?: string;
@@ -695,8 +701,163 @@ async function runFirestoreDeepAudit(
   return auditResult;
 }
 
+function escapeEmailHtml(value: string): string {
+  return String(value || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function inferSmtpHostFromEmail(email: string): string {
+  const domain = String(email || '').split('@')[1]?.toLowerCase().trim() || '';
+  if (domain === 'gmail.com' || domain === 'googlemail.com') return 'smtp.gmail.com';
+  if (domain === 'outlook.com' || domain === 'hotmail.com' || domain === 'live.com') {
+    return 'smtp.office365.com';
+  }
+  if (domain === 'yahoo.com' || domain === 'yahoo.co.id') return 'smtp.mail.yahoo.com';
+  return '';
+}
+
+function parseFromHeader(rawFrom: string, fallbackEmail: string): { email: string; name: string } {
+  const trimmed = String(rawFrom || '').trim();
+  const angleMatch = trimmed.match(/^"?([^"<]+)"?\s*<([^>]+)>$/);
+  if (angleMatch) {
+    return {
+      name: angleMatch[1].trim() || 'Caruban Core',
+      email: angleMatch[2].trim(),
+    };
+  }
+  if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
+    return { name: 'Caruban Core', email: trimmed };
+  }
+  return { name: 'Caruban Core', email: fallbackEmail };
+}
+
+function resolveWorkerEmailConfig(env: SecurityIntegrationsEnv) {
+  const user = String(env.SMTP_USER || '').trim();
+  const host = String(env.SMTP_HOST || '').trim() || inferSmtpHostFromEmail(user);
+  const rawPass = String(env.SMTP_PASS || '').trim();
+  const pass = host.toLowerCase().includes('gmail') ? rawPass.replace(/\s+/g, '') : rawPass;
+  const rawPort = Number(env.SMTP_PORT || '');
+  const port = Number.isInteger(rawPort) && rawPort > 0 && rawPort <= 65535 ? rawPort : 465;
+  const rawSecure = String(env.SMTP_SECURE || '').trim().toLowerCase();
+  const secure = rawSecure === 'true' ? true : rawSecure === 'false' ? false : port === 465;
+  const from = String(env.SMTP_FROM || '').trim() || (user ? `"Caruban Core" <${user}>` : '');
+  const replyTo = String(env.SMTP_REPLY_TO || '').trim();
+
+  const missingFields: string[] = [];
+  if (!host) missingFields.push('SMTP_HOST');
+  if (!user) missingFields.push('SMTP_USER');
+  if (!pass) missingFields.push('SMTP_PASS');
+
+  const resendApiKey = String(env.RESEND_API_KEY || '').trim();
+  const brevoApiKey = String(env.BREVO_API_KEY || '').trim();
+  const smtpEnvComplete = missingFields.length === 0;
+
+  let emailProvider: 'resend' | 'brevo' | 'smtp_node_only' | 'none' = 'none';
+  if (resendApiKey) emailProvider = 'resend';
+  else if (brevoApiKey) emailProvider = 'brevo';
+  else if (smtpEnvComplete) emailProvider = 'smtp_node_only';
+
+  return {
+    host,
+    port,
+    secure,
+    user,
+    pass,
+    from,
+    replyTo,
+    missingFields,
+    resendApiKey,
+    brevoApiKey,
+    smtpEnvComplete,
+    emailProvider,
+    configured: Boolean(resendApiKey || brevoApiKey || smtpEnvComplete),
+  };
+}
+
+async function sendEmailViaWorkerProvider(
+  cfg: ReturnType<typeof resolveWorkerEmailConfig>,
+  payload: { to: string; subject: string; text: string; html: string }
+): Promise<{ ok: boolean; provider?: 'resend' | 'brevo'; messageId?: string; error?: string }> {
+  if (cfg.resendApiKey) {
+    const sender = cfg.from || 'Caruban Core <onboarding@resend.dev>';
+    const body: Record<string, unknown> = {
+      from: sender,
+      to: [payload.to],
+      subject: payload.subject,
+      text: payload.text,
+      html: payload.html,
+    };
+    if (cfg.replyTo) body.reply_to = cfg.replyTo;
+    const resp = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${cfg.resendApiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(body),
+    });
+    const data = (await resp.json().catch(() => ({}))) as Record<string, any>;
+    if (!resp.ok) {
+      return {
+        ok: false,
+        error: String(data?.message || data?.error || `Resend HTTP ${resp.status}`),
+      };
+    }
+    return { ok: true, provider: 'resend', messageId: String(data?.id || '') };
+  }
+
+  if (cfg.brevoApiKey) {
+    const senderParsed = parseFromHeader(cfg.from, cfg.user);
+    if (!senderParsed.email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(senderParsed.email)) {
+      return {
+        ok: false,
+        error: 'SMTP_FROM atau SMTP_USER berisi email pengirim wajib diisi untuk Brevo.',
+      };
+    }
+    const body: Record<string, unknown> = {
+      sender: senderParsed,
+      to: [{ email: payload.to }],
+      subject: payload.subject,
+      textContent: payload.text,
+      htmlContent: payload.html,
+    };
+    if (cfg.replyTo && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cfg.replyTo)) {
+      body.replyTo = { email: cfg.replyTo };
+    }
+    const resp = await fetch('https://api.brevo.com/v3/smtp/email', {
+      method: 'POST',
+      headers: {
+        'api-key': cfg.brevoApiKey,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify(body),
+    });
+    const data = (await resp.json().catch(() => ({}))) as Record<string, any>;
+    if (!resp.ok) {
+      return {
+        ok: false,
+        error: String(data?.message || data?.code || `Brevo HTTP ${resp.status}`),
+      };
+    }
+    return { ok: true, provider: 'brevo', messageId: String(data?.messageId || '') };
+  }
+
+  return {
+    ok: false,
+    error: cfg.smtpEnvComplete
+      ? 'Pengiriman TCP SMTP langsung (Nodemailer) aktif pada server Node/Express. Pada Cloudflare Workers, tambahkan RESEND_API_KEY atau BREVO_API_KEY sebagai relay HTTPS.'
+      : `Konfigurasi email server belum lengkap. Variabel yang masih kosong: ${cfg.missingFields.join(', ')}.`,
+  };
+}
+
 /**
- * Handles all `/api/security/*` and `/api/system/integrations-status` routes on Cloudflare Workers.
+ * Handles all `/api/security/*`, `/api/system/integrations-status`, `/api/system/smtp-*`,
+ * and `/api/notifications/send-email` routes on Cloudflare Workers.
  * Returns `null` if the pathname is not handled here.
  */
 export async function handleWorkerSecurityRoute(
@@ -711,15 +872,132 @@ export async function handleWorkerSecurityRoute(
   const { pathname } = url;
   const isSecurityRoute = pathname.startsWith('/api/security/');
   const isIntegrationsRoute = pathname === '/api/system/integrations-status';
-  if (!isSecurityRoute && !isIntegrationsRoute) {
+  const isSmtpVerifyRoute = pathname === '/api/system/smtp-verify';
+  const isSmtpTestRoute = pathname === '/api/system/smtp-test';
+  const isSendEmailRoute = pathname === '/api/notifications/send-email';
+
+  if (
+    !isSecurityRoute &&
+    !isIntegrationsRoute &&
+    !isSmtpVerifyRoute &&
+    !isSmtpTestRoute &&
+    !isSendEmailRoute
+  ) {
     return null;
   }
 
   const method = request.method.toUpperCase();
 
-  // Require authenticated admin/developer for every security & diagnostics endpoint
+  // All routes require authentication; security & system routes additionally require admin/developer
   const auth = await requireAuthFn(request);
   if ('response' in auth) return auth.response;
+
+  // Authenticated notification email endpoint (available to signed-in users, matching Express)
+  if (isSendEmailRoute && method === 'POST') {
+    try {
+      const body = await readJsonBody(request);
+      const cleanEmail = String(body.toEmail || '').trim().slice(0, 200);
+      if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+        return jsonResponse({ error: 'Alamat email tujuan tidak valid.' }, 400);
+      }
+
+      const cleanStatus = String(body.statusTag || 'INFORMASI').trim().slice(0, 40);
+      const cleanLetterNumber = String(body.letterNumber || '-').trim().slice(0, 160);
+      const cleanPerihal = String(body.perihal || '-').trim().slice(0, 300);
+      const cleanApplicant = String(body.applicantName || 'Pengaju Surat').trim().slice(0, 160);
+      const cleanReason = String(body.reason || 'Sesuai Pedoman Administrasi IPNU-IPPNU')
+        .trim()
+        .slice(0, 1500);
+      const cleanSubject = String(body.subject || `Notifikasi Peninjauan Surat: ${cleanStatus}`)
+        .trim()
+        .slice(0, 220);
+
+      const textBody = [
+        `Assalamu'alaikum Wr. Wb.,`,
+        `Yth. ${cleanApplicant},`,
+        '',
+        `Berikut pemberitahuan status peninjauan surat Anda:`,
+        `Nomor Surat : ${cleanLetterNumber}`,
+        `Perihal     : ${cleanPerihal}`,
+        `Status      : ${cleanStatus}`,
+        `Catatan     : ${cleanReason}`,
+        '',
+        'Terima kasih.',
+        'Sekretariat PC IPNU-IPPNU Kabupaten Cirebon',
+      ].join('\n');
+
+      const mailtoUrl = `mailto:${encodeURIComponent(cleanEmail)}?subject=${encodeURIComponent(
+        cleanSubject
+      )}&body=${encodeURIComponent(textBody)}`;
+
+      const emailLog = {
+        to: cleanEmail,
+        subject: cleanSubject,
+        status: cleanStatus,
+        letterNumber: cleanLetterNumber,
+        applicantName: cleanApplicant,
+        reason: cleanReason,
+        timestamp: new Date().toISOString(),
+      };
+
+      const emailCfg = resolveWorkerEmailConfig(env);
+      let smtpErrorReason = '';
+      if (emailCfg.resendApiKey || emailCfg.brevoApiKey) {
+        const htmlBody = `
+          <div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:12px;color:#0f172a;">
+            <h2 style="margin:0 0 12px;color:#0f766e;">Pemberitahuan Peninjauan Surat</h2>
+            <p style="margin:0 0 16px;">Assalamu'alaikum Wr. Wb., Yth. <strong>${escapeEmailHtml(cleanApplicant)}</strong>,</p>
+            <table style="width:100%;border-collapse:collapse;background:#f8fafc;border-radius:8px;overflow:hidden;font-size:14px;">
+              <tr><td style="padding:8px 12px;font-weight:bold;width:140px;">Nomor Surat</td><td style="padding:8px 12px;">${escapeEmailHtml(cleanLetterNumber)}</td></tr>
+              <tr><td style="padding:8px 12px;font-weight:bold;">Perihal</td><td style="padding:8px 12px;">${escapeEmailHtml(cleanPerihal)}</td></tr>
+              <tr><td style="padding:8px 12px;font-weight:bold;">Status</td><td style="padding:8px 12px;"><strong>${escapeEmailHtml(cleanStatus)}</strong></td></tr>
+              <tr><td style="padding:8px 12px;font-weight:bold;">Catatan</td><td style="padding:8px 12px;">${escapeEmailHtml(cleanReason)}</td></tr>
+            </table>
+            <p style="margin:18px 0 0;font-size:12px;color:#475569;">Dikirim otomatis oleh Sekretariat PC IPNU-IPPNU Kabupaten Cirebon.</p>
+          </div>
+        `;
+        const sendRes = await sendEmailViaWorkerProvider(emailCfg, {
+          to: cleanEmail,
+          subject: cleanSubject,
+          text: textBody,
+          html: htmlBody,
+        });
+        if (sendRes.ok) {
+          return jsonResponse({
+            success: true,
+            emailSent: true,
+            mode: sendRes.provider,
+            messageId: sendRes.messageId,
+            mailtoUrl,
+            message: `Email notifikasi berhasil dikirim melalui ${sendRes.provider.toUpperCase()}.`,
+            emailLog,
+          });
+        }
+        smtpErrorReason = sendRes.error;
+      } else if (emailCfg.smtpEnvComplete) {
+        smtpErrorReason =
+          'Server Worker membutuhkan RESEND_API_KEY atau BREVO_API_KEY (TCP SMTP langsung hanya berjalan di Node/Express).';
+      }
+
+      return jsonResponse({
+        success: true,
+        emailSent: false,
+        mode: 'mailto_fallback',
+        mailtoUrl,
+        ...(smtpErrorReason ? { smtpError: smtpErrorReason } : {}),
+        message: smtpErrorReason
+          ? `Relay email gagal (${smtpErrorReason}). Gunakan tautan mailto: sebagai fallback.`
+          : 'Layanan email otomatis belum aktif di server Worker. Gunakan tautan mailto: untuk mengirim manual.',
+        emailLog,
+      });
+    } catch (err: any) {
+      return jsonResponse(
+        { error: err?.message || 'Gagal memproses notifikasi email.' },
+        500
+      );
+    }
+  }
+
   if (!isCallerAdminFn(auth.user)) {
     return jsonResponse(
       { ok: false, error: 'Akses ditolak. Hanya administrator/developer yang diizinkan.' },
@@ -730,11 +1008,7 @@ export async function handleWorkerSecurityRoute(
   if (isIntegrationsRoute && method === 'GET') {
     const geminiKey = String(env.GEMINI_API_KEY || env.VITE_GEMINI_API_KEY || '').trim();
     const geminiConfigured = Boolean(geminiKey && geminiKey !== 'MY_GEMINI_API_KEY');
-    const smtpConfigured = Boolean(
-      String(env.SMTP_HOST || '').trim() &&
-        String(env.SMTP_USER || '').trim() &&
-        String(env.SMTP_PASS || '').trim()
-    );
+    const emailCfg = resolveWorkerEmailConfig(env);
     const whatsappGatewayConfigured = Boolean(
       String(env.WHATSAPP_API_URL || '').trim() && String(env.WHATSAPP_API_TOKEN || '').trim()
     );
@@ -753,7 +1027,13 @@ export async function handleWorkerSecurityRoute(
 
     return jsonResponse({
       geminiConfigured,
-      smtpConfigured,
+      smtpConfigured: emailCfg.configured,
+      smtpHost: emailCfg.host || null,
+      smtpPort: emailCfg.port,
+      smtpSecure: emailCfg.secure,
+      smtpFrom: emailCfg.configured ? emailCfg.from || null : null,
+      smtpMissingFields: emailCfg.resendApiKey || emailCfg.brevoApiKey ? [] : emailCfg.missingFields,
+      emailProvider: emailCfg.emailProvider,
       whatsappGatewayConfigured,
       whatsappProvider,
       cloudinaryConfigured,
@@ -761,6 +1041,117 @@ export async function handleWorkerSecurityRoute(
       googleMapsKeyConfigured,
       mediaStorageMode: cloudinaryConfigured ? 'cloudinary' : db ? 'persistent_disk' : 'ephemeral_tmp',
       publicVerifyRestReady: Boolean(projectId && apiKey),
+    });
+  }
+
+  if (isSmtpVerifyRoute && method === 'POST') {
+    const emailCfg = resolveWorkerEmailConfig(env);
+    if (emailCfg.resendApiKey || emailCfg.brevoApiKey) {
+      const provider = emailCfg.resendApiKey ? 'resend' : 'brevo';
+      return jsonResponse({
+        ok: true,
+        verified: true,
+        provider,
+        host: provider === 'resend' ? 'api.resend.com' : 'api.brevo.com',
+        port: 443,
+        secure: true,
+        from: emailCfg.from || (provider === 'resend' ? 'onboarding@resend.dev' : null),
+        missingFields: [],
+        message: `Relay HTTPS email (${provider.toUpperCase()}) terkonfigurasi dan siap mengirim dari Cloudflare Workers.`,
+      });
+    }
+    if (emailCfg.smtpEnvComplete) {
+      return jsonResponse(
+        {
+          ok: false,
+          verified: false,
+          provider: 'smtp_node_only',
+          host: emailCfg.host,
+          port: emailCfg.port,
+          secure: emailCfg.secure,
+          from: emailCfg.from || null,
+          missingFields: [],
+          message:
+            'Variabel SMTP sudah lengkap untuk server Node/Express (Nodemailer). Karena deployment ini berjalan di Cloudflare Workers tanpa soket TCP SMTP langsung, tambahkan RESEND_API_KEY atau BREVO_API_KEY agar pengiriman otomatis aktif.',
+        },
+        200
+      );
+    }
+    return jsonResponse(
+      {
+        ok: false,
+        verified: false,
+        provider: 'none',
+        host: emailCfg.host || null,
+        port: emailCfg.port,
+        secure: emailCfg.secure,
+        from: emailCfg.from || null,
+        missingFields: emailCfg.missingFields,
+        message: `Konfigurasi SMTP belum lengkap. Variabel server yang masih kosong: ${emailCfg.missingFields.join(', ')} (atau tambahkan RESEND_API_KEY / BREVO_API_KEY untuk Cloudflare Workers).`,
+      },
+      400
+    );
+  }
+
+  if (isSmtpTestRoute && method === 'POST') {
+    const body = await readJsonBody(request);
+    const cleanEmail = String(body.toEmail || '').trim().slice(0, 200);
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      return jsonResponse(
+        { ok: false, emailSent: false, error: 'Alamat email tujuan tidak valid.' },
+        400
+      );
+    }
+    const emailCfg = resolveWorkerEmailConfig(env);
+    if (!emailCfg.resendApiKey && !emailCfg.brevoApiKey) {
+      const errorMsg = emailCfg.smtpEnvComplete
+        ? 'Variabel SMTP terdeteksi, namun Cloudflare Workers memerlukan relay HTTPS (RESEND_API_KEY atau BREVO_API_KEY) untuk mengirim email langsung.'
+        : `Konfigurasi email belum lengkap. Atur variabel server: ${emailCfg.missingFields.join(', ')} (atau RESEND_API_KEY / BREVO_API_KEY).`;
+      return jsonResponse(
+        {
+          ok: false,
+          emailSent: false,
+          provider: emailCfg.emailProvider,
+          missingFields: emailCfg.missingFields,
+          error: errorMsg,
+        },
+        400
+      );
+    }
+
+    const sentAt = new Date().toLocaleString('id-ID', { timeZone: 'Asia/Jakarta' });
+    const sendRes = await sendEmailViaWorkerProvider(emailCfg, {
+      to: cleanEmail,
+      subject: '[Uji Coba] Konfigurasi Email Caruban Core',
+      text: `Assalamu'alaikum Wr. Wb.,\n\nIni adalah email uji coba dari Caruban Core melalui relay ${emailCfg.emailProvider.toUpperCase()}.\nWaktu kirim: ${sentAt} WIB.`,
+      html: `
+        <div style="font-family:Arial,sans-serif;max-width:560px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:12px;color:#0f172a;">
+          <h2 style="margin:0 0 10px;color:#059669;">Uji Coba Email Berhasil</h2>
+          <p style="margin:0 0 12px;font-size:14px;">Assalamu'alaikum Wr. Wb., konfigurasi email pada server <strong>Caruban Core</strong> (${escapeEmailHtml(emailCfg.emailProvider.toUpperCase())}) aktif dan siap mengirim notifikasi resmi.</p>
+          <p style="margin:0;font-size:12px;color:#475569;">Waktu: ${escapeEmailHtml(sentAt)} WIB</p>
+        </div>
+      `,
+    });
+
+    if (!sendRes.ok) {
+      return jsonResponse(
+        {
+          ok: false,
+          emailSent: false,
+          error: `Gagal mengirim email uji coba: ${sendRes.error}`,
+        },
+        502
+      );
+    }
+
+    return jsonResponse({
+      ok: true,
+      emailSent: true,
+      provider: sendRes.provider,
+      to: cleanEmail,
+      from: emailCfg.from || null,
+      messageId: sendRes.messageId,
+      message: `Email uji coba berhasil dikirim ke ${cleanEmail} via ${sendRes.provider.toUpperCase()}.`,
     });
   }
 

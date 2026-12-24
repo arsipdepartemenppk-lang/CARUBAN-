@@ -353,5 +353,118 @@ describe('workerSecurity routes', () => {
     );
     expect(explicitFalseRes.alerts.some((a) => a.module === 'Auth')).toBe(true);
   });
+
+  it('supports SMTP metadata, smtp-verify, smtp-test, and notifications/send-email with Resend relay & fallback', async () => {
+    const db = createFakeSecurityD1();
+
+    // 1. Unconfigured SMTP returns missing fields and mailto_fallback for normal signed-in user
+    const unconfVerifyUrl = new URL(`${origin}/api/system/smtp-verify`);
+    const unconfVerifyRes = await handleWorkerSecurityRoute(
+      new Request(unconfVerifyUrl.toString(), { method: 'POST' }),
+      unconfVerifyUrl,
+      db,
+      {},
+      firebaseDefaults,
+      async () => ({ user: adminUser }),
+      isAdmin
+    );
+    expect(unconfVerifyRes?.status).toBe(400);
+    const unconfVerifyJson = (await unconfVerifyRes!.json()) as any;
+    expect(unconfVerifyJson.verified).toBe(false);
+    expect(unconfVerifyJson.missingFields).toEqual(['SMTP_HOST', 'SMTP_USER', 'SMTP_PASS']);
+
+    const fallbackUrl = new URL(`${origin}/api/notifications/send-email`);
+    const fallbackRes = await handleWorkerSecurityRoute(
+      new Request(fallbackUrl.toString(), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          toEmail: 'kader@example.com',
+          statusTag: 'DISETUJUI',
+          letterNumber: '001/PC/2026',
+          applicantName: 'Budi',
+        }),
+      }),
+      fallbackUrl,
+      db,
+      {},
+      firebaseDefaults,
+      async () => ({ user: normalUser }),
+      isAdmin
+    );
+    expect(fallbackRes?.status).toBe(200);
+    const fallbackJson = (await fallbackRes!.json()) as any;
+    expect(fallbackJson.mode).toBe('mailto_fallback');
+    expect(fallbackJson.emailSent).toBe(false);
+    expect(fallbackJson.mailtoUrl).toContain('mailto:kader%40example.com');
+
+    // 2. Non-admin cannot call smtp-test
+    const forbidTestUrl = new URL(`${origin}/api/system/smtp-test`);
+    const forbidTestRes = await handleWorkerSecurityRoute(
+      new Request(forbidTestUrl.toString(), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ toEmail: 'admin@example.com' }),
+      }),
+      forbidTestUrl,
+      db,
+      { RESEND_API_KEY: 're_test_secret' },
+      firebaseDefaults,
+      async () => ({ user: normalUser }),
+      isAdmin
+    );
+    expect(forbidTestRes?.status).toBe(403);
+
+    // 3. Resend relay active: integrations-status, smtp-verify, smtp-test, and send-email succeed without leaking key
+    const resendEnv = {
+      RESEND_API_KEY: 're_test_secret',
+      SMTP_FROM: 'Caruban Core <noreply@caruban.id>',
+    };
+    const fetchSpy = vi.fn(async (input: string | URL | Request) => {
+      expect(String(input)).toBe('https://api.resend.com/emails');
+      return new Response(JSON.stringify({ id: 'msg_resend_123' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+    vi.stubGlobal('fetch', fetchSpy);
+
+    const statusUrl = new URL(`${origin}/api/system/integrations-status`);
+    const statusRes = await handleWorkerSecurityRoute(
+      new Request(statusUrl.toString()),
+      statusUrl,
+      db,
+      resendEnv,
+      firebaseDefaults,
+      async () => ({ user: adminUser }),
+      isAdmin
+    );
+    const statusJson = (await statusRes!.json()) as any;
+    expect(statusJson.smtpConfigured).toBe(true);
+    expect(statusJson.emailProvider).toBe('resend');
+    expect(statusJson.smtpMissingFields).toEqual([]);
+    expect(JSON.stringify(statusJson)).not.toContain('re_test_secret');
+
+    const testUrl = new URL(`${origin}/api/system/smtp-test`);
+    const testRes = await handleWorkerSecurityRoute(
+      new Request(testUrl.toString(), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ toEmail: 'admin@example.com' }),
+      }),
+      testUrl,
+      db,
+      resendEnv,
+      firebaseDefaults,
+      async () => ({ user: adminUser }),
+      isAdmin
+    );
+    expect(testRes?.status).toBe(200);
+    const testJson = (await testRes!.json()) as any;
+    expect(testJson.emailSent).toBe(true);
+    expect(testJson.provider).toBe('resend');
+    expect(testJson.messageId).toBe('msg_resend_123');
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+  });
 });
 

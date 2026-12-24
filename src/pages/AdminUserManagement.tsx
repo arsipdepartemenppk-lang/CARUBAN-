@@ -5,7 +5,7 @@ import {
   UserCheck, Lock, Unlock, Mail, Star, Award,
   ShieldAlert, Activity, FileLock2, KeyRound, Link2, Unlink, UserPlus, Database, X
 } from 'lucide-react';
-import { collection, limit, query, orderBy, updateDoc, doc, deleteDoc, setDoc, getDocs, where, documentId, QueryDocumentSnapshot, DocumentData } from 'firebase/firestore';
+import { collection, limit, query, orderBy, updateDoc, doc, deleteDoc, getDocs, documentId, QueryDocumentSnapshot, DocumentData } from 'firebase/firestore';
 import { db } from '../firebase';
 import { useFirebase } from '../components/FirebaseProvider';
 import { useToast } from '../components/Toast';
@@ -41,6 +41,15 @@ import {
 import { sendAccountRoleVerifiedNotification } from '../utils/adminNotificationService';
 import { AdminModerationPanel } from '../components/workspace/AdminModerationPanel';
 import { FolderKanban } from 'lucide-react';
+import {
+  buildMergedCanonicalPatch,
+  groupDuplicateUsersByEmail,
+  isSafeDuplicateToDelete,
+  isSyntheticAdminDocId,
+  normalizeUserEmail,
+  selectCanonicalUser,
+  type DuplicateEmailGroup,
+} from '../utils/userDeduplication';
 
 export interface AppUserPermissions {
   canManageMembers?: boolean;
@@ -109,6 +118,9 @@ export const AdminUserManagement: React.FC = () => {
   const [editJabatan, setEditJabatan] = useState('');
   const [editIsPcSekretaris, setEditIsPcSekretaris] = useState(false);
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
+  const [allUsersForDedup, setAllUsersForDedup] = useState<AppUser[]>([]);
+  const [consolidateTarget, setConsolidateTarget] = useState<DuplicateEmailGroup<AppUser> | 'ALL' | null>(null);
+  const [isConsolidating, setIsConsolidating] = useState(false);
 
   // Quick Promote Ahmad Syifaudin State
   const [syifaudinEmailInput, setSyifaudinEmailInput] = useState('arsipdepartemenppk@gmail.com');
@@ -152,6 +164,17 @@ export const AdminUserManagement: React.FC = () => {
       });
       setLastDoc(page.lastDoc);
       setHasMore(page.hasMore);
+
+      // Scan full user list (up to 500) on reset so duplicate emails never hide behind pagination
+      if (reset) {
+        try {
+          const allSnap = await getDocs(query(collection(db, 'users'), limit(500)));
+          const scanned = allSnap.docs.map((d) => ({ id: d.id, ...d.data() } as AppUser));
+          setAllUsersForDedup(scanned);
+        } catch {
+          setAllUsersForDedup(page.items);
+        }
+      }
     } catch (err) {
       console.error('Error fetching users:', err);
       showToast('Gagal memuat pengguna', 'error');
@@ -279,53 +302,138 @@ export const AdminUserManagement: React.FC = () => {
 
   const isSyifaudinAccount = (u: AppUser) => isPermanentAdminDeveloperEmail(u.email);
 
-  const permanentAdminUsers = users.filter(isSyifaudinAccount);
+  const dedupSourceUsers = allUsersForDedup.length > 0 ? allUsersForDedup : users;
+  const duplicateGroups = React.useMemo(
+    () => groupDuplicateUsersByEmail(dedupSourceUsers, currentUser?.uid),
+    [dedupSourceUsers, currentUser?.uid]
+  );
+
+  const duplicateGroupByEmail = React.useMemo(() => {
+    const map = new Map<string, DuplicateEmailGroup<AppUser>>();
+    for (const g of duplicateGroups) map.set(g.email, g);
+    return map;
+  }, [duplicateGroups]);
+
+  const permanentAdminUsers = dedupSourceUsers.filter(isSyifaudinAccount);
   const syifaudinUser = permanentAdminUsers[0];
 
+  const consolidateSingleGroup = async (group: DuplicateEmailGroup<AppUser>) => {
+    const patch = buildMergedCanonicalPatch(group.canonical, group.duplicates);
+    await updateDoc(doc(db, 'users', group.canonical.id), patch);
+
+    let deleted = 0;
+    let skipped = 0;
+    for (const dup of group.duplicates) {
+      if (!isSafeDuplicateToDelete(dup, group.canonical, currentUser?.uid)) {
+        skipped += 1;
+        continue;
+      }
+      await deleteDoc(doc(db, 'users', dup.id));
+      deleted += 1;
+    }
+    return { deleted, skipped };
+  };
+
+  const handleConfirmConsolidate = async () => {
+    if (!consolidateTarget) return;
+    setIsConsolidating(true);
+    try {
+      const targets = consolidateTarget === 'ALL' ? duplicateGroups : [consolidateTarget];
+      let totalDeleted = 0;
+      let totalSkipped = 0;
+      for (const group of targets) {
+        const res = await consolidateSingleGroup(group);
+        totalDeleted += res.deleted;
+        totalSkipped += res.skipped;
+      }
+      if (totalSkipped > 0) {
+        showToast(
+          `Berhasil menyatukan akun (${totalDeleted} duplikat dihapus, ${totalSkipped} dilewati karena dilindungi).`,
+          'success'
+        );
+      } else {
+        showToast(
+          `Sukses! ${totalDeleted} dokumen duplikat dihapus. Kini 1 email hanya memiliki 1 akun.`,
+          'success'
+        );
+      }
+      setConsolidateTarget(null);
+      await loadUsersPage(true);
+    } catch (err: any) {
+      console.error('Failed to consolidate duplicate users:', err);
+      showToast(
+        'Gagal menyatukan akun duplikat: ' + (err?.message || 'Periksa izin akun Anda.'),
+        'error'
+      );
+    } finally {
+      setIsConsolidating(false);
+    }
+  };
+
   const handleQuickPromoteSyifaudin = async (targetEmail?: string) => {
-    const emailToUse = (targetEmail || syifaudinEmailInput || 'arsipdepartemenppk@gmail.com').trim().toLowerCase();
+    const emailToUse = normalizeUserEmail(
+      targetEmail || syifaudinEmailInput || 'arsipdepartemenppk@gmail.com'
+    );
+    if (!emailToUse || !emailToUse.includes('@')) {
+      showToast('Masukkan alamat email yang valid.', 'info');
+      return;
+    }
     setIsPromotingSyifaudin(true);
 
     try {
-      let existing = users.find(u => (u.email || '').toLowerCase().trim() === emailToUse);
-      if (!existing) {
-        const snap = await getDocs(
-          query(collection(db, 'users'), where('email', '==', emailToUse), limit(1))
+      // Scan Firestore case-insensitively so we never miss an existing Auth UID doc or create a duplicate
+      let pool = dedupSourceUsers;
+      try {
+        const snap = await getDocs(query(collection(db, 'users'), limit(500)));
+        pool = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<AppUser, 'id'>) }));
+      } catch {
+        // Fall back to already loaded users
+      }
+
+      const matching = pool.filter((u) => normalizeUserEmail(u.email) === emailToUse);
+
+      if (matching.length === 0) {
+        showToast(
+          `Email ${emailToUse} sudah masuk daftar whitelist Admin & Developer Tetap. Akun tunggal akan otomatis aktif saat pemilik email login (tanpa membuat dokumen duplikat).`,
+          'info'
         );
-        if (!snap.empty) {
-          const d = snap.docs[0];
-          existing = { id: d.id, ...(d.data() as Omit<AppUser, 'id'>) };
+        return;
+      }
+
+      const canonical = selectCanonicalUser(matching, currentUser?.uid);
+      const duplicates = matching.filter((u) => u.id !== canonical.id);
+      const mergedPatch = buildMergedCanonicalPatch(canonical, duplicates);
+      const nextRole: Role =
+        canonical.role === 'developer' || duplicates.some((d) => d.role === 'developer')
+          ? 'developer'
+          : 'admin';
+
+      await updateDoc(doc(db, 'users', canonical.id), {
+        ...mergedPatch,
+        role: nextRole,
+        email: emailToUse,
+        displayName: mergedPatch.displayName || canonical.displayName || 'Admin & Developer Tetap',
+        permissions: FULL_ADMIN_PERMISSIONS,
+        isPermanentAdminDeveloper: true,
+        isAdminSpecial: true,
+        poinSkill: Math.max(Number(mergedPatch.poinSkill ?? canonical.poinSkill ?? 0), 100),
+        updatedAt: new Date().toISOString(),
+      });
+
+      let cleaned = 0;
+      for (const dup of duplicates) {
+        if (isSafeDuplicateToDelete(dup, canonical, currentUser?.uid)) {
+          await deleteDoc(doc(db, 'users', dup.id));
+          cleaned += 1;
         }
       }
 
-      if (existing) {
-        const nextRole: Role = existing.role === 'developer' ? 'developer' : 'admin';
-        await updateDoc(doc(db, 'users', existing.id), {
-          role: nextRole,
-          displayName: existing.displayName || 'Admin & Developer Tetap',
-          permissions: FULL_ADMIN_PERMISSIONS,
-          isPermanentAdminDeveloper: true,
-          isAdminSpecial: true,
-          poinSkill: (existing.poinSkill || 0) < 100 ? 100 : existing.poinSkill,
-          updatedAt: new Date().toISOString()
-        });
-        showToast(`Akun ${existing.email || existing.displayName} aktif sebagai Admin & Developer Tetap!`, 'success');
-      } else {
-        const newId = `admin-tetap-${emailToUse.replace(/[^a-z0-9]/g, '-')}`;
-        await setDoc(doc(db, 'users', newId), {
-          uid: newId,
-          email: emailToUse,
-          displayName: 'Admin & Developer Tetap',
-          role: 'admin',
-          permissions: FULL_ADMIN_PERMISSIONS,
-          isPermanentAdminDeveloper: true,
-          isAdminSpecial: true,
-          poinSkill: 100,
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString()
-        });
-        showToast(`Profil Admin & Developer Tetap untuk ${emailToUse} berhasil dibuat & diotorisasi!`, 'success');
-      }
+      showToast(
+        cleaned > 0
+          ? `Akun ${emailToUse} disinkronkan jadi 1 akun utama & ${cleaned} duplikat berhasil dibersihkan!`
+          : `Akun ${emailToUse} aktif sebagai Admin & Developer Tetap (1 email = 1 akun).`,
+        'success'
+      );
       await loadUsersPage(true);
     } catch (err: any) {
       console.error('Failed to promote permanent admin:', err);
@@ -426,15 +534,25 @@ export const AdminUserManagement: React.FC = () => {
 
   const handleDeleteUser = async () => {
     if (!deleteConfirmId) return;
-    const targetUser = users.find((u) => u.id === deleteConfirmId);
+    const targetUser = dedupSourceUsers.find((u) => u.id === deleteConfirmId) || users.find((u) => u.id === deleteConfirmId);
     if (targetUser && isPermanentAdminDeveloperEmail(targetUser.email)) {
-      showToast('Akun Admin & Developer Tetap dilindungi dan tidak dapat dihapus.', 'error');
-      setDeleteConfirmId(null);
-      return;
+      const group = duplicateGroupByEmail.get(normalizeUserEmail(targetUser.email));
+      const canDeleteDuplicate =
+        group &&
+        group.all.length > 1 &&
+        isSafeDuplicateToDelete(targetUser, group.canonical, currentUser?.uid);
+      if (!canDeleteDuplicate) {
+        showToast(
+          'Akun utama Admin & Developer Tetap dilindungi dan tidak dapat dihapus. Gunakan "Satukan Jadi 1 Akun" untuk menghapus duplikat.',
+          'error'
+        );
+        setDeleteConfirmId(null);
+        return;
+      }
     }
     try {
       await deleteDoc(doc(db, 'users', deleteConfirmId));
-      showToast('Pengguna telah dihapus dari sistem', 'success');
+      showToast('Dokumen pengguna telah dihapus dari sistem', 'success');
       setDeleteConfirmId(null);
       await loadUsersPage(true);
     } catch (err: any) {
@@ -711,6 +829,69 @@ export const AdminUserManagement: React.FC = () => {
         </div>
       </div>
 
+      {/* Duplicate Email Detection & 1-Email-1-Account Consolidation Banner */}
+      {duplicateGroups.length > 0 && (
+        <div className="bg-amber-500/10 border-2 border-amber-500/40 rounded-3xl p-5 space-y-4 shadow-lg">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="space-y-1">
+              <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-amber-500/20 text-amber-300 text-[10px] font-black uppercase tracking-wider">
+                <AlertCircle size={12} /> Aturan 1 Email = 1 Akun
+              </div>
+              <h3 className="text-base font-black text-[var(--text-main)]">
+                {duplicateGroups.length} Email Terdeteksi Memiliki Akun Duplikat
+              </h3>
+              <p className="text-xs text-[var(--text-muted)]">
+                Data profil, poin, dan tautan anggota dari akun duplikat akan digabungkan ke 1 akun utama sebelum dokumen berlebih dihapus.
+              </p>
+            </div>
+            {duplicateGroups.length > 1 && (
+              <button
+                type="button"
+                disabled={isConsolidating}
+                onClick={() => setConsolidateTarget('ALL')}
+                className="px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 font-black text-xs uppercase tracking-wider shrink-0 cursor-pointer disabled:opacity-50"
+              >
+                Satukan Semua ({duplicateGroups.length})
+              </button>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {duplicateGroups.map((group) => (
+              <div
+                key={group.email}
+                className="p-3.5 rounded-2xl bg-[var(--bg-card)] border border-amber-500/30 flex flex-col justify-between gap-3"
+              >
+                <div className="space-y-1.5 min-w-0">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono text-xs font-bold text-[var(--text-main)] truncate">
+                      {group.email}
+                    </span>
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-rose-500/20 text-rose-400 shrink-0">
+                      {group.all.length} Dokumen
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-emerald-400 font-mono truncate">
+                    Dipertahankan: {group.canonical.id} ({group.canonical.role})
+                  </p>
+                  <p className="text-[11px] text-[var(--text-muted)] font-mono truncate">
+                    Akan dihapus: {group.duplicates.map((d) => (isSyntheticAdminDocId(d.id) ? `${d.id} (placeholder)` : d.id)).join(', ')}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={isConsolidating}
+                  onClick={() => setConsolidateTarget(group)}
+                  className="w-full py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black uppercase tracking-wider flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  <CheckCircle2 size={14} /> Satukan Jadi 1 Akun
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Users Table */}
       <div className="bg-[var(--bg-card)] rounded-3xl border border-[var(--border-main)] shadow-lg overflow-hidden">
         <div className="overflow-x-auto">
@@ -742,12 +923,23 @@ export const AdminUserManagement: React.FC = () => {
               ) : (
                 filteredUsers.map((u) => {
                   const isSyifaudin = isSyifaudinAccount(u);
+                  const emailGroup = duplicateGroupByEmail.get(normalizeUserEmail(u.email));
+                  const isDuplicateDoc = Boolean(emailGroup && emailGroup.canonical.id !== u.id);
+                  const canDeleteDuplicate = Boolean(
+                    isDuplicateDoc &&
+                      emailGroup &&
+                      isSafeDuplicateToDelete(u, emailGroup.canonical, currentUser?.uid)
+                  );
                   return (
                     <tr 
                       key={u.id} 
                       className={cn(
                         "transition-colors group",
-                        isSyifaudin ? "bg-red-500/5 hover:bg-red-500/10" : "hover:bg-[var(--bg-app)]/40"
+                        isDuplicateDoc
+                          ? "bg-amber-500/5 hover:bg-amber-500/10"
+                          : isSyifaudin
+                            ? "bg-red-500/5 hover:bg-red-500/10"
+                            : "hover:bg-[var(--bg-app)]/40"
                       )}
                     >
                       <td className="py-4 px-6">
@@ -768,6 +960,11 @@ export const AdminUserManagement: React.FC = () => {
                               {isSyifaudin && (
                                 <span className="px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider bg-red-600 text-white flex items-center gap-1 shadow-sm">
                                   <Star size={10} className="fill-current" /> Admin &amp; Developer Tetap
+                                </span>
+                              )}
+                              {isDuplicateDoc && (
+                                <span className="px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider bg-amber-500/20 text-amber-400 border border-amber-500/30">
+                                  Duplikat{isSyntheticAdminDocId(u.id) ? ' Placeholder' : ''}
                                 </span>
                               )}
                             </div>
@@ -892,10 +1089,10 @@ export const AdminUserManagement: React.FC = () => {
                           >
                             <Key size={13} /> Kelola Izin
                           </button>
-                          {isSyifaudin ? (
+                          {isSyifaudin && !canDeleteDuplicate ? (
                             <span
                               className="p-1.5 rounded-xl bg-[var(--bg-app)] text-amber-400 border border-amber-500/20"
-                              title="Akun Admin & Developer Tetap tidak dapat dihapus"
+                              title="Akun utama Admin & Developer Tetap tidak dapat dihapus"
                             >
                               <Lock size={14} />
                             </span>
@@ -903,7 +1100,7 @@ export const AdminUserManagement: React.FC = () => {
                             <button
                               onClick={() => setDeleteConfirmId(u.id)}
                               className="p-1.5 rounded-xl bg-[var(--bg-app)] hover:bg-rose-500/20 text-rose-400 transition-colors"
-                              title="Hapus Akun"
+                              title={canDeleteDuplicate ? 'Hapus Dokumen Duplikat' : 'Hapus Akun'}
                             >
                               <Trash2 size={14} />
                             </button>
@@ -1308,6 +1505,20 @@ export const AdminUserManagement: React.FC = () => {
         message="Yakin ingin menghapus dokumen pengguna ini?"
         onConfirm={handleDeleteUser}
         onCancel={() => setDeleteConfirmId(null)}
+      />
+
+      <ConfirmDialog
+        isOpen={!!consolidateTarget}
+        title="Satukan Akun Duplikat"
+        message={
+          consolidateTarget === 'ALL'
+            ? `Gabungkan seluruh ${duplicateGroups.length} email duplikat agar masing-masing hanya memiliki 1 akun utama dan hapus dokumen berlebih?`
+            : consolidateTarget
+              ? `Gabungkan data ${consolidateTarget.all.length} dokumen untuk ${consolidateTarget.email} ke akun utama (${consolidateTarget.canonical.id}) dan hapus ${consolidateTarget.duplicates.length} dokumen duplikat?`
+              : ''
+        }
+        onConfirm={() => void handleConfirmConsolidate()}
+        onCancel={() => setConsolidateTarget(null)}
       />
     </div>
   );
