@@ -596,12 +596,16 @@ function unwrapFirestoreValue(field: any): any {
 async function runFirestoreDeepAudit(
   projectId: string,
   databaseId: string,
-  idToken: string
+  idToken: string,
+  apiKey?: string
 ): Promise<Record<string, unknown>> {
   const collections = ['members', 'pimpinan', 'security_audit_logs'];
   const auditResult: {
     timestamp: string;
-    collections: Record<string, { totalScanned: number; encrypted: number; plain: number; health: string }>;
+    collections: Record<
+      string,
+      { totalScanned: number; encrypted: number; plain: number; health: string; errorCode?: number }
+    >;
     overallStatus: 'SECURE' | 'WARNING';
     anomalies: string[];
   } = {
@@ -615,19 +619,41 @@ async function runFirestoreDeepAudit(
     projectId
   )}/databases/${encodeURIComponent(databaseId)}/documents`;
 
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${idToken}`,
+    Accept: 'application/json',
+  };
+  if (apiKey) {
+    headers['x-goog-api-key'] = apiKey;
+  }
+
   for (const colName of collections) {
-    const resp = await fetch(`${baseUrl}/${encodeURIComponent(colName)}?pageSize=100`, {
-      headers: { Authorization: `Bearer ${idToken}` },
+    const queryParams = new URLSearchParams({ pageSize: '100' });
+    if (apiKey) queryParams.set('key', apiKey);
+    const resp = await fetch(`${baseUrl}/${encodeURIComponent(colName)}?${queryParams.toString()}`, {
+      headers,
     });
     if (!resp.ok) {
+      let detail = '';
+      try {
+        const errJson = (await resp.json()) as { error?: { message?: string } };
+        detail = String(errJson?.error?.message || '').trim();
+      } catch {
+        detail = '';
+      }
       auditResult.collections[colName] = {
         totalScanned: 0,
         encrypted: 0,
         plain: 0,
         health: 'WARNING',
+        errorCode: resp.status,
       };
       auditResult.overallStatus = 'WARNING';
-      auditResult.anomalies.push(`Gagal memindai koleksi ${colName} (HTTP ${resp.status}).`);
+      auditResult.anomalies.push(
+        detail
+          ? `Gagal memindai koleksi ${colName} (HTTP ${resp.status}: ${detail}).`
+          : `Gagal memindai koleksi ${colName} (HTTP ${resp.status}).`
+      );
       continue;
     }
 
@@ -744,12 +770,13 @@ export async function handleWorkerSecurityRoute(
     const tokenMatch = authHeader.match(/^Bearer\s+(.+)$/i);
     const idToken = tokenMatch ? tokenMatch[1].trim() : '';
     const projectId = String(env.FIREBASE_PROJECT_ID || firebaseDefaults.projectId || '').trim();
+    const apiKey = String(env.FIREBASE_API_KEY || firebaseDefaults.apiKey || '').trim();
     const databaseId = String(firebaseDefaults.firestoreDatabaseId || '(default)').trim();
     if (!projectId || !idToken) {
       return jsonResponse({ ok: false, error: 'Konfigurasi audit Firestore belum tersedia.' }, 503);
     }
     try {
-      const result = await runFirestoreDeepAudit(projectId, databaseId, idToken);
+      const result = await runFirestoreDeepAudit(projectId, databaseId, idToken, apiKey || undefined);
       return jsonResponse(result);
     } catch (err: any) {
       return jsonResponse(

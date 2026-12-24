@@ -6,7 +6,7 @@ import {
   Radio, Copy, Check, Database, AlertOctagon, Terminal, Server,
   ScanLine, Globe, Activity, Shield, Ban
 } from 'lucide-react';
-import { collection, onSnapshot, query, orderBy, limit } from 'firebase/firestore';
+import { collection, getDocs, onSnapshot, query, orderBy, limit } from 'firebase/firestore';
 import { sendPasswordResetEmail } from 'firebase/auth';
 import { auth, db } from '../firebase';
 import { AppUser } from '../pages/AdminUserManagement';
@@ -134,19 +134,98 @@ export const SecurityHealthCheck: React.FC<SecurityHealthCheckProps> = ({
     }
   };
 
+  const runClientDeepEncryptionAudit = async () => {
+    const collections = ['members', 'pimpinan', 'security_audit_logs'];
+    const auditResult: {
+      timestamp: string;
+      source: 'firestore_sdk';
+      collections: Record<string, { totalScanned: number; encrypted: number; plain: number; health: string }>;
+      overallStatus: 'SECURE' | 'WARNING';
+      anomalies: string[];
+    } = {
+      timestamp: new Date().toISOString(),
+      source: 'firestore_sdk',
+      collections: {},
+      overallStatus: 'SECURE',
+      anomalies: [],
+    };
+
+    for (const colName of collections) {
+      try {
+        const snapshot = await getDocs(query(collection(db, colName), limit(100)));
+        let encryptedCount = 0;
+        let plainCount = 0;
+
+        snapshot.forEach((docSnap) => {
+          const data = docSnap.data() as Record<string, any>;
+          const isEncrypted =
+            data._isEncrypted === true ||
+            data.isEncrypted === true ||
+            (typeof data.namaLengkap === 'string' && data.namaLengkap.length > 50) ||
+            Boolean(data.cipherPayload);
+
+          if (isEncrypted) encryptedCount++;
+          else plainCount++;
+        });
+
+        auditResult.collections[colName] = {
+          totalScanned: snapshot.size,
+          encrypted: encryptedCount,
+          plain: plainCount,
+          health: plainCount === 0 ? 'HEALTHY' : 'WARNING',
+        };
+
+        if (plainCount > 0 && colName !== 'security_audit_logs') {
+          auditResult.overallStatus = 'WARNING';
+          auditResult.anomalies.push(`Koleksi ${colName} memiliki ${plainCount} data tidak terenkripsi.`);
+        }
+      } catch (err: any) {
+        auditResult.collections[colName] = {
+          totalScanned: 0,
+          encrypted: 0,
+          plain: 0,
+          health: 'WARNING',
+        };
+        auditResult.overallStatus = 'WARNING';
+        const code = err?.code || 'unknown';
+        auditResult.anomalies.push(`Gagal memindai koleksi ${colName} (${code}).`);
+      }
+    }
+
+    return auditResult;
+  };
+
   const handleDeepEncryptionAudit = async () => {
     setLoadingDeepAudit(true);
     try {
       const res = await authFetch('/api/security/deep-audit');
       if (res.ok) {
         const data = await res.json();
-        setDeepAudit(data);
+        const colEntries = Object.values(data?.collections || {}) as Array<{ errorCode?: number }>;
+        const hasServerReadDenial =
+          colEntries.some((c) => c?.errorCode === 403 || c?.errorCode === 401) ||
+          (Array.isArray(data?.anomalies) &&
+            data.anomalies.some((a: string) => /Gagal memindai koleksi .*\(HTTP 40[13]/i.test(a)));
+
+        if (!hasServerReadDenial) {
+          setDeepAudit(data);
+          showToast('Audit enkripsi tingkat tinggi selesai.', 'success');
+          return;
+        }
+      }
+
+      // Run directly via authenticated Firestore SDK (uses the same security rules & live auth session)
+      const fallbackAudit = await runClientDeepEncryptionAudit();
+      setDeepAudit(fallbackAudit);
+      showToast('Audit enkripsi tingkat tinggi selesai.', 'success');
+    } catch {
+      try {
+        const fallbackAudit = await runClientDeepEncryptionAudit();
+        setDeepAudit(fallbackAudit);
         showToast('Audit enkripsi tingkat tinggi selesai.', 'success');
-      } else {
+      } catch {
         showToast('Gagal menjalankan audit enkripsi.', 'error');
       }
-    } catch (err) {
-      showToast('Gagal menjalankan audit enkripsi.', 'error');
     } finally {
       setLoadingDeepAudit(false);
     }

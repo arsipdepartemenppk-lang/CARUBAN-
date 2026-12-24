@@ -245,8 +245,10 @@ export async function runSecurityIntegrityCheck(users: any[], auditLogs: any[]):
     });
   }
 
-  // 4. Verification Status
-  const unverifiedAdmins = highAccessUsers.filter(u => !u.emailVerified && u.role === 'admin');
+  // 4. Verification Status (only flag accounts explicitly marked unverified; Firebase Auth's emailVerified is not stored in Firestore users docs)
+  const unverifiedAdmins = highAccessUsers.filter(
+    u => u.emailVerified === false && u.role === 'admin'
+  );
   if (unverifiedAdmins.length > 0) {
     score -= 15;
     alerts.push({

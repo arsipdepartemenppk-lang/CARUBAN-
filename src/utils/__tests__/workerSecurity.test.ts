@@ -1,9 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { D1DatabaseLike, D1PreparedStatementLike } from '../../workerBiometric';
 import {
   handleWorkerSecurityRoute,
   inspectWorkerApiRequest,
 } from '../../workerSecurity';
+import { runSecurityIntegrityCheck } from '../securityEncryption';
 
 function createFakeSecurityD1(): D1DatabaseLike {
   let state: Record<string, any> | null = null;
@@ -302,4 +303,55 @@ describe('workerSecurity routes', () => {
     );
     expect(allowedAfter).toBeNull();
   });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('forwards Firebase apiKey and exposes error detail on deep-audit HTTP failures', async () => {
+    const db = createFakeSecurityD1();
+    const fetchSpy = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const reqUrl = String(input);
+      expect(reqUrl).toContain('key=key-test');
+      expect((init?.headers as Record<string, string>)?.['x-goog-api-key']).toBe('key-test');
+      return new Response(
+        JSON.stringify({ error: { message: 'Missing or insufficient permissions.' } }),
+        { status: 403, headers: { 'Content-Type': 'application/json' } }
+      );
+    });
+    vi.stubGlobal('fetch', fetchSpy);
+
+    const url = new URL(`${origin}/api/security/deep-audit`);
+    const res = await handleWorkerSecurityRoute(
+      new Request(url.toString(), { headers: { Authorization: 'Bearer tok-123' } }),
+      url,
+      db,
+      {},
+      firebaseDefaults,
+      async () => ({ user: adminUser }),
+      isAdmin
+    );
+
+    expect(res?.status).toBe(200);
+    const data = (await res!.json()) as any;
+    expect(data.overallStatus).toBe('WARNING');
+    expect(data.collections.members.errorCode).toBe(403);
+    expect(data.anomalies[0]).toContain('Missing or insufficient permissions.');
+  });
+
+  it('does not flag admin accounts as unverified when emailVerified is omitted from Firestore docs', async () => {
+    const recentIso = new Date().toISOString();
+    const omittedRes = await runSecurityIntegrityCheck(
+      [{ uid: 'a1', role: 'admin', createdAt: recentIso }],
+      []
+    );
+    expect(omittedRes.alerts.some((a) => a.module === 'Auth')).toBe(false);
+
+    const explicitFalseRes = await runSecurityIntegrityCheck(
+      [{ uid: 'a2', role: 'admin', createdAt: recentIso, emailVerified: false }],
+      []
+    );
+    expect(explicitFalseRes.alerts.some((a) => a.module === 'Auth')).toBe(true);
+  });
 });
+
