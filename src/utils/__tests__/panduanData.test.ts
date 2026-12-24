@@ -11,11 +11,11 @@ import {
 
 describe('panduanData completeness & integrity', () => {
   it('provides complete metadata, login steps, roles, form guides, and FAQs', () => {
-    expect(HANDBOOK_LAST_UPDATED.length).toBeGreaterThan(4);
+    expect(HANDBOOK_LAST_UPDATED).toBe('24 Desember 2026');
     expect(LOGIN_REGISTER_STEPS.length).toBeGreaterThanOrEqual(4);
     expect(ROLE_GUIDES.length).toBeGreaterThanOrEqual(7);
-    expect(FORM_GUIDES.length).toBeGreaterThanOrEqual(8);
-    expect(FAQ_ITEMS.length).toBeGreaterThanOrEqual(10);
+    expect(FORM_GUIDES.length).toBeGreaterThanOrEqual(10);
+    expect(FAQ_ITEMS.length).toBeGreaterThanOrEqual(15);
   });
 
   it('covers all application menu modules with detailed steps and feature descriptions', () => {
@@ -73,8 +73,15 @@ describe('panduanData completeness & integrity', () => {
     });
   });
 
-  it('documents recent features across modules (Template Surat, Notulensi, Sertifikat, Sinkron PK, Favorit)', () => {
-    const serialized = JSON.stringify({ MENU_GUIDES, FORM_GUIDES, FAQ_ITEMS }).toLowerCase();
+  it('documents recent features across modules (Marketplace, Linktree, Master PK SP, Core Rules PDF, SMTP, 1 email 1 akun)', () => {
+    const serialized = JSON.stringify({
+      LOGIN_REGISTER_STEPS,
+      ROLE_GUIDES,
+      MENU_GUIDES,
+      FORM_GUIDES,
+      FAQ_ITEMS,
+    }).toLowerCase();
+
     expect(serialized).toContain('notulensi');
     expect(serialized).toContain('lampiran tambahan');
     expect(serialized).toContain('sertifikat pengkaderan');
@@ -83,6 +90,17 @@ describe('panduanData completeness & integrity', () => {
     expect(serialized).toContain('berbintang');
     expect(serialized).toContain('7354');
     expect(serialized).toContain('7455');
+
+    expect(serialized).toContain('linktree kaderisasi');
+    expect(serialized).toContain('tarik isi linktree');
+    expect(serialized).toContain('qris');
+    expect(serialized).toContain('e-wallet');
+    expect(serialized).toContain('nota digital siap lpj');
+    expect(serialized).toContain('pratinjau sp');
+    expect(serialized).toContain('konsideran');
+    expect(serialized).toContain('unduh pdf tata aturan');
+    expect(serialized).toContain('smtp');
+    expect(serialized).toContain('1 email');
   });
 
   it('maps notification events to the correct guide module', () => {
@@ -93,12 +111,16 @@ describe('panduanData completeness & integrity', () => {
       'templates'
     );
     expect(mapNotificationToGuideUpdate({ category: 'AGENDA', title: 'Raker' }).menuId).toBe('agenda');
-    expect(mapNotificationToGuideUpdate({ link: '/master-pk', title: 'Sinkron PK' }).menuId).toBe(
+    expect(mapNotificationToGuideUpdate({ link: '/master-pk', title: 'Pratinjau SP PK' }).menuId).toBe(
       'master-pk'
     );
     expect(mapNotificationToGuideUpdate({ category: 'DATABASE', title: 'Sertifikat Anggota Baru' }).menuId).toBe(
       'anggota'
     );
     expect(mapNotificationToGuideUpdate({ title: 'Kurikulum Makesta' }).menuId).toBe('kaderisasi');
+    expect(mapNotificationToGuideUpdate({ title: 'Tautan Linktree Baru' }).menuId).toBe('kaderisasi');
+    expect(mapNotificationToGuideUpdate({ title: 'Pembayaran QRIS Marketplace' }).menuId).toBe('marketplace');
+    expect(mapNotificationToGuideUpdate({ title: 'PDF Tata Aturan CORE' }).menuId).toBe('core-rules');
+    expect(mapNotificationToGuideUpdate({ title: 'Konfigurasi SMTP Email' }).menuId).toBe('admin-users');
   });
 });

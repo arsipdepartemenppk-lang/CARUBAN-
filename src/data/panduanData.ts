@@ -58,20 +58,20 @@ export interface NotificationGuideMapping {
   note: string;
 }
 
-export const HANDBOOK_LAST_UPDATED = '13 Desember 2026';
+export const HANDBOOK_LAST_UPDATED = '24 Desember 2026';
 
 export const LOGIN_REGISTER_STEPS = [
   {
     step: '01',
     title: 'Masuk Akun (Tab Masuk)',
     description:
-      'Masukkan alamat Email dan Kata Sandi terdaftar. Centang "Ingat Saya" agar email tersimpan di perangkat, gunakan ikon mata untuk mengecek ketikan sandi, atau klik "Lupa Kata Sandi?" untuk mengirim tautan reset ke email Anda.',
+      'Masukkan alamat Email dan Kata Sandi terdaftar (kebijakan 1 email hanya untuk 1 akun). Centang "Ingat Saya" agar email tersimpan di perangkat, gunakan ikon mata untuk mengecek ketikan sandi, atau klik "Lupa Kata Sandi?" untuk mengirim tautan reset ke email Anda.',
   },
   {
     step: '02',
     title: 'Pendaftaran Akun Baru (Tab Daftar)',
     description:
-      'Isi Nama Lengkap resmi, Nomor Telepon / WhatsApp aktif (9–15 digit angka), alamat Email aktif, serta Kata Sandi kuat (minimal 8 karakter dengan kombinasi huruf besar, angka, dan karakter khusus).',
+      'Isi Nama Lengkap resmi, Nomor Telepon / WhatsApp aktif (9–15 digit angka), alamat Email aktif yang belum terdaftar di akun lain, serta Kata Sandi kuat (minimal 8 karakter dengan kombinasi huruf besar, angka, dan karakter khusus).',
   },
   {
     step: '03',
@@ -83,7 +83,7 @@ export const LOGIN_REGISTER_STEPS = [
     step: '04',
     title: 'Verifikasi NIA & Keamanan Akun',
     description:
-      'Jika sudah terdata di database anggota, centang "Sudah mengisi database anggota" lalu masukkan NIA Anda untuk menautkan KTA secara otomatis. Sistem menerapkan kunci sementara anti-brute-force jika gagal masuk 5 kali berturut-turut, dan Admin dapat menyamakan role resmi Anda melalui panel Hak Akses.',
+      'Jika sudah terdata di database anggota, centang "Sudah mengisi database anggota" lalu masukkan NIA Anda untuk menautkan KTA secara otomatis. Sistem menerapkan kunci sementara anti-brute-force jika gagal masuk 5 kali berturut-turut, menjaga keunikan 1 email per akun, dan Admin dapat menyamakan role resmi Anda melalui panel Hak Akses.',
   },
 ];
 
@@ -94,19 +94,19 @@ export const ROLE_GUIDES: RoleGuideItem[] = [
     rolesIncluded: 'admin · developer',
     accent: 'red',
     description:
-      'Kontrol penuh atas seluruh modul, database Firestore, persetujuan role pengguna, moderasi ruang kerja, siaran pembaruan global, dan audit keamanan.',
+      'Kontrol penuh atas seluruh modul, database Firestore, persetujuan role pengguna, konsolidasi 1 email = 1 akun, moderasi ruang kerja, pengaturan saluran pembayaran Marketplace, uji SMTP email, dan audit keamanan.',
     menus: [
-      'Semua Menu Utama, Layanan & Ibadah, Administrasi, dan Manajemen',
+      'Semua Menu Utama, Layanan & Ibadah (termasuk Linktree Kaderisasi & Marketplace Pimpinan), Administrasi, dan Manajemen',
       'Ruang Kerja Kepengurusan (/ruang-kerja) & Penerbitan/Aktivasi SP Pimpinan',
       'Panel Admin, Hak Akses & Moderasi (/admin/users, /admin/roles, /admin/hak-akses)',
       'Manajemen Master PK (/pk-management & /admin/pk)',
-      'Security Health Check & Deep Audit Enkripsi AES-256 + HMAC',
+      'Security Health Check, Konfigurasi/Uji SMTP Email & Audit Enkripsi AES-256 + WAF',
     ],
     access: [
-      'Menambah, mengedit, menyinkronkan, dan menghapus data pada seluruh database (Anggota, Master PK, Pimpinan, Visitasi, Surat, Agenda, Beasiswa).',
+      'Menambah, mengedit, menyinkronkan, dan menghapus data pada seluruh database (Anggota, Master PK, Pimpinan, Visitasi, Surat, Agenda, Beasiswa, Linktree Kaderisasi, & Marketplace).',
       'Menerbitkan/mengunggah PDF SP Kepengurusan tervalidasi untuk mengaktifkan Ruang Kerja Pimpinan, melakukan Reshuffle/PAW, dan mengakses Kokpit Koorzon.',
-      'Melihat asal PC/PAC/PK/PR serta Banom IPNU/IPPNU dari setiap akun yang login/mendaftar dan menyamakan role RBAC resminya.',
-      'Menyetujui atau menolak pengajuan perubahan Master PK dari Ruang Kerja, menyiarkan pengumuman global, serta memantau blokir WAF keamanan.',
+      'Menjaga prinsip 1 email hanya untuk 1 akun lewat deteksi & konsolidasi akun duplikat, melihat asal PC/PAC/PK/PR serta Banom IPNU/IPPNU, dan menyamakan role RBAC resmi.',
+      'Mengatur saluran pembayaran resmi Marketplace (QRIS, Rekening Bank, E-Wallet, COD/Tunai, gateway Xendit/Midtrans), komisi Kas Aplikasi, memverifikasi pesanan, serta menguji koneksi Email SMTP & WAF keamanan.',
     ],
   },
   {
@@ -370,18 +370,28 @@ export const MENU_GUIDES: MenuGuideItem[] = [
     rolesLabel: 'Semua Role (Kelola/Sinkron: Admin, Pengurus Ruang Kerja)',
     allowedRoles: ALL_AUTHENTICATED_ROLES,
     summary:
-      'Direktori resmi Pimpinan Komisariat (PK) di sekolah, madrasah, dan pondok pesantren se-Kabupaten Cirebon yang terhubung dua arah dengan Ruang Kerja Kepengurusan PK, lengkap dengan Skor Kelengkapan Data (%), status SP aktif, dan tombol sinkronisasi.',
+      'Direktori resmi Pimpinan Komisariat (PK) di sekolah, madrasah, dan pondok pesantren se-Kabupaten Cirebon yang terhubung dua arah dengan Ruang Kerja Kepengurusan PK, lengkap dengan pembacaan khusus struktur kepengurusan (tanpa konsideran), unggah & Pratinjau SP, Skor Kelengkapan Data (%), dan tombol sinkronisasi.',
     overview:
-      'Master PK menjadi rujukan tunggal lembaga komisariat yang terhubung langsung ke Ruang Kerja Kepengurusan PK, Modul CORE, Data Anggota, Peta Wilayah, dan Leaderboard CORE—sehingga tidak ada lagi data ganda yang saling tertinggal antara database PK dan Ruang Kerja.',
+      'Master PK menjadi rujukan tunggal lembaga komisariat yang terhubung langsung ke Ruang Kerja Kepengurusan PK, Modul CORE, Data Anggota, Peta Wilayah, dan Leaderboard CORE—sehingga tidak ada lagi data ganda dan susunan pengurus tiap PK tampil bersih tanpa bercampur teks konsideran surat.',
     steps: [
       'Buka menu Master PK (/master-pk) untuk melihat seluruh daftar SLTP/SLTA, madrasah, dan pesantren yang memiliki atau menjadi target PK.',
       'Gunakan kolom pencarian, filter Zona Koorzon (Zona 1–7), filter Jenjang, dan Status Keaktifan untuk menyaring daftar lembaga.',
-      'Perhatikan indikator "Skor Kelengkapan Data (%)" serta daftar item yang masih kurang pada setiap kartu PK (seperti Nama Sekretaris PK, Email Komisariat, Pembina/Kepala Sekolah, titik GPS presisi, jumlah kader, SP aktif, atau berkas PDF SP).',
-      'Klik tombol "Ruang Kerja" pada PK yang sudah memiliki SP aktif untuk langsung membuka Ruang Kerja Kepengurusan PK tersebut (/ruang-kerja?workspaceId=...), atau klik "Buat SP / Ruang Kerja" jika komisariat belum memiliki Ruang Kerja (membuka /ruang-kerja?createPkId=...).',
-      'Jika Anda berada dalam mode Ruang Kerja Pimpinan dan menambah atau mengedit data Master PK, pengajuan Anda otomatis masuk ke antrean Moderasi Admin Utama agar integritas data induk tetap terjaga.',
-      'Gunakan tombol "Sinkronkan Semua" (Admin/Pengelola) untuk menyelaraskan jumlah kader dari Data Anggota, menyambungkan Ruang Kerja PK ↔ Master PK dua arah, dan memperbarui status Database Pimpinan sekaligus.',
+      'Klik salah satu kartu PK untuk melihat detail lembaga serta susunan pengurus yang sudah difilter otomatis hanya membaca struktur kepengurusan saja (mengabaikan teks konsideran seperti Menimbang, Mengingat, Memperhatikan, Menetapkan, dan Mengetahui).',
+      'Jika berkas Surat Pengesahan (SP) telah diunggah (PDF/DOCX/gambar scan maksimal 15 MB), klik tombol "Pratinjau SP" pada kartu detail atau modal edit PK untuk membaca dokumen SP langsung di jendela pratinjau tanpa mengunduh ulang.',
+      'Perhatikan indikator "Skor Kelengkapan Data (%)" serta klik tombol "Ruang Kerja" pada PK ber-SP aktif (/ruang-kerja?workspaceId=...) atau "Buat SP / Ruang Kerja" jika belum terbentuk.',
+      'Jika berada dalam mode Ruang Kerja Pimpinan dan mengubah data Master PK, pengajuan masuk ke antrean Moderasi Admin Utama; Admin/Pengelola juga dapat memakai tombol "Sinkronkan Semua" untuk menyelaraskan jumlah kader, Ruang Kerja PK ↔ Master PK, dan Database Pimpinan.',
     ],
     features: [
+      {
+        name: 'Pratinjau SP Terintegrasi & Unggah Multi-Format',
+        detail:
+          'Menampilkan berkas SP Kepengurusan (PDF, dokumen, atau scan gambar) langsung di modal Pratinjau SP dengan dukungan unggah dan penggantian file yang stabil.',
+      },
+      {
+        name: 'Parser Struktur Kepengurusan Bebas Konsideran',
+        detail:
+          'Kartu dan daftar detail PK (termasuk saat impor atau baca SP seperti PK SMA IT Akmala Sabila) secara cerdas hanya membaca susunan pengurus inti dan bidang, tanpa ikut menampilkan klausul konsideran Menimbang, Mengingat, Memperhatikan, maupun Mengetahui.',
+      },
       {
         name: 'Sinkronisasi 2 Arah Master PK ↔ Ruang Kerja PK',
         detail:
@@ -393,14 +403,9 @@ export const MENU_GUIDES: MenuGuideItem[] = [
           'Menilai otomatis persentase kelengkapan setiap PK beserta daftar spesifik kekurangan yang harus dilengkapi pengurus maupun tim Koorzon.',
       },
       {
-        name: 'Tautan Langsung Buka / Buat Ruang Kerja',
+        name: 'Tautan Langsung Buka / Buat Ruang Kerja & Moderasi',
         detail:
-          'Tombol kontekstual di setiap baris/kartu PK untuk melompat ke Ruang Kerja aktif atau langsung memulai penerbitan SP bagi PK yang belum terbentuk ruang kerjanya.',
-      },
-      {
-        name: 'Moderasi Pengajuan Dari Ruang Kerja',
-        detail:
-          'Menjaga database induk tetap bersih: perubahan oleh pengelola di dalam mode Ruang Kerja dikirim ke antrean moderasi Admin Utama terlebih dahulu.',
+          'Tombol kontekstual di setiap baris/kartu PK untuk melompat ke Ruang Kerja aktif atau memulai penerbitan SP, disertai antrean moderasi Admin Utama untuk menjaga kebersihan database induk.',
       },
     ],
     sections: [
@@ -409,13 +414,13 @@ export const MENU_GUIDES: MenuGuideItem[] = [
         points: [
           'Identitas Komisariat: Nama Sekolah/Ponpes, Banom, Kecamatan, Zona Koorzon, Nama Pembina/Kepala Sekolah.',
           'Kontak & Lokasi: Email Komisariat, Nama Sekretaris PK, serta titik koordinat Latitude/Longitude GPS yang valid di Kabupaten Cirebon.',
-          'Legalitas & Kader: Keberadaan Ruang Kerja SP Aktif, file PDF SP Kepengurusan yang diunggah, serta keterhubungan jumlah anggota terdaftar.',
+          'Legalitas & Kader: Keberadaan Ruang Kerja SP Aktif, berkas SP Kepengurusan yang dapat dibuka via Pratinjau SP, susunan kepengurusan bersih tanpa konsideran, serta keterhubungan jumlah anggota terdaftar.',
         ],
       },
       {
         heading: 'Alur Kerja Terbaik Pengurus PK & Koorzon',
         points: [
-          'Lengkapi data fisik lembaga dan koordinat GPS di Master PK terlebih dahulu, lalu terbitkan/sinkronkan SP di Ruang Kerja agar skor kelengkapan mencapai 100%.',
+          'Lengkapi data fisik lembaga dan koordinat GPS di Master PK terlebih dahulu, unggah berkas SP agar dapat dicek melalui Pratinjau SP, lalu sinkronkan dengan Ruang Kerja agar skor kelengkapan mencapai 100%.',
         ],
       },
     ],
@@ -752,15 +757,16 @@ export const MENU_GUIDES: MenuGuideItem[] = [
     rolesLabel: 'Selain User (Anggota–Admin)',
     allowedRoles: NON_USER_ROLES,
     summary:
-      'Pusat pengembangan kaderisasi berjenjang dengan 4 tab terstruktur (Statistik, Diklat & Kurikulum, Syahadah/Sertifikat, serta Penugasan Pasca-Diklat/RTL) dan akumulasi poin keaktifan.',
+      'Pusat pengembangan kaderisasi berjenjang dengan 5 tab terstruktur (Statistik & Jenjang, Manajemen Diklat, Kelulusan & Syahadah, Penugasan & Follow-Up/RTL, serta Linktree Kaderisasi dengan fitur "Tarik Isi Linktree") dan akumulasi poin keaktifan.',
     overview:
-      'Modul ini mendampingi kader sejak masa pra-Makesta hingga tindak lanjut pasca-diklat (RTL) agar proses pengkaderan tidak berhenti pada acara seremonial semata.',
+      'Modul ini mendampingi kader sejak masa pra-Makesta hingga tindak lanjut pasca-diklat (RTL) sekaligus menyediakan satu hub tautan resmi Linktree Kaderisasi untuk pendaftaran diklat, modul silabus, jadwal, dan kontak tim instruktur.',
     steps: [
-      'Buka menu Kaderisasi (/kaderisasi) dan telusuri 4 sub-menu utama di bagian atas: Statistik, Diklat, Syahadah, dan Penugasan.',
-      'Pada tab "Statistik", pantau distribusi jenjang pengkaderan kader (Makesta, Lakmud, Lakut, Laknas/Latin) dan tabel pelacakan progres kader.',
-      'Pada tab "Diklat", pilih jenjang pelatihan (MAKESTA, LAKMUD, LAKUT, atau Non-Formal/CBP-KPP) untuk mempelajari modul kurikulum dan klik "Tandai Selesai" agar progres & poin skill akun bertambah.',
-      'Pada tab "Syahadah", periksa daftar sertifikat atau status kelulusan diklat yang tercatat maupun hubungkan dengan bukti sertifikat resmi pada Data Anggota.',
-      'Pada tab "Penugasan", catat atau pantau Rencana Tindak Lanjut (RTL) / penugasan kader pasca-diklat beserta tenggat waktunya.',
+      'Buka menu Kaderisasi (/kaderisasi) dan telusuri 5 sub-menu utama di bagian atas: Statistik & Jenjang Kader, Manajemen Diklat & Pelatihan, Kelulusan & Syahadah, Penugasan & Follow-Up Kader, serta Linktree Kaderisasi.',
+      'Pada tab "Statistik & Jenjang Kader", pantau distribusi jenjang pengkaderan kader (Makesta, Lakmud, Lakut, Laknas/Latin) dan tabel pelacakan progres kader.',
+      'Pada tab "Manajemen Diklat & Pelatihan", pilih jenjang pelatihan (MAKESTA, LAKMUD, LAKUT, atau Non-Formal/CBP-KPP) untuk mempelajari modul kurikulum dan klik "Tandai Selesai" agar progres & poin skill akun bertambah.',
+      'Pada tab "Kelulusan & Syahadah", periksa daftar sertifikat atau status kelulusan diklat yang tercatat maupun hubungkan dengan bukti sertifikat resmi pada Data Anggota.',
+      'Pada tab "Penugasan & Follow-Up Kader", catat atau pantau Rencana Tindak Lanjut (RTL) / penugasan kader pasca-diklat beserta tenggat waktunya.',
+      'Pada tab "Linktree Kaderisasi", gunakan filter kategori (Semua, Pendaftaran, Dokumen & Modul, Jadwal & Info, Media Sosial, Kontak) untuk membuka tautan resmi tim instruktur. Khusus Admin/Developer: masukkan URL Linktree resmi (misal https://linktr.ee/kaderisasikabcirebon) lalu klik "Tarik Isi Linktree" untuk mengimpor judul, handle, bio, avatar, dan seluruh daftar tautan secara otomatis, ubah tema/gaya tombol, tambah/urutkan link manual, lalu simpan.',
     ],
     features: [
       {
@@ -769,16 +775,22 @@ export const MENU_GUIDES: MenuGuideItem[] = [
           'Menampilkan ringkasan grafik dan tabel pelacakan sebaran tingkat pengkaderan di wilayah Kabupaten Cirebon.',
       },
       {
-        name: 'Tab Diklat & Kurikulum Mandiri',
+        name: 'Tab Manajemen Diklat & Kurikulum Mandiri',
         detail:
           'Silabus terstruktur per jenjang yang melacak persentase materi selesai secara persisten dan menyumbang poin keaktifan kader.',
       },
       {
-        name: 'Tab Syahadah & Penugasan RTL',
+        name: 'Tab Kelulusan & Syahadah serta Penugasan RTL',
         detail:
           'Mencatat status syahadah peserta diklat dan memastikan kader menuntaskan proyek Rencana Tindak Lanjut pasca-pelatihan.',
       },
+      {
+        name: 'Tab Linktree Kaderisasi & Tarik Isi Linktree',
+        detail:
+          'Menyatukan seluruh tautan pendaftaran diklat dan modul dalam kartu interaktif bergaya Linktree lengkap dengan tema warna (Emerald, Teal, Midnight, Amber, Rose), filter kategori, dan sinkronisasi otomatis dari URL linktr.ee melalui endpoint server yang aman.',
+      },
     ],
+    tips: 'Saat menyinkronkan ulang Linktree Kaderisasi melalui tombol "Tarik Isi Linktree", pastikan URL memakai format https://linktr.ee/... dan simpan perubahan setelah meninjau hasil tarikannya.',
   },
   {
     id: 'beasiswa',
@@ -820,29 +832,56 @@ export const MENU_GUIDES: MenuGuideItem[] = [
     title: 'Marketplace Pimpinan',
     route: '/marketplace',
     category: 'ibadah',
-    rolesLabel: 'Semua Role (Jual: PR+)',
+    rolesLabel: 'Semua Role (Jual: PR+ · Pengaturan Pembayaran & Kas: Admin/Dev)',
     allowedRoles: ALL_AUTHENTICATED_ROLES,
     summary:
-      'Etalase produk dan jasa unit usaha pimpinan PC, PAC, PK, dan PR IPNU IPPNU Kabupaten Cirebon lengkap dengan filter kategori, banom, serta pemesanan langsung via WhatsApp.',
+      'Ekosistem niaga unit usaha PC, PAC, PK, dan PR IPNU–IPPNU Kabupaten Cirebon dengan 5 tab (Katalog Produk, Pesanan Saya, Pesanan Masuk, Dompet Unit, Kas & Payout), keranjang belanja & kode promo, checkout multi-pembayaran (QRIS, Rekening Bank, E-Wallet, COD/Tunai saat Ambil, Xendit/Midtrans), verifikasi pembayaran manual, serta Nota Digital Siap LPJ.',
     overview:
-      'Mendukung kemandirian ekonomi organisasi dengan mempertemukan kebutuhan atribut, buku, merchandise, jasa desain, dan konsumsi antar pimpinan dalam satu katalog terpadu.',
+      'Mendukung kemandirian ekonomi kader dan pimpinan dengan alur transaksi lengkap dari etalase toko resmi hingga pencatatan keuangan yang rapi—termasuk metode pembayaran manual (QRIS, Transfer Bank, E-Wallet, COD/Tunai) maupun otomatis, komisi kas organisasi transparan, serta kwitansi digital siap lampiran LPJ.',
     steps: [
-      'Buka halaman Marketplace Pimpinan (/marketplace) untuk menelusuri produk atau jasa berdasarkan kategori, tingkatan pimpinan, maupun banom.',
-      'Klik tombol Detail untuk membaca spesifikasi lengkap atau tombol Pesan untuk langsung terhubung ke WhatsApp penjual.',
-      'Pimpinan tingkat PR ke atas serta Admin/Developer dapat menekan Tambah Produk untuk memasarkan unit usaha organisasinya.',
+      'Buka menu Marketplace Pimpinan (/marketplace) pada tab "Katalog Produk". Telusuri toko resmi atau katalog item, saring berdasarkan Kategori, Tingkatan (PC/PAC/PK/PR), Banom, atau kata kunci, dan klik kartu produk untuk memilih varian harga serta melihat etalase web toko.',
+      'Klik "Beli / Checkout" atau masukkan ke keranjang toko, lalu pada modal Checkout isi Nama Pembeli, No. WhatsApp, Metode Pengambilan/Pengiriman (Ambil di Sekretariat, Kurir Lokal, atau Pre-Order/Kirim), catatan/kode promo bila ada.',
+      'Pilih Metode Pembayaran sesuai kanal yang aktif: QRIS (scan QR statis/dinamis), Transfer Bank (lihat daftar rekening resmi), E-Wallet (DANA/OVO/GoPay/ShopeePay), COD / Bayar di Tempat, Bayar Tunai saat Ambil, atau gateway otomatis (Xendit / Midtrans bila dikonfigurasi server), lalu klik "Buat Pesanan".',
+      'Untuk pembayaran manual (QRIS/Transfer/E-Wallet), lihat instruksi pada modal Invoice/Pembayaran lalu kirim bukti atau minta verifikasi; untuk transaksi Tunai/COD, serahkan pembayaran saat pengambilan/pengantaran.',
+      'Pantau status pesanan Anda di tab "Pesanan Saya" (edit catatan/ubah sebelum diproses, batalkan, atau cetak Nota Digital Siap LPJ). Penjual (PR ke atas) dan Admin/Developer memantau tab "Pesanan Masuk" untuk menandai pembayaran Lunas/Terverifikasi, memperbarui status pengiriman/pengambilan, dan mencetak Nota LPJ.',
+      'Penjual/unit usaha dapat memantau saldo bersih dan riwayat mutasi di tab "Dompet Unit". Khusus Admin & Developer: buka tab "Kas & Payout" untuk melihat komisi kas Caruban CORE, atau klik tombol "Pengaturan Pembayaran" di header untuk menambah/mengedit QRIS merchant, daftar Rekening Bank, daftar E-Wallet, status COD/Tunai, aturan komisi (%), dan memeriksa koneksi Xendit/Midtrans.',
     ],
     features: [
       {
-        name: 'Katalog Unit Usaha Terintegrasi',
+        name: 'Katalog Multi-Toko, Varian Harga & Keranjang Promo',
         detail:
-          'Menampilkan atribut & seragam, buku & modul, jasa desain & media, merchandise, hingga konsumsi dengan status ketersediaan real-time.',
+          'Menyatukan etalase toko resmi pimpinan lengkap dengan galeri produk, pilihan varian, keranjang per toko, dan dukungan kode promo.',
       },
       {
-        name: 'Pemesanan Cepat via WhatsApp',
+        name: 'Multi-Metode Pembayaran (QRIS, Transfer Bank, E-Wallet, COD/Tunai & Gateway)',
         detail:
-          'Menghubungkan pembeli langsung ke nomor penanggung jawab pimpinan dengan pesan pesanan otomatis.',
+          'Pembeli dapat membayar lewat QRIS, Rekening Bank, E-Wallet, COD, Bayar Tunai saat Ambil, maupun Xendit/Midtrans dengan perlindungan validasi izin yang aman.',
+      },
+      {
+        name: 'Verifikasi Pesanan, Edit/Batal & Nota Digital Siap LPJ',
+        detail:
+          'Penjual, Admin, dan Developer dapat memverifikasi bukti pembayaran manual (QRIS, Bank, E-Wallet, Tunai), melacak progres pesanan, dan menghasilkan Nota/Kwitansi Digital resmi siap cetak PDF untuk LPJ.',
+      },
+      {
+        name: 'Pengaturan Pembayaran Terpusat (Khusus Admin & Developer)',
+        detail:
+          'Modal khusus untuk mengatur QRIS merchant, daftar Rekening Bank, daftar E-Wallet, toggle COD/Tunai, instruksi pembayaran, dan aturan komisi Kas Aplikasi.',
+      },
+      {
+        name: 'Dompet Unit & Kas Payout Caruban CORE',
+        detail:
+          'Menghitung otomatis bagi hasil unit usaha dan kontribusi kas aplikasi dari setiap transaksi terverifikasi beserta riwayat mutasinya.',
       },
     ],
+    sections: [
+      {
+        heading: 'Jika Pilihan QRIS, E-Wallet, Rekening Bank, atau Tunai Belum Muncul',
+        points: [
+          'Pastikan Admin atau Developer telah mengisi daftar Rekening Bank, akun E-Wallet, payload/nama merchant QRIS, dan mengaktifkan opsi COD/Tunai melalui tombol "Pengaturan Pembayaran" di header Marketplace.',
+        ],
+      },
+    ],
+    tips: 'Setiap transaksi yang sudah lunas langsung memiliki tombol Cetak Nota LPJ di tab Pesanan Saya maupun Pesanan Masuk untuk mempermudah pertanggungjawaban bendahara.',
   },
   {
     id: 'agenda',
@@ -1167,16 +1206,22 @@ export const MENU_GUIDES: MenuGuideItem[] = [
     rolesLabel: 'Semua Role',
     allowedRoles: ALL_AUTHENTICATED_ROLES,
     summary:
-      'Kitab pedoman resmi 6 bagian Departemen PPK tentang standar pengelolaan Pimpinan Komisariat, bobot penilaian 5 Pilar, prosedur visitasi, matriks kendala & solusi lapangan, serta reward-punishment.',
+      'Kitab pedoman resmi 6 bagian Departemen PPK tentang standar pengelolaan Pimpinan Komisariat, bobot penilaian 5 Pilar, prosedur visitasi, matriks kendala & solusi lapangan, reward-punishment, serta tombol Unduh PDF siap cetak.',
     overview:
-      'Menjadi acuan aturan baku agar pengurus PK, PAC, Koorzon, dan tim PC menilai dan membina komisariat berdasarkan standar organisasi yang seragam dan transparan.',
+      'Menjadi acuan aturan baku agar pengurus PK, PAC, Koorzon, dan tim PC menilai dan membina komisariat berdasarkan standar organisasi yang seragam, transparan, dan mudah diunduh sebagai buku saku PDF offline.',
     steps: [
       'Buka Tata Aturan CORE (/core-rules); pada tampilan desktop, Sidebar Kiri otomatis memunculkan Daftar Isi 6 bagian aturan untuk melompat cepat antar pasal.',
+      'Klik tombol "Unduh PDF Tata Aturan" di pojok kanan atas bilah navigasi halaman kapan saja untuk menyimpan dokumen PDF lengkap 6 bab (Tata_Aturan_CORE_Ekosistem_PK_2026.pdf) sebagai pedoman rapat atau arsip offline.',
       'Baca Bagian 1 dan 2 guna memahami syarat minimum legalitas SP PK (masa khidmat 1 tahun), standar kesekretariatan, dan bobot masing-masing dari 5 Pilar Akreditasi.',
       'Pelajari Bagian 3 dan 4 sebelum melakukan supervisi lapangan atau ketika menghadapi penolakan kegiatan di sekolah/pesantren melalui Matriks Kendala & Solusi Resmi.',
       'Rujuk Bagian 5 dan 6 untuk melihat pembagian tanggung jawab PK, PAC, Koorzon, dan PC beserta penghargaan bagi PK terbaik atau skema pembinaan khusus.',
     ],
     features: [
+      {
+        name: 'Unduh PDF Tata Aturan CORE Lengkap',
+        detail:
+          'Menghasilkan file PDF resmi berisi 6 bab pedoman, 25 indikator 5 Pilar CORE, matriks kendala-solusi, pembagian peran, hingga reward-sanksi dengan penomoran halaman otomatis seperti Manual Book Panduan.',
+      },
       {
         name: 'Daftar Isi Otomatis Pada Sidebar Kiri',
         detail:
@@ -1456,26 +1501,26 @@ export const MENU_GUIDES: MenuGuideItem[] = [
     rolesLabel: 'Khusus Admin & Developer',
     allowedRoles: ADMIN_ONLY_ROLES,
     summary:
-      'Pusat kendali super-admin dengan 3 tab utama: Manajemen User & RBAC (verifikasi asal PC/PAC/PK/PR & Banom pendaftar, penyamaan role, izin granular), Security Health Check (monitor WAF Anti-DDoS & Deep Audit enkripsi AES-256), serta Antrean Moderasi Pengajuan Ruang Kerja.',
+      'Pusat kendali super-admin dengan 3 tab utama: Manajemen User & RBAC (verifikasi asal PC/PAC/PK/PR, penyamaan role, izin granular, serta konsolidasi 1 email = 1 akun), Security Health Check (monitor WAF Anti-DDoS, Deep Audit AES-256, serta Konfigurasi & Uji Kirim Email SMTP/Relay), dan Antrean Moderasi Ruang Kerja.',
     overview:
-      'Digunakan khusus oleh Admin dan Developer untuk memastikan hanya pengguna terverifikasi yang memperoleh role struktural resmi, menindak pengajuan Master PK dari Ruang Kerja, serta menjaga keamanan sistem.',
+      'Digunakan khusus oleh Admin dan Developer untuk memastikan setiap email hanya memiliki satu akun utama yang valid, hanya pengguna terverifikasi yang memperoleh role struktural resmi, pengajuan Master PK ditindak rapi, serta konfigurasi Email SMTP dan pertahanan WAF sistem berjalan optimal.',
     steps: [
       'Buka panel Admin & Hak Akses (/admin/users) dari bagian paling bawah menu Manajemen & Core.',
-      'Pada tab 1 ("Manajemen User & RBAC"), saring daftar pengguna berdasarkan Banom (IPNU/IPPNU), Role/Tingkatan (PC/PAC/PK/PR/Pengurus/User), atau cari nama/email/asal lembaga.',
-      'Klik "Kelola Izin" pada akun pendaftar untuk memeriksa asal PC/PAC/PK/PR dan NIA yang dipilih saat registrasi, menyamakan Role RBAC resminya (misal menaikkan dari user menjadi PAC, PK, atau PR), atau mengatur izin spesifik modul.',
-      'Buka tab 2 ("Security Health Check") untuk memantau mode pertahanan WAF Anti-DDoS (Normal/High Alert/Under Attack), meninjau daftar IP terblokir / membuka blokir, dan menjalankan "Deep Audit" guna memastikan seluruh koleksi sensitif (Anggota & Pimpinan) terenkripsi AES-256.',
+      'Pada tab 1 ("Manajemen User & RBAC"), periksa banner deteksi akun duplikat jika ada email yang tercatat lebih dari satu dokumen—klik "Satukan Jadi 1 Akun" atau "Satukan Semua" untuk menggabungkan data profil, poin, serta tautan NIA ke satu akun utama dan menghapus dokumen berlebih sesuai kebijakan 1 email = 1 akun.',
+      'Saring daftar pengguna berdasarkan Banom (IPNU/IPPNU), Role/Tingkatan, atau pencarian teks, lalu klik "Kelola Izin" untuk memverifikasi asal PC/PAC/PK/PR, menyamakan Role RBAC resminya, atau menautkan akun ke Data Anggota.',
+      'Buka tab 2 ("Security Health Check") untuk memantau mode pertahanan WAF Anti-DDoS (Normal/High Alert/Under Attack), melakukan Reset Counter / membuka blokir IP, menjalankan "Deep Audit" enkripsi AES-256, serta memeriksa bagian "Konfigurasi & Uji Kirim Email (SMTP)" (klik verifikasi koneksi server dan kirim email uji coba ke alamat tujuan).',
       'Buka tab 3 ("Antrean Moderasi") untuk memeriksa, menyetujui, atau menolak pengajuan tambah/ubah data Master PK yang dikirim oleh pengurus dari dalam mode Ruang Kerja, serta meninjau log audit ruang kerja yang bersifat immutable.',
     ],
     features: [
       {
-        name: 'Tab 1 — Verifikasi Asal Wilayah & Manajemen Role RBAC',
+        name: 'Tab 1 — RBAC, Asal Wilayah & Konsolidasi 1 Email = 1 Akun',
         detail:
-          'Menampilkan asal PC/PAC/PK/PR & Banom pendaftar secara transparan lengkap dengan alat ubah role dan kontrol izin per modul.',
+          'Menjamin setiap alamat email hanya terikat pada satu akun tunggal aktif sekaligus menyediakan kontrol role dan izin granular per modul.',
       },
       {
-        name: 'Tab 2 — Monitor WAF Anti-DDoS & Deep Audit Enkripsi',
+        name: 'Tab 2 — Monitor WAF Anti-DDoS, Deep Audit & Uji Email SMTP/Relay',
         detail:
-          'Mendeteksi anomali brute-force/DDoS, mengelola whitelist/unblock IP, dan memverifikasi integritas enkripsi AES-256 pada koleksi sensitif Firestore.',
+          'Mendeteksi anomali brute-force/DDoS, mereset counter/unblock IP, mengaudit enkripsi AES-256 Firestore, serta memverifikasi status SMTP server atau Relay Resend/Brevo beserta tombol kirim email uji tanpa mengekspos kredensial di browser.',
       },
       {
         name: 'Tab 3 — Antrean Moderasi & Audit Log Ruang Kerja',
@@ -1485,9 +1530,10 @@ export const MENU_GUIDES: MenuGuideItem[] = [
     ],
     sections: [
       {
-        heading: 'Prinsip Keamanan Verifikasi Akun Baru',
+        heading: 'Prinsip Keamanan Verifikasi Akun & Email SMTP',
         points: [
-          'Setiap akun yang baru mendaftar dimulai dengan role dasar meskipun sudah memilih asal PC/PAC/PK/PR—Admin perlu mengecek tab Manajemen User untuk menaikkan role resminya setelah memastikan kebenaran status pengurus.',
+          'Setiap akun baru dimulai dengan role dasar hingga Admin memverifikasi asal PC/PAC/PK/PR; satu email hanya diperbolehkan mewakili satu akun pengguna.',
+          'Kredensial SMTP (host, port, user, sandi) dan API key Relay Email (Resend/Brevo) disimpan eksklusif di environment secret server dan diuji melalui tombol Verifikasi & Uji Kirim pada Security Health Check.',
         ],
       },
     ],
@@ -1507,9 +1553,9 @@ export const FORM_GUIDES: FormGuideItem[] = [
         instruction: 'Isi nama lengkap resmi sesuai KTP/KTA dan nomor WA aktif (9–15 digit angka).',
       },
       {
-        name: 'Email & Kata Sandi Kuat',
+        name: 'Email Unik & Kata Sandi Kuat',
         instruction:
-          'Gunakan email aktif serta kata sandi minimal 8 karakter dengan kombinasi huruf besar, angka, dan karakter khusus.',
+          'Gunakan email aktif yang belum dipakai akun lain (kebijakan 1 email = 1 akun) serta kata sandi minimal 8 karakter dengan kombinasi huruf besar, angka, dan karakter khusus.',
       },
       {
         name: 'Banom (IPNU / IPPNU)',
@@ -1546,10 +1592,10 @@ export const FORM_GUIDES: FormGuideItem[] = [
     ],
   },
   {
-    title: 'Formulir Master PK & Sinkronisasi Ruang Kerja (/master-pk & /pk-management)',
+    title: 'Formulir Master PK, Unggah SP & Sinkronisasi Ruang Kerja (/master-pk & /pk-management)',
     route: '/master-pk',
     description:
-      'Menjaga kelengkapan data sekolah/madrasah/pesantren serta sambungan dua arah ke Ruang Kerja Kepengurusan PK.',
+      'Menjaga kelengkapan data sekolah/madrasah/pesantren, berkas SP & pratinjaunya, struktur kepengurusan bebas konsideran, serta sambungan dua arah ke Ruang Kerja PK.',
     fields: [
       {
         name: 'Identitas Komisariat, Pembina & Kontak',
@@ -1557,9 +1603,14 @@ export const FORM_GUIDES: FormGuideItem[] = [
           'Lengkapi Nama Lembaga, Jenjang (SLTP/SLTA/Ponpes), Kecamatan, Zona Koorzon, Nama Pembina/Kepala Sekolah, Nama Sekretaris PK, dan Email Komisariat agar Skor Kelengkapan mencapai 100%.',
       },
       {
-        name: 'Koordinat Peta & Tautan Ruang Kerja',
+        name: 'Berkas Surat Pengesahan (SP) & Pratinjau SP',
         instruction:
-          'Pastikan titik Latitude/Longitude sesuai lokasi sekolah di Kabupaten Cirebon. Jika SP aktif sudah ada, gunakan tombol Sinkronkan untuk menyamakan data Master PK ↔ Ruang Kerja.',
+          'Unggah file SP Kepengurusan (PDF, DOCX/DOC, atau gambar scan maks 15 MB) lalu pastikan file terbuka rapi saat menekan tombol "Pratinjau SP".',
+      },
+      {
+        name: 'Susunan Pengurus & Tautan Ruang Kerja',
+        instruction:
+          'Masukkan atau sinkronkan susunan kepengurusan saja tanpa menyertakan teks konsideran (Menimbang/Mengingat/Mengetahui), pastikan koordinat peta valid, lalu gunakan tombol Sinkronkan untuk menyamakan data Master PK ↔ Ruang Kerja.',
       },
     ],
   },
@@ -1668,9 +1719,70 @@ export const FORM_GUIDES: FormGuideItem[] = [
       },
     ],
   },
+  {
+    title: 'Formulir Checkout, Pembayaran & Pengaturan Gateway Marketplace (/marketplace)',
+    route: '/marketplace',
+    description:
+      'Digunakan pembeli saat checkout barang/jasa unit usaha serta Admin/Developer untuk mengatur metode pembayaran resmi.',
+    fields: [
+      {
+        name: 'Data Pembeli, Pengiriman & Kode Promo',
+        instruction:
+          'Isi Nama Pembeli, No. WhatsApp aktif, pilih Ambil di Sekretariat / Kurir / Pre-Order, cantumkan alamat pengantaran bila perlu, dan masukkan Kode Promo bila tersedia.',
+      },
+      {
+        name: 'Pemilihan Metode Pembayaran',
+        instruction:
+          'Pilih QRIS, Transfer Rekening Bank, E-Wallet, COD / Bayar di Tempat, Bayar Tunai saat Ambil, atau gateway otomatis (Xendit/Midtrans) sebelum menekan Buat Pesanan.',
+      },
+      {
+        name: 'Pengaturan Saluran Pembayaran & Komisi (Admin/Dev)',
+        instruction:
+          'Pada modal Pengaturan Pembayaran, tambahkan daftar Rekening Bank, akun E-Wallet, QRIS merchant & payload, aktifkan opsi COD/Tunai, serta atur persentase komisi Kas Caruban CORE.',
+      },
+    ],
+  },
+  {
+    title: 'Formulir Tarik Isi & Editor Linktree Kaderisasi (/kaderisasi)',
+    route: '/kaderisasi',
+    description:
+      'Digunakan Admin/Developer pada tab Linktree Kaderisasi untuk menyinkronkan otomatis tautan pendaftaran dan modul diklat.',
+    fields: [
+      {
+        name: 'URL Sumber & Tarik Isi Linktree',
+        instruction:
+          'Masukkan alamat resmi https://linktr.ee/... lalu klik "Tarik Isi Linktree" untuk mengambil judul, bio, foto profil, dan seluruh daftar tautan aktif secara otomatis.',
+      },
+      {
+        name: 'Tema Tampilan, Kategori & Simpan Konfigurasi',
+        instruction:
+          'Pilih tema warna, gaya tombol (Rounded/Pill/Soft), sesuaikan kategori tiap tautan (Pendaftaran, Dokumen & Modul, Jadwal & Info, Media Sosial, Kontak), lalu klik Simpan Perubahan.',
+      },
+    ],
+  },
 ];
 
 export const FAQ_ITEMS = [
+  {
+    q: 'Bagaimana cara memilih metode QRIS, E-Wallet, Rekening Bank, atau Tunai/Cash di Marketplace Pimpinan?',
+    a: 'Pilih produk lalu klik Checkout, isi data pembeli dan metode pengiriman, kemudian pilih salah satu kanal pembayaran yang tersedia (QRIS, Transfer Bank, E-Wallet, COD, atau Bayar Tunai saat Ambil). Jika kanal pembayaran belum terisi atau perlu diperbarui, Admin/Developer dapat membukanya melalui tombol "Pengaturan Pembayaran" di header Marketplace (/marketplace). Setelah pesanan masuk, Penjual/Admin/Developer bisa memverifikasi pembayaran manual di tab "Pesanan Masuk" dan mencetak Nota Digital Siap LPJ.',
+  },
+  {
+    q: 'Bagaimana cara menggunakan fitur "Tarik Isi Linktree" pada tab Linktree Kaderisasi?',
+    a: 'Buka menu Pengembangan Kader (/kaderisasi), pilih tab ke-5 "Linktree Kaderisasi", lalu (khusus Admin/Developer) masukkan tautan https://linktr.ee/... pada kotak Sumber Linktree dan klik "Tarik Isi Linktree". Sistem akan mengambil judul, bio, avatar, serta seluruh daftar tautan ke preview dan editor secara otomatis—jangan lupa klik Simpan Perubahan.',
+  },
+  {
+    q: 'Mengapa pada kartu atau daftar Master PK hanya susunan kepengurusan yang tampil (tanpa konsideran Menimbang/Mengetahui) & bagaimana membuka Pratinjau SP?',
+    a: 'Agar daftar pengurus tiap komisariat (seperti PK SMA IT Akmala Sabila maupun lembaga lainnya) tetap ringkas dan seragam, parser Master PK otomatis memfilter teks konsideran (Menimbang, Mengingat, Memperhatikan, Menetapkan, Mengetahui) dan hanya membaca struktur kepengurusannya saja. Untuk melihat dokumen fisik SP yang telah diunggah, cukup klik tombol "Pratinjau SP" pada detail atau form edit PK.',
+  },
+  {
+    q: 'Apakah Tata Aturan CORE dan Manual Book Penggunaan bisa diunduh menjadi PDF untuk dibaca offline?',
+    a: 'Ya. Pada halaman Tata Aturan CORE (/core-rules) tersedia tombol "Unduh PDF Tata Aturan", sedangkan pada halaman Panduan Penggunaan (/panduan) tersedia tombol "Unduh PDF Manual Book". Keduanya selalu diperbarui seiring penambahan fitur atau perubahan sistem aplikasi.',
+  },
+  {
+    q: 'Mengapa 1 email hanya diperbolehkan untuk 1 akun, dan bagaimana jika Admin menemukan akun email duplikat atau ingin menguji SMTP?',
+    a: 'Setiap email dibatasi untuk tepat 1 akun pengguna demi keakuratan hak akses RBAC, tautan KTA, serta kepemilikan pesanan. Jika masih terdapat data duplikat lama di panel Admin & Hak Akses (/admin/users), Admin dapat menekan tombol "Satukan Jadi 1 Akun" / "Satukan Semua". Sementara itu, pengecekan koneksi dan uji kirim Email SMTP/Relay tersedia aman pada tab "Security Health Check".',
+  },
   {
     q: 'Mengapa item Surat atau Buku yang saya bintangi sebelumnya tidak terbuka saat diklik di Beranda?',
     a: 'Sekarang setiap item berbintang (Surat Masuk, Surat Keluar, Template Surat, maupun Buku Perpustakaan termasuk tautan Google Drive/Docs) sudah dilengkapi rute buka langsung (?open=id). Cukup klik kartu favorit di Beranda—halaman tujuan akan terbuka dan langsung menampilkan detail surat, modal pembaca dokumen, atau memuat draf template terkait.',
@@ -1801,12 +1913,12 @@ export function mapNotificationToGuideUpdate(notif: {
       note: 'Terdapat pembaruan pada panel pengelolaan Master PK.',
     };
   }
-  if (link.includes('/master-pk') || text.includes('master pk') || text.includes('komisariat')) {
+  if (link.includes('/master-pk') || text.includes('master pk') || text.includes('komisariat') || text.includes('pratinjau sp')) {
     return {
       menuId: 'master-pk',
       menuTitle: 'Master PK',
       route: '/master-pk',
-      note: 'Data lembaga Master Komisariat (PK) atau sinkronisasi Ruang Kerja PK telah diperbarui.',
+      note: 'Data lembaga Master Komisariat (PK), Pratinjau SP, atau sinkronisasi Ruang Kerja PK telah diperbarui.',
     };
   }
   if (link.includes('/visitasi') || text.includes('visitasi')) {
@@ -1825,6 +1937,14 @@ export function mapNotificationToGuideUpdate(notif: {
       note: 'Ada pembaruan program atau pendaftaran beasiswa kader.',
     };
   }
+  if (link.includes('/marketplace') || text.includes('marketplace') || text.includes('pesanan') || text.includes('qris') || text.includes('e-wallet') || text.includes('ewallet') || text.includes('dompet unit') || text.includes('pembayaran')) {
+    return {
+      menuId: 'marketplace',
+      menuTitle: 'Marketplace Pimpinan',
+      route: '/marketplace',
+      note: 'Terdapat pembaruan katalog, pesanan, metode pembayaran, atau dompet unit Marketplace Pimpinan.',
+    };
+  }
   if (link.includes('/perpustakaan') || text.includes('perpustakaan')) {
     return {
       menuId: 'perpustakaan',
@@ -1833,12 +1953,12 @@ export function mapNotificationToGuideUpdate(notif: {
       note: 'Koleksi e-book atau fitur riset AI perpustakaan diperbarui.',
     };
   }
-  if (link.includes('/kaderisasi') || text.includes('kaderisasi') || text.includes('makesta') || text.includes('lakmud')) {
+  if (link.includes('/kaderisasi') || text.includes('kaderisasi') || text.includes('linktree') || text.includes('makesta') || text.includes('lakmud')) {
     return {
       menuId: 'kaderisasi',
       menuTitle: 'Pengembangan Kader',
       route: '/kaderisasi',
-      note: 'Terdapat pembaruan materi atau jenjang kaderisasi.',
+      note: 'Terdapat pembaruan materi, jenjang kaderisasi, atau tautan Linktree Kaderisasi.',
     };
   }
   if (link.includes('/amaliah') || text.includes('amaliah')) {
@@ -1849,12 +1969,12 @@ export function mapNotificationToGuideUpdate(notif: {
       note: 'Konten bacaan atau panduan Amaliah NU diperbarui.',
     };
   }
-  if (link.includes('/core-rules') || text.includes('aturan core')) {
+  if (link.includes('/core-rules') || text.includes('aturan core') || text.includes('tata aturan')) {
     return {
       menuId: 'core-rules',
       menuTitle: 'Tata Aturan CORE (Pedoman PK)',
       route: '/core-rules',
-      note: 'Ada pembaruan pada pedoman atau indikator aturan CORE.',
+      note: 'Ada pembaruan pada pedoman, indikator aturan CORE, atau PDF Tata Aturan.',
     };
   }
   if (link.includes('/leaderboard') || text.includes('leaderboard')) {
@@ -1881,12 +2001,12 @@ export function mapNotificationToGuideUpdate(notif: {
       note: 'Direktori struktur pimpinan PC/PAC/PK/PR diperbarui.',
     };
   }
-  if (link.includes('/admin') || text.includes('hak akses') || text.includes('keamanan') || text.includes('security') || text.includes('moderasi')) {
+  if (link.includes('/admin') || text.includes('hak akses') || text.includes('keamanan') || text.includes('security') || text.includes('moderasi') || text.includes('smtp') || text.includes('1 akun')) {
     return {
       menuId: 'admin-users',
       menuTitle: 'Admin, Hak Akses & Security Check',
       route: '/admin/users',
-      note: 'Pembaruan pengaturan hak akses RBAC, moderasi ruang kerja, atau audit keamanan akun.',
+      note: 'Pembaruan pengaturan hak akses RBAC, konsolidasi 1 email 1 akun, konfigurasi SMTP, moderasi, atau audit keamanan akun.',
     };
   }
   if (notif.category === 'DATABASE' || link.includes('/anggota') || text.includes('anggota') || text.includes('sertifikat')) {

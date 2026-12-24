@@ -277,11 +277,23 @@ export default function Panduan() {
       showToast('Menyiapkan PDF Manual Book terbaru...', 'info');
       const doc = new jsPDF();
       const pageWidth = doc.internal.pageSize.getWidth();
+      const pageHeight = doc.internal.pageSize.getHeight();
       const maxWidth = pageWidth - 28;
       let y = 20;
 
+      const sanitizePdfText = (input: string) =>
+        input
+          .replace(/\u2192/g, '->')
+          .replace(/\u2194/g, '<->')
+          .replace(/\u2013|\u2014/g, '-')
+          .replace(/\u2265/g, '>=')
+          .replace(/\u2264/g, '<=')
+          .replace(/\u00d7/g, 'x')
+          .replace(/\u201c|\u201d/g, '"')
+          .replace(/\u2018|\u2019/g, "'");
+
       const ensureSpace = (needed = 12) => {
-        if (y + needed > 278) {
+        if (y + needed > pageHeight - 20) {
           doc.addPage();
           y = 20;
         }
@@ -290,7 +302,8 @@ export default function Panduan() {
       const writeWrapped = (text: string, x: number, fontSize = 9.5, isBold = false) => {
         doc.setFont('helvetica', isBold ? 'bold' : 'normal');
         doc.setFontSize(fontSize);
-        const lines = doc.splitTextToSize(text, maxWidth - (x - 14));
+        const safeText = sanitizePdfText(text);
+        const lines = doc.splitTextToSize(safeText, maxWidth - (x - 14));
         lines.forEach((line: string) => {
           ensureSpace(6);
           doc.text(line, x, y);
@@ -305,7 +318,7 @@ export default function Panduan() {
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(10);
       doc.text(
-        `PC IPNU & IPPNU Kabupaten Cirebon · Edisi ${HANDBOOK_LAST_UPDATED}`,
+        sanitizePdfText(`PC IPNU & IPPNU Kabupaten Cirebon · Edisi ${HANDBOOK_LAST_UPDATED}`),
         pageWidth / 2,
         y,
         { align: 'center' }
@@ -391,6 +404,22 @@ export default function Panduan() {
         liveUpdates.slice(0, 10).forEach((u) => {
           writeWrapped(`- ${u.title}: ${u.message}`, 16, 8.8, false);
         });
+      }
+
+      const totalPages = doc.getNumberOfPages();
+      for (let i = 1; i <= totalPages; i++) {
+        doc.setPage(i);
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(8);
+        doc.setTextColor(100, 116, 139);
+        doc.text(
+          sanitizePdfText(
+            `Caruban Core · Manual Book (Edisi ${HANDBOOK_LAST_UPDATED}) | Halaman ${i} dari ${totalPages}`
+          ),
+          pageWidth / 2,
+          pageHeight - 9,
+          { align: 'center' }
+        );
       }
 
       doc.save('Manual_Book_Caruban_Core_Terbaru.pdf');
