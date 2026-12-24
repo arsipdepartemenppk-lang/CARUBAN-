@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import QRCode from 'react-qr-code';
 import {
   Link2,
   ExternalLink,
@@ -15,6 +16,11 @@ import {
   SlidersHorizontal,
   Sparkles,
   Globe,
+  QrCode,
+  Download,
+  Share2,
+  Calendar,
+  X,
 } from 'lucide-react';
 import { doc, getDoc, setDoc } from 'firebase/firestore';
 import { db, auth } from '../../firebase';
@@ -23,50 +29,38 @@ import { authFetch } from '../../utils/authFetch';
 import { useToast } from '../Toast';
 import { safeLocalStorage } from '../../utils/safeStorage';
 import { cn } from '../../lib/utils';
+import {
+  CollaboratedAgendaSummary,
+  CollaboratedDiklatSummary,
+  DEFAULT_LINKTREE_CONFIG,
+  KaderisasiLinktreeConfig,
+  LINKTREE_CATEGORIES,
+  LINKTREE_DOC_ID,
+  LINKTREE_DOC_PATH,
+  LINKTREE_JENJANG_TAGS,
+  LINKTREE_STORAGE_KEY,
+  LinktreeButtonStyle,
+  LinktreeCategory,
+  LinktreeItem,
+  LinktreeJenjangTag,
+  LinktreeTheme,
+  buildFirestoreLinktreePayload,
+  buildKaderisasiWhatsappShareText,
+  inferJenjangFromLink,
+  isSafeExternalUrl,
+  normalizeLinktreeConfig,
+  normalizeUrlInput,
+  syncInternalDiklatsAndAgendas,
+} from '../../utils/kaderisasiLinktreeCollab';
 
-export type LinktreeTheme = 'emerald' | 'teal' | 'midnight' | 'amber' | 'rose';
-export type LinktreeButtonStyle = 'rounded' | 'pill' | 'soft';
-export type LinktreeCategory =
-  | 'Pendaftaran'
-  | 'Dokumen & Modul'
-  | 'Jadwal & Info'
-  | 'Media Sosial'
-  | 'Kontak'
-  | 'Lainnya';
-
-export interface LinktreeItem {
-  id: string;
-  label: string;
-  url: string;
-  description?: string;
-  category: LinktreeCategory;
-  enabled: boolean;
-}
-
-export interface KaderisasiLinktreeConfig {
-  title: string;
-  handle: string;
-  bio: string;
-  sourceUrl: string;
-  avatarUrl: string;
-  theme: LinktreeTheme;
-  buttonStyle: LinktreeButtonStyle;
-  links: LinktreeItem[];
-  updatedAt?: string;
-}
-
-const STORAGE_KEY = 'caruban_kaderisasi_linktree_v1';
-const DOC_PATH = 'kaderisasi_linktree';
-const DOC_ID = 'official';
-
-const CATEGORIES: LinktreeCategory[] = [
-  'Pendaftaran',
-  'Dokumen & Modul',
-  'Jadwal & Info',
-  'Media Sosial',
-  'Kontak',
-  'Lainnya',
-];
+export type {
+  KaderisasiLinktreeConfig,
+  LinktreeButtonStyle,
+  LinktreeCategory,
+  LinktreeItem,
+  LinktreeJenjangTag,
+  LinktreeTheme,
+};
 
 const THEME_STYLES: Record<
   LinktreeTheme,
@@ -114,137 +108,100 @@ const THEME_STYLES: Record<
   },
 };
 
-const DEFAULT_CONFIG: KaderisasiLinktreeConfig = {
-  title: 'Kaderisasi PC IPNU IPPNU Kab. Cirebon',
-  handle: 'kaderisasi.cirebon',
-  bio: 'Pusat tautan pendaftaran diklat, modul materi, panduan kaderisasi, dan kontak resmi Tim Instruktur.',
-  sourceUrl: '',
-  avatarUrl: '',
-  theme: 'emerald',
-  buttonStyle: 'rounded',
-  links: [
-    {
-      id: 'default_1',
-      label: 'Daftar MAKESTA / Diklat Formal',
-      url: 'https://linktr.ee',
-      description: 'Sesuaikan tautan formulir pendaftaran dari Linktree Anda',
-      category: 'Pendaftaran',
-      enabled: true,
-    },
-    {
-      id: 'default_2',
-      label: 'Silabus & Modul Kaderisasi',
-      url: 'https://linktr.ee',
-      description: 'Gunakan fitur Tarik Isi Linktree untuk menyinkronkan otomatis',
-      category: 'Dokumen & Modul',
-      enabled: true,
-    },
-  ],
-};
-
-function isSafeExternalUrl(raw: string): boolean {
-  const s = (raw || '').trim();
-  if (!s) return false;
-  try {
-    const parsed = new URL(s);
-    return parsed.protocol === 'https:' || parsed.protocol === 'http:' || parsed.protocol === 'mailto:';
-  } catch {
-    return false;
-  }
-}
-
-function normalizeConfig(raw: any): KaderisasiLinktreeConfig {
-  const theme: LinktreeTheme =
-    raw?.theme && raw.theme in THEME_STYLES ? raw.theme : 'emerald';
-  const buttonStyle: LinktreeButtonStyle =
-    raw?.buttonStyle === 'pill' || raw?.buttonStyle === 'soft' ? raw.buttonStyle : 'rounded';
-  const links: LinktreeItem[] = Array.isArray(raw?.links)
-    ? raw.links
-        .filter((item: any) => item && typeof item.label === 'string' && typeof item.url === 'string')
-        .slice(0, 60)
-        .map((item: any, idx: number) => ({
-          id: String(item.id || `lt_${idx}`),
-          label: String(item.label).trim().slice(0, 120),
-          url: String(item.url).trim().slice(0, 500),
-          description: String(item.description || '').trim().slice(0, 160),
-          category: CATEGORIES.includes(item.category) ? item.category : 'Lainnya',
-          enabled: item.enabled !== false,
-        }))
-    : DEFAULT_CONFIG.links;
-
-  return {
-    title: String(raw?.title || DEFAULT_CONFIG.title).trim().slice(0, 140),
-    handle: String(raw?.handle || '').trim().replace(/^@/, '').slice(0, 80),
-    bio: String(raw?.bio || '').trim().slice(0, 500),
-    sourceUrl: String(raw?.sourceUrl || '').trim().slice(0, 400),
-    avatarUrl: String(raw?.avatarUrl || '').trim().slice(0, 1000),
-    theme,
-    buttonStyle,
-    links,
-    updatedAt: typeof raw?.updatedAt === 'string' ? raw.updatedAt : undefined,
-  };
-}
-
 interface KaderisasiLinktreeTabProps {
   canEdit: boolean;
   userUid?: string;
+  sharedConfig?: KaderisasiLinktreeConfig;
+  loadingShared?: boolean;
+  onSaveConfig?: (nextConfig: KaderisasiLinktreeConfig) => Promise<boolean>;
+  diklatList?: CollaboratedDiklatSummary[];
+  kaderisasiAgendas?: CollaboratedAgendaSummary[];
+  onSelectDiklat?: (diklatId: string) => void;
 }
 
 export const KaderisasiLinktreeTab: React.FC<KaderisasiLinktreeTabProps> = ({
   canEdit,
   userUid,
+  sharedConfig,
+  loadingShared,
+  onSaveConfig,
+  diklatList = [],
+  kaderisasiAgendas = [],
+  onSelectDiklat,
 }) => {
   const { showToast } = useToast();
-  const [config, setConfig] = useState<KaderisasiLinktreeConfig>(() => {
+  const [localConfig, setLocalConfig] = useState<KaderisasiLinktreeConfig>(() => {
+    if (sharedConfig) return sharedConfig;
     try {
-      const cached = safeLocalStorage.getItem(STORAGE_KEY);
-      if (cached) return normalizeConfig(JSON.parse(cached));
+      const cached = safeLocalStorage.getItem(LINKTREE_STORAGE_KEY);
+      if (cached) return normalizeLinktreeConfig(JSON.parse(cached));
     } catch {
       // ignore invalid cache
     }
-    return DEFAULT_CONFIG;
+    return DEFAULT_LINKTREE_CONFIG;
   });
-  const [loading, setLoading] = useState(true);
-  const [importUrl, setImportUrl] = useState('');
+
+  const [localLoading, setLocalLoading] = useState(!sharedConfig);
+  const [importUrl, setImportUrl] = useState(() => sharedConfig?.sourceUrl || '');
   const [isImporting, setIsImporting] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [showEditor, setShowEditor] = useState(false);
+  const [isQrModalOpen, setIsQrModalOpen] = useState(false);
   const [categoryFilter, setCategoryFilter] = useState<'Semua' | LinktreeCategory>('Semua');
+  const [jenjangFilter, setJenjangFilter] = useState<LinktreeJenjangTag>('Semua');
   const [copiedSource, setCopiedSource] = useState(false);
+  const [copiedWa, setCopiedWa] = useState(false);
+  const qrContainerRef = useRef<HTMLDivElement | null>(null);
+
   const [newLink, setNewLink] = useState<{
     label: string;
     url: string;
     description: string;
     category: LinktreeCategory;
+    jenjang: LinktreeJenjangTag;
   }>({
     label: '',
     url: '',
     description: '',
     category: 'Pendaftaran',
+    jenjang: 'Semua',
   });
 
+  // Sync draft editor whenever parent sharedConfig loads/updates cleanly
   useEffect(() => {
+    if (!sharedConfig) return;
+    setLocalConfig(sharedConfig);
+    setImportUrl(sharedConfig.sourceUrl || '');
+    setLocalLoading(false);
+  }, [sharedConfig]);
+
+  // Fallback self-fetch if rendered standalone without sharedConfig
+  useEffect(() => {
+    if (sharedConfig) return;
     let cancelled = false;
     const load = async () => {
       try {
-        const snap = await getDoc(doc(db, DOC_PATH, DOC_ID));
+        const snap = await getDoc(doc(db, LINKTREE_DOC_PATH, LINKTREE_DOC_ID));
         if (!cancelled && snap.exists()) {
-          const normalized = normalizeConfig(snap.data());
-          setConfig(normalized);
+          const normalized = normalizeLinktreeConfig(snap.data());
+          setLocalConfig(normalized);
           setImportUrl(normalized.sourceUrl || '');
-          safeLocalStorage.setItem(STORAGE_KEY, JSON.stringify(normalized));
+          safeLocalStorage.setItem(LINKTREE_STORAGE_KEY, JSON.stringify(normalized));
         }
       } catch (err) {
         console.warn('Linktree config load notice:', err);
       } finally {
-        if (!cancelled) setLoading(false);
+        if (!cancelled) setLocalLoading(false);
       }
     };
     void load();
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [sharedConfig]);
+
+  const config = localConfig;
+  const loading = loadingShared !== undefined ? loadingShared : localLoading;
 
   const activeTheme = THEME_STYLES[config.theme] || THEME_STYLES.emerald;
   const buttonRadiusClass =
@@ -255,21 +212,40 @@ export const KaderisasiLinktreeTab: React.FC<KaderisasiLinktreeTabProps> = ({
         : 'rounded-xl';
 
   const visibleLinks = useMemo(() => {
-    return config.links.filter(
-      (item) =>
-        item.enabled &&
-        isSafeExternalUrl(item.url) &&
-        (categoryFilter === 'Semua' || item.category === categoryFilter)
-    );
-  }, [config.links, categoryFilter]);
+    return config.links.filter((item) => {
+      if (!item.enabled || !isSafeExternalUrl(item.url)) return false;
+      const matchCat = categoryFilter === 'Semua' || item.category === categoryFilter;
+      const itemJenjang = inferJenjangFromLink(item);
+      const matchJenjang =
+        jenjangFilter === 'Semua' || itemJenjang === jenjangFilter || itemJenjang === 'Semua';
+      return matchCat && matchJenjang;
+    });
+  }, [config.links, categoryFilter, jenjangFilter]);
 
   const availableCategories = useMemo(() => {
     const used = new Set<LinktreeCategory>();
     config.links.forEach((l) => {
       if (l.enabled) used.add(l.category);
     });
-    return CATEGORIES.filter((c) => used.has(c));
+    return LINKTREE_CATEGORIES.filter((c) => used.has(c));
   }, [config.links]);
+
+  const availableJenjangs = useMemo(() => {
+    const used = new Set<LinktreeJenjangTag>();
+    config.links.forEach((l) => {
+      if (!l.enabled) return;
+      const j = inferJenjangFromLink(l);
+      if (j !== 'Semua') used.add(j);
+    });
+    return LINKTREE_JENJANG_TAGS.filter((j) => j !== 'Semua' && used.has(j));
+  }, [config.links]);
+
+  const internalOrigin =
+    typeof window !== 'undefined' ? window.location.origin : 'https://caruban.app';
+  const hubShareUrl =
+    config.sourceUrl && isSafeExternalUrl(config.sourceUrl)
+      ? config.sourceUrl
+      : `${internalOrigin}/kaderisasi?tab=linktree`;
 
   const handleImportFromLinktree = async () => {
     const target = importUrl.trim() || config.sourceUrl.trim();
@@ -290,22 +266,38 @@ export const KaderisasiLinktreeTab: React.FC<KaderisasiLinktreeTabProps> = ({
         return;
       }
       const imported = data.profile;
-      const importedLinks = Array.isArray(imported.links) ? imported.links : [];
-      const merged = normalizeConfig({
+      const importedLinks: LinktreeItem[] = Array.isArray(imported.links)
+        ? imported.links.map((item: any) => ({
+            ...item,
+            jenjang: inferJenjangFromLink(item),
+            sourceType: 'linktree' as const,
+          }))
+        : [];
+      // Preserve existing Diklat/Agenda internal links when importing external Linktree
+      const existingInternal = config.links.filter(
+        (l) => l.sourceType === 'diklat' || l.sourceType === 'agenda'
+      );
+      const seenUrlSet = new Set(importedLinks.map((l) => l.url.trim().toLowerCase()));
+      const mergedLinks = [
+        ...existingInternal.filter((l) => !seenUrlSet.has(l.url.trim().toLowerCase())),
+        ...importedLinks,
+      ];
+
+      const merged = normalizeLinktreeConfig({
         ...config,
         title: imported.title || config.title,
         handle: imported.handle || config.handle,
         bio: imported.bio || config.bio,
         sourceUrl: imported.sourceUrl || target,
         avatarUrl: imported.avatarUrl || config.avatarUrl,
-        links: importedLinks.length > 0 ? importedLinks : config.links,
+        links: mergedLinks.length > 0 ? mergedLinks : config.links,
       });
-      setConfig(merged);
+      setLocalConfig(merged);
       setImportUrl(merged.sourceUrl);
       setShowEditor(true);
       if (importedLinks.length > 0) {
         showToast(
-          `Berhasil menarik ${importedLinks.length} tautan dari Linktree. Klik "Simpan" untuk menerapkan ke seluruh pengguna.`,
+          `Berhasil menarik ${importedLinks.length} tautan dari Linktree. Klik "Simpan" untuk menerapkan ke seluruh tab Kaderisasi.`,
           'success'
         );
       } else {
@@ -321,6 +313,30 @@ export const KaderisasiLinktreeTab: React.FC<KaderisasiLinktreeTabProps> = ({
     }
   };
 
+  const handleSyncInternalKaderisasi = () => {
+    const res = syncInternalDiklatsAndAgendas({
+      config,
+      diklats: diklatList,
+      agendas: kaderisasiAgendas,
+      origin: internalOrigin,
+    });
+    if (res.addedCount === 0) {
+      showToast(
+        diklatList.length === 0 && kaderisasiAgendas.length === 0
+          ? 'Belum ada Diklat aktif (dengan Agenda QR) atau Agenda Kaderisasi yang siap disinkronkan.'
+          : 'Semua Diklat aktif & Agenda Kaderisasi sudah ada di daftar Linktree.',
+        'info'
+      );
+      return;
+    }
+    setLocalConfig(res.nextConfig);
+    setShowEditor(true);
+    showToast(
+      `${res.addedCount} tautan Diklat/Agenda internal ditambahkan ke Linktree. Klik "Simpan" untuk menerbitkan.`,
+      'success'
+    );
+  };
+
   const handleSave = async () => {
     if (!canEdit || !userUid) {
       showToast('Hanya Admin/Developer yang dapat menyimpan perubahan Linktree resmi.', 'error');
@@ -332,39 +348,23 @@ export const KaderisasiLinktreeTab: React.FC<KaderisasiLinktreeTabProps> = ({
     }
     setIsSaving(true);
     try {
-      const cleanLinks = config.links
-        .filter((l) => l.label.trim() && l.url.trim())
-        .slice(0, 60)
-        .map((l, idx) => ({
-          id: l.id || `lt_${Date.now()}_${idx}`,
-          label: l.label.trim().slice(0, 120),
-          url: l.url.trim().slice(0, 500),
-          description: (l.description || '').trim().slice(0, 160),
-          category: l.category,
-          enabled: l.enabled !== false,
-        }));
+      if (onSaveConfig) {
+        const ok = await onSaveConfig(config);
+        if (ok) {
+          showToast('Linktree Kaderisasi berhasil disimpan & dikolaborasikan ke seluruh menu.', 'success');
+        }
+        return;
+      }
 
-      const payload = {
-        title: config.title.trim().slice(0, 140),
-        handle: config.handle.trim().replace(/^@/, '').slice(0, 80),
-        bio: config.bio.trim().slice(0, 500),
-        sourceUrl: config.sourceUrl.trim().slice(0, 400),
-        avatarUrl: isSafeExternalUrl(config.avatarUrl) ? config.avatarUrl.trim().slice(0, 1000) : '',
-        theme: config.theme,
-        buttonStyle: config.buttonStyle,
-        links: cleanLinks,
-        updatedAt: new Date().toISOString(),
-        updatedBy: userUid,
-      };
-
-      await setDoc(doc(db, DOC_PATH, DOC_ID), payload);
-      const savedConfig = normalizeConfig(payload);
-      setConfig(savedConfig);
-      safeLocalStorage.setItem(STORAGE_KEY, JSON.stringify(savedConfig));
+      const payload = buildFirestoreLinktreePayload(config, userUid);
+      await setDoc(doc(db, LINKTREE_DOC_PATH, LINKTREE_DOC_ID), payload);
+      const savedConfig = normalizeLinktreeConfig(payload);
+      setLocalConfig(savedConfig);
+      safeLocalStorage.setItem(LINKTREE_STORAGE_KEY, JSON.stringify(savedConfig));
       showToast('Linktree Kaderisasi berhasil disimpan & disinkronkan.', 'success');
     } catch (error) {
       try {
-        handleFirestoreError(error, OperationType.WRITE, `${DOC_PATH}/${DOC_ID}`, auth);
+        handleFirestoreError(error, OperationType.WRITE, `${LINKTREE_DOC_PATH}/${LINKTREE_DOC_ID}`, auth);
       } catch (formatted: any) {
         let msg = 'Gagal menyimpan Linktree Kaderisasi.';
         try {
@@ -387,12 +387,12 @@ export const KaderisasiLinktreeTab: React.FC<KaderisasiLinktreeTabProps> = ({
       showToast('Label dan URL tautan wajib diisi.', 'error');
       return;
     }
-    const normalizedUrl = /^https?:\/\//i.test(url) || url.startsWith('mailto:') ? url : `https://${url}`;
+    const normalizedUrl = normalizeUrlInput(url, internalOrigin);
     if (!isSafeExternalUrl(normalizedUrl)) {
       showToast('Format URL tautan tidak valid.', 'error');
       return;
     }
-    setConfig((prev) => ({
+    setLocalConfig((prev) => ({
       ...prev,
       links: [
         ...prev.links,
@@ -403,14 +403,22 @@ export const KaderisasiLinktreeTab: React.FC<KaderisasiLinktreeTabProps> = ({
           description: newLink.description.trim().slice(0, 160),
           category: newLink.category,
           enabled: true,
+          jenjang: newLink.jenjang,
+          sourceType: 'manual',
         },
       ],
     }));
-    setNewLink({ label: '', url: '', description: '', category: newLink.category });
+    setNewLink({
+      label: '',
+      url: '',
+      description: '',
+      category: newLink.category,
+      jenjang: 'Semua',
+    });
   };
 
   const moveLink = (index: number, direction: -1 | 1) => {
-    setConfig((prev) => {
+    setLocalConfig((prev) => {
       const nextIdx = index + direction;
       if (nextIdx < 0 || nextIdx >= prev.links.length) return prev;
       const copy = [...prev.links];
@@ -425,7 +433,7 @@ export const KaderisasiLinktreeTab: React.FC<KaderisasiLinktreeTabProps> = ({
     field: K,
     value: LinktreeItem[K]
   ) => {
-    setConfig((prev) => {
+    setLocalConfig((prev) => {
       const copy = [...prev.links];
       copy[index] = { ...copy[index], [field]: value };
       return { ...prev, links: copy };
@@ -433,21 +441,96 @@ export const KaderisasiLinktreeTab: React.FC<KaderisasiLinktreeTabProps> = ({
   };
 
   const removeLink = (index: number) => {
-    setConfig((prev) => ({
+    setLocalConfig((prev) => ({
       ...prev,
       links: prev.links.filter((_, idx) => idx !== index),
     }));
   };
 
   const handleCopySource = async () => {
-    const textToCopy = config.sourceUrl || window.location.href;
     try {
-      await navigator.clipboard.writeText(textToCopy);
+      await navigator.clipboard.writeText(hubShareUrl);
       setCopiedSource(true);
-      showToast('Tautan berhasil disalin.', 'success');
+      showToast('Tautan Hub Linktree berhasil disalin.', 'success');
       setTimeout(() => setCopiedSource(false), 2000);
     } catch {
       showToast('Gagal menyalin tautan.', 'error');
+    }
+  };
+
+  const handleCopyWhatsappSummary = async () => {
+    try {
+      const text = buildKaderisasiWhatsappShareText({
+        config,
+        hubUrl: `${internalOrigin}/kaderisasi?tab=linktree`,
+        sectionLabel: 'Direktori Resmi Pendaftaran, Modul & Info Kaderisasi',
+      });
+      await navigator.clipboard.writeText(text);
+      setCopiedWa(true);
+      showToast('Pesan informasi Linktree untuk WhatsApp berhasil disalin.', 'success');
+      setTimeout(() => setCopiedWa(false), 2000);
+    } catch {
+      showToast('Gagal menyalin ringkasan WhatsApp.', 'error');
+    }
+  };
+
+  const handleDownloadHubQrPng = () => {
+    try {
+      const svg = qrContainerRef.current?.querySelector('svg');
+      if (!svg) return;
+      const svgData = new XMLSerializer().serializeToString(svg);
+      const canvas = document.createElement('canvas');
+      const ctx = canvas.getContext('2d');
+      const img = new Image();
+      canvas.width = 600;
+      canvas.height = 700;
+
+      img.onload = () => {
+        if (!ctx) return;
+        ctx.fillStyle = '#064e3b';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+        ctx.fillStyle = '#FFFFFF';
+        ctx.font = 'bold 22px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText('HUB LINKTREE KADERISASI', 300, 52);
+
+        ctx.font = 'bold 15px sans-serif';
+        ctx.fillStyle = '#a7f3d0';
+        ctx.fillText(config.title.slice(0, 44), 300, 84);
+
+        ctx.fillStyle = '#FFFFFF';
+        if (typeof ctx.roundRect === 'function') {
+          ctx.beginPath();
+          ctx.roundRect(105, 118, 390, 390, 24);
+          ctx.fill();
+        } else {
+          ctx.fillRect(105, 118, 390, 390);
+        }
+        ctx.drawImage(img, 135, 148, 330, 330);
+
+        ctx.fillStyle = '#FFFFFF';
+        ctx.font = 'bold 16px sans-serif';
+        ctx.fillText('PINDAI UNTUK PENDAFTARAN & MODUL DIKLAT', 300, 558);
+
+        ctx.font = '12px monospace';
+        ctx.fillStyle = '#6ee7b7';
+        ctx.fillText(hubShareUrl.slice(0, 56), 300, 594);
+
+        ctx.font = '12px sans-serif';
+        ctx.fillStyle = '#cbd5e1';
+        ctx.fillText('Caruban CORE · PC IPNU IPPNU Kabupaten Cirebon', 300, 646);
+
+        const a = document.createElement('a');
+        a.download = `QR_Linktree_${(config.handle || 'kaderisasi').replace(/[^a-zA-Z0-9_-]/g, '_')}.png`;
+        a.href = canvas.toDataURL('image/png');
+        a.click();
+        showToast('Gambar QR Hub Linktree berhasil diunduh.', 'success');
+      };
+
+      img.src = 'data:image/svg+xml;base64,' + btoa(unescape(encodeURIComponent(svgData)));
+    } catch {
+      showToast('Gagal mengunduh QR Hub Linktree.', 'error');
     }
   };
 
@@ -461,7 +544,7 @@ export const KaderisasiLinktreeTab: React.FC<KaderisasiLinktreeTabProps> = ({
             Hub Linktree Kaderisasi
           </h2>
           <p className="text-xs text-[var(--text-muted)] mt-0.5">
-            Tampilkan &amp; sesuaikan seluruh isi tautan Linktree kaderisasi langsung di dalam aplikasi.
+            Terintegrasi langsung dengan Statistik Jenjang, Manajemen Diklat, Syahadah, dan RTL Kaderisasi.
           </p>
         </div>
 
@@ -469,17 +552,33 @@ export const KaderisasiLinktreeTab: React.FC<KaderisasiLinktreeTabProps> = ({
           <button
             type="button"
             onClick={handleCopySource}
-            className="h-9 px-3 rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] text-xs font-semibold text-[var(--text-main)] inline-flex items-center gap-1.5 hover:bg-[var(--bg-card)] transition-colors cursor-pointer"
+            className="h-9 px-3 rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] text-xs font-semibold text-[var(--text-main)] inline-flex items-center gap-1.5 hover:bg-[var(--bg-card)] transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
             {copiedSource ? <Check size={14} className="text-emerald-500" /> : <Copy size={14} />}
             <span>{copiedSource ? 'Tersalin' : 'Salin Link'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleCopyWhatsappSummary}
+            className="h-9 px-3 rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] text-xs font-semibold text-[var(--text-main)] inline-flex items-center gap-1.5 hover:border-emerald-500/40 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          >
+            {copiedWa ? <Check size={14} className="text-emerald-500" /> : <Share2 size={14} className="text-emerald-500" />}
+            <span>{copiedWa ? 'WA Tersalin' : 'Info WA'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setIsQrModalOpen(true)}
+            className="h-9 px-3 rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] text-xs font-semibold text-[var(--text-main)] inline-flex items-center gap-1.5 hover:border-emerald-500/40 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <QrCode size={14} className="text-emerald-500" />
+            <span>QR Hub</span>
           </button>
           {config.sourceUrl && isSafeExternalUrl(config.sourceUrl) && (
             <a
               href={config.sourceUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="h-9 px-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-xs font-semibold text-emerald-600 dark:text-emerald-400 inline-flex items-center gap-1.5 hover:bg-emerald-500/20 transition-colors"
+              className="h-9 px-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-xs font-semibold text-emerald-600 dark:text-emerald-400 inline-flex items-center gap-1.5 hover:bg-emerald-500/20 transition-colors whitespace-nowrap shrink-0"
             >
               <ExternalLink size={14} />
               <span>Buka Asli</span>
@@ -490,14 +589,14 @@ export const KaderisasiLinktreeTab: React.FC<KaderisasiLinktreeTabProps> = ({
               type="button"
               onClick={() => setShowEditor((prev) => !prev)}
               className={cn(
-                'h-9 px-3 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer',
+                'h-9 px-3 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0',
                 showEditor
                   ? 'bg-emerald-600 text-white'
                   : 'border border-[var(--border-main)] bg-[var(--bg-app)] text-[var(--text-main)] hover:border-emerald-500/40'
               )}
             >
               <SlidersHorizontal size={14} />
-              <span>{showEditor ? 'Tutup Editor' : 'Atur & Impor'}</span>
+              <span>{showEditor ? 'Tutup Editor' : 'Atur & Sinkron'}</span>
             </button>
           )}
         </div>
@@ -579,49 +678,114 @@ export const KaderisasiLinktreeTab: React.FC<KaderisasiLinktreeTabProps> = ({
               </div>
             )}
 
+            {/* Jenjang Filter */}
+            {availableJenjangs.length > 0 && (
+              <div className="flex items-center justify-center gap-1 flex-wrap text-[10px]">
+                <button
+                  type="button"
+                  onClick={() => setJenjangFilter('Semua')}
+                  className={cn(
+                    'px-2 py-0.5 rounded-md border font-semibold transition-colors cursor-pointer',
+                    jenjangFilter === 'Semua'
+                      ? 'bg-emerald-400 text-zinc-950 border-emerald-300'
+                      : 'bg-white/5 text-white/75 border-white/15 hover:bg-white/10'
+                  )}
+                >
+                  Semua Jenjang
+                </button>
+                {availableJenjangs.map((j) => (
+                  <button
+                    key={j}
+                    type="button"
+                    onClick={() => setJenjangFilter(j)}
+                    className={cn(
+                      'px-2 py-0.5 rounded-md border font-semibold transition-colors cursor-pointer',
+                      jenjangFilter === j
+                        ? 'bg-emerald-400 text-zinc-950 border-emerald-300'
+                        : 'bg-white/5 text-white/75 border-white/15 hover:bg-white/10'
+                    )}
+                  >
+                    {j}
+                  </button>
+                ))}
+              </div>
+            )}
+
             {/* Links List */}
             <div className="space-y-2.5">
               {loading ? (
                 <div className="py-8 text-center text-xs opacity-75">Memuat daftar tautan...</div>
               ) : visibleLinks.length === 0 ? (
                 <div className="py-8 text-center text-xs opacity-75 border border-dashed border-white/20 rounded-2xl">
-                  Belum ada tautan aktif pada kategori ini.
+                  Belum ada tautan aktif pada filter ini.
                 </div>
               ) : (
-                visibleLinks.map((item) => (
-                  <a
-                    key={item.id}
-                    href={item.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className={cn(
-                      'block w-full px-4 py-3.5 border transition-all group hover:scale-[1.01]',
-                      buttonRadiusClass,
-                      activeTheme.buttonClass
-                    )}
-                  >
-                    <div className="flex items-center justify-between gap-3">
-                      <div className="min-w-0 text-left">
-                        <p className="text-sm font-bold leading-snug break-words">{item.label}</p>
-                        {item.description && (
-                          <p className="text-[11px] opacity-75 mt-0.5 line-clamp-2">
-                            {item.description}
-                          </p>
+                visibleLinks.map((item) => {
+                  const tagJenjang = inferJenjangFromLink(item);
+                  const matchedDiklat =
+                    item.linkedDiklatId && onSelectDiklat
+                      ? diklatList.find((d) => d.id === item.linkedDiklatId)
+                      : undefined;
+
+                  return (
+                    <div key={item.id} className="space-y-1">
+                      <a
+                        href={item.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className={cn(
+                          'block w-full px-4 py-3.5 border transition-all group hover:scale-[1.01]',
+                          buttonRadiusClass,
+                          activeTheme.buttonClass
                         )}
-                      </div>
-                      <ExternalLink
-                        size={15}
-                        className="shrink-0 opacity-70 group-hover:opacity-100 transition-opacity"
-                      />
+                      >
+                        <div className="flex items-center justify-between gap-3">
+                          <div className="min-w-0 text-left">
+                            <div className="text-[10px] font-semibold opacity-70 mb-0.5">
+                              {item.category}
+                              {tagJenjang !== 'Semua' ? ` · ${tagJenjang}` : ''}
+                              {matchedDiklat ? ' · Terhubung Diklat' : ''}
+                            </div>
+                            <p className="text-sm font-bold leading-snug break-words">{item.label}</p>
+                            {item.description && (
+                              <p className="text-[11px] opacity-75 mt-0.5 line-clamp-2">
+                                {item.description}
+                              </p>
+                            )}
+                          </div>
+                          <ExternalLink
+                            size={15}
+                            className="shrink-0 opacity-70 group-hover:opacity-100 transition-opacity"
+                          />
+                        </div>
+                      </a>
+
+                      {matchedDiklat && onSelectDiklat && (
+                        <div className="flex justify-end px-1">
+                          <button
+                            type="button"
+                            onClick={() => onSelectDiklat(matchedDiklat.id)}
+                            className="text-[11px] font-semibold text-emerald-200/90 hover:text-white inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Calendar size={11} />
+                            <span>Buka Detail {matchedDiklat.namaDiklat} →</span>
+                          </button>
+                        </div>
+                      )}
                     </div>
-                  </a>
-                ))
+                  );
+                })
               )}
             </div>
 
             {config.updatedAt && (
               <p className="text-[10px] text-center opacity-55 pt-1">
-                Diperbarui {new Date(config.updatedAt).toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric' })}
+                Diperbarui{' '}
+                {new Date(config.updatedAt).toLocaleDateString('id-ID', {
+                  day: 'numeric',
+                  month: 'short',
+                  year: 'numeric',
+                })}
               </p>
             )}
           </div>
@@ -630,16 +794,26 @@ export const KaderisasiLinktreeTab: React.FC<KaderisasiLinktreeTabProps> = ({
         {/* Admin Importer & Customization Panel */}
         {canEdit && showEditor && (
           <div className="lg:col-span-7 space-y-4">
-            {/* Auto Import from Linktree URL */}
+            {/* Auto Import from Linktree URL + Sync Internal Kaderisasi */}
             <div className="bg-[var(--bg-card)] border border-[var(--border-main)] rounded-2xl p-4 sm:p-5 space-y-3">
-              <div className="flex items-center gap-2">
-                <Globe size={16} className="text-emerald-500" />
-                <h3 className="text-sm font-bold text-[var(--text-main)]">
-                  Impor Otomatis dari Linktree
-                </h3>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Globe size={16} className="text-emerald-500" />
+                  <h3 className="text-sm font-bold text-[var(--text-main)]">
+                    Impor Linktree &amp; Sinkronisasi Diklat Internal
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleSyncInternalKaderisasi}
+                  className="h-8 px-3 rounded-lg bg-emerald-500/12 border border-emerald-500/30 text-emerald-600 dark:text-emerald-400 text-[11px] font-bold inline-flex items-center gap-1.5 hover:bg-emerald-500/20 cursor-pointer whitespace-nowrap"
+                >
+                  <Calendar size={13} />
+                  <span>Tarik Diklat &amp; Agenda Internal</span>
+                </button>
               </div>
               <p className="text-xs text-[var(--text-muted)]">
-                Tempel alamat resmi <span className="font-mono">https://linktr.ee/...</span> lalu tarik judul, bio, foto, dan semua tombol tautannya secara otomatis.
+                Tempel alamat resmi <span className="font-mono">https://linktr.ee/...</span> untuk menyinkronkan profil Linktree, atau klik <strong>Tarik Diklat &amp; Agenda Internal</strong> agar kegiatan dari tab Manajemen Diklat &amp; Agenda otomatis muncul di Linktree.
               </p>
               <div className="flex flex-col sm:flex-row gap-2">
                 <input
@@ -672,7 +846,7 @@ export const KaderisasiLinktreeTab: React.FC<KaderisasiLinktreeTabProps> = ({
                   <input
                     type="text"
                     value={config.title}
-                    onChange={(e) => setConfig({ ...config, title: e.target.value })}
+                    onChange={(e) => setLocalConfig({ ...config, title: e.target.value })}
                     className="w-full h-9 px-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-[var(--text-main)]"
                   />
                 </div>
@@ -681,7 +855,7 @@ export const KaderisasiLinktreeTab: React.FC<KaderisasiLinktreeTabProps> = ({
                   <input
                     type="text"
                     value={config.handle}
-                    onChange={(e) => setConfig({ ...config, handle: e.target.value.replace(/^@/, '') })}
+                    onChange={(e) => setLocalConfig({ ...config, handle: e.target.value.replace(/^@/, '') })}
                     placeholder="kaderisasi.cirebon"
                     className="w-full h-9 px-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-[var(--text-main)]"
                   />
@@ -691,7 +865,7 @@ export const KaderisasiLinktreeTab: React.FC<KaderisasiLinktreeTabProps> = ({
                   <textarea
                     rows={2}
                     value={config.bio}
-                    onChange={(e) => setConfig({ ...config, bio: e.target.value })}
+                    onChange={(e) => setLocalConfig({ ...config, bio: e.target.value })}
                     className="w-full px-3 py-2 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-[var(--text-main)]"
                   />
                 </div>
@@ -700,7 +874,7 @@ export const KaderisasiLinktreeTab: React.FC<KaderisasiLinktreeTabProps> = ({
                   <input
                     type="url"
                     value={config.sourceUrl}
-                    onChange={(e) => setConfig({ ...config, sourceUrl: e.target.value })}
+                    onChange={(e) => setLocalConfig({ ...config, sourceUrl: e.target.value })}
                     placeholder="https://linktr.ee/..."
                     className="w-full h-9 px-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-[var(--text-main)]"
                   />
@@ -710,7 +884,7 @@ export const KaderisasiLinktreeTab: React.FC<KaderisasiLinktreeTabProps> = ({
                   <input
                     type="url"
                     value={config.avatarUrl}
-                    onChange={(e) => setConfig({ ...config, avatarUrl: e.target.value })}
+                    onChange={(e) => setLocalConfig({ ...config, avatarUrl: e.target.value })}
                     placeholder="https://..."
                     className="w-full h-9 px-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-[var(--text-main)]"
                   />
@@ -725,7 +899,7 @@ export const KaderisasiLinktreeTab: React.FC<KaderisasiLinktreeTabProps> = ({
                       <button
                         key={themeKey}
                         type="button"
-                        onClick={() => setConfig({ ...config, theme: themeKey })}
+                        onClick={() => setLocalConfig({ ...config, theme: themeKey })}
                         title={THEME_STYLES[themeKey].label}
                         className={cn(
                           'w-7 h-7 rounded-full transition-transform cursor-pointer border-2',
@@ -752,7 +926,7 @@ export const KaderisasiLinktreeTab: React.FC<KaderisasiLinktreeTabProps> = ({
                       <button
                         key={s.id}
                         type="button"
-                        onClick={() => setConfig({ ...config, buttonStyle: s.id })}
+                        onClick={() => setLocalConfig({ ...config, buttonStyle: s.id })}
                         className={cn(
                           'px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer transition-colors',
                           config.buttonStyle === s.id
@@ -772,7 +946,7 @@ export const KaderisasiLinktreeTab: React.FC<KaderisasiLinktreeTabProps> = ({
             <div className="bg-[var(--bg-card)] border border-[var(--border-main)] rounded-2xl p-4 sm:p-5 space-y-4">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="text-sm font-bold text-[var(--text-main)]">
-                  Daftar Tautan ({config.links.length})
+                  Daftar Tautan (<span className="tabular-nums">{config.links.length}</span>)
                 </h3>
                 <button
                   type="button"
@@ -794,13 +968,13 @@ export const KaderisasiLinktreeTab: React.FC<KaderisasiLinktreeTabProps> = ({
                       item.enabled ? 'border-[var(--border-main)]' : 'border-dashed border-[var(--border-main)] opacity-60'
                     )}
                   >
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                    <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 text-xs">
                       <input
                         type="text"
                         value={item.label}
                         onChange={(e) => updateLinkField(idx, 'label', e.target.value)}
                         placeholder="Judul tombol tautan"
-                        className="h-8 px-2.5 rounded-lg bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-main)] font-semibold"
+                        className="sm:col-span-2 h-8 px-2.5 rounded-lg bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-main)] font-semibold"
                       />
                       <select
                         value={item.category}
@@ -809,8 +983,20 @@ export const KaderisasiLinktreeTab: React.FC<KaderisasiLinktreeTabProps> = ({
                         }
                         className="h-8 px-2.5 rounded-lg bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-main)]"
                       >
-                        {CATEGORIES.map((c) => (
+                        {LINKTREE_CATEGORIES.map((c) => (
                           <option key={c} value={c}>{c}</option>
+                        ))}
+                      </select>
+                      <select
+                        value={item.jenjang || 'Semua'}
+                        onChange={(e) =>
+                          updateLinkField(idx, 'jenjang', e.target.value as LinktreeJenjangTag)
+                        }
+                        className="h-8 px-2.5 rounded-lg bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-main)]"
+                        title="Target Jenjang Kaderisasi"
+                      >
+                        {LINKTREE_JENJANG_TAGS.map((j) => (
+                          <option key={j} value={j}>{j === 'Semua' ? 'Semua Jenjang' : j}</option>
                         ))}
                       </select>
                       <input
@@ -818,51 +1004,62 @@ export const KaderisasiLinktreeTab: React.FC<KaderisasiLinktreeTabProps> = ({
                         value={item.url}
                         onChange={(e) => updateLinkField(idx, 'url', e.target.value)}
                         placeholder="https://..."
-                        className="sm:col-span-2 h-8 px-2.5 rounded-lg bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-main)] font-mono text-[11px]"
+                        className="sm:col-span-4 h-8 px-2.5 rounded-lg bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-main)] font-mono text-[11px]"
                       />
                       <input
                         type="text"
                         value={item.description || ''}
                         onChange={(e) => updateLinkField(idx, 'description', e.target.value)}
                         placeholder="Keterangan singkat (opsional)"
-                        className="sm:col-span-2 h-8 px-2.5 rounded-lg bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-muted)] text-[11px]"
+                        className="sm:col-span-4 h-8 px-2.5 rounded-lg bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-muted)] text-[11px]"
                       />
                     </div>
-                    <div className="flex items-center justify-end gap-1">
-                      <button
-                        type="button"
-                        onClick={() => updateLinkField(idx, 'enabled', !item.enabled)}
-                        title={item.enabled ? 'Sembunyikan tautan' : 'Tampilkan tautan'}
-                        className="p-1.5 rounded-lg border border-[var(--border-main)] bg-[var(--bg-card)] text-[var(--text-muted)] hover:text-[var(--text-main)] cursor-pointer"
-                      >
-                        {item.enabled ? <Eye size={13} /> : <EyeOff size={13} />}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => moveLink(idx, -1)}
-                        disabled={idx === 0}
-                        title="Geser ke atas"
-                        className="p-1.5 rounded-lg border border-[var(--border-main)] bg-[var(--bg-card)] text-[var(--text-muted)] hover:text-[var(--text-main)] disabled:opacity-30 cursor-pointer"
-                      >
-                        <ArrowUp size={13} />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => moveLink(idx, 1)}
-                        disabled={idx === config.links.length - 1}
-                        title="Geser ke bawah"
-                        className="p-1.5 rounded-lg border border-[var(--border-main)] bg-[var(--bg-card)] text-[var(--text-muted)] hover:text-[var(--text-main)] disabled:opacity-30 cursor-pointer"
-                      >
-                        <ArrowDown size={13} />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => removeLink(idx)}
-                        title="Hapus tautan"
-                        className="p-1.5 rounded-lg border border-rose-500/20 bg-rose-500/10 text-rose-500 hover:bg-rose-500/20 cursor-pointer"
-                      >
-                        <Trash2 size={13} />
-                      </button>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10px] text-[var(--text-muted)]">
+                        {item.linkedDiklatId
+                          ? 'Terhubung ke Diklat internal'
+                          : item.sourceType === 'agenda'
+                            ? 'Dari Agenda Kaderisasi'
+                            : item.sourceType === 'linktree'
+                              ? 'Diimpor dari Linktree'
+                              : 'Tautan Manual'}
+                      </span>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => updateLinkField(idx, 'enabled', !item.enabled)}
+                          title={item.enabled ? 'Sembunyikan tautan' : 'Tampilkan tautan'}
+                          className="p-1.5 rounded-lg border border-[var(--border-main)] bg-[var(--bg-card)] text-[var(--text-muted)] hover:text-[var(--text-main)] cursor-pointer"
+                        >
+                          {item.enabled ? <Eye size={13} /> : <EyeOff size={13} />}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => moveLink(idx, -1)}
+                          disabled={idx === 0}
+                          title="Geser ke atas"
+                          className="p-1.5 rounded-lg border border-[var(--border-main)] bg-[var(--bg-card)] text-[var(--text-muted)] hover:text-[var(--text-main)] disabled:opacity-30 cursor-pointer"
+                        >
+                          <ArrowUp size={13} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => moveLink(idx, 1)}
+                          disabled={idx === config.links.length - 1}
+                          title="Geser ke bawah"
+                          className="p-1.5 rounded-lg border border-[var(--border-main)] bg-[var(--bg-card)] text-[var(--text-muted)] hover:text-[var(--text-main)] disabled:opacity-30 cursor-pointer"
+                        >
+                          <ArrowDown size={13} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => removeLink(idx)}
+                          title="Hapus tautan"
+                          className="p-1.5 rounded-lg border border-rose-500/20 bg-rose-500/10 text-rose-500 hover:bg-rose-500/20 cursor-pointer"
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </div>
                     </div>
                   </div>
                 ))}
@@ -871,13 +1068,13 @@ export const KaderisasiLinktreeTab: React.FC<KaderisasiLinktreeTabProps> = ({
               {/* Add New Link Row */}
               <div className="pt-3 border-t border-[var(--border-main)] space-y-2">
                 <p className="text-[11px] font-bold text-[var(--text-muted)]">Tambah Tautan Baru</p>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 text-xs">
                   <input
                     type="text"
                     value={newLink.label}
                     onChange={(e) => setNewLink({ ...newLink, label: e.target.value })}
                     placeholder="Contoh: Juknis LAKMUD 2026"
-                    className="h-9 px-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-[var(--text-main)]"
+                    className="sm:col-span-2 h-9 px-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-[var(--text-main)]"
                   />
                   <select
                     value={newLink.category}
@@ -886,8 +1083,19 @@ export const KaderisasiLinktreeTab: React.FC<KaderisasiLinktreeTabProps> = ({
                     }
                     className="h-9 px-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-[var(--text-main)]"
                   >
-                    {CATEGORIES.map((c) => (
+                    {LINKTREE_CATEGORIES.map((c) => (
                       <option key={c} value={c}>{c}</option>
+                    ))}
+                  </select>
+                  <select
+                    value={newLink.jenjang}
+                    onChange={(e) =>
+                      setNewLink({ ...newLink, jenjang: e.target.value as LinktreeJenjangTag })
+                    }
+                    className="h-9 px-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-[var(--text-main)]"
+                  >
+                    {LINKTREE_JENJANG_TAGS.map((j) => (
+                      <option key={j} value={j}>{j === 'Semua' ? 'Semua Jenjang' : j}</option>
                     ))}
                   </select>
                   <input
@@ -895,19 +1103,19 @@ export const KaderisasiLinktreeTab: React.FC<KaderisasiLinktreeTabProps> = ({
                     value={newLink.url}
                     onChange={(e) => setNewLink({ ...newLink, url: e.target.value })}
                     placeholder="https://..."
-                    className="sm:col-span-2 h-9 px-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-[var(--text-main)]"
+                    className="sm:col-span-4 h-9 px-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-[var(--text-main)]"
                   />
                   <input
                     type="text"
                     value={newLink.description}
                     onChange={(e) => setNewLink({ ...newLink, description: e.target.value })}
                     placeholder="Deskripsi singkat (opsional)"
-                    className="h-9 px-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-[var(--text-main)]"
+                    className="sm:col-span-2 h-9 px-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-[var(--text-main)]"
                   />
                   <button
                     type="button"
                     onClick={handleAddLink}
-                    className="h-9 px-4 rounded-xl bg-[var(--bg-app)] hover:bg-emerald-500/10 border border-emerald-500/40 text-emerald-600 dark:text-emerald-400 text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                    className="sm:col-span-2 h-9 px-4 rounded-xl bg-[var(--bg-app)] hover:bg-emerald-500/10 border border-emerald-500/40 text-emerald-600 dark:text-emerald-400 text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
                   >
                     <Plus size={14} />
                     <span>Tambah Tautan</span>
@@ -918,6 +1126,77 @@ export const KaderisasiLinktreeTab: React.FC<KaderisasiLinktreeTabProps> = ({
           </div>
         )}
       </div>
+
+      {/* QR Code & WhatsApp Share Modal */}
+      {isQrModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/80 backdrop-blur-sm">
+          <div className="w-full max-w-md bg-[var(--bg-card)] border border-[var(--border-main)] rounded-3xl overflow-hidden shadow-2xl">
+            <div className="flex items-center justify-between px-5 py-4 border-b border-[var(--border-main)] bg-[var(--bg-app)]/40">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <QrCode size={18} className="text-emerald-500 shrink-0" />
+                <div className="min-w-0">
+                  <h3 className="text-sm font-black text-[var(--text-main)]">
+                    QR Hub Linktree Kaderisasi
+                  </h3>
+                  <p className="text-[11px] text-[var(--text-muted)] truncate">
+                    Cocok dicetak pada pamflet &amp; spanduk kegiatan diklat
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsQrModalOpen(false)}
+                className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-main)] cursor-pointer"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="p-6 flex flex-col items-center text-center space-y-4">
+              <div
+                ref={qrContainerRef}
+                className="p-4 bg-white rounded-3xl border-4 border-emerald-500/35 shadow-lg"
+              >
+                <QRCode value={hubShareUrl} size={210} level="M" fgColor="#022c22" />
+              </div>
+
+              <div className="space-y-1 max-w-full">
+                <p className="text-sm font-bold text-[var(--text-main)]">{config.title}</p>
+                <p className="text-[11px] font-mono text-[var(--text-muted)] break-all">
+                  {hubShareUrl}
+                </p>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2 w-full pt-2 border-t border-[var(--border-main)]">
+                <button
+                  type="button"
+                  onClick={handleCopySource}
+                  className="py-2.5 px-2 rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] text-xs font-bold text-[var(--text-main)] inline-flex items-center justify-center gap-1.5 hover:border-emerald-500/40 cursor-pointer"
+                >
+                  {copiedSource ? <Check size={14} className="text-emerald-500" /> : <Copy size={14} />}
+                  <span>Salin</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCopyWhatsappSummary}
+                  className="py-2.5 px-2 rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] text-xs font-bold text-[var(--text-main)] inline-flex items-center justify-center gap-1.5 hover:border-emerald-500/40 cursor-pointer"
+                >
+                  <Share2 size={14} className="text-emerald-500" />
+                  <span>Info WA</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDownloadHubQrPng}
+                  className="py-2.5 px-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Download size={14} />
+                  <span>Unduh PNG</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

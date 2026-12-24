@@ -757,40 +757,40 @@ export const MENU_GUIDES: MenuGuideItem[] = [
     rolesLabel: 'Selain User (Anggota–Admin)',
     allowedRoles: NON_USER_ROLES,
     summary:
-      'Pusat pengembangan kaderisasi berjenjang dengan 5 tab terstruktur (Statistik & Jenjang, Manajemen Diklat, Kelulusan & Syahadah, Penugasan & Follow-Up/RTL, serta Linktree Kaderisasi dengan fitur "Tarik Isi Linktree") dan akumulasi poin keaktifan.',
+      'Pusat pengembangan kaderisasi berjenjang dengan 5 tab terkolaborasi (Statistik & Jenjang, Manajemen Diklat, Kelulusan & Syahadah, Penugasan & Follow-Up/RTL, serta Hub Linktree Kaderisasi yang terhubung ke seluruh tab).',
     overview:
-      'Modul ini mendampingi kader sejak masa pra-Makesta hingga tindak lanjut pasca-diklat (RTL) sekaligus menyediakan satu hub tautan resmi Linktree Kaderisasi untuk pendaftaran diklat, modul silabus, jadwal, dan kontak tim instruktur.',
+      'Modul ini mendampingi kader sejak masa pra-Makesta hingga tindak lanjut pasca-diklat (RTL) serta mengkolaborasikan Hub Linktree Kaderisasi langsung ke setiap tab: filter tautan per jenjang di Statistik, penerbitan tautan diklat 1 klik di Manajemen Diklat, saluran dokumen/kontak di Syahadah & RTL, hingga QR Hub dan siaran WhatsApp.',
     steps: [
-      'Buka menu Kaderisasi (/kaderisasi) dan telusuri 5 sub-menu utama di bagian atas: Statistik & Jenjang Kader, Manajemen Diklat & Pelatihan, Kelulusan & Syahadah, Penugasan & Follow-Up Kader, serta Linktree Kaderisasi.',
-      'Pada tab "Statistik & Jenjang Kader", pantau distribusi jenjang pengkaderan kader (Makesta, Lakmud, Lakut, Laknas/Latin) dan tabel pelacakan progres kader.',
-      'Pada tab "Manajemen Diklat & Pelatihan", pilih jenjang pelatihan (MAKESTA, LAKMUD, LAKUT, atau Non-Formal/CBP-KPP) untuk mempelajari modul kurikulum dan klik "Tandai Selesai" agar progres & poin skill akun bertambah.',
-      'Pada tab "Kelulusan & Syahadah", periksa daftar sertifikat atau status kelulusan diklat yang tercatat maupun hubungkan dengan bukti sertifikat resmi pada Data Anggota.',
-      'Pada tab "Penugasan & Follow-Up Kader", catat atau pantau Rencana Tindak Lanjut (RTL) / penugasan kader pasca-diklat beserta tenggat waktunya.',
-      'Pada tab "Linktree Kaderisasi", gunakan filter kategori (Semua, Pendaftaran, Dokumen & Modul, Jadwal & Info, Media Sosial, Kontak) untuk membuka tautan resmi tim instruktur. Khusus Admin/Developer: masukkan URL Linktree resmi (misal https://linktr.ee/kaderisasikabcirebon) lalu klik "Tarik Isi Linktree" untuk mengimpor judul, handle, bio, avatar, dan seluruh daftar tautan secara otomatis, ubah tema/gaya tombol, tambah/urutkan link manual, lalu simpan.',
+      'Buka menu Kaderisasi (/kaderisasi) — Anda juga dapat langsung menuju Hub Linktree via pintasan ikon Linktree di header kanan atas atau tautan /kaderisasi?tab=linktree.',
+      'Pada tab "Statistik & Jenjang Kader", klik kartu jenjang (MAKESTA, LAKMUD, LAKUT, LAKNAS) untuk memfilter tabel kader sekaligus memunculkan tautan Linktree relevan pada panel "Linktree Terkait" di sebelah kanan.',
+      'Pada tab "Manajemen Diklat & Pelatihan", kelola daftar kegiatan diklat dan peserta. Admin/Developer dapat menekan "Terbitkan ke Linktree" pada detail diklat untuk mempublikasikan form pendaftaran atau link Presensi QR Agenda ke Hub Linktree, serta klik "Info WA" untuk menyalin pengumuman lengkap.',
+      'Pada tab "Kelulusan & Syahadah" maupun "Penugasan & Follow-Up Kader", gunakan bilah "Saluran Informasi Linktree" di bagian bawah untuk mengakses cepat panduan syahadah, formulir RTL, grup alumni, atau menyalin pesan informasi ke WhatsApp.',
+      'Pada tab "Linktree Kaderisasi", gunakan filter kategori dan filter jenjang (Semua Jenjang, MAKESTA, LAKMUD, LAKUT, LAKNAS) untuk mencari tautan, klik "QR Hub" untuk mengunduh gambar QR poster, atau klik "Buka Detail ..." pada kartu tautan diklat internal untuk langsung kembali ke detail kegiatan.',
+      'Khusus Admin/Developer di tab "Linktree Kaderisasi": masukkan URL Linktree resmi (https://linktr.ee/...) lalu klik "Tarik Isi Linktree", atau tekan "Tarik Diklat & Agenda Internal" untuk menyinkronkan otomatis kegiatan diklat & agenda kaderisasi internal lalu klik Simpan.',
     ],
     features: [
       {
-        name: 'Tab Statistik & Pelacakan Jenjang',
+        name: 'Kolaborasi Lintas-Tab Linktree & Diklat',
         detail:
-          'Menampilkan ringkasan grafik dan tabel pelacakan sebaran tingkat pengkaderan di wilayah Kabupaten Cirebon.',
+          'Setiap diklat dapat diterbitkan langsung ke Linktree dengan tombol "Terbitkan ke Linktree", sedangkan tab Statistik, Syahadah, dan Follow-Up RTL otomatis menampilkan tautan Linktree yang relevan sesuai jenjang.',
       },
       {
-        name: 'Tab Manajemen Diklat & Kurikulum Mandiri',
+        name: 'Tarik Diklat & Agenda Internal + Tarik Isi Linktree',
         detail:
-          'Silabus terstruktur per jenjang yang melacak persentase materi selesai secara persisten dan menyumbang poin keaktifan kader.',
+          'Menyatukan impor otomatis dari URL linktr.ee eksternal sekaligus sinkronisasi satu klik dari jadwal Diklat & Agenda Presensi QR internal Caruban CORE.',
       },
       {
-        name: 'Tab Kelulusan & Syahadah serta Penugasan RTL',
+        name: 'QR Hub PNG & Salin Info WhatsApp',
         detail:
-          'Mencatat status syahadah peserta diklat dan memastikan kader menuntaskan proyek Rencana Tindak Lanjut pasca-pelatihan.',
+          'Menyediakan generator QR Code Hub Linktree siap unduh PNG untuk pamflet kegiatan serta format pesan WhatsApp siap tempel yang menggabungkan info diklat dan tautan resmi.',
       },
       {
-        name: 'Tab Linktree Kaderisasi & Tarik Isi Linktree',
+        name: 'Kelulusan, Syahadah PDF & Penugasan RTL',
         detail:
-          'Menyatukan seluruh tautan pendaftaran diklat dan modul dalam kartu interaktif bergaya Linktree lengkap dengan tema warna (Emerald, Teal, Midnight, Amber, Rose), filter kategori, dan sinkronisasi otomatis dari URL linktr.ee melalui endpoint server yang aman.',
+          'Mencatat status kelulusan, menerbitkan Syahadah PDF otomatis, dan memantau proyeksi penugasan kader pasca-diklat.',
       },
     ],
-    tips: 'Saat menyinkronkan ulang Linktree Kaderisasi melalui tombol "Tarik Isi Linktree", pastikan URL memakai format https://linktr.ee/... dan simpan perubahan setelah meninjau hasil tarikannya.',
+    tips: 'Gunakan tombol "Terbitkan ke Linktree" di tab Manajemen Diklat saat membuka pendaftaran diklat baru agar formulir pendaftaran langsung muncul baik di detail diklat maupun di Hub Linktree dan Statistik Jenjang.',
   },
   {
     id: 'beasiswa',
@@ -1743,20 +1743,25 @@ export const FORM_GUIDES: FormGuideItem[] = [
     ],
   },
   {
-    title: 'Formulir Tarik Isi & Editor Linktree Kaderisasi (/kaderisasi)',
+    title: 'Formulir Kolaborasi & Editor Linktree Kaderisasi (/kaderisasi)',
     route: '/kaderisasi',
     description:
-      'Digunakan Admin/Developer pada tab Linktree Kaderisasi untuk menyinkronkan otomatis tautan pendaftaran dan modul diklat.',
+      'Digunakan Admin/Developer untuk menyinkronkan Linktree eksternal, menerbitkan Diklat internal ke Linktree, dan menandai target jenjang tiap tautan.',
     fields: [
       {
-        name: 'URL Sumber & Tarik Isi Linktree',
+        name: 'Tarik Isi Linktree & Tarik Diklat Internal',
         instruction:
-          'Masukkan alamat resmi https://linktr.ee/... lalu klik "Tarik Isi Linktree" untuk mengambil judul, bio, foto profil, dan seluruh daftar tautan aktif secara otomatis.',
+          'Masukkan URL resmi https://linktr.ee/... lalu klik "Tarik Isi Linktree", atau tekan "Tarik Diklat & Agenda Internal" untuk menarik tautan Presensi QR & jadwal diklat aktif ke daftar Linktree.',
       },
       {
-        name: 'Tema Tampilan, Kategori & Simpan Konfigurasi',
+        name: 'Terbitkan ke Linktree (dari Detail Diklat)',
         instruction:
-          'Pilih tema warna, gaya tombol (Rounded/Pill/Soft), sesuaikan kategori tiap tautan (Pendaftaran, Dokumen & Modul, Jadwal & Info, Media Sosial, Kontak), lalu klik Simpan Perubahan.',
+          'Pada tab Manajemen Diklat, klik "Terbitkan ke Linktree" lalu isi Label Tombol, Kategori, dan URL Form Pendaftaran atau klik "Gunakan Link Presensi QR Agenda".',
+      },
+      {
+        name: 'Kategori, Tag Jenjang & QR Hub',
+        instruction:
+          'Atur kategori dan tag jenjang (Semua Jenjang/MAKESTA/LAKMUD/LAKUT/LAKNAS) agar tautan muncul otomatis di tab Statistik & Syahadah/RTL yang sesuai, lalu klik Simpan atau unduh QR Hub.',
       },
     ],
   },
@@ -1768,8 +1773,8 @@ export const FAQ_ITEMS = [
     a: 'Pilih produk lalu klik Checkout, isi data pembeli dan metode pengiriman, kemudian pilih salah satu kanal pembayaran yang tersedia (QRIS, Transfer Bank, E-Wallet, COD, atau Bayar Tunai saat Ambil). Jika kanal pembayaran belum terisi atau perlu diperbarui, Admin/Developer dapat membukanya melalui tombol "Pengaturan Pembayaran" di header Marketplace (/marketplace). Setelah pesanan masuk, Penjual/Admin/Developer bisa memverifikasi pembayaran manual di tab "Pesanan Masuk" dan mencetak Nota Digital Siap LPJ.',
   },
   {
-    q: 'Bagaimana cara menggunakan fitur "Tarik Isi Linktree" pada tab Linktree Kaderisasi?',
-    a: 'Buka menu Pengembangan Kader (/kaderisasi), pilih tab ke-5 "Linktree Kaderisasi", lalu (khusus Admin/Developer) masukkan tautan https://linktr.ee/... pada kotak Sumber Linktree dan klik "Tarik Isi Linktree". Sistem akan mengambil judul, bio, avatar, serta seluruh daftar tautan ke preview dan editor secara otomatis—jangan lupa klik Simpan Perubahan.',
+    q: 'Bagaimana cara kerja kolaborasi Linktree dengan tab Kaderisasi lainnya (/kaderisasi)?',
+    a: 'Hub Linktree Kaderisasi kini terhubung ke seluruh tab di menu Pengembangan Kader (/kaderisasi): Admin/Developer bisa menekan "Terbitkan ke Linktree" dari detail Diklat di tab Manajemen Diklat atau menekan "Tarik Diklat & Agenda Internal" serta "Tarik Isi Linktree" di tab Linktree. Tautan yang diberi tag jenjang akan otomatis muncul di panel Linktree Terkait pada tab Statistik Jenjang, tab Syahadah, hingga tab Penugasan RTL, lengkap dengan tombol "QR Hub" (unduh PNG) dan "Info WA".',
   },
   {
     q: 'Mengapa pada kartu atau daftar Master PK hanya susunan kepengurusan yang tampil (tanpa konsideran Menimbang/Mengetahui) & bagaimana membuka Pratinjau SP?',

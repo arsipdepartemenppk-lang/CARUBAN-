@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
   TrendingUp,
   Calendar,
@@ -21,11 +21,15 @@ import {
   GraduationCap,
   FileDown,
   Link2,
+  ExternalLink,
+  Share2,
+  Copy,
 } from 'lucide-react';
 import { KaderisasiLinktreeTab } from '../components/kaderisasi/KaderisasiLinktreeTab';
 import {
   PageHeaderToolbar,
   HeaderIconLink,
+  HeaderIconButton,
 } from '../components/PageHeaderActions';
 import {
   collection,
@@ -38,10 +42,30 @@ import {
   updateDoc,
   deleteDoc,
   doc,
+  setDoc,
   limit,
 } from 'firebase/firestore';
 import { db, auth } from '../firebase';
 import { handleFirestoreError, OperationType } from '../utils/firebaseUtils';
+import { safeLocalStorage } from '../utils/safeStorage';
+import {
+  DEFAULT_LINKTREE_CONFIG,
+  KaderisasiLinktreeConfig,
+  LINKTREE_CATEGORIES,
+  LINKTREE_DOC_ID,
+  LINKTREE_DOC_PATH,
+  LINKTREE_STORAGE_KEY,
+  LinktreeCategory,
+  buildFirestoreLinktreePayload,
+  buildKaderisasiWhatsappShareText,
+  buildLinktreeItemFromDiklat,
+  getLinksForDiklat,
+  getLinksForJenjang,
+  isSafeExternalUrl,
+  normalizeLinktreeConfig,
+  normalizeUrlInput,
+  upsertLinkInConfig,
+} from '../utils/kaderisasiLinktreeCollab';
 import { useFirebase } from '../components/FirebaseProvider';
 import { useToast } from '../components/Toast';
 import { isAdminOrDeveloper, isPKOrAbove, isPROrAbove } from '../utils/rbac';
@@ -197,9 +221,27 @@ const PengembanganKader: React.FC = () => {
   const { user, role } = useFirebase();
   const { showToast } = useToast();
   const canEditDatabase = isAdminOrDeveloper(role);
+  const [searchParams, setSearchParams] = useSearchParams();
 
-  const [activeTab, setActiveTab] = useState<SubMenuTab>('statistik');
+  const [activeTab, setActiveTab] = useState<SubMenuTab>(() => {
+    const t = searchParams.get('tab');
+    if (t === 'diklat' || t === 'syahadah' || t === 'penugasan' || t === 'linktree') {
+      return t;
+    }
+    return 'statistik';
+  });
   const [loading, setLoading] = useState(true);
+
+  const handleChangeTab = (tab: SubMenuTab) => {
+    setActiveTab(tab);
+    const nextParams = new URLSearchParams(searchParams);
+    if (tab === 'statistik') {
+      nextParams.delete('tab');
+    } else {
+      nextParams.set('tab', tab);
+    }
+    setSearchParams(nextParams, { replace: true });
+  };
 
   // Core Data States (connected cleanly to existing Caruban CORE collections)
   const [members, setMembers] = useState<MemberRecord[]>([]);
@@ -208,6 +250,16 @@ const PengembanganKader: React.FC = () => {
   const [manualPenugasan, setManualPenugasan] = useState<PenugasanManual[]>([]);
   const [kaderisasiAgendas, setKaderisasiAgendas] = useState<any[]>([]);
   const [attendances, setAttendances] = useState<any[]>([]);
+  const [linktreeConfig, setLinktreeConfig] = useState<KaderisasiLinktreeConfig>(() => {
+    try {
+      const cached = safeLocalStorage.getItem(LINKTREE_STORAGE_KEY);
+      if (cached) return normalizeLinktreeConfig(JSON.parse(cached));
+    } catch {
+      // ignore invalid cache
+    }
+    return DEFAULT_LINKTREE_CONFIG;
+  });
+  const [loadingLinktree, setLoadingLinktree] = useState(true);
 
   // Filters
   const [statFilterJenjang, setStatFilterJenjang] = useState<'Semua' | FormalJenjang | 'Belum Kaderisasi'>('Semua');
@@ -265,6 +317,19 @@ const PengembanganKader: React.FC = () => {
 
   const [isSaving, setIsSaving] = useState(false);
   const [isExportingBatch, setIsExportingBatch] = useState(false);
+  const [publishModalDiklat, setPublishModalDiklat] = useState<DiklatEvent | null>(null);
+  const [publishForm, setPublishForm] = useState<{
+    label: string;
+    url: string;
+    description: string;
+    category: LinktreeCategory;
+  }>({
+    label: '',
+    url: '',
+    description: '',
+    category: 'Pendaftaran',
+  });
+  const [isPublishingLinktree, setIsPublishingLinktree] = useState(false);
 
   // Subscriptions & reference loads
   useEffect(() => {
@@ -374,9 +439,26 @@ const PengembanganKader: React.FC = () => {
       })
       .catch((err) => console.warn('Attendances load notice:', err));
 
+    const unsubLinktree = onSnapshot(
+      doc(db, LINKTREE_DOC_PATH, LINKTREE_DOC_ID),
+      (snap) => {
+        if (snap.exists()) {
+          const normalized = normalizeLinktreeConfig(snap.data());
+          setLinktreeConfig(normalized);
+          safeLocalStorage.setItem(LINKTREE_STORAGE_KEY, JSON.stringify(normalized));
+        }
+        setLoadingLinktree(false);
+      },
+      (err) => {
+        console.warn('Linktree config sync notice:', err);
+        setLoadingLinktree(false);
+      }
+    );
+
     return () => {
       cancelled = true;
       unsubKaderisasi();
+      unsubLinktree();
     };
   }, [user, role]);
 
@@ -449,6 +531,37 @@ const PengembanganKader: React.FC = () => {
       return titleA && titleB && (titleA.includes(titleB) || titleB.includes(titleA));
     });
   }, [activeDiklat, attendances]);
+
+  // Collaboration Linktree Derived Lists
+  const activeLinktreeCount = useMemo(
+    () =>
+      linktreeConfig.links.filter((l) => l.enabled && isSafeExternalUrl(l.url)).length,
+    [linktreeConfig.links]
+  );
+
+  const statLinktreeLinks = useMemo(
+    () => getLinksForJenjang(linktreeConfig.links, statFilterJenjang),
+    [linktreeConfig.links, statFilterJenjang]
+  );
+
+  const activeDiklatLinktreeLinks = useMemo(
+    () =>
+      activeDiklat ? getLinksForDiklat(linktreeConfig.links, activeDiklat) : [],
+    [linktreeConfig.links, activeDiklat]
+  );
+
+  const syahadahAndRtlLinktreeLinks = useMemo(
+    () =>
+      linktreeConfig.links.filter(
+        (l) =>
+          l.enabled &&
+          isSafeExternalUrl(l.url) &&
+          (l.category === 'Dokumen & Modul' ||
+            l.category === 'Jadwal & Info' ||
+            l.category === 'Kontak')
+      ),
+    [linktreeConfig.links]
+  );
 
   // 3. Kelulusan & Syahadah (gabungan peserta diklat + anggota berstatus 'Lulus' di Firestore)
   const syahadahCandidates = useMemo(() => {
@@ -1034,6 +1147,133 @@ const PengembanganKader: React.FC = () => {
     }
   };
 
+  const saveLinktreeConfigToFirestore = async (
+    nextConfig: KaderisasiLinktreeConfig
+  ): Promise<boolean> => {
+    if (!canEditDatabase || !user?.uid) {
+      showToast('Hanya Admin/Developer yang dapat memperbarui Hub Linktree resmi.', 'error');
+      return false;
+    }
+    try {
+      const payload = buildFirestoreLinktreePayload(nextConfig, user.uid);
+      await setDoc(doc(db, LINKTREE_DOC_PATH, LINKTREE_DOC_ID), payload);
+      const savedConfig = normalizeLinktreeConfig(payload);
+      setLinktreeConfig(savedConfig);
+      safeLocalStorage.setItem(LINKTREE_STORAGE_KEY, JSON.stringify(savedConfig));
+      return true;
+    } catch (error) {
+      try {
+        handleFirestoreError(
+          error,
+          OperationType.WRITE,
+          `${LINKTREE_DOC_PATH}/${LINKTREE_DOC_ID}`,
+          auth
+        );
+      } catch (formatted: any) {
+        let msg = 'Gagal menyimpan pembaruan ke Linktree Kaderisasi.';
+        try {
+          const parsed = JSON.parse(formatted.message);
+          if (parsed.userFriendlyMessage) msg = parsed.userFriendlyMessage;
+        } catch {
+          // keep fallback
+        }
+        showToast(msg, 'error');
+      }
+      return false;
+    }
+  };
+
+  const openPublishDiklatToLinktree = (diklat: DiklatEvent) => {
+    const origin =
+      typeof window !== 'undefined' ? window.location.origin : 'https://caruban.app';
+    const existingDirect = linktreeConfig.links.find(
+      (l) => l.linkedDiklatId === diklat.id
+    );
+    const defaultUrl =
+      existingDirect?.url ||
+      (diklat.linkedAgendaId
+        ? `${origin}/presensi/public/${diklat.linkedAgendaId}`
+        : '');
+    setPublishForm({
+      label: existingDirect?.label || `[${diklat.jenjang}] Daftar: ${diklat.namaDiklat}`,
+      url: defaultUrl,
+      description:
+        existingDirect?.description ||
+        [diklat.tanggal, diklat.lokasi, diklat.penyelenggara]
+          .filter(Boolean)
+          .join(' · '),
+      category: existingDirect?.category || 'Pendaftaran',
+    });
+    setPublishModalDiklat(diklat);
+  };
+
+  const handleConfirmPublishToLinktree = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!publishModalDiklat) return;
+    const origin =
+      typeof window !== 'undefined' ? window.location.origin : 'https://caruban.app';
+    const normalizedUrl = normalizeUrlInput(publishForm.url, origin);
+    if (!isSafeExternalUrl(normalizedUrl)) {
+      showToast('Masukkan URL tautan yang valid (contoh: https://forms.gle/...).', 'error');
+      return;
+    }
+    setIsPublishingLinktree(true);
+    try {
+      const item = buildLinktreeItemFromDiklat({
+        diklat: publishModalDiklat,
+        url: normalizedUrl,
+        label: publishForm.label,
+        description: publishForm.description,
+        category: publishForm.category,
+      });
+      const { nextConfig, mode } = upsertLinkInConfig(linktreeConfig, item);
+      const ok = await saveLinktreeConfigToFirestore(nextConfig);
+      if (ok) {
+        showToast(
+          mode === 'updated'
+            ? 'Tautan Diklat di Hub Linktree berhasil diperbarui.'
+            : 'Diklat berhasil diterbitkan ke Hub Linktree Kaderisasi.',
+          'success'
+        );
+        setPublishModalDiklat(null);
+      }
+    } finally {
+      setIsPublishingLinktree(false);
+    }
+  };
+
+  const handleCopyLinkUrl = async (url: string, label?: string) => {
+    try {
+      await navigator.clipboard.writeText(url);
+      showToast(
+        label ? `Tautan "${label}" berhasil disalin.` : 'Tautan berhasil disalin.',
+        'success'
+      );
+    } catch {
+      showToast('Gagal menyalin tautan.', 'error');
+    }
+  };
+
+  const handleCopyWhatsappBroadcast = async (
+    diklat?: DiklatEvent,
+    sectionLabel?: string
+  ) => {
+    const origin =
+      typeof window !== 'undefined' ? window.location.origin : 'https://caruban.app';
+    const text = buildKaderisasiWhatsappShareText({
+      config: linktreeConfig,
+      hubUrl: `${origin}/kaderisasi?tab=linktree`,
+      diklat,
+      sectionLabel,
+    });
+    try {
+      await navigator.clipboard.writeText(text);
+      showToast('Info & tautan Linktree siap dibagikan ke WhatsApp!', 'success');
+    } catch {
+      showToast('Gagal menyalin pesan WhatsApp.', 'error');
+    }
+  };
+
   const subMenus: { id: SubMenuTab; label: string; shortLabel: string; icon: any }[] = [
     { id: 'statistik', label: 'Statistik & Jenjang Kader', shortLabel: 'Statistik & Jenjang', icon: TrendingUp },
     { id: 'diklat', label: 'Manajemen Diklat & Pelatihan', shortLabel: 'Manajemen Diklat', icon: Calendar },
@@ -1079,6 +1319,14 @@ const PengembanganKader: React.FC = () => {
               label="Presensi QR Pertemuan"
               tone="emerald"
             />
+            <HeaderIconButton
+              icon={<Link2 size={17} />}
+              label="Hub Linktree Kaderisasi"
+              tone={activeTab === 'linktree' ? 'primary-emerald' : 'emerald'}
+              badge={activeLinktreeCount}
+              active={activeTab === 'linktree'}
+              onClick={() => handleChangeTab('linktree')}
+            />
           </PageHeaderToolbar>
         </header>
 
@@ -1086,7 +1334,7 @@ const PengembanganKader: React.FC = () => {
           <ReadOnlyBanner role={role} moduleName="Jalur Kader Formal" />
         )}
 
-        {/* 4 Focused Sub-Menu Navigation */}
+        {/* 5 Focused Sub-Menu Navigation */}
         <nav
           aria-label="Sub-menu Kaderisasi Formal"
           className="flex items-center gap-6 border-b border-[var(--border-main)] overflow-x-auto no-scrollbar"
@@ -1098,7 +1346,7 @@ const PengembanganKader: React.FC = () => {
               <button
                 key={tab.id}
                 type="button"
-                onClick={() => setActiveTab(tab.id)}
+                onClick={() => handleChangeTab(tab.id)}
                 className={cn(
                   'pb-2.5 text-xs font-bold transition-colors inline-flex items-center gap-1.5 whitespace-nowrap border-b-2 -mb-[1px] cursor-pointer shrink-0',
                   isActive
@@ -1257,13 +1505,60 @@ const PengembanganKader: React.FC = () => {
                   </div>
                 </div>
 
-                <Link
-                  to="/perpustakaan"
-                  className="w-full py-2.5 px-4 rounded-xl bg-emerald-600/10 border border-emerald-500/30 text-emerald-400 text-xs font-bold hover:bg-emerald-600/20 transition-colors flex items-center justify-center gap-2"
-                >
-                  <BookOpen size={14} />
-                  Unduh Modul Aswaja & Ke-NU-an di Perpustakaan
-                </Link>
+                <div className="space-y-2.5 pt-2 border-t border-[var(--border-main)]">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold text-[var(--text-main)] flex items-center gap-1.5">
+                      <Link2 size={13} className="text-emerald-500 shrink-0" />
+                      <span>
+                        Linktree Terkait ({statFilterJenjang === 'Semua' ? 'Semua Jenjang' : statFilterJenjang})
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleChangeTab('linktree')}
+                      className="text-[11px] font-semibold text-emerald-500 hover:underline whitespace-nowrap cursor-pointer"
+                    >
+                      Kelola Linktree →
+                    </button>
+                  </div>
+
+                  {statLinktreeLinks.length === 0 ? (
+                    <p className="text-[11px] text-[var(--text-muted)]">
+                      Belum ada tautan aktif di Linktree Kaderisasi untuk filter ini.
+                    </p>
+                  ) : (
+                    <div className="space-y-1.5">
+                      {statLinktreeLinks.slice(0, 3).map((linkItem) => (
+                        <a
+                          key={linkItem.id}
+                          href={linkItem.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] hover:border-emerald-500/40 text-xs transition-colors group"
+                        >
+                          <div className="min-w-0">
+                            <p className="font-semibold text-[var(--text-main)] truncate group-hover:text-emerald-500 transition-colors">
+                              {linkItem.label}
+                            </p>
+                            <p className="text-[10px] text-[var(--text-muted)] truncate">
+                              {linkItem.category}
+                              {linkItem.jenjang && linkItem.jenjang !== 'Semua' ? ` · ${linkItem.jenjang}` : ''}
+                            </p>
+                          </div>
+                          <ExternalLink size={13} className="text-[var(--text-muted)] group-hover:text-emerald-500 shrink-0" />
+                        </a>
+                      ))}
+                    </div>
+                  )}
+
+                  <Link
+                    to="/perpustakaan"
+                    className="w-full py-2 px-3 rounded-xl bg-emerald-600/10 border border-emerald-500/30 text-emerald-500 dark:text-emerald-400 text-xs font-bold hover:bg-emerald-600/20 transition-colors flex items-center justify-center gap-2"
+                  >
+                    <BookOpen size={14} />
+                    Unduh Modul Aswaja & Ke-NU-an di Perpustakaan
+                  </Link>
+                </div>
               </div>
             </div>
 
@@ -1521,19 +1816,120 @@ const PengembanganKader: React.FC = () => {
                             <button
                               type="button"
                               onClick={() => setIsPesertaModalOpen(true)}
-                              className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5 whitespace-nowrap"
+                              className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
                             >
                               <Plus size={14} /> Daftarkan Peserta
                             </button>
                           )}
+                          {canEditDatabase && (
+                            <button
+                              type="button"
+                              onClick={() => openPublishDiklatToLinktree(activeDiklat)}
+                              className="px-3.5 py-2 rounded-xl bg-emerald-500/12 border border-emerald-500/30 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                            >
+                              <Link2 size={14} /> Terbitkan ke Linktree
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleCopyWhatsappBroadcast(
+                                activeDiklat,
+                                'Undangan & Tautan Resmi Diklat Kaderisasi'
+                              )
+                            }
+                            className="px-3 py-2 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-xs font-semibold text-[var(--text-main)] hover:border-emerald-500/40 flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                          >
+                            <Share2 size={14} className="text-emerald-500" />
+                            Info WA
+                          </button>
                           <Link
                             to="/presensi"
-                            className="px-3.5 py-2 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-xs font-semibold text-[var(--text-main)] hover:border-emerald-500/40 flex items-center gap-1.5 whitespace-nowrap"
+                            className="px-3 py-2 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-xs font-semibold text-[var(--text-main)] hover:border-emerald-500/40 flex items-center gap-1.5 whitespace-nowrap"
                           >
                             <QrCode size={14} className="text-emerald-500" />
                             Presensi QR
                           </Link>
                         </div>
+                      </div>
+
+                      {/* Kolaborasi Linktree Khusus Diklat Ini */}
+                      <div className="p-3.5 rounded-xl bg-[var(--bg-app)]/70 border border-[var(--border-main)] space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 text-xs font-bold text-[var(--text-main)]">
+                            <Link2 size={14} className="text-emerald-500 shrink-0" />
+                            <span>
+                              Tautan Linktree Terkait ({activeDiklat.jenjang})
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleChangeTab('linktree')}
+                            className="text-[11px] font-semibold text-emerald-500 hover:underline cursor-pointer whitespace-nowrap"
+                          >
+                            Buka Hub Linktree →
+                          </button>
+                        </div>
+
+                        {activeDiklatLinktreeLinks.length === 0 ? (
+                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
+                            <span>
+                              Belum ada tombol pendaftaran atau modul Linktree yang terhubung ke {activeDiklat.namaDiklat}.
+                            </span>
+                            {canEditDatabase && (
+                              <button
+                                type="button"
+                                onClick={() => openPublishDiklatToLinktree(activeDiklat)}
+                                className="font-bold text-emerald-500 hover:underline text-left sm:text-right whitespace-nowrap cursor-pointer"
+                              >
+                                + Publikasikan ke Linktree
+                              </button>
+                            )}
+                          </div>
+                        ) : (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            {activeDiklatLinktreeLinks.slice(0, 4).map((lt) => (
+                              <div
+                                key={lt.id}
+                                className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-[var(--bg-card)] border border-[var(--border-main)] text-xs"
+                              >
+                                <a
+                                  href={lt.url}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="min-w-0 flex-1 group"
+                                >
+                                  <p className="font-semibold text-[var(--text-main)] truncate group-hover:text-emerald-500 transition-colors">
+                                    {lt.label}
+                                  </p>
+                                  <p className="text-[10px] text-[var(--text-muted)] truncate">
+                                    {lt.category}
+                                    {lt.linkedDiklatId === activeDiklat.id ? ' · Terhubung Langsung' : ''}
+                                  </p>
+                                </a>
+                                <div className="flex items-center gap-1 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleCopyLinkUrl(lt.url, lt.label)}
+                                    title="Salin Tautan"
+                                    className="p-1.5 rounded-md text-[var(--text-muted)] hover:text-emerald-500 hover:bg-[var(--bg-app)] cursor-pointer"
+                                  >
+                                    <Copy size={12} />
+                                  </button>
+                                  <a
+                                    href={lt.url}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    title="Buka Tautan"
+                                    className="p-1.5 rounded-md text-[var(--text-muted)] hover:text-emerald-500 hover:bg-[var(--bg-app)]"
+                                  >
+                                    <ExternalLink size={12} />
+                                  </a>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
                       </div>
 
                       {/* Daftar Hadir Khusus Peserta Diklat */}
@@ -1599,7 +1995,7 @@ const PengembanganKader: React.FC = () => {
                                       <button
                                         type="button"
                                         onClick={() => {
-                                          setActiveTab('syahadah');
+                                          handleChangeTab('syahadah');
                                           setSyahadahFilterDiklat(activeDiklat.id);
                                         }}
                                         className="text-xs font-semibold text-emerald-400 hover:underline"
@@ -1721,7 +2117,7 @@ const PengembanganKader: React.FC = () => {
                           Belum ada data peserta diklat. Daftarkan peserta terlebih dahulu pada sub-menu{' '}
                           <button
                             type="button"
-                            onClick={() => setActiveTab('diklat')}
+                            onClick={() => handleChangeTab('diklat')}
                             className="text-emerald-400 underline font-semibold"
                           >
                             Manajemen Diklat
@@ -1795,6 +2191,54 @@ const PengembanganKader: React.FC = () => {
                 </table>
               </div>
             </div>
+
+            {/* Saluran Info Syahadah & Panduan di Linktree */}
+            {syahadahAndRtlLinktreeLinks.length > 0 && (
+              <div className="p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-main)] flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                <div className="space-y-1">
+                  <p className="text-xs font-bold text-[var(--text-main)] flex items-center gap-1.5">
+                    <Link2 size={14} className="text-emerald-500 shrink-0" />
+                    <span>Saluran Informasi Syahadah, Dokumen &amp; Kontak Resmi (Linktree)</span>
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                    {syahadahAndRtlLinktreeLinks.slice(0, 4).map((lt) => (
+                      <a
+                        key={lt.id}
+                        href={lt.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="px-2.5 py-1 rounded-lg bg-[var(--bg-app)] border border-[var(--border-main)] hover:border-emerald-500/40 text-[11px] font-semibold text-[var(--text-main)] inline-flex items-center gap-1.5 transition-colors"
+                      >
+                        <span className="truncate max-w-[200px]">{lt.label}</span>
+                        <ExternalLink size={11} className="text-emerald-500 shrink-0" />
+                      </a>
+                    ))}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleCopyWhatsappBroadcast(
+                        undefined,
+                        'Informasi Kelulusan, Syahadah & Panduan Kader (Linktree Resmi)'
+                      )
+                    }
+                    className="h-8 px-3 rounded-lg border border-[var(--border-main)] bg-[var(--bg-app)] text-[11px] font-semibold text-[var(--text-main)] inline-flex items-center gap-1.5 hover:border-emerald-500/40 whitespace-nowrap cursor-pointer"
+                  >
+                    <Share2 size={12} className="text-emerald-500" />
+                    <span>Salin Info WA</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleChangeTab('linktree')}
+                    className="h-8 px-3 rounded-lg bg-emerald-600/12 border border-emerald-500/30 text-emerald-600 dark:text-emerald-400 text-[11px] font-bold hover:bg-emerald-600/20 whitespace-nowrap cursor-pointer"
+                  >
+                    Hub Linktree →
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         )}
 
@@ -1989,12 +2433,72 @@ const PengembanganKader: React.FC = () => {
                 </table>
               </div>
             </div>
+
+            {/* Kolaborasi Saluran RTL & Koordinasi Alumni via Linktree */}
+            {syahadahAndRtlLinktreeLinks.length > 0 && (
+              <div className="p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-main)] flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                <div className="space-y-1">
+                  <p className="text-xs font-bold text-[var(--text-main)] flex items-center gap-1.5">
+                    <Link2 size={14} className="text-emerald-500 shrink-0" />
+                    <span>Akses Cepat Linktree untuk Koordinasi RTL, Grup Alumni &amp; Formulir Lanjut</span>
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                    {syahadahAndRtlLinktreeLinks.slice(0, 4).map((lt) => (
+                      <a
+                        key={lt.id}
+                        href={lt.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="px-2.5 py-1 rounded-lg bg-[var(--bg-app)] border border-[var(--border-main)] hover:border-emerald-500/40 text-[11px] font-semibold text-[var(--text-main)] inline-flex items-center gap-1.5 transition-colors"
+                      >
+                        <span className="truncate max-w-[200px]">{lt.label}</span>
+                        <ExternalLink size={11} className="text-emerald-500 shrink-0" />
+                      </a>
+                    ))}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleCopyWhatsappBroadcast(
+                        undefined,
+                        'Tindak Lanjut (RTL) & Penugasan Alumni Kaderisasi'
+                      )
+                    }
+                    className="h-8 px-3 rounded-lg border border-[var(--border-main)] bg-[var(--bg-app)] text-[11px] font-semibold text-[var(--text-main)] inline-flex items-center gap-1.5 hover:border-emerald-500/40 whitespace-nowrap cursor-pointer"
+                  >
+                    <Share2 size={12} className="text-emerald-500" />
+                    <span>Salin Info WA</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleChangeTab('linktree')}
+                    className="h-8 px-3 rounded-lg bg-emerald-600/12 border border-emerald-500/30 text-emerald-600 dark:text-emerald-400 text-[11px] font-bold hover:bg-emerald-600/20 whitespace-nowrap cursor-pointer"
+                  >
+                    Hub Linktree →
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         )}
 
         {/* SUB-MENU 5: LINKTREE KADERISASI */}
         {activeTab === 'linktree' && (
-          <KaderisasiLinktreeTab canEdit={canEditDatabase} userUid={user?.uid} />
+          <KaderisasiLinktreeTab
+            canEdit={canEditDatabase}
+            userUid={user?.uid}
+            sharedConfig={linktreeConfig}
+            loadingShared={loadingLinktree}
+            onSaveConfig={saveLinktreeConfigToFirestore}
+            diklatList={diklatList}
+            kaderisasiAgendas={kaderisasiAgendas}
+            onSelectDiklat={(diklatId) => {
+              setSelectedDiklatId(diklatId);
+              handleChangeTab('diklat');
+            }}
+          />
         )}
       </div>
 
@@ -2553,6 +3057,132 @@ const PengembanganKader: React.FC = () => {
                   className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold disabled:opacity-50 whitespace-nowrap shrink-0"
                 >
                   {isSaving ? 'Menyimpan...' : 'Simpan Penugasan'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Terbitkan Diklat ke Hub Linktree Kaderisasi */}
+      {publishModalDiklat && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/80 backdrop-blur-sm">
+          <div className="w-full max-w-lg bg-[var(--bg-card)] border border-[var(--border-main)] rounded-2xl p-4 sm:p-5 space-y-3 max-h-[92dvh] overflow-y-auto">
+            <div className="flex items-center justify-between pb-2.5 border-b border-[var(--border-main)]">
+              <div>
+                <h3 className="text-base font-black text-[var(--text-main)] flex items-center gap-2">
+                  <Link2 size={16} className="text-emerald-500" />
+                  <span>Terbitkan ke Linktree Kaderisasi</span>
+                </h3>
+                <p className="text-[11px] text-[var(--text-muted)]">
+                  {publishModalDiklat.jenjang} · {publishModalDiklat.namaDiklat}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPublishModalDiklat(null)}
+                className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-main)]"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <form onSubmit={handleConfirmPublishToLinktree} className="space-y-3 text-xs">
+              <div>
+                <label className="font-bold text-[var(--text-muted)] block mb-1">
+                  Label Tombol di Linktree
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={publishForm.label}
+                  onChange={(e) => setPublishForm({ ...publishForm, label: e.target.value })}
+                  className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-[var(--text-main)] font-semibold"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label className="font-bold text-[var(--text-muted)] block mb-1">
+                    Kategori Linktree
+                  </label>
+                  <select
+                    value={publishForm.category}
+                    onChange={(e) =>
+                      setPublishForm({
+                        ...publishForm,
+                        category: e.target.value as LinktreeCategory,
+                      })
+                    }
+                    className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-[var(--text-main)] font-semibold"
+                  >
+                    {LINKTREE_CATEGORIES.map((c) => (
+                      <option key={c} value={c}>{c}</option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="flex flex-col justify-end">
+                  {publishModalDiklat.linkedAgendaId && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const origin =
+                          typeof window !== 'undefined' ? window.location.origin : 'https://caruban.app';
+                        setPublishForm((prev) => ({
+                          ...prev,
+                          url: `${origin}/presensi/public/${publishModalDiklat.linkedAgendaId}`,
+                        }));
+                      }}
+                      className="h-9 px-3 rounded-xl bg-emerald-500/12 border border-emerald-500/30 text-emerald-600 dark:text-emerald-400 font-bold text-[11px] hover:bg-emerald-500/20 cursor-pointer whitespace-nowrap"
+                    >
+                      Gunakan Link Presensi QR Agenda
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div>
+                <label className="font-bold text-[var(--text-muted)] block mb-1">
+                  URL Tujuan (Google Form / Link Pendaftaran / Presensi)
+                </label>
+                <input
+                  type="url"
+                  required
+                  value={publishForm.url}
+                  onChange={(e) => setPublishForm({ ...publishForm, url: e.target.value })}
+                  placeholder="https://forms.gle/... atau https://linktr.ee/..."
+                  className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-[var(--text-main)] font-mono"
+                />
+              </div>
+
+              <div>
+                <label className="font-bold text-[var(--text-muted)] block mb-1">
+                  Keterangan Tambahan
+                </label>
+                <input
+                  type="text"
+                  value={publishForm.description}
+                  onChange={(e) => setPublishForm({ ...publishForm, description: e.target.value })}
+                  placeholder="Tanggal · Lokasi · Penyelenggara"
+                  className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-[var(--text-muted)]"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2.5 border-t border-[var(--border-main)]">
+                <button
+                  type="button"
+                  onClick={() => setPublishModalDiklat(null)}
+                  className="px-4 py-2 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] font-semibold text-[var(--text-muted)] whitespace-nowrap shrink-0"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={isPublishingLinktree}
+                  className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold disabled:opacity-50 whitespace-nowrap shrink-0"
+                >
+                  {isPublishingLinktree ? 'Menerbitkan...' : 'Terbitkan ke Linktree'}
                 </button>
               </div>
             </form>

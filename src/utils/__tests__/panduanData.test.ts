@@ -93,6 +93,9 @@ describe('panduanData completeness & integrity', () => {
 
     expect(serialized).toContain('linktree kaderisasi');
     expect(serialized).toContain('tarik isi linktree');
+    expect(serialized).toContain('terbitkan ke linktree');
+    expect(serialized).toContain('tarik diklat');
+    expect(serialized).toContain('qr hub');
     expect(serialized).toContain('qris');
     expect(serialized).toContain('e-wallet');
     expect(serialized).toContain('nota digital siap lpj');
