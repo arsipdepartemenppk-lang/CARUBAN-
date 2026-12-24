@@ -311,7 +311,7 @@ export default defineConfig(({ command, mode }) => {
       chunkSizeWarningLimit: 3000,
       rollupOptions: {
         cache: false,
-        maxParallelFileOps: 12,
+        maxParallelFileOps: 4,
         output: {
           manualChunks(id) {
             if (!id.includes('node_modules')) return undefined;
@@ -386,7 +386,7 @@ export default defineConfig(({ command, mode }) => {
         },
         injectManifest: {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,json,webmanifest}'],
-          globIgnores: ['**/books/**', '**/data/**', '**/pdf.worker.min.mjs', '**/cmaps/**', '**/standard_fonts/**'],
+          globIgnores: ['**/books/**', '**/data/**', '**/assets/aistudio/**', '**/pdf.worker.min.mjs', '**/cmaps/**', '**/standard_fonts/**'],
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
         },
       }),
