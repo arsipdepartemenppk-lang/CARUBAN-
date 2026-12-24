@@ -370,11 +370,11 @@ const VerifySurat: React.FC = () => {
             )}
           </div>
           <h1 className="text-2xl font-black tracking-tighter">
-            {isSkMode ? 'Verifikasi & Salinan Surat SK Kepengurusan' : 'Verifikasi Surat'}
+            {isSkMode ? 'Verifikasi & Salinan Surat Pengesahan (SP) Kepengurusan' : 'Verifikasi Surat'}
           </h1>
           <p className="text-[var(--text-muted)] text-sm font-medium mt-1.5">
             {isSkMode
-              ? 'Sistem Validasi Legalitas, Masa Khidmat & Lampiran SK IPNU–IPPNU'
+              ? 'Sistem Validasi Legalitas, Masa Khidmat & Lampiran SP IPNU–IPPNU'
               : 'Sistem Validasi Dokumen Digital'}
           </p>
         </div>
@@ -426,7 +426,7 @@ const VerifySurat: React.FC = () => {
                 {skEvaluation.subtitle}
               </p>
 
-              {/* Action Buttons: Print SK & Open Original Uploaded PDF */}
+              {/* Action Buttons: Print SP & Open Original Uploaded PDF */}
               <div className="flex flex-wrap items-center justify-center gap-2.5 mt-4">
                 <button
                   type="button"
@@ -434,7 +434,7 @@ const VerifySurat: React.FC = () => {
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition-colors cursor-pointer"
                 >
                   <Printer size={14} />
-                  <span>Cetak / Simpan PDF Surat SK</span>
+                  <span>Cetak / Simpan PDF Surat SP</span>
                 </button>
                 {skEvaluation.skFileUrl && (
                   <a
@@ -445,7 +445,7 @@ const VerifySurat: React.FC = () => {
                   >
                     <Download size={14} />
                     <span>
-                      Buka Scan PDF SK Asli
+                      Buka Scan PDF SP Asli
                       {skEvaluation.skFileName ? ` (${skEvaluation.skFileName})` : ''}
                     </span>
                   </a>
@@ -472,13 +472,13 @@ const VerifySurat: React.FC = () => {
 
               <div>
                 <p className="text-[10px] font-black text-[var(--text-muted)] uppercase tracking-widest mb-1">
-                  Nomor SK Kepengurusan Resmi
+                  Nomor SP Kepengurusan Resmi
                 </p>
                 <p className="font-bold text-[var(--text-main)] break-all">
                   {skEvaluation.currentNomorSk}
                 </p>
                 <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
-                  Versi SK v{skEvaluation.skVersion} · Kode Indeks {skEvaluation.kodeOrganisasi}
+                  Versi SP v{skEvaluation.skVersion} · Kode Indeks {skEvaluation.kodeOrganisasi}
                 </p>
               </div>
 
@@ -505,7 +505,7 @@ const VerifySurat: React.FC = () => {
 
               <div>
                 <p className="text-[10px] font-black text-[var(--text-muted)] uppercase tracking-widest mb-1 flex items-center gap-1">
-                  <Calendar size={11} /> Berlaku SK
+                  <Calendar size={11} /> Berlaku SP
                 </p>
                 <p className="font-bold text-[var(--text-main)]">
                   {skEvaluation.tglMulaiLabel} – {skEvaluation.tglBerakhirLabel}
@@ -527,7 +527,7 @@ const VerifySurat: React.FC = () => {
               {skEvaluation.supersededEntry && (
                 <div className="md:col-span-2 rounded-xl bg-amber-500/10 border border-amber-500/25 p-3 space-y-1">
                   <p className="text-[10px] font-black text-amber-600 dark:text-amber-400 uppercase tracking-wider">
-                    Catatan SK Versi Lama (QR Tercetak)
+                    Catatan SP Versi Lama (QR Tercetak)
                   </p>
                   <p className="text-[11px] text-[var(--text-main)] font-semibold break-all">
                     {skEvaluation.supersededEntry.nomor_sk} (v{skEvaluation.supersededEntry.sk_version})
@@ -536,7 +536,7 @@ const VerifySurat: React.FC = () => {
               )}
             </div>
 
-            {/* OFFICIAL SURAT KEPUTUSAN (SK KEPENGURUSAN) DOCUMENT SHEET */}
+            {/* OFFICIAL SURAT PENGESAHAN (SP KEPENGURUSAN) DOCUMENT SHEET */}
             <article
               className={cn(
                 'bg-white text-zinc-950 border border-zinc-300 rounded-2xl p-6 sm:p-10 shadow-md space-y-6 print:shadow-none print:border-0 print:rounded-none print:p-6',
@@ -571,7 +571,7 @@ const VerifySurat: React.FC = () => {
               {/* Title & Number */}
               <div className="text-center space-y-1 pt-1">
                 <p className="text-base sm:text-lg font-black tracking-wide underline decoration-2 underline-offset-4">
-                  SURAT KEPUTUSAN
+                  SURAT PENGESAHAN
                 </p>
                 <p className="text-xs sm:text-sm font-bold text-zinc-800">
                   Nomor: {skEvaluation.currentNomorSk}
@@ -604,14 +604,14 @@ const VerifySurat: React.FC = () => {
                         <strong>{skEvaluation.tingkatan}</strong>) dengan masa khidmat baku{' '}
                         <strong>{skEvaluation.masaKhidmatPedoman}</strong> terhitung sejak tanggal{' '}
                         <strong>{skEvaluation.tglMulaiLabel}</strong> sampai dengan{' '}
-                        <strong>{skEvaluation.tglBerakhirLabel}</strong> sebagaimana tercantum pada Lampiran Surat Keputusan ini.
+                        <strong>{skEvaluation.tglBerakhirLabel}</strong> sebagaimana tercantum pada Lampiran Surat Pengesahan ini.
                       </td>
                     </tr>
                     <tr className="align-top">
                       <td className="py-1.5 pr-3 font-bold whitespace-nowrap">KEDUA</td>
                       <td className="py-1.5 pr-2 font-bold">:</td>
                       <td className="py-1.5">
-                        Surat Keputusan ini tercatat resmi sebagai SK Versi{' '}
+                        Surat Pengesahan ini tercatat resmi sebagai SP Versi{' '}
                         <strong>v{skEvaluation.skVersion}</strong> (Kode Indeks Organisasi{' '}
                         <strong>{skEvaluation.kodeOrganisasi}</strong>) dan berlaku sepanjang memenuhi ketentuan PD/PRT &amp; Pedoman Administrasi PP {skEvaluation.banom}.
                       </td>
@@ -641,18 +641,18 @@ const VerifySurat: React.FC = () => {
                     <div className="text-[10px] leading-tight text-zinc-700">
                       <p className="font-black uppercase text-emerald-700">Terverifikasi Digital</p>
                       <p className="font-mono">{skEvaluation.workspaceId}</p>
-                      <p className="text-zinc-500">SK v{skEvaluation.skVersion}</p>
+                      <p className="text-zinc-500">SP v{skEvaluation.skVersion}</p>
                     </div>
                   </div>
                 )}
               </div>
 
-              {/* Lampiran Susunan Pengurus SK */}
+              {/* Lampiran Susunan Pengurus SP */}
               <section className="border-t-2 border-zinc-300 pt-5 space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <p className="text-[11px] font-black uppercase tracking-wider text-zinc-600">
-                      Lampiran Surat Keputusan Nomor: {skEvaluation.currentNomorSk}
+                      Lampiran Surat Pengesahan Nomor: {skEvaluation.currentNomorSk}
                     </p>
                     <h3 className="text-sm sm:text-base font-black text-zinc-950 uppercase flex items-center gap-2 mt-0.5">
                       <Users size={16} className="text-emerald-700 shrink-0" />
@@ -704,9 +704,9 @@ const VerifySurat: React.FC = () => {
                   </div>
                 ) : (
                   <div className="rounded-xl border border-dashed border-zinc-300 bg-zinc-50 p-4 text-xs text-zinc-600 leading-relaxed">
-                    Daftar susunan pengurus lampiran SK belum disinkronkan pada SK versi ini. Admin atau Sekretaris PC dapat membuka menu{' '}
+                    Daftar susunan pengurus lampiran SP belum disinkronkan pada SP versi ini. Admin atau Sekretaris PC dapat membuka menu{' '}
                     <strong>Profil &amp; Legalitas</strong> pada Ruang Kerja lalu menekan{' '}
-                    <strong>Sinkronkan Daftar Pengurus ke QR</strong> atau melampirkan file PDF SK asli.
+                    <strong>Sinkronkan Daftar Pengurus ke QR</strong> atau melampirkan file PDF SP asli.
                   </div>
                 )}
               </section>
@@ -729,9 +729,9 @@ const VerifySurat: React.FC = () => {
             className="bg-rose-500/10 border border-rose-500/20 rounded-2xl p-7 flex flex-col items-center text-center"
           >
             <XCircle size={46} className="text-rose-500 mb-3" />
-            <h2 className="text-lg font-black text-rose-500">SK KEPENGURUSAN TIDAK DITEMUKAN</h2>
+            <h2 className="text-lg font-black text-rose-500">SP KEPENGURUSAN TIDAK DITEMUKAN</h2>
             <p className="text-rose-500/80 text-xs font-semibold mt-2 leading-relaxed">
-              ID ruang kerja atau nomor SK pada QR Code tidak terdaftar atau telah dihapus dari sistem.
+              ID ruang kerja atau nomor SP pada QR Code tidak terdaftar atau telah dihapus dari sistem.
             </p>
           </motion.div>
         ) : suratData ? (

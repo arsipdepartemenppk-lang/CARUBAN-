@@ -72,19 +72,19 @@ const WORKSPACE_TABS: WorkspaceNavItem[] = [
   {
     key: 'profil',
     label: 'Profil & Legalitas',
-    description: 'Identitas lembaga, pedoman PP, QR & masa berlaku SK',
+    description: 'Identitas lembaga, pedoman PP, QR & masa berlaku SP',
     icon: Building2,
   },
   {
     key: 'struktur',
     label: 'Struktur & Reshuffle',
-    description: 'Susunan pengurus baku, tupoksi & riwayat SK',
+    description: 'Susunan pengurus baku, tupoksi & riwayat SP',
     icon: Users,
   },
   {
     key: 'kepengurusan_anggota',
     label: 'Data Kepengurusan & Anggota',
-    description: 'Data pengurus SK, anggota & kartu identitas lengkap',
+    description: 'Data pengurus SP, anggota & kartu identitas lengkap',
     icon: IdCard,
   },
   {
@@ -500,7 +500,7 @@ export const WorkspaceShell: React.FC = () => {
         </div>
         <h2 className="text-base font-black">Ruang Kerja Kepengurusan Belum Tersedia</h2>
         <p className="text-xs text-[var(--text-muted)] max-w-md mx-auto">
-          Akun Anda belum tercantum dalam SK kepengurusan aktif. Menu Ruang Kerja Kepengurusan akan otomatis aktif pada akun Anda setelah Sekretaris PC / Admin Utama menerbitkan dan mengesahkan SK kepengurusan.
+          Akun Anda belum tercantum dalam SP kepengurusan aktif. Menu Ruang Kerja Kepengurusan akan otomatis aktif pada akun Anda setelah Sekretaris PC / Admin Utama menerbitkan dan mengesahkan SP kepengurusan.
         </p>
       </div>
     );
@@ -528,7 +528,7 @@ export const WorkspaceShell: React.FC = () => {
             ? 'Jendela Wakil Admin Aktif'
             : 'Di luar jendela waktu Wakil Admin'
           : null,
-        `SK s.d. ${toReadableDateString(activeEffectiveEndDate)}`,
+        `SP s.d. ${toReadableDateString(activeEffectiveEndDate)}`,
       ].filter(Boolean)
     : [
         'Mode Akun Personal',
@@ -553,8 +553,8 @@ export const WorkspaceShell: React.FC = () => {
             {activeWorkspace && (activeMembership || capability.isDeveloperFullControl)
               ? `Masuk sebagai ${userData?.displayName || user?.email} (${capability.isDeveloperFullControl ? 'Developer · Kendali Penuh' : `${activeMembership?.jabatan} — ${activeMembership?.unit_bidang}`}). Setiap aktivitas tercatat otomatis pada audit log.`
               : canPublishSk
-                ? 'Pilih ruang kerja kepengurusan aktif atau terbitkan SK kepengurusan baru untuk mengaktifkan akses pengurus secara otomatis.'
-                : 'Pilih ruang kerja kepengurusan aktif yang tertaut dengan SK Anda tanpa akun email atau kata sandi terpisah.'}
+                ? 'Pilih ruang kerja kepengurusan aktif atau terbitkan SP kepengurusan baru untuk mengaktifkan akses pengurus secara otomatis.'
+                : 'Pilih ruang kerja kepengurusan aktif yang tertaut dengan SP Anda tanpa akun email atau kata sandi terpisah.'}
           </p>
         </div>
 
@@ -578,7 +578,7 @@ export const WorkspaceShell: React.FC = () => {
               className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold whitespace-nowrap shrink-0 transition-colors cursor-pointer"
             >
               <Plus size={15} />
-              <span>Terbitkan &amp; Unggah SK Kepengurusan</span>
+              <span>Terbitkan &amp; Unggah SP Kepengurusan</span>
             </button>
           )}
         </div>
@@ -606,8 +606,8 @@ export const WorkspaceShell: React.FC = () => {
                 <p className="text-sm font-bold">Belum Ada Ruang Kerja Kepengurusan Aktif</p>
                 <p className="text-xs text-[var(--text-muted)] max-w-lg mx-auto">
                   {canPublishSk
-                    ? 'Klik tombol "Terbitkan & Unggah SK Kepengurusan" untuk mengesahkan SK PC/PAC/PK/PR/PAR dan mengaktifkan ruang kerja pengurus secara otomatis.'
-                    : 'Ruang kerja akan otomatis muncul setelah SK kepengurusan Anda diterbitkan oleh Sekretaris PC atau Admin Utama.'}
+                    ? 'Klik tombol "Terbitkan & Unggah SP Kepengurusan" untuk mengesahkan SP PC/PAC/PK/PR/PAR dan mengaktifkan ruang kerja pengurus secara otomatis.'
+                    : 'Ruang kerja akan otomatis muncul setelah SP kepengurusan Anda diterbitkan oleh Sekretaris PC atau Admin Utama.'}
                 </p>
                 {canPublishSk && (
                   <button
@@ -616,7 +616,7 @@ export const WorkspaceShell: React.FC = () => {
                     className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer"
                   >
                     <Plus size={14} />
-                    <span>Terbitkan &amp; Unggah SK Kepengurusan</span>
+                    <span>Terbitkan &amp; Unggah SP Kepengurusan</span>
                   </button>
                 )}
               </div>
@@ -670,7 +670,7 @@ export const WorkspaceShell: React.FC = () => {
           {pendingWorkspaces.length > 0 && (
             <div className="rounded-2xl border border-amber-500/30 bg-amber-500/5 p-5 space-y-3">
               <p className="text-xs font-black text-amber-500 uppercase tracking-wider">
-                Pengajuan SK Menunggu Moderasi Admin Utama ({pendingWorkspaces.length})
+                Pengajuan SP Menunggu Moderasi Admin Utama ({pendingWorkspaces.length})
               </p>
               <div className="space-y-2">
                 {pendingWorkspaces.map((pw) => (
@@ -681,7 +681,7 @@ export const WorkspaceShell: React.FC = () => {
                     <div>
                       <p className="font-bold text-sm">{pw.nama_lembaga}</p>
                       <p className="text-xs text-[var(--text-muted)]">
-                        SK: {pw.nomor_sk} · Diajukan {toReadableDateString(pw.created_at)}
+                        SP: {pw.nomor_sk} · Diajukan {toReadableDateString(pw.created_at)}
                       </p>
                     </div>
                     <div className="flex items-center gap-3">

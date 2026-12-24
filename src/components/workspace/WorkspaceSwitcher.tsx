@@ -125,7 +125,7 @@ export const WorkspaceSwitcher: React.FC<{ compact?: boolean }> = ({ compact = f
             <span className="text-[10px] font-medium text-[var(--text-muted)]">
               {isDeveloper
                 ? `${availableWorkspaces.length} Ruang Kerja`
-                : `${availableWorkspaces.length} SK Aktif`}
+                : `${availableWorkspaces.length} SP Aktif`}
             </span>
           </div>
 
@@ -157,7 +157,7 @@ export const WorkspaceSwitcher: React.FC<{ compact?: boolean }> = ({ compact = f
           {/* Approved Active Workspaces (and all workspaces for Developer) */}
           <div className="pt-1 border-t border-[var(--border-main)] space-y-1 max-h-64 overflow-y-auto custom-scrollbar">
             <p className="px-2.5 text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)] flex items-center justify-between">
-              <span>{isDeveloper ? 'Semua Ruang Kerja Pimpinan' : 'Ruang Kerja Pimpinan (SK Aktif)'}</span>
+              <span>{isDeveloper ? 'Semua Ruang Kerja Pimpinan' : 'Ruang Kerja Pimpinan (SP Aktif)'}</span>
               {isDeveloper && (
                 <span className="text-sky-500 font-bold">Kendali Penuh</span>
               )}
@@ -167,7 +167,7 @@ export const WorkspaceSwitcher: React.FC<{ compact?: boolean }> = ({ compact = f
                 <p>Belum ada Ruang Kerja Pimpinan aktif yang tertaut dengan akun/NIA Anda.</p>
                 {pendingWorkspaces.length > 0 && (
                   <p className="text-amber-500 font-medium">
-                    {pendingWorkspaces.length} pengajuan SK sedang menunggu persetujuan Admin Utama.
+                    {pendingWorkspaces.length} pengajuan SP sedang menunggu persetujuan Admin Utama.
                   </p>
                 )}
               </div>
@@ -213,7 +213,7 @@ export const WorkspaceSwitcher: React.FC<{ compact?: boolean }> = ({ compact = f
                         </p>
                         <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-[var(--text-muted)]">
                           <span>
-                            SK s.d.{' '}
+                            SP s.d.{' '}
                             {toReadableDateString(
                               resolveEffectiveWorkspaceSkDates({
                                 tglMulaiSk: workspace.tgl_mulai_sk,
@@ -282,7 +282,7 @@ export const WorkspaceSwitcher: React.FC<{ compact?: boolean }> = ({ compact = f
                 {isWorkspaceActive
                   ? 'Buka Ruang Kerja Pimpinan'
                   : canPublishSk
-                    ? 'Kelola & Terbitkan SK'
+                    ? 'Kelola & Terbitkan SP'
                     : 'Buka Ruang Kerja Kepengurusan'}
               </span>
             </button>

@@ -291,20 +291,20 @@ export const GlobalQRScannerModal: React.FC<GlobalQRScannerModalProps> = ({ isOp
       };
     }
 
-    // 3b. Verifikasi SK Kepengurusan atau Surat Digital (Lintas Host / Origin)
+    // 3b. Verifikasi SP Kepengurusan atau Surat Digital (Lintas Host / Origin)
     const verifyTarget = parseVerifyUrlTarget(text);
     if (verifyTarget) {
       if (verifyTarget.kind === 'sk_kepengurusan') {
         return {
           raw: text,
           type: 'sk_kepengurusan',
-          title: 'Verifikasi SK Kepengurusan',
-          description: 'Kode QR resmi legalitas SK Ruang Kerja Kepengurusan IPNU–IPPNU.',
-          actionLabel: 'Buka Hasil Verifikasi SK',
+          title: 'Verifikasi SP Kepengurusan',
+          description: 'Kode QR resmi legalitas SP Ruang Kerja Kepengurusan IPNU–IPPNU.',
+          actionLabel: 'Buka Hasil Verifikasi SP',
           actionPath: verifyTarget.path,
           details: {
             'ID Ruang Kerja': verifyTarget.workspaceId || '-',
-            ...(verifyTarget.nomorSk ? { 'Nomor SK': verifyTarget.nomorSk } : {}),
+            ...(verifyTarget.nomorSk ? { 'Nomor SP': verifyTarget.nomorSk } : {}),
           },
         };
       }
@@ -741,7 +741,7 @@ export const GlobalQRScannerModal: React.FC<GlobalQRScannerModalProps> = ({ isOp
                               : 'QR Dinamis Kedaluwarsa'
                             : 'Presensi Acara'
                           : scanResult.type === 'sk_kepengurusan'
-                            ? 'Legalitas SK Resmi'
+                            ? 'Legalitas SP Resmi'
                             : 'Hasil Pemindaian'}
                       </span>
                       <h4 className="font-black text-sm text-white truncate">{scanResult.title}</h4>

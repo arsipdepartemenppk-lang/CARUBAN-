@@ -244,8 +244,8 @@ export function evaluateWorkspaceSkVerification(
       ...baseInfo,
       isAuthentic: true,
       statusCode: 'SUPERSEDED',
-      headline: 'SK VERSI TERDAHULU (TELAH DIPERBARUI)',
-      subtitle: `Nomor SK ${requestedSk} tercatat sebagai SK v${matchedHistory.sk_version} yang telah digantikan oleh Reshuffle/PAW ke SK v${baseInfo.skVersion} (${ws.nomor_sk}).`,
+      headline: 'SP VERSI TERDAHULU (TELAH DIPERBARUI)',
+      subtitle: `Nomor SP ${requestedSk} tercatat sebagai SP v${matchedHistory.sk_version} yang telah digantikan oleh Reshuffle/PAW ke SP v${baseInfo.skVersion} (${ws.nomor_sk}).`,
       tone: 'amber',
       supersededEntry: matchedHistory,
     };
@@ -256,8 +256,8 @@ export function evaluateWorkspaceSkVerification(
       ...baseInfo,
       isAuthentic: false,
       statusCode: 'MISMATCH',
-      headline: 'NOMOR SK TIDAK COCOK',
-      subtitle: `Nomor SK pada QR (${requestedSk}) tidak sesuai dengan SK resmi lembaga yang tercatat (${ws.nomor_sk}).`,
+      headline: 'NOMOR SP TIDAK COCOK',
+      subtitle: `Nomor SP pada QR (${requestedSk}) tidak sesuai dengan SP resmi lembaga yang tercatat (${ws.nomor_sk}).`,
       tone: 'rose',
     };
   }
@@ -267,8 +267,8 @@ export function evaluateWorkspaceSkVerification(
       ...baseInfo,
       isAuthentic: false,
       statusCode: 'REJECTED',
-      headline: 'SK DITOLAK / TIDAK BERLAKU',
-      subtitle: 'Pengajuan SK kepengurusan ini berstatus ditolak pada sistem.',
+      headline: 'SP DITOLAK / TIDAK BERLAKU',
+      subtitle: 'Pengajuan SP kepengurusan ini berstatus ditolak pada sistem.',
       tone: 'rose',
     };
   }
@@ -278,8 +278,8 @@ export function evaluateWorkspaceSkVerification(
       ...baseInfo,
       isAuthentic: false,
       statusCode: 'PENDING',
-      headline: 'SK MENUNGGU PENGESAHAN',
-      subtitle: 'SK sudah terdaftar di sistem namun masih menunggu persetujuan Admin / Sekretaris PC.',
+      headline: 'SP MENUNGGU PENGESAHAN',
+      subtitle: 'SP sudah terdaftar di sistem namun masih menunggu persetujuan Admin / Sekretaris PC.',
       tone: 'amber',
     };
   }
@@ -289,8 +289,8 @@ export function evaluateWorkspaceSkVerification(
       ...baseInfo,
       isAuthentic: true,
       statusCode: 'EXPIRED',
-      headline: 'SK TERCATAT — MASA KHIDMAT BERAKHIR',
-      subtitle: `SK kepengurusan ini sah tercatat atas nama ${ws.nama_lembaga}, namun masa khidmatnya telah selesai (${countdown.label}).`,
+      headline: 'SP TERCATAT — MASA KHIDMAT BERAKHIR',
+      subtitle: `SP kepengurusan ini sah tercatat atas nama ${ws.nama_lembaga}, namun masa khidmatnya telah selesai (${countdown.label}).`,
       tone: 'amber',
     };
   }
@@ -299,7 +299,7 @@ export function evaluateWorkspaceSkVerification(
     ...baseInfo,
     isAuthentic: true,
     statusCode: 'VALID_ACTIVE',
-    headline: 'SK KEPENGURUSAN SAH & AKTIF',
+    headline: 'SP KEPENGURUSAN SAH & AKTIF',
     subtitle: `Terverifikasi resmi atas nama ${ws.nama_lembaga} (${banom} · ${tingkatan}).`,
     tone: 'emerald',
   };

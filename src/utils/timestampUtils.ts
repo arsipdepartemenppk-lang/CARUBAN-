@@ -80,11 +80,11 @@ export function getSkCountdownInfo(
   now: Date = new Date()
 ): SkCountdownInfo {
   if (!tglBerakhirSk) {
-    return { status: 'unknown', daysRemaining: null, label: 'Tanggal berakhir SK belum diatur' };
+    return { status: 'unknown', daysRemaining: null, label: 'Tanggal berakhir SP belum diatur' };
   }
   const end = parseDateSafe(tglBerakhirSk);
   if (!end) {
-    return { status: 'unknown', daysRemaining: null, label: 'Format tanggal SK tidak valid' };
+    return { status: 'unknown', daysRemaining: null, label: 'Format tanggal SP tidak valid' };
   }
 
   const startDay = new Date(now.getFullYear(), now.getMonth(), now.getDate());

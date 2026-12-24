@@ -805,7 +805,7 @@ export function parseSkText(rawText: string, options: ParseSkOptions = {}): Pars
 
   if (entries.length === 0) {
     warnings.push(
-      'Tidak ditemukan baris format "Jabatan : Nama". Pastikan lampiran SK menggunakan format baris ke bawah seperti "Ketua : Rekan Ahmad".'
+      'Tidak ditemukan baris format "Jabatan : Nama". Pastikan lampiran SP menggunakan format baris ke bawah seperti "Ketua : Rekan Ahmad".'
     );
   }
 
@@ -814,7 +814,7 @@ export function parseSkText(rawText: string, options: ParseSkOptions = {}): Pars
   ).length;
   if (unmatchedCadreCount > 0) {
     warnings.push(
-      `${unmatchedCadreCount} pengurus kader belum cocok otomatis dengan Data Anggota (pencocokan utama memakai Nama karena SK tidak wajib mencantumkan NIA). Anda dapat menautkan akun/NIA secara manual di tabel.`
+      `${unmatchedCadreCount} pengurus kader belum cocok otomatis dengan Data Anggota (pencocokan utama memakai Nama karena SP tidak wajib mencantumkan NIA). Anda dapat menautkan akun/NIA secara manual di tabel.`
     );
   }
 

@@ -1014,7 +1014,7 @@ export const SuratMasuk: React.FC = () => {
                       rows={2}
                       value={formData.alasanCatatan}
                       onChange={(e) => setFormData({ ...formData, alasanCatatan: e.target.value })}
-                      placeholder="Contoh: Berkas pengesahan lengkap, SK dapat diterbitkan."
+                      placeholder="Contoh: Berkas pengesahan lengkap, SP dapat diterbitkan."
                       className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-xs text-[var(--text-main)] focus:outline-none focus:ring-1 focus:ring-teal-500"
                     />
                   </div>

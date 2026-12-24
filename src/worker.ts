@@ -3690,7 +3690,7 @@ export default {
         return jsonResponse(
           {
             ok: false,
-            error: err?.message || 'Gagal membaca dokumen SK dari folder Google Drive',
+            error: err?.message || 'Gagal membaca dokumen SP dari folder Google Drive',
           },
           502
         );

@@ -362,12 +362,12 @@ export const WorkspaceRosterAndMembers: React.FC<WorkspaceRosterAndMembersProps>
         'Nama Lengkap': isPatron ? wsMember.nama : matchedMember?.namaLengkap || wsMember.nama,
         'NIA Kab. Cirebon (Caruban Core)': niaCabangVal,
         'NIA Pusat (PP)': niaPusatVal,
-        'Jabatan SK': wsMember.jabatan,
+        'Jabatan SP': wsMember.jabatan,
         'Unit / Bidang': wsMember.unit_bidang,
         'Peran Ruang Kerja': isPatron
           ? 'Pelindung / Pembina (Non-Akses)'
           : getWorkspaceRoleLabel(wsMember.role_workspace, false),
-        'Status SK': wsMember.is_active === false ? 'Riwayat PAW/Reshuffle' : 'Aktif',
+        'Status SP': wsMember.is_active === false ? 'Riwayat PAW/Reshuffle' : 'Aktif',
         'No. HP / WhatsApp': isPatron ? '-' : matchedMember?.noHp || '-',
         Email: isPatron ? wsMember.email || '-' : matchedMember?.email || wsMember.email || '-',
         'Tanggal Lahir': isPatron ? '-' : matchedMember?.tanggalLahir || '-',
@@ -383,7 +383,7 @@ export const WorkspaceRosterAndMembers: React.FC<WorkspaceRosterAndMembersProps>
             matchedMember?.jenjangKaderisasi ||
             '-',
         'Masa Akses': isPatron
-          ? 'Jabatan Kehormatan / Struktural SK'
+          ? 'Jabatan Kehormatan / Struktural SP'
           : `${wsMember.access_valid_from || '-'} s.d. ${wsMember.access_valid_until || '-'}`,
       };
     });
@@ -412,7 +412,7 @@ export const WorkspaceRosterAndMembers: React.FC<WorkspaceRosterAndMembersProps>
       Banom: member.organisasi || workspace.banom,
       Tingkatan: member.statusPimpinan || '-',
       'Status Keanggotaan': member.statusKeanggotaan || 'Aktif',
-      'Jabatan SK Lembaga Ini':
+      'Jabatan SP Lembaga Ini':
         activePengurusPositions.map((p) => p.jabatan).join(', ') || '-',
       'Tanggal Lahir': member.tanggalLahir || '-',
       'No. HP / WhatsApp': member.noHp || '-',
@@ -446,7 +446,7 @@ export const WorkspaceRosterAndMembers: React.FC<WorkspaceRosterAndMembersProps>
       ? positionsByMemberId.get(row.matchedMember.id) || [row.wsMember]
       : [row.wsMember];
     setSelectedIdentity({
-      title: 'Identitas Lengkap Pengurus SK',
+      title: 'Identitas Lengkap Pengurus SP',
       member: row.matchedMember,
       wsMember: row.wsMember,
       allActivePositions: allPos,
@@ -666,7 +666,7 @@ export const WorkspaceRosterAndMembers: React.FC<WorkspaceRosterAndMembersProps>
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <div className="rounded-2xl border border-[var(--border-main)] bg-[var(--bg-card)] p-4">
           <p className="text-[11px] font-bold text-[var(--text-muted)] uppercase tracking-wider">
-            Pengurus Kader SK Aktif
+            Pengurus Kader SP Aktif
           </p>
           <p className="text-2xl font-black text-[var(--text-main)] mt-1 tabular-nums">
             {activeCadreCount}
@@ -674,7 +674,7 @@ export const WorkspaceRosterAndMembers: React.FC<WorkspaceRosterAndMembersProps>
           <p className="text-[11px] text-emerald-600 dark:text-emerald-400 font-semibold mt-0.5">
             {linkedIdentityCount > 0
               ? `${linkedIdentityCount} tertaut Data Anggota`
-              : `${activeWsMembers.length} tercatat di SK`}
+              : `${activeWsMembers.length} tercatat di SP`}
             {activePatronCount > 0 ? ` · +${activePatronCount} Pelindung/Pembina` : ''}
           </p>
         </div>
@@ -687,7 +687,7 @@ export const WorkspaceRosterAndMembers: React.FC<WorkspaceRosterAndMembersProps>
             {archivedWsMembers.length}
           </p>
           <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
-            Tercatat di riwayat SK
+            Tercatat di riwayat SP
           </p>
         </div>
 
@@ -957,7 +957,7 @@ export const WorkspaceRosterAndMembers: React.FC<WorkspaceRosterAndMembersProps>
                             <div className="sm:col-span-2 text-[11px] text-[var(--text-muted)] line-clamp-2">
                               {safeRenderText(
                                 wsMember.tupoksi,
-                                'Pihak sekolah / madrasah / pesantren atau pembina resmi yang tercantum di SK kepengurusan tanpa NIA kader.'
+                                'Pihak sekolah / madrasah / pesantren atau pembina resmi yang tercantum di SP kepengurusan tanpa NIA kader.'
                               )}
                             </div>
                           </div>
@@ -1207,7 +1207,7 @@ export const WorkspaceRosterAndMembers: React.FC<WorkspaceRosterAndMembersProps>
                       <th className="py-3 px-4">Anggota &amp; NIA</th>
                       <th className="py-3 px-4">Identitas Kontak &amp; TTL</th>
                       <th className="py-3 px-4">Sekolah / Domisili</th>
-                      <th className="py-3 px-4">Kaderisasi &amp; Jabatan SK</th>
+                      <th className="py-3 px-4">Kaderisasi &amp; Jabatan SP</th>
                       <th className="py-3 px-4 text-right">Identitas</th>
                     </tr>
                   </thead>
@@ -1312,7 +1312,7 @@ export const WorkspaceRosterAndMembers: React.FC<WorkspaceRosterAndMembersProps>
                                     key={pos.id}
                                     className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30"
                                   >
-                                    SK: {pos.jabatan}
+                                    SP: {pos.jabatan}
                                   </span>
                                 ))}
                               </div>
@@ -1406,7 +1406,7 @@ export const WorkspaceRosterAndMembers: React.FC<WorkspaceRosterAndMembersProps>
 
                   <div className="rounded-2xl border border-[var(--border-main)] bg-[var(--bg-app)] p-4 space-y-3">
                     <p className="text-[11px] font-black uppercase tracking-wider text-[var(--text-muted)]">
-                      Keterangan Kedudukan pada SK ({workspace.nomor_sk})
+                      Keterangan Kedudukan pada SP ({workspace.nomor_sk})
                     </p>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div>
@@ -1416,7 +1416,7 @@ export const WorkspaceRosterAndMembers: React.FC<WorkspaceRosterAndMembersProps>
                         </p>
                       </div>
                       <div>
-                        <p className="text-[10px] text-[var(--text-muted)]">Masa Berlaku SK</p>
+                        <p className="text-[10px] text-[var(--text-muted)]">Masa Berlaku SP</p>
                         <p className="font-bold text-[var(--text-main)] mt-0.5">
                           {toReadableDateString(selectedIdentity.wsMember.access_valid_from)} –{' '}
                           {toReadableDateString(selectedIdentity.wsMember.access_valid_until)}
@@ -1431,7 +1431,7 @@ export const WorkspaceRosterAndMembers: React.FC<WorkspaceRosterAndMembersProps>
                         </div>
                       )}
                       <div className="sm:col-span-2">
-                        <p className="text-[10px] text-[var(--text-muted)]">Peran / Keterangan SK</p>
+                        <p className="text-[10px] text-[var(--text-muted)]">Peran / Keterangan SP</p>
                         <p className="text-[var(--text-main)] mt-0.5 leading-relaxed">
                           {safeRenderText(
                             selectedIdentity.wsMember.tupoksi,
@@ -1646,11 +1646,11 @@ export const WorkspaceRosterAndMembers: React.FC<WorkspaceRosterAndMembersProps>
                 })()}
               </div>
 
-              {/* Legalitas Jabatan di SK (jika pengurus) */}
+              {/* Legalitas Jabatan di SP (jika pengurus) */}
               {selectedIdentity.wsMember && (
                 <div className="rounded-2xl border border-[var(--border-main)] bg-[var(--bg-app)] p-4 space-y-2.5">
                   <p className="text-[11px] font-black uppercase tracking-wider text-[var(--text-muted)]">
-                    Posisi dalam SK Kepengurusan ({workspace.nomor_sk})
+                    Posisi dalam SP Kepengurusan ({workspace.nomor_sk})
                   </p>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
@@ -1661,7 +1661,7 @@ export const WorkspaceRosterAndMembers: React.FC<WorkspaceRosterAndMembersProps>
                       </p>
                     </div>
                     <div>
-                      <p className="text-[10px] text-[var(--text-muted)]">Masa Akses SK</p>
+                      <p className="text-[10px] text-[var(--text-muted)]">Masa Akses SP</p>
                       <p className="font-bold text-[var(--text-main)] mt-0.5">
                         {toReadableDateString(selectedIdentity.wsMember.access_valid_from)} –{' '}
                         {toReadableDateString(selectedIdentity.wsMember.access_valid_until)}
@@ -1746,7 +1746,7 @@ export const WorkspaceRosterAndMembers: React.FC<WorkspaceRosterAndMembersProps>
                     : 'Tambah Data Kepengurusan (Admin & Developer)'}
                 </h3>
                 <p className="text-[11px] text-[var(--text-muted)]">
-                  Perubahan otomatis tersinkron ke Struktur SK, Verifikasi QR, dan Master PK (untuk tingkat PK).
+                  Perubahan otomatis tersinkron ke Struktur SP, Verifikasi QR, dan Master PK (untuk tingkat PK).
                 </p>
               </div>
               <button

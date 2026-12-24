@@ -213,9 +213,9 @@ export const AdminModerationPanel: React.FC<AdminModerationPanelProps> = ({ user
         actor,
       });
       await syncMemberUidSlots(ws, wsMembers, draft.from, draft.until);
-      showToast(`SK Ruang Kerja ${ws.nama_lembaga} disetujui & diaktifkan.`, 'success');
+      showToast(`SP Ruang Kerja ${ws.nama_lembaga} disetujui & diaktifkan.`, 'success');
     } catch (err: any) {
-      showToast(err?.message || 'Gagal menyetujui SK Ruang Kerja.', 'error');
+      showToast(err?.message || 'Gagal menyetujui SP Ruang Kerja.', 'error');
     } finally {
       setBusyId(null);
     }
@@ -226,12 +226,12 @@ export const AdminModerationPanel: React.FC<AdminModerationPanelProps> = ({ user
     try {
       await rejectWorkspaceSK({
         workspace: ws,
-        reason: 'Dokumen SK belum sesuai ketentuan Admin Utama',
+        reason: 'Dokumen SP belum sesuai ketentuan Admin Utama',
         actor,
       });
-      showToast(`Pengajuan SK ${ws.nama_lembaga} ditolak.`, 'info');
+      showToast(`Pengajuan SP ${ws.nama_lembaga} ditolak.`, 'info');
     } catch (err: any) {
-      showToast(err?.message || 'Gagal menolak SK.', 'error');
+      showToast(err?.message || 'Gagal menolak SP.', 'error');
     } finally {
       setBusyId(null);
     }
@@ -304,7 +304,7 @@ export const AdminModerationPanel: React.FC<AdminModerationPanelProps> = ({ user
       });
       showToast(`Akun ${targetUser.email} tertaut ke kursi ${member.jabatan}.`, 'success');
     } catch (err: any) {
-      showToast(err?.message || 'Gagal menautkan akun ke kursi SK.', 'error');
+      showToast(err?.message || 'Gagal menautkan akun ke kursi SP.', 'error');
     } finally {
       setBusyId(null);
     }
@@ -353,7 +353,7 @@ export const AdminModerationPanel: React.FC<AdminModerationPanelProps> = ({ user
           )}
         >
           <FilePlus2 size={14} />
-          <span>Terbitkan &amp; Unggah SK</span>
+          <span>Terbitkan &amp; Unggah SP</span>
         </button>
 
         <button
@@ -367,7 +367,7 @@ export const AdminModerationPanel: React.FC<AdminModerationPanelProps> = ({ user
           )}
         >
           <ShieldCheck size={14} />
-          <span>Aktivasi SK &amp; Wakil Admin</span>
+          <span>Aktivasi SP &amp; Wakil Admin</span>
           {pendingSkCount > 0 && (
             <span className="px-1.5 py-0.5 rounded-full bg-amber-500 text-white text-[10px]">
               {pendingSkCount}
@@ -475,7 +475,7 @@ export const AdminModerationPanel: React.FC<AdminModerationPanelProps> = ({ user
                         {safeRenderText(ws.nama_lembaga)}
                       </h4>
                       <p className="text-xs text-[var(--text-muted)]">
-                        Nomor SK: <strong>{safeRenderText(ws.nomor_sk)}</strong> · Berlaku{' '}
+                        Nomor SP: <strong>{safeRenderText(ws.nomor_sk)}</strong> · Berlaku{' '}
                         {toReadableDateString(startDefault)} s.d.{' '}
                         {toReadableDateString(effectiveEndDefault)} · {members.length} Pengurus
                       </p>
@@ -539,7 +539,7 @@ export const AdminModerationPanel: React.FC<AdminModerationPanelProps> = ({ user
                   <div className="rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] p-3 space-y-2">
                     <p className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)] flex items-center gap-1.5">
                       <Clock size={12} className="text-emerald-500" />
-                      Kontrol Wakil Admin &amp; Tautan Akun Personal Pengurus SK
+                      Kontrol Wakil Admin &amp; Tautan Akun Personal Pengurus SP
                     </p>
                     <div className="space-y-2">
                       {(wakilAdmins.length > 0 ? members : members).map((m) => {

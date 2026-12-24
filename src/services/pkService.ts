@@ -1955,7 +1955,7 @@ export const pkService = {
             nama: mapped.namaPk || d.id,
             organisasi: mapped.organisasi,
             category: 'revitalisasi',
-            reason: 'Status Perlu Revitalisasi / SK Non-Aktif',
+            reason: 'Status Perlu Revitalisasi / SP Non-Aktif',
           });
           continue;
         }

@@ -849,7 +849,7 @@ export default function Login() {
                   const shareUrl = `${window.location.origin}/login`;
                   const shareTitle = 'Caruban Core — PC IPNU IPPNU Kabupaten Cirebon';
                   const shareText =
-                    'Portal manajemen organisasi digital PC IPNU–IPPNU Kabupaten Cirebon (Data Kader & NIA, Ruang Kerja SK, Persuratan & TOR/RAB, Agenda QR, dan Akreditasi CORE PK).';
+                    'Portal manajemen organisasi digital PC IPNU–IPPNU Kabupaten Cirebon (Data Kader & NIA, Ruang Kerja SP, Persuratan & TOR/RAB, Agenda QR, dan Akreditasi CORE PK).';
                   if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
                     try {
                       await navigator.share({ title: shareTitle, text: shareText, url: shareUrl });

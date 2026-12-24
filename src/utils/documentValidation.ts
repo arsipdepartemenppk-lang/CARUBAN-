@@ -123,12 +123,12 @@ export function validateSkTextContent(
   const lowerText = cleanText.toLowerCase();
 
   if (pageCount !== undefined && pageCount < 1) {
-    return { valid: false, error: 'File PDF SK kosong atau rusak.' };
+    return { valid: false, error: 'File PDF SP kosong atau rusak.' };
   }
   if (pageCount !== undefined && pageCount > 45) {
     return {
       valid: false,
-      error: `File PDF memiliki ${pageCount} halaman (terlalu panjang untuk satu SK Kepengurusan). Pastikan bukan buku atau dokumen lain.`,
+      error: `File PDF memiliki ${pageCount} halaman (terlalu panjang untuk satu SP Kepengurusan). Pastikan bukan buku atau dokumen lain.`,
     };
   }
 
@@ -156,13 +156,13 @@ export function validateSkTextContent(
 
   const nonSkNamePattern =
     /\b(sertifikat|piagam|syahadah|ijazah|kuitansi|kwitansi|invoice|struk|nota|ktp|sim|paspor|foto|selfie|brosur|pamflet|flyer|poster|buku|modul|materi)\b/i;
-  const skNamePattern = /\b(sk|keputusan|pengesahan|susunan|kepengurusan|reshuffle)\b/i;
+  const skNamePattern = /\b(sk|sp|keputusan|pengesahan|susunan|kepengurusan|reshuffle)\b/i;
 
   if (nonSkNamePattern.test(normalizedNameTokens) && !skNamePattern.test(normalizedNameTokens)) {
     return {
       valid: false,
       error:
-        'Nama file terdeteksi bukan SK Kepengurusan (mis. sertifikat, foto, struk, atau dokumen lain). Unggah file SK Kepengurusan resmi berformat PDF.',
+        'Nama file terdeteksi bukan SP Kepengurusan (mis. sertifikat, foto, struk, atau dokumen lain). Unggah file SP Kepengurusan resmi berformat PDF.',
     };
   }
 
@@ -192,7 +192,7 @@ export function validateSkTextContent(
       return {
         valid: false,
         error:
-          'Dokumen PDF ini terdeteksi sebagai Sertifikat/Piagam, bukan Surat Keputusan (SK) Kepengurusan.',
+          'Dokumen PDF ini terdeteksi sebagai Sertifikat/Piagam, bukan Surat Pengesahan (SP) Kepengurusan.',
       };
     }
 
@@ -211,7 +211,7 @@ export function validateSkTextContent(
       return {
         valid: false,
         error:
-          'Dokumen PDF terdeteksi sebagai bukti transaksi/identitas pribadi, bukan SK Kepengurusan IPNU/IPPNU.',
+          'Dokumen PDF terdeteksi sebagai bukti transaksi/identitas pribadi, bukan SP Kepengurusan IPNU/IPPNU.',
       };
     }
 
@@ -219,7 +219,7 @@ export function validateSkTextContent(
       return {
         valid: false,
         error:
-          'Isi dokumen PDF tidak memuat unsur Surat Keputusan (SK) Kepengurusan IPNU/IPPNU. Pastikan file yang dipilih benar-benar SK Kepengurusan.',
+          'Isi dokumen PDF tidak memuat unsur Surat Pengesahan (SP) Kepengurusan IPNU/IPPNU. Pastikan file yang dipilih benar-benar SP Kepengurusan.',
       };
     }
   }
@@ -245,7 +245,7 @@ export function validateCertificateTextAndStage(
   if (pageCount !== undefined && pageCount > 4) {
     return {
       valid: false,
-      error: `File PDF memiliki ${pageCount} halaman. Sertifikat pengkaderan maksimal 4 halaman (bukan SK kepengurusan, proposal, atau modul).`,
+      error: `File PDF memiliki ${pageCount} halaman. Sertifikat pengkaderan maksimal 4 halaman (bukan SP kepengurusan, proposal, atau modul).`,
     };
   }
 
@@ -281,15 +281,15 @@ export function validateCertificateTextAndStage(
     normalizedNameTokens
   );
 
-  // Reject SK / Proposal / Receipt / KTP filenames unless explicitly named certificate
+  // Reject SP/SK / Proposal / Receipt / KTP filenames unless explicitly named certificate
   const blockedNonCertFileNames =
-    /\b(sk|surat\s+keputusan|susunan\s+pengurus|proposal|lpj|rab|kuitansi|kwitansi|invoice|struk|nota|ktp|sim|kk|kartu\s+keluarga|cv|resume)\b/i;
+    /\b(sk|sp|surat\s+keputusan|surat\s+pengesahan|susunan\s+pengurus|proposal|lpj|rab|kuitansi|kwitansi|invoice|struk|nota|ktp|sim|kk|kartu\s+keluarga|cv|resume)\b/i;
 
   if (blockedNonCertFileNames.test(normalizedNameTokens) && !hasCertNameMarker) {
     return {
       valid: false,
       error:
-        'Nama file terdeteksi bukan sertifikat pengkaderan (mis. SK, proposal, struk, atau identitas pribadi). Hanya file sertifikat pengkaderan yang diizinkan.',
+        'Nama file terdeteksi bukan sertifikat pengkaderan (mis. SP, proposal, struk, atau identitas pribadi). Hanya file sertifikat pengkaderan yang diizinkan.',
     };
   }
 
@@ -326,6 +326,7 @@ export function validateCertificateTextAndStage(
   if (cleanText.length >= 30) {
     const skMarkers = [
       'surat keputusan',
+      'surat pengesahan',
       'menimbang',
       'mengingat',
       'memutuskan',
@@ -339,7 +340,7 @@ export function validateCertificateTextAndStage(
       return {
         valid: false,
         error:
-          'File PDF terdeteksi sebagai Surat Keputusan (SK) Kepengurusan, bukan sertifikat pengkaderan.',
+          'File PDF terdeteksi sebagai Surat Pengesahan (SP) Kepengurusan, bukan sertifikat pengkaderan.',
       };
     }
 
@@ -407,7 +408,7 @@ export async function validateSkKepengurusanFile(file: File): Promise<DocumentVa
     return {
       valid: false,
       detectedType: 'unknown',
-      error: 'Ukuran file terlalu kecil atau kosong. Pilih file PDF SK Kepengurusan yang valid.',
+      error: 'Ukuran file terlalu kecil atau kosong. Pilih file PDF SP Kepengurusan yang valid.',
     };
   }
 
@@ -415,7 +416,7 @@ export async function validateSkKepengurusanFile(file: File): Promise<DocumentVa
     return {
       valid: false,
       detectedType: 'unknown',
-      error: 'Ukuran file PDF SK maksimal 15 MB.',
+      error: 'Ukuran file PDF SP maksimal 15 MB.',
     };
   }
 
@@ -424,7 +425,7 @@ export async function validateSkKepengurusanFile(file: File): Promise<DocumentVa
     return {
       valid: false,
       detectedType: 'unknown',
-      error: 'Upload SK Kepengurusan hanya menerima dokumen resmi berformat PDF (.pdf).',
+      error: 'Upload SP Kepengurusan hanya menerima dokumen resmi berformat PDF (.pdf).',
     };
   }
 
@@ -434,7 +435,7 @@ export async function validateSkKepengurusanFile(file: File): Promise<DocumentVa
       valid: false,
       detectedType: magicType,
       error:
-        'File ditolak: isi biner file bukan PDF asli meskipun berekstensi .pdf. Unggah PDF SK resmi yang valid.',
+        'File ditolak: isi biner file bukan PDF asli meskipun berekstensi .pdf. Unggah PDF SP resmi yang valid.',
     };
   }
 
@@ -448,7 +449,7 @@ export async function validateSkKepengurusanFile(file: File): Promise<DocumentVa
       return {
         valid: false,
         detectedType: 'pdf',
-        error: 'File PDF SK tidak memiliki halaman.',
+        error: 'File PDF SP tidak memiliki halaman.',
       };
     }
 
@@ -496,7 +497,7 @@ export async function validateSkKepengurusanFile(file: File): Promise<DocumentVa
       return {
         valid: false,
         detectedType: 'pdf',
-        error: 'File PDF SK terkunci password. Hapus proteksi password sebelum mengunggah.',
+        error: 'File PDF SP terkunci password. Hapus proteksi password sebelum mengunggah.',
       };
     }
     return {

@@ -788,7 +788,7 @@ export const DataVisitasi: React.FC = () => {
                                 timVisitasi: 'Koorzon, Departemen Organisasi, Departemen Kaderisasi',
                                 catatanKaderisasi: '',
                                 catatanAdministrasi: '',
-                                rekomendasi: `${isHighPriority ? 'Prioritas' : 'Agenda'} ${pk.statusAktif} (${pk.periodeTerakhir || 'SK belum diperpanjang'}) — Pendampingan Raker/RAK & Pengajuan SK baru.`,
+                                rekomendasi: `${isHighPriority ? 'Prioritas' : 'Agenda'} ${pk.statusAktif} (${pk.periodeTerakhir || 'SP belum diperpanjang'}) — Pendampingan Raker/RAK & Pengajuan SP baru.`,
                                 contactPhone: pk.noHp || '',
                                 dokumentasiUrl: '',
                               });

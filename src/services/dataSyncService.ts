@@ -662,7 +662,7 @@ export const syncAllData = async (user?: { uid?: string; email?: string }): Prom
     };
 
     await commitCoreOpsWithFallback(masterPkOps, 'Master PK');
-    await commitCoreOpsWithFallback(periodeOps, 'Periode SK');
+    await commitCoreOpsWithFallback(periodeOps, 'Periode SP');
 
     if (pimpinanOps.length > 0) {
       try {
@@ -695,7 +695,7 @@ export const syncAllData = async (user?: { uid?: string; email?: string }): Prom
             }
           } catch (singleWsErr) {
             details.push(
-              `Lewati tautan Ruang Kerja (${op.ref.id}) karena data SK lama belum lengkap: ${singleWsErr instanceof Error ? singleWsErr.message : 'validasi'}`
+              `Lewati tautan Ruang Kerja (${op.ref.id}) karena data SP lama belum lengkap: ${singleWsErr instanceof Error ? singleWsErr.message : 'validasi'}`
             );
           }
         }

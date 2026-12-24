@@ -412,7 +412,7 @@ export const WorkspaceStructureReshuffle: React.FC<WorkspaceStructureReshufflePr
       const check = await validateSkKepengurusanFile(file);
       if (!check.valid) {
         setSelectedReshufflePdf(null);
-        showToast(check.error || 'File ditolak: bukan file PDF SK Kepengurusan yang sah.', 'error');
+        showToast(check.error || 'File ditolak: bukan file PDF SP Kepengurusan yang sah.', 'error');
         return;
       }
       setSelectedReshufflePdf(file);
@@ -447,7 +447,7 @@ export const WorkspaceStructureReshuffle: React.FC<WorkspaceStructureReshufflePr
         'success'
       );
     } catch (err: any) {
-      showToast('Gagal mengekstrak teks PDF SK: ' + (err?.message || 'error'), 'error');
+      showToast('Gagal mengekstrak teks PDF SP: ' + (err?.message || 'error'), 'error');
     } finally {
       setParsingPdf(false);
     }
@@ -455,7 +455,7 @@ export const WorkspaceStructureReshuffle: React.FC<WorkspaceStructureReshufflePr
 
   const handleParseTextarea = () => {
     if (!rawSkText.trim()) {
-      showToast('Tempel teks lampiran SK terlebih dahulu.', 'error');
+      showToast('Tempel teks lampiran SP terlebih dahulu.', 'error');
       return;
     }
     const result = parseSkText(rawSkText, {
@@ -506,14 +506,14 @@ export const WorkspaceStructureReshuffle: React.FC<WorkspaceStructureReshufflePr
   const handleCommitReshuffle = async () => {
     if (!user?.uid) return;
     if (!nomorSkBaru.trim()) {
-      showToast('Nomor SK Perubahan / Reshuffle wajib diisi.', 'error');
+      showToast('Nomor SP Perubahan / Reshuffle wajib diisi.', 'error');
       return;
     }
     const validEntries = parsedEntries.filter(
       (e) => isValidSkStructureEntry(e.jabatan, e.nama, e.unit_bidang)
     );
     if (validEntries.length === 0) {
-      showToast('Minimal harus ada 1 pengurus dalam daftar Reshuffle/SK Perubahan.', 'error');
+      showToast('Minimal harus ada 1 pengurus dalam daftar Reshuffle/SP Perubahan.', 'error');
       return;
     }
 
@@ -564,13 +564,13 @@ export const WorkspaceStructureReshuffle: React.FC<WorkspaceStructureReshufflePr
         roleWorkspace: capability.roleWorkspace || 'WAKIL_ADMIN',
       });
       showToast(
-        'SK Perubahan / Reshuffle berhasil disimpan. Jejak kinerja pengurus lama tetap terarsip.',
+        'SP Perubahan / Reshuffle berhasil disimpan. Jejak kinerja pengurus lama tetap terarsip.',
         'success'
       );
       setSelectedReshufflePdf(null);
       setIsReshuffleOpen(false);
     } catch (err: any) {
-      showToast(err?.message || 'Gagal menyimpan Reshuffle SK.', 'error');
+      showToast(err?.message || 'Gagal menyimpan Reshuffle SP.', 'error');
     } finally {
       setSavingReshuffle(false);
     }
@@ -718,7 +718,7 @@ export const WorkspaceStructureReshuffle: React.FC<WorkspaceStructureReshufflePr
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer"
             >
               <RefreshCw size={14} />
-              <span>Reshuffle / Unggah SK Perubahan</span>
+              <span>Reshuffle / Unggah SP Perubahan</span>
             </button>
           )}
         </div>
@@ -758,7 +758,7 @@ export const WorkspaceStructureReshuffle: React.FC<WorkspaceStructureReshufflePr
                       <div>{safeRenderText(m.unit_bidang)}</div>
                       {m.sk_version && (
                         <span className="text-[10px] font-mono text-[var(--text-muted)]">
-                          SK v{m.sk_version}
+                          SP v{m.sk_version}
                         </span>
                       )}
                     </td>
@@ -890,10 +890,10 @@ export const WorkspaceStructureReshuffle: React.FC<WorkspaceStructureReshufflePr
             <div className="flex items-center justify-between border-b border-[var(--border-main)] pb-3">
               <div>
                 <h3 className="text-base font-black text-[var(--text-main)]">
-                  Reshuffle / PAW & Parser Lampiran SK Otomatis (Tanpa AI)
+                  Reshuffle / PAW & Parser Lampiran SP Otomatis (Tanpa AI)
                 </h3>
                 <p className="text-xs text-[var(--text-muted)]">
-                  Unggah PDF SK atau tempel teks format &quot;Jabatan : Nama&quot;. Rekam jejak pengurus lama otomatis diarsipkan untuk LPJ.
+                  Unggah PDF SP atau tempel teks format &quot;Jabatan : Nama&quot;. Rekam jejak pengurus lama otomatis diarsipkan untuk LPJ.
                 </p>
               </div>
               <button
@@ -905,23 +905,23 @@ export const WorkspaceStructureReshuffle: React.FC<WorkspaceStructureReshufflePr
               </button>
             </div>
 
-            {/* SK Metadata Inputs */}
+            {/* SP Metadata Inputs */}
             <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
               <div>
                 <label className="text-[11px] font-semibold text-[var(--text-muted)] block mb-1">
-                  Nomor SK Perubahan *
+                  Nomor SP Perubahan *
                 </label>
                 <input
                   type="text"
                   value={nomorSkBaru}
                   onChange={(e) => setNomorSkBaru(e.target.value)}
-                  placeholder="012/PC/SK-PAW/..."
+                  placeholder="012/PC/SP-PAW/..."
                   className="w-full rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] px-3 py-2 text-xs"
                 />
               </div>
               <div>
                 <label className="text-[11px] font-semibold text-[var(--text-muted)] block mb-1">
-                  Tgl Mulai SK
+                  Tgl Mulai SP
                 </label>
                 <input
                   type="date"
@@ -939,7 +939,7 @@ export const WorkspaceStructureReshuffle: React.FC<WorkspaceStructureReshufflePr
               <div>
                 <div className="flex items-center justify-between gap-1 mb-1">
                   <label className="text-[11px] font-semibold text-[var(--text-muted)]">
-                    Tgl Berakhir SK
+                    Tgl Berakhir SP
                   </label>
                   <button
                     type="button"
@@ -986,7 +986,7 @@ export const WorkspaceStructureReshuffle: React.FC<WorkspaceStructureReshufflePr
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <label className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer">
                   <Upload size={14} />
-                  <span>{parsingPdf ? 'Membaca PDF SK...' : 'Unggah PDF SK (pdf.js Browser)'}</span>
+                  <span>{parsingPdf ? 'Membaca PDF SP...' : 'Unggah PDF SP (pdf.js Browser)'}</span>
                   <input
                     type="file"
                     accept=".pdf,application/pdf"
@@ -1001,7 +1001,7 @@ export const WorkspaceStructureReshuffle: React.FC<WorkspaceStructureReshufflePr
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-xs font-bold cursor-pointer"
                 >
                   <Sparkles size={14} />
-                  <span>Ekstrak Teks SK (Regex Otomatis)</span>
+                  <span>Ekstrak Teks SP (Regex Otomatis)</span>
                 </button>
               </div>
 
@@ -1009,7 +1009,7 @@ export const WorkspaceStructureReshuffle: React.FC<WorkspaceStructureReshufflePr
                 rows={5}
                 value={rawSkText}
                 onChange={(e) => setRawSkText(e.target.value)}
-                placeholder={`Contoh format tempel SK:\nPENGURUS HARIAN\nKetua : Rekan Ahmad Fauzi\nSekretaris : Rekan Budi Santoso\nBendahara : Rekanita Siti Aminah\n\nDEPARTEMEN ORGANISASI\nKoordinator : Rekan Dede Pratama\nSekretaris : Rekanita Nurul Huda`}
+                placeholder={`Contoh format tempel SP:\nPENGURUS HARIAN\nKetua : Rekan Ahmad Fauzi\nSekretaris : Rekan Budi Santoso\nBendahara : Rekanita Siti Aminah\n\nDEPARTEMEN ORGANISASI\nKoordinator : Rekan Dede Pratama\nSekretaris : Rekanita Nurul Huda`}
                 className="w-full rounded-xl border border-[var(--border-main)] bg-[var(--bg-card)] p-3 text-xs font-mono text-[var(--text-main)]"
               />
 
@@ -1155,7 +1155,7 @@ export const WorkspaceStructureReshuffle: React.FC<WorkspaceStructureReshufflePr
                 className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold disabled:opacity-50"
               >
                 <CheckCircle2 size={14} />
-                <span>{savingReshuffle ? 'Menyimpan...' : 'Simpan SK Perubahan & Arsipkan SK Lama'}</span>
+                <span>{savingReshuffle ? 'Menyimpan...' : 'Simpan SP Perubahan & Arsipkan SP Lama'}</span>
               </button>
             </div>
           </div>

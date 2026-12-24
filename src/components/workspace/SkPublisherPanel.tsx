@@ -369,7 +369,7 @@ export const SkPublisherPanel: React.FC<SkPublisherPanelProps> = ({
       const check = await validateSkKepengurusanFile(file);
       if (!check.valid) {
         setSelectedSkPdfFile(null);
-        showToast(check.error || 'File ditolak: bukan PDF SK Kepengurusan yang sah.', 'error');
+        showToast(check.error || 'File ditolak: bukan PDF SP Kepengurusan yang sah.', 'error');
         return;
       }
       setSelectedSkPdfFile(file);
@@ -382,7 +382,7 @@ export const SkPublisherPanel: React.FC<SkPublisherPanelProps> = ({
       );
     } catch (err: any) {
       setSelectedSkPdfFile(null);
-      showToast('Gagal membaca file PDF SK: ' + (err?.message || 'error'), 'error');
+      showToast('Gagal membaca file PDF SP: ' + (err?.message || 'error'), 'error');
     } finally {
       setParsingPdf(false);
     }
@@ -390,7 +390,7 @@ export const SkPublisherPanel: React.FC<SkPublisherPanelProps> = ({
 
   const handleParseText = () => {
     if (!rawSkText.trim()) {
-      showToast('Tempel isi teks lampiran SK terlebih dahulu.', 'error');
+      showToast('Tempel isi teks lampiran SP terlebih dahulu.', 'error');
       return;
     }
     const resolved = runParseAndAutoMatch(rawSkText);
@@ -493,7 +493,7 @@ export const SkPublisherPanel: React.FC<SkPublisherPanelProps> = ({
     e.preventDefault();
     if (!user?.uid) return;
     if (!wsForm.nama_lembaga.trim() || !wsForm.nomor_sk.trim()) {
-      showToast('Nama lembaga tujuan dan Nomor SK pengesahan wajib diisi.', 'error');
+      showToast('Nama lembaga tujuan dan Nomor SP pengesahan wajib diisi.', 'error');
       return;
     }
 
@@ -502,7 +502,7 @@ export const SkPublisherPanel: React.FC<SkPublisherPanelProps> = ({
     );
     if (validEntries.length === 0) {
       showToast(
-        'Daftar susunan pengurus SK masih kosong. Unggah PDF SK, parse teks SK, atau tambahkan baris pengurus.',
+        'Daftar susunan pengurus SP masih kosong. Unggah PDF SP, parse teks SP, atau tambahkan baris pengurus.',
         'error'
       );
       return;
@@ -583,7 +583,7 @@ export const SkPublisherPanel: React.FC<SkPublisherPanelProps> = ({
           ? ' Data Komisariat juga otomatis tersinkron ke Master PK.'
           : '';
       showToast(
-        `SK ${wsForm.nama_lembaga} disahkan & aktif! ${finalResolved.matchedUsersCount} dari ${finalResolved.entries.length} pengurus langsung mendapat menu Ruang Kerja Kepengurusan.${pkSyncNote}`,
+        `SP ${wsForm.nama_lembaga} disahkan & aktif! ${finalResolved.matchedUsersCount} dari ${finalResolved.entries.length} pengurus langsung mendapat menu Ruang Kerja Kepengurusan.${pkSyncNote}`,
         'success'
       );
 
@@ -604,7 +604,7 @@ export const SkPublisherPanel: React.FC<SkPublisherPanelProps> = ({
 
       onPublished?.(wsId, wsForm.nama_lembaga.trim());
     } catch (err: any) {
-      showToast(err?.message || 'Gagal menerbitkan & mengaktifkan SK Kepengurusan.', 'error');
+      showToast(err?.message || 'Gagal menerbitkan & mengaktifkan SP Kepengurusan.', 'error');
     } finally {
       setSubmitting(false);
     }
@@ -620,10 +620,10 @@ export const SkPublisherPanel: React.FC<SkPublisherPanelProps> = ({
               <span>Otoritas Terpusat PC / Admin Utama</span>
             </div>
             <h3 className="text-base font-black text-[var(--text-main)]">
-              Terbitkan &amp; Unggah SK Kepengurusan
+              Terbitkan &amp; Unggah SP Kepengurusan
             </h3>
             <p className="text-xs text-[var(--text-muted)]">
-              Unggah PDF atau tempel teks lampiran SK (KSB, BPH, Departemen, Badan, Lembaga). Akun pengurus yang cocok nama/NIA langsung aktif otomatis pada Ruang Kerja Kepengurusan.
+              Unggah PDF atau tempel teks lampiran SP (KSB, BPH, Departemen, Badan, Lembaga). Akun pengurus yang cocok nama/NIA langsung aktif otomatis pada Ruang Kerja Kepengurusan.
             </p>
           </div>
           {onCancel && (
@@ -722,12 +722,12 @@ export const SkPublisherPanel: React.FC<SkPublisherPanelProps> = ({
 
         <div>
           <label className="text-[11px] font-semibold text-[var(--text-muted)] block mb-1">
-            Nomor SK Pengesahan *
+            Nomor SP Pengesahan *
           </label>
           <input
             type="text"
             required
-            placeholder="Misal: 018/PC/SK/7354/XX/2025"
+            placeholder="Misal: 018/PC/SP/7354/XX/2025"
             value={wsForm.nomor_sk}
             onChange={(e) => setWsForm((p) => ({ ...p, nomor_sk: e.target.value }))}
             className="w-full rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] px-3 py-2 text-xs"
@@ -773,8 +773,8 @@ export const SkPublisherPanel: React.FC<SkPublisherPanelProps> = ({
               </p>
               <p className="leading-snug">
                 {detectedMasterPk
-                  ? 'Saat SK Komisariat ini disahkan, Nomor SK, Masa Khidmat, Status Aktif, dan nama Ketua/Sekretaris/Pembina otomatis diperbarui di Master PK.'
-                  : 'Saat SK Komisariat ini disahkan, data PK baru (nama lembaga, banom, zona/kecamatan, nomor SK, dan KSB) akan langsung tercatat otomatis ke Master PK.'}
+                  ? 'Saat SP Komisariat ini disahkan, Nomor SP, Masa Khidmat, Status Aktif, dan nama Ketua/Sekretaris/Pembina otomatis diperbarui di Master PK.'
+                  : 'Saat SP Komisariat ini disahkan, data PK baru (nama lembaga, banom, zona/kecamatan, nomor SP, dan KSB) akan langsung tercatat otomatis ke Master PK.'}
               </p>
             </div>
           </div>
@@ -784,7 +784,7 @@ export const SkPublisherPanel: React.FC<SkPublisherPanelProps> = ({
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
         <div>
           <label className="text-[11px] font-semibold text-[var(--text-muted)] block mb-1">
-            Tanggal Mulai SK
+            Tanggal Mulai SP
           </label>
           <input
             type="date"
@@ -805,7 +805,7 @@ export const SkPublisherPanel: React.FC<SkPublisherPanelProps> = ({
         <div>
           <div className="flex items-center justify-between gap-1 mb-1">
             <label className="text-[11px] font-semibold text-[var(--text-muted)]">
-              Tanggal Berakhir SK
+              Tanggal Berakhir SP
             </label>
             <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400">
               {getMasaKhidmatYearsByTingkatan(wsForm.tingkatan)} Thn
@@ -880,7 +880,7 @@ export const SkPublisherPanel: React.FC<SkPublisherPanelProps> = ({
           <div className="flex flex-wrap items-center gap-2">
             <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer">
               <Upload size={13} />
-              <span>{parsingPdf ? 'Mengekstrak PDF...' : 'Unggah PDF Lampiran SK'}</span>
+              <span>{parsingPdf ? 'Mengekstrak PDF...' : 'Unggah PDF Lampiran SP'}</span>
               <input
                 type="file"
                 accept=".pdf,application/pdf"
@@ -895,7 +895,7 @@ export const SkPublisherPanel: React.FC<SkPublisherPanelProps> = ({
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-xs font-bold cursor-pointer"
             >
               <Sparkles size={13} />
-              <span>Parse Teks SK &amp; Cocokkan Akun</span>
+              <span>Parse Teks SP &amp; Cocokkan Akun</span>
             </button>
 
             <button
@@ -929,7 +929,7 @@ export const SkPublisherPanel: React.FC<SkPublisherPanelProps> = ({
           rows={5}
           value={rawSkText}
           onChange={(e) => setRawSkText(e.target.value)}
-          placeholder={`Tempel teks lampiran SK (format baris ke bawah "Jabatan : Nama")...\nContoh:\nPENGURUS HARIAN\nKetua : Rekan Ahmad Fauzi\nSekretaris : Rekanita Siti Aminah\nBendahara : Rekan Budi Santoso\nDEPARTEMEN KADERISASI\nKoordinator : Rekan Dedi`}
+          placeholder={`Tempel teks lampiran SP (format baris ke bawah "Jabatan : Nama")...\nContoh:\nPENGURUS HARIAN\nKetua : Rekan Ahmad Fauzi\nSekretaris : Rekanita Siti Aminah\nBendahara : Rekan Budi Santoso\nDEPARTEMEN KADERISASI\nKoordinator : Rekan Dedi`}
           className="w-full rounded-xl border border-[var(--border-main)] bg-[var(--bg-card)] p-2.5 text-xs font-mono"
         />
 
@@ -950,7 +950,7 @@ export const SkPublisherPanel: React.FC<SkPublisherPanelProps> = ({
                   <th className="p-2">Jabatan</th>
                   <th className="p-2">Nama Pengurus</th>
                   <th className="p-2">NIA</th>
-                  <th className="p-2">Wewenang SK</th>
+                  <th className="p-2">Wewenang SP</th>
                   <th className="p-2">Tautan Akun Pengguna</th>
                   <th className="p-2"></th>
                 </tr>
@@ -1128,8 +1128,8 @@ export const SkPublisherPanel: React.FC<SkPublisherPanelProps> = ({
             <ShieldCheck size={14} />
             <span>
               {submitting
-                ? 'Menyimpan & Mengaktifkan SK...'
-                : 'Terbitkan & Aktifkan SK Kepengurusan'}
+                ? 'Menyimpan & Mengaktifkan SP...'
+                : 'Terbitkan & Aktifkan SP Kepengurusan'}
             </span>
           </button>
         </div>

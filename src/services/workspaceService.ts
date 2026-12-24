@@ -574,7 +574,7 @@ export async function createWorkspaceWithMembers(
         nomor_sk: input.nomor_sk.trim(),
         tgl_mulai_sk: input.tgl_mulai_sk,
         tgl_berakhir_sk: input.tgl_berakhir_sk,
-        catatan: 'SK Kepengurusan Awal',
+        catatan: 'SP Kepengurusan Awal',
         updated_at: now,
         updated_by: input.actor.uid,
         updated_by_name: input.actor.actorName,
@@ -739,7 +739,7 @@ export async function createWorkspaceWithMembers(
       action: 'WORKSPACE_SK_CREATED',
       targetCollection: 'workspaces',
       targetId: workspaceId,
-      summary: `Menerbitkan SK Ruang Kerja ${workspaceDoc.nama_lembaga} (SK ${workspaceDoc.nomor_sk}) dengan ${input.members.length} pengurus (${input.members.filter((m) => Boolean(m.uid)).length} akun pengguna tertaut otomatis).`,
+      summary: `Menerbitkan SP Ruang Kerja ${workspaceDoc.nama_lembaga} (SP ${workspaceDoc.nomor_sk}) dengan ${input.members.length} pengurus (${input.members.filter((m) => Boolean(m.uid)).length} akun pengguna tertaut otomatis).`,
     });
 
     return workspaceId;
@@ -783,15 +783,15 @@ export async function reshuffleWorkspaceMembers(params: {
           id: archiveId,
           is_active: false,
           ended_at: now,
-          reshuffle_note: params.catatan_reshuffle || `Digantikan oleh SK v${nextVersion}`,
+          reshuffle_note: params.catatan_reshuffle || `Digantikan oleh SP v${nextVersion}`,
           updated_at: now,
         });
 
-        // Deactivate the active doc slot (will be overwritten cleanly if same uid remains active in new SK)
+        // Deactivate the active doc slot (will be overwritten cleanly if same uid remains active in new SP)
         batch.update(doc(db, 'workspace_members', oldMember.id), {
           is_active: false,
           ended_at: now,
-          reshuffle_note: params.catatan_reshuffle || `Digantikan oleh SK v${nextVersion}`,
+          reshuffle_note: params.catatan_reshuffle || `Digantikan oleh SP v${nextVersion}`,
           updated_at: now,
         });
       });
@@ -942,7 +942,7 @@ export async function reshuffleWorkspaceMembers(params: {
       action: 'WORKSPACE_RESHUFFLE_PAW',
       targetCollection: 'workspaces',
       targetId: params.workspace.id,
-      summary: `Melakukan Reshuffle/PAW SK v${nextVersion} (${params.nomor_sk_baru}) dengan ${params.nextMembers.length} pengurus aktif tanpa menghapus riwayat kinerja sebelumnya.`,
+      summary: `Melakukan Reshuffle/PAW SP v${nextVersion} (${params.nomor_sk_baru}) dengan ${params.nextMembers.length} pengurus aktif tanpa menghapus riwayat kinerja sebelumnya.`,
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `workspaces/${params.workspace.id}`);
@@ -1009,7 +1009,7 @@ export async function approveWorkspaceAndSetWindow(params: {
       action: 'WORKSPACE_SK_APPROVED',
       targetCollection: 'workspaces',
       targetId: params.workspace.id,
-      summary: `Menyetujui aktivasi SK ${params.workspace.nomor_sk} dan menetapkan jendela akses Wakil Admin (${params.accessValidFrom} s.d. ${params.accessValidUntil}).`,
+      summary: `Menyetujui aktivasi SP ${params.workspace.nomor_sk} dan menetapkan jendela akses Wakil Admin (${params.accessValidFrom} s.d. ${params.accessValidUntil}).`,
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `workspaces/${params.workspace.id}`);
@@ -1086,7 +1086,7 @@ export async function rejectWorkspaceSK(params: {
       action: 'WORKSPACE_SK_REJECTED',
       targetCollection: 'workspaces',
       targetId: params.workspace.id,
-      summary: `Menolak aktivasi SK ${params.workspace.nomor_sk}: ${params.reason}`,
+      summary: `Menolak aktivasi SP ${params.workspace.nomor_sk}: ${params.reason}`,
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `workspaces/${params.workspace.id}`);
@@ -1562,7 +1562,7 @@ export async function syncWorkspaceStatutoryEndDate(params: {
       action: 'WORKSPACE_SK_DURATION_SYNCED',
       targetCollection: 'workspaces',
       targetId: params.workspace.id,
-      summary: `Menyesuaikan masa khidmat SK ${params.workspace.tingkatan} ke pedoman baku hingga ${nextEndDate} dan menyinkronkan lampiran QR SK.`,
+      summary: `Menyesuaikan masa khidmat SP ${params.workspace.tingkatan} ke pedoman baku hingga ${nextEndDate} dan menyinkronkan lampiran QR SP.`,
     });
 
     return nextEndDate;
@@ -1624,8 +1624,8 @@ export async function attachWorkspaceSkDocument(params: {
       targetCollection: 'workspaces',
       targetId: params.workspace.id,
       summary: params.sk_file_name
-        ? `Melampirkan berkas SK resmi (${params.sk_file_name}) ke verifikasi QR.`
-        : `Menyinkronkan susunan pengurus pada salinan QR SK Kepengurusan.`,
+        ? `Melampirkan berkas SP resmi (${params.sk_file_name}) ke verifikasi QR.`
+        : `Menyinkronkan susunan pengurus pada salinan QR SP Kepengurusan.`,
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `workspaces/${params.workspace.id}`);
@@ -1646,7 +1646,7 @@ export async function deleteWorkspaceWithMembers(params: {
       action: 'WORKSPACE_DELETED',
       targetCollection: 'workspaces',
       targetId: params.workspace.id,
-      summary: `Menghapus Ruang Kerja ${params.workspace.nama_lembaga} (SK ${params.workspace.nomor_sk}).`,
+      summary: `Menghapus Ruang Kerja ${params.workspace.nama_lembaga} (SP ${params.workspace.nomor_sk}).`,
     });
 
     const memSnap = await getDocs(
@@ -1899,7 +1899,7 @@ export async function syncWorkspaceMembersDefaultTupoksi(params: {
       action: 'TUPOKSI_BATCH_ALIGNED',
       targetCollection: 'workspace_members',
       targetId: params.workspace.id,
-      summary: `Menyelaraskan uraian Tupoksi standar untuk ${changed.length} pengurus aktif sesuai jabatan SK.`,
+      summary: `Menyelaraskan uraian Tupoksi standar untuk ${changed.length} pengurus aktif sesuai jabatan SP.`,
     });
 
     return changed.length;
@@ -2245,7 +2245,7 @@ export async function ensureMasterPkSyncedForWorkspace(params: {
         action: 'MASTER_PK_AUTO_UPDATED',
         targetCollection: MASTER_PK_COLLECTION,
         targetId: matchedPk.id,
-        summary: `Memperbarui otomatis Master PK "${effectivePk.namaPk}" dari SK Ruang Kerja "${params.workspace.nama_lembaga}" (${params.workspace.nomor_sk}).`,
+        summary: `Memperbarui otomatis Master PK "${effectivePk.namaPk}" dari SP Ruang Kerja "${params.workspace.nama_lembaga}" (${params.workspace.nomor_sk}).`,
       });
     }
 
@@ -2301,7 +2301,7 @@ export async function ensureMasterPkSyncedForWorkspace(params: {
     action: 'MASTER_PK_AUTO_CREATED',
     targetCollection: MASTER_PK_COLLECTION,
     targetId: createdRef.id,
-    summary: `Mendaftarkan otomatis Komisariat "${newPkPayload.namaPk}" (${newPkPayload.pkId}) ke Database Master PK dari SK ${params.workspace.nomor_sk}.`,
+    summary: `Mendaftarkan otomatis Komisariat "${newPkPayload.namaPk}" (${newPkPayload.pkId}) ke Database Master PK dari SP ${params.workspace.nomor_sk}.`,
   });
 
   return { masterPkId: createdRef.id, action: 'created' };

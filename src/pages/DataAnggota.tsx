@@ -1371,7 +1371,7 @@ export const DataAnggota: React.FC = () => {
                       {(selectedMember.riwayatJabatan || []).length === 0 ? (
                         <div className="text-center py-6 bg-zinc-900/30 rounded-2xl border border-zinc-800/50 px-4">
                           <p className="text-[10px] font-bold text-zinc-500 uppercase tracking-widest">
-                            Belum ada riwayat jabatan struktural dari SK/Master PK
+                            Belum ada riwayat jabatan struktural dari SP/Master PK
                           </p>
                         </div>
                       ) : (

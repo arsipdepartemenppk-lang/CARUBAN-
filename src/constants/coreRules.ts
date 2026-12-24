@@ -113,16 +113,16 @@ export const PK_CORE_PILLARS: CorePillarMeta[] = [
     key: 'legalitas',
     label: 'Legalitas & Tata Kelola PK',
     shortLabel: 'Legalitas',
-    description: 'Fondasi pendirian, keabsahan SK/SP di Ruang Kerja, struktur pengurus, rapat kerja, dan atribut PK.',
-    coachingAction: 'Dampingi pengurusan/aktivasi SK di Ruang Kerja Pimpinan & Master PK serta lengkapi notulensi rapat kerja.',
-    appSourceMenu: 'Master PK & Ruang Kerja SK',
+    description: 'Fondasi pendirian, keabsahan SP di Ruang Kerja, struktur pengurus, rapat kerja, dan atribut PK.',
+    coachingAction: 'Dampingi pengurusan/aktivasi SP di Ruang Kerja Pimpinan & Master PK serta lengkapi notulensi rapat kerja.',
+    appSourceMenu: 'Master PK & Ruang Kerja SP',
     appSourceRoute: '/ruang-kerja',
     questions: [
-      'Kepemilikan SK/SP Kepengurusan PK yang masih aktif berlaku di Ruang Kerja',
-      'Kelengkapan struktur pengurus harian dan departemen sesuai SK',
+      'Kepemilikan SP Kepengurusan PK yang masih aktif berlaku di Ruang Kerja',
+      'Kelengkapan struktur pengurus harian dan departemen sesuai SP',
       'Pelaksanaan Rapat Kerja (Raker) serta rutinitas & notulensi rapat pengurus',
       'Ketersediaan papan nama, stempel resmi, bendera, dan atribut PK',
-      'Keteraturan regenerasi/pergantian masa khidmat sebelum SK berakhir',
+      'Keteraturan regenerasi/pergantian masa khidmat sebelum SP berakhir',
     ],
   },
   {
@@ -192,7 +192,7 @@ export const PK_CORE_PILLARS: CorePillarMeta[] = [
 ];
 
 export const PK_KENDALA_OPTIONS = [
-  'Belum memiliki SK / SK masa khidmat habis',
+  'Belum memiliki SP / SP masa khidmat habis',
   'Belum melaksanakan Makesta pada periode ini',
   'Izin atau dukungan pihak sekolah/pesantren masih terbatas',
   'Kekurangan kader aktif / pengurus pasif',

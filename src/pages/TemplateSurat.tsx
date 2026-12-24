@@ -102,7 +102,7 @@ const DEFAULT_TEMPLATES: Omit<LetterTemplate, 'id'>[] = [
   // KATEGORI 1: SURAT INTERNAL ORGANISASI (KODE INDEKS: A)
   // ==========================================
   {
-    name: 'Surat Keputusan (SK) Pengesahan Kepengurusan',
+    name: 'Surat Pengesahan (SP) Kepengurusan',
     type: 'Keputusan',
     organisasi: 'IPNU',
     isUniversalOrg: true,
@@ -111,9 +111,9 @@ const DEFAULT_TEMPLATES: Omit<LetterTemplate, 'id'>[] = [
     requiresSKAuthority: true,
     targetRole: 'PC',
     tingkatWewenang: ['PC'],
-    keteranganWewenang: 'Kewenangan mutlak Pimpinan Cabang (PC). PAC, PR, dan PK tidak berwenang menerbitkan SK Pengesahan.',
+    keteranganWewenang: 'Kewenangan mutlak Pimpinan Cabang (PC). PAC, PR, dan PK tidak berwenang menerbitkan SP Kepengurusan.',
     subject: 'PENGESAHAN KEPENGURUSAN PAC/PK/PR [ORG_SINGKAT]',
-    body: `SURAT KEPUTUSAN
+    body: `SURAT PENGESAHAN
 Nomor: [NOMOR_LENGKAP]
 
 Tentang:
@@ -134,7 +134,7 @@ MEMUTUSKAN
 MENETAPKAN :
 Pertama    : Mengesahkan Susunan Pengurus [PENERIMA_TUJUAN] Masa Khidmat [MASA_KHIDMAT] sebagaimana terlampir.
 Kedua      : Mengamanatkan kepada Pengurus untuk melaksanakan tugas-tugas organisasi dengan penuh rasa tanggung jawab demi kejayaan [ORG_SINGKAT].
-Ketiga     : Surat Keputusan ini berlaku sejak tanggal ditetapkan sampai berakhirnya masa khidmat, dan apabila terdapat kekeliruan di kemudian hari akan diadakan perbaikan sebagaimana mestinya.`,
+Ketiga     : Surat Pengesahan ini berlaku sejak tanggal ditetapkan sampai berakhirnya masa khidmat, dan apabila terdapat kekeliruan di kemudian hari akan diadakan perbaikan sebagaimana mestinya.`,
   },
   {
     name: 'Surat Rekomendasi Pengesahan (SRP) Kepengurusan',
@@ -144,7 +144,7 @@ Ketiga     : Surat Keputusan ini berlaku sejak tanggal ditetapkan sampai berakhi
     category: 'Internal',
     indeks: '06',
     tingkatWewenang: ['PAC', 'PR', 'PK'],
-    keteranganWewenang: 'Diterbitkan oleh PK/PR ditujukan ke PAC, atau oleh PAC ditujukan ke PC untuk permohonan SK.',
+    keteranganWewenang: 'Diterbitkan oleh PK/PR ditujukan ke PAC, atau oleh PAC ditujukan ke PC untuk permohonan SP.',
     subject: 'PERMOHONAN REKOMENDASI PENGESAHAN KEPENGURUSAN',
     body: `Nomor: [NOMOR_LENGKAP]
 Lampiran: [LAMPIRAN]
@@ -930,7 +930,7 @@ Atas bantuan yang diberikan, kami berdoa semoga Allah melipatgandakan rezeki Bap
 Wassalamu'alaikum Warahmatullahi Wabarakatuh`,
   },
   {
-    name: 'Surat Keputusan (SK) Panitia (Kelulusan Peserta)',
+    name: 'Surat Pengesahan (SP) Panitia (Kelulusan Peserta)',
     type: 'Panitia',
     organisasi: 'IPNU',
     isUniversalOrg: true,
@@ -938,8 +938,8 @@ Wassalamu'alaikum Warahmatullahi Wabarakatuh`,
     indeks: '01',
     tingkatWewenang: ['PC', 'PAC', 'PR', 'PK'],
     keteranganWewenang: 'Diterbitkan oleh Panitia Pelaksana kegiatan di semua tingkatan (PC, PAC, PR, atau PK).',
-    subject: 'SK PANITIA TENTANG KELULUSAN PESERTA KADERISASI',
-    body: `SURAT KEPUTUSAN PANITIA PELAKSANA
+    subject: 'SP PANITIA TENTANG KELULUSAN PESERTA KADERISASI',
+    body: `SURAT PENGESAHAN PANITIA PELAKSANA
 Nomor: [NOMOR_LENGKAP]
 
 Tentang:
@@ -974,7 +974,7 @@ Rapat Formatur menghasilkan kesepakatan susunan pengurus harian sebagai berikut:
 2. Sekretaris : [NAMA_SEKRETARIS]
 3. Bendahara  : [NAMA BENDAHARA]
 
-Demikian Berita Acara Rapat Formatur ini dibuat dengan sebenar-benarnya untuk dipergunakan sebagai syarat penerbitan Surat Keputusan (SK).
+Demikian Berita Acara Rapat Formatur ini dibuat dengan sebenar-benarnya untuk dipergunakan sebagai syarat penerbitan Surat Pengesahan (SP).
 
 Ditetapkan di : [KOTA]
 Pada Tanggal  : [TANGGAL_HIJRIYAH] / [TANGGAL_MASEHI]
@@ -1643,7 +1643,7 @@ Ketua / Pimpinan Sidang             Sekretaris / Notulis Rapat
 ( .............................. )   ( .............................. )`,
   },
   {
-    name: 'Surat Rekomendasi Penerbitan SK PR/PK (PAC ke PC)',
+    name: 'Surat Rekomendasi Penerbitan SP PR/PK (PAC ke PC)',
     type: 'Rekomendasi',
     organisasi: 'IPNU',
     isUniversalOrg: true,
@@ -1652,7 +1652,7 @@ Ketua / Pimpinan Sidang             Sekretaris / Notulis Rapat
     kodeIndeksKhusus: 'SRP',
     tingkatWewenang: ['PAC'],
     keteranganWewenang: 'Kewenangan khusus Pimpinan Anak Cabang (PAC) menerbitkan rekomendasi pengesahan PR/PK kepada Pimpinan Cabang (PC).',
-    subject: 'REKOMENDASI PENERBITAN SK PENGESAHAN PR / PK',
+    subject: 'REKOMENDASI PENERBITAN SP PENGESAHAN PR / PK',
     body: `Nomor: [NOMOR_LENGKAP]
 Lampiran: 1 Berkas Pengajuan Pengesahan
 Perihal: [PERIHAL]
@@ -1665,7 +1665,7 @@ Bismillahirrahmanirrahim
 
 Salam silaturrahim kami sampaikan, semoga [SAPAAN_JAMAK] pengurus cabang senantiasa diberi kekuatan dan keberkahan dalam berkhidmat.
 
-Setelah meneliti serta memverifikasi kelengkapan berkas Berita Acara Rapat Anggota dan Susunan Pengurus [PENERIMA_TUJUAN] Masa Khidmat [MASA_KHIDMAT], maka dengan ini [TINGKAT_PIMPINAN] [ORG_SINGKAT] [NAMA_WILAYAH] memberikan REKOMENDASI untuk diterbitkannya Surat Keputusan (SK) Pengesahan Kepengurusan yang dimaksud.
+Setelah meneliti serta memverifikasi kelengkapan berkas Berita Acara Rapat Anggota dan Susunan Pengurus [PENERIMA_TUJUAN] Masa Khidmat [MASA_KHIDMAT], maka dengan ini [TINGKAT_PIMPINAN] [ORG_SINGKAT] [NAMA_WILAYAH] memberikan REKOMENDASI untuk diterbitkannya Surat Pengesahan (SP) Kepengurusan yang dimaksud.
 
 Demikian surat rekomendasi ini kami terbitkan untuk dipergunakan sebagaimana mestinya.
 
@@ -2747,7 +2747,7 @@ export const TemplateSurat: React.FC = () => {
         setPenerimaTujuan(`Pimpinan Cabang (PC) ${orgTag} Kabupaten Cirebon`);
         setAlamatTujuan('Gedung PCNU Kab. Cirebon Jl. R. Dewi Sartika No. 09 Sumber');
       }
-    } else if (t.name.includes('SK) Pengesahan') && !penerimaTujuan.trim()) {
+    } else if ((t.name.includes('SP) Kepengurusan') || t.name.includes('SK) Pengesahan')) && !penerimaTujuan.trim()) {
       setPenerimaTujuan(`Pimpinan Anak Cabang (PAC) ${orgTag} Kecamatan Palimanan`);
     }
 
@@ -2789,7 +2789,7 @@ export const TemplateSurat: React.FC = () => {
       return;
     }
     if (!canEditOrDeleteTemplates && userLevel !== 'PC' && (customTplForm.category === 'SK' || customTplForm.indeks === '01')) {
-      showToast('Akses ditolak: Template Surat Keputusan (SK / Indeks 01) hanya berwenang dibuat oleh tingkat PC atau Admin.', 'error');
+      showToast('Akses ditolak: Template Surat Pengesahan (SP / Indeks 01) hanya berwenang dibuat oleh tingkat PC atau Admin.', 'error');
       return;
     }
     if (!customTplForm.name.trim() || !customTplForm.body.trim()) {
@@ -3991,7 +3991,7 @@ export const TemplateSurat: React.FC = () => {
                               : "text-[var(--text-muted)] hover:text-[var(--text-main)]"
                           )}
                         >
-                          Khusus (SK, SM, SE)
+                          Khusus (SP, SM, SE)
                         </button>
                       </div>
                     </div>
@@ -4898,7 +4898,7 @@ export const TemplateSurat: React.FC = () => {
                   </label>
                   {(isPanitiaMode || isKeputusanTemplate || isDokumenTemplate) && (
                     <p className="text-[10px] text-[var(--text-muted)]">
-                      Otomatis diatur oleh format Panitia / SK / Berita Acara.
+                      Otomatis diatur oleh format Panitia / SP / Berita Acara.
                     </p>
                   )}
                 </div>
@@ -5927,7 +5927,7 @@ export const TemplateSurat: React.FC = () => {
                   <div className="space-y-4">
                     <div className="p-4 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 space-y-2">
                       <h4 className="font-bold text-emerald-300 text-xs uppercase">
-                        Rumus Baku Penomoran Surat IPNU (SK Konbes II No. 11/Konbes/IPNU/XI/2024 · Pasal 12)
+                        Rumus Baku Penomoran Surat IPNU (SP Konbes II No. 11/Konbes/IPNU/XI/2024 · Pasal 12)
                       </h4>
                       <code className="text-emerald-400 font-mono text-xs block bg-black/40 p-2 rounded-xl">
                         [No]/[Tingkat]/[Kode Indeks]/[Periodisasi]/7354/[Bulan Romawi]/[2-Digit Tahun]
@@ -5935,7 +5935,7 @@ export const TemplateSurat: React.FC = () => {
                       <p className="text-[11px] text-zinc-300">
                         Kepanitiaan: <span className="font-mono text-emerald-300">[No]/[Tingkat]/Pan-[ACARA]/[Kode]/[Periodisasi]/7354/[Bulan]/[2-Digit Tahun]</span>
                         <br />
-                        Contoh resmi: <span className="font-mono text-emerald-300">048/PC/A/XX/7354/XII/26</span> · Surat Khusus: <span className="font-mono text-emerald-300">005/PC/SK/XX/7354/XII/26</span>
+                        Contoh resmi: <span className="font-mono text-emerald-300">048/PC/A/XX/7354/XII/26</span> · Surat Khusus: <span className="font-mono text-emerald-300">005/PC/SP/XX/7354/XII/26</span>
                       </p>
                     </div>
 
@@ -5947,19 +5947,19 @@ export const TemplateSurat: React.FC = () => {
                         <li><strong>C</strong>: Lingkungan NU (PBNU, PWNU, PCNU, MWCNU, PRNU, Lembaga NU, dan Banom NU seperti Ansor, Fatayat, Muslimat, PMII, Pagar Nusa).</li>
                       </ul>
                       <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/25 text-amber-200 text-[11px]">
-                        <strong>Mengenai Kategori D:</strong> Dalam Pedoman Administrasi PP IPNU Konbes II 2024 Pasal 12 <strong>tidak terdapat klasifikasi D</strong>. Surat dengan tujuan/sifat khusus tidak memakai huruf D, melainkan memakai <strong>Kode Indeks Khusus</strong> (SK, SP, SRP, SR, SM, ST, SPt, SI, SE, SKt, SPi, SPy, SKu).
+                        <strong>Mengenai Kategori D:</strong> Dalam Pedoman Administrasi PP IPNU Konbes II 2024 Pasal 12 <strong>tidak terdapat klasifikasi D</strong>. Surat dengan tujuan/sifat khusus tidak memakai huruf D, melainkan memakai <strong>Kode Indeks Khusus</strong> (SP, SPk, SPh, SRP, SR, SM, ST, SPt, SI, SE, SKt, SPi, SPy, SKu).
                       </div>
                     </div>
 
                     <div className="space-y-2">
                       <h5 className="font-bold text-[var(--text-main)]">2. Kode Indeks Khusus, Tipografi &amp; Ukuran Kertas Resmi IPNU:</h5>
                       <ul className="grid grid-cols-2 gap-2 text-zinc-300">
-                        <li className="bg-[var(--bg-app)] p-2 rounded-xl border border-[var(--border-main)]"><strong>SK / SP / SPk / SPh</strong>: Keputusan, Pengesahan, Pengangkatan, Pemberhentian</li>
+                        <li className="bg-[var(--bg-app)] p-2 rounded-xl border border-[var(--border-main)]"><strong>SP / SPk / SPh</strong>: Pengesahan, Keputusan, Pengangkatan, Pemberhentian</li>
                         <li className="bg-[var(--bg-app)] p-2 rounded-xl border border-[var(--border-main)]"><strong>SRP / SR</strong>: Rekomendasi Pengesahan &amp; Rekomendasi Umum</li>
                         <li className="bg-[var(--bg-app)] p-2 rounded-xl border border-[var(--border-main)]"><strong>SM / ST / SKu</strong>: Mandat, Tugas, Surat Kuasa</li>
                         <li className="bg-[var(--bg-app)] p-2 rounded-xl border border-[var(--border-main)]"><strong>SPt / SI / SE</strong>: Pengantar, Instruksi, Edaran</li>
                         <li className="bg-[var(--bg-app)] p-2 rounded-xl border border-[var(--border-main)]"><strong>SKt / SPi / SPy</strong>: Keterangan, Peringatan, Pernyataan</li>
-                        <li className="bg-[var(--bg-app)] p-2 rounded-xl border border-[var(--border-main)]"><strong>Ukuran Kertas (Bab III Ps. 7)</strong>: <strong>F4 (21,5 × 33 cm)</strong> untuk surat berkonsideran (SK/Keputusan); <strong>A4 Landscape</strong> untuk Sertifikat; <strong>A4 Portrait (21 × 29,7 cm)</strong> untuk surat lainnya</li>
+                        <li className="bg-[var(--bg-app)] p-2 rounded-xl border border-[var(--border-main)]"><strong>Ukuran Kertas (Bab III Ps. 7)</strong>: <strong>F4 (21,5 × 33 cm)</strong> untuk surat berkonsideran (SP/Keputusan); <strong>A4 Landscape</strong> untuk Sertifikat; <strong>A4 Portrait (21 × 29,7 cm)</strong> untuk surat lainnya</li>
                       </ul>
                     </div>
                   </div>
@@ -5973,9 +5973,9 @@ export const TemplateSurat: React.FC = () => {
                         [No]/[Tingkat]/[Kode Indeks]/7455/[Periodisasi]/[Bulan Romawi]/[4-Digit Tahun]
                       </code>
                       <p className="text-[11px] text-zinc-300">
-                        Contoh resmi: <span className="font-mono text-teal-300">005/PP/SK/7455/XVI/III/2020</span> (surat khusus) · <span className="font-mono text-teal-300">048/PC/A/7455/XX/XII/2026</span> (umum)
+                        Contoh resmi: <span className="font-mono text-teal-300">005/PP/SP/7455/XVI/III/2020</span> (surat khusus) · <span className="font-mono text-teal-300">048/PC/A/7455/XX/XII/2026</span> (umum)
                         <br />
-                        Panitia Bersama (Pasal 23): <span className="font-mono text-teal-300">[No]/[Tingkat]/Pan-[ACARA]/IPNU-IPPNU/[Bulan]/[4-Digit Tahun]</span> · SKB: <span className="font-mono text-teal-300">[No]/[Tingkat]/SKB/IPNU-IPPNU/[Bulan]/[Tahun]</span>
+                        Panitia Bersama (Pasal 23): <span className="font-mono text-teal-300">[No]/[Tingkat]/Pan-[ACARA]/IPNU-IPPNU/[Bulan]/[4-Digit Tahun]</span> · SPB: <span className="font-mono text-teal-300">[No]/[Tingkat]/SPB/IPNU-IPPNU/[Bulan]/[Tahun]</span>
                       </p>
                     </div>
 
@@ -5987,7 +5987,7 @@ export const TemplateSurat: React.FC = () => {
                         <li><strong>C</strong>: Lingkungan NU (pengurus NU, Lembaga NU, dan Banom NU lainnya).</li>
                       </ul>
                       <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/25 text-amber-200 text-[11px]">
-                        <strong>Mengenai Kategori D:</strong> PP IPPNU Konbes 2024 hanya menetapkan <strong>A, B, dan C</strong>. Tidak ada kode D; surat khusus memakai <strong>Kode Indeks Khusus</strong> seperti <code>SK, SP, SPk, SPh, SRP, SR, SM, ST, SPt, S.Ket, S.Ins, SE, SPi, SPy, Sk</code> dan kode tahun pendirian <strong>7455</strong> sebelum periodisasi.
+                        <strong>Mengenai Kategori D:</strong> PP IPPNU Konbes 2024 hanya menetapkan <strong>A, B, dan C</strong>. Tidak ada kode D; surat khusus memakai <strong>Kode Indeks Khusus</strong> seperti <code>SP, SPk, SPh, SRP, SR, SM, ST, SPt, S.Ket, S.Ins, SE, SPi, SPy, Sk</code> dan kode tahun pendirian <strong>7455</strong> sebelum periodisasi.
                       </div>
                     </div>
 
@@ -6101,7 +6101,7 @@ export const TemplateSurat: React.FC = () => {
                       <option value="Dokumen">Berita Acara / Dokumen</option>
                       <option value="Mandat">Mandat</option>
                       {(canEditOrDeleteTemplates || userLevel === 'PC') && (
-                        <option value="SK">Surat Keputusan (SK)</option>
+                        <option value="SK">Surat Pengesahan (SP)</option>
                       )}
                     </select>
                   </div>
@@ -6112,7 +6112,7 @@ export const TemplateSurat: React.FC = () => {
                       onChange={(e) => setCustomTplForm({ ...customTplForm, indeks: e.target.value as any })}
                       className="w-full bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl p-2.5 text-[var(--text-main)]"
                     >
-                      {(canEditOrDeleteTemplates || userLevel === 'PC') && <option value="01">01 (SK)</option>}
+                      {(canEditOrDeleteTemplates || userLevel === 'PC') && <option value="01">01 (SP)</option>}
                       <option value="02">02 (Mandat)</option>
                       <option value="03">03 (Undangan)</option>
                       <option value="04">04 (Permohonan)</option>

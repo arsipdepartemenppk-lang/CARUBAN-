@@ -653,7 +653,7 @@ export const WorkspaceSecretariat: React.FC<WorkspaceSecretariatProps> = ({
       .map((m) => formatAttendeeLabel(m.nama, m.jabatan))
       .filter(Boolean);
     if (harianLabels.length === 0) {
-      showToast('Data Pengurus Harian belum ditemukan pada struktur SK.', 'info');
+      showToast('Data Pengurus Harian belum ditemukan pada struktur SP.', 'info');
       return;
     }
     harianLabels.forEach((lbl) => {
@@ -1946,12 +1946,12 @@ export const WorkspaceSecretariat: React.FC<WorkspaceSecretariatProps> = ({
                         </span>
                         {activeRosterMembers.length > 0 && (
                           <span className="text-[11px] text-[var(--text-muted)] tabular-nums">
-                            ({checkedSkCount}/{activeRosterMembers.length} pengurus SK)
+                            ({checkedSkCount}/{activeRosterMembers.length} pengurus SP)
                           </span>
                         )}
                       </div>
                       <p className="text-[11px] text-[var(--text-muted)]">
-                        Centang pengurus SK yang hadir, impor presensi QR agenda, atau tambahkan peserta eksternal.
+                        Centang pengurus SP yang hadir, impor presensi QR agenda, atau tambahkan peserta eksternal.
                       </p>
                     </div>
                   </div>
@@ -1971,7 +1971,7 @@ export const WorkspaceSecretariat: React.FC<WorkspaceSecretariatProps> = ({
                           onClick={handleMarkAllSkMembers}
                           className="px-2.5 py-1.5 rounded-lg border border-[var(--border-main)] bg-[var(--bg-card)] hover:border-emerald-500/40 text-[11px] font-semibold text-[var(--text-main)] cursor-pointer"
                         >
-                          Tandai Semua SK
+                          Tandai Semua SP
                         </button>
                       </>
                     )}
@@ -2023,7 +2023,7 @@ export const WorkspaceSecretariat: React.FC<WorkspaceSecretariatProps> = ({
                   )}
                 </div>
 
-                {/* Checklist Pengurus SK */}
+                {/* Checklist Pengurus SP */}
                 {activeRosterMembers.length > 0 && (
                   <div className="divide-y divide-[var(--border-main)]">
                     <div className="p-2.5 grid grid-cols-1 sm:grid-cols-[1fr_190px] gap-2 bg-[var(--bg-card)]/40">
@@ -2036,14 +2036,14 @@ export const WorkspaceSecretariat: React.FC<WorkspaceSecretariatProps> = ({
                           type="text"
                           value={rosterSearch}
                           onChange={(e) => setRosterSearch(e.target.value)}
-                          placeholder="Cari nama atau jabatan pengurus SK..."
+                          placeholder="Cari nama atau jabatan pengurus SP..."
                           className="w-full pl-8 pr-3 py-1.5 rounded-lg border border-[var(--border-main)] bg-[var(--bg-app)] text-xs text-[var(--text-main)]"
                         />
                       </div>
                       <select
                         value={rosterUnitFilter}
                         onChange={(e) => setRosterUnitFilter(e.target.value)}
-                        aria-label="Filter unit bidang pengurus SK"
+                        aria-label="Filter unit bidang pengurus SP"
                         className="px-2.5 py-1.5 rounded-lg border border-[var(--border-main)] bg-[var(--bg-app)] text-xs font-semibold text-[var(--text-main)]"
                       >
                         {rosterUnitOptions.map((unit) => (
@@ -2057,7 +2057,7 @@ export const WorkspaceSecretariat: React.FC<WorkspaceSecretariatProps> = ({
                     <div className="max-h-52 overflow-y-auto divide-y divide-[var(--border-main)]">
                       {filteredRosterMembers.length === 0 ? (
                         <p className="px-3.5 py-4 text-center text-[11px] text-[var(--text-muted)]">
-                          Tidak ada pengurus SK yang cocok dengan pencarian atau filter bidang.
+                          Tidak ada pengurus SP yang cocok dengan pencarian atau filter bidang.
                         </p>
                       ) : (
                         filteredRosterMembers.map((member) => {
@@ -2111,7 +2111,7 @@ export const WorkspaceSecretariat: React.FC<WorkspaceSecretariatProps> = ({
                   </div>
                 )}
 
-                {/* Tambah Tamu / Peserta Non-SK */}
+                {/* Tambah Tamu / Peserta Non-SP */}
                 <div className="p-3 space-y-2 bg-[var(--bg-card)]/40">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-[11px] font-bold text-[var(--text-main)]">
@@ -2137,7 +2137,7 @@ export const WorkspaceSecretariat: React.FC<WorkspaceSecretariatProps> = ({
                           handleAddExternalAttendee();
                         }
                       }}
-                      placeholder="Nama tamu / peserta non-SK..."
+                      placeholder="Nama tamu / peserta non-SP..."
                       className="px-3 py-1.5 rounded-lg border border-[var(--border-main)] bg-[var(--bg-app)] text-xs text-[var(--text-main)]"
                     />
                     <input
@@ -2197,7 +2197,7 @@ export const WorkspaceSecretariat: React.FC<WorkspaceSecretariatProps> = ({
                   </div>
                   {formState.pesertaList.length === 0 ? (
                     <p className="px-3.5 py-4 text-center text-[11px] text-[var(--text-muted)]">
-                      Belum ada peserta ditandai hadir. Centang pengurus SK di atas atau tambahkan tamu secara manual.
+                      Belum ada peserta ditandai hadir. Centang pengurus SP di atas atau tambahkan tamu secara manual.
                     </p>
                   ) : (
                     <div className="max-h-44 overflow-y-auto">
@@ -2220,7 +2220,7 @@ export const WorkspaceSecretariat: React.FC<WorkspaceSecretariatProps> = ({
                             const sourceLabel = agendaMeta
                               ? agendaMeta.methodLabel
                               : isSkMember
-                                ? 'Pengurus SK'
+                                ? 'Pengurus SP'
                                 : 'Manual / Tamu';
                             return (
                               <tr key={`${entry}-${idx}`}>

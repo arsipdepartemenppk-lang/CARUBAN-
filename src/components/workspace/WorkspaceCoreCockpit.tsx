@@ -465,7 +465,7 @@ export const WorkspaceCoreCockpit: React.FC<WorkspaceCoreCockpitProps> = ({
           Kokpit Koorzon Terkunci
         </h3>
         <p className="text-xs text-[var(--text-muted)] max-w-md mx-auto leading-relaxed">
-          Menu Kokpit Koorzon &amp; Wilayah hanya dapat diakses secara khusus oleh Koordinator Zona (Koorzon) yang ditunjuk di SK kepengurusan, Admin Utama, atau Developer.
+          Menu Kokpit Koorzon &amp; Wilayah hanya dapat diakses secara khusus oleh Koordinator Zona (Koorzon) yang ditunjuk di SP kepengurusan, Admin Utama, atau Developer.
         </p>
       </div>
     );

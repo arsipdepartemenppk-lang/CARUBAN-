@@ -210,7 +210,7 @@ export const WorkspaceLpjCompiler: React.FC<WorkspaceLpjCompilerProps> = ({
             Kompilasi LPJ Akhir Masa Khidmat Otomatis
           </h3>
           <p className="text-xs text-[var(--text-muted)]">
-            Merangkum Struktur SK &amp; Tupoksi, Riwayat Reshuffle, Log Kebijakan, Realisasi Program Kerja per Bidang, Kehadiran QR, Arsip Surat, dan Laporan Keuangan.
+            Merangkum Struktur SP &amp; Tupoksi, Riwayat Reshuffle, Log Kebijakan, Realisasi Program Kerja per Bidang, Kehadiran QR, Arsip Surat, dan Laporan Keuangan.
           </p>
         </div>
 
@@ -371,7 +371,7 @@ export const WorkspaceLpjCompiler: React.FC<WorkspaceLpjCompilerProps> = ({
             Laporan Pertanggungjawaban (LPJ)
           </h2>
           <p className="text-xs text-gray-600">
-            SK Nomor: {safeRenderText(workspace.nomor_sk)} · Masa Khidmat:{' '}
+            SP Nomor: {safeRenderText(workspace.nomor_sk)} · Masa Khidmat:{' '}
             {toReadableDateString(workspace.tgl_mulai_sk)} s.d.{' '}
             {toReadableDateString(workspace.tgl_berakhir_sk)}
           </p>

@@ -793,7 +793,7 @@ const CoreModule: React.FC = () => {
       tahapPembinaan: prev.id ? prev.tahapPembinaan : computedSuggested.recommendedStage,
     }));
     showToast(
-      `Skor 5 pilar & status SK diselaraskan dari data aplikasi (${computedSuggested.finalScore}% · Grade ${computedSuggested.grade}).`,
+      `Skor 5 pilar & status SP diselaraskan dari data aplikasi (${computedSuggested.finalScore}% · Grade ${computedSuggested.grade}).`,
       'success'
     );
   };
@@ -1059,7 +1059,7 @@ const CoreModule: React.FC = () => {
             Ekosistem CORE Pimpinan Komisariat (PK)
           </h1>
           <p className="text-sm text-[var(--text-muted)] leading-relaxed">
-            Pusat tata kelola PK secara menyeluruh: pemetaan legalitas SK, kesekretariatan, kaderisasi, monitoring visitasi, pembimbingan PC/Koorzon, hingga akreditasi Grade A–D.
+            Pusat tata kelola PK secara menyeluruh: pemetaan legalitas SP, kesekretariatan, kaderisasi, monitoring visitasi, pembimbingan PC/Koorzon, hingga akreditasi Grade A–D.
           </p>
         </div>
 
@@ -1141,7 +1141,7 @@ const CoreModule: React.FC = () => {
             {connectedAppsCount}
           </p>
           <p className="text-[11px] text-[var(--text-muted)] tabular-nums">
-            {connectedAppsPct}% aktif SK · Surat · Kader
+            {connectedAppsPct}% aktif SP · Surat · Kader
           </p>
         </div>
         <div className="px-4 py-3.5 space-y-0.5">
@@ -1267,7 +1267,7 @@ const CoreModule: React.FC = () => {
                     Matriks Ekosistem & Telemetri Modul PK
                   </h2>
                   <p className="text-xs text-[var(--text-muted)]">
-                    Terintegrasi langsung dengan Master PK, Ruang Kerja SK, Persuratan, Data Anggota & NIA, Proker/TOR/RAB, dan Visitasi.
+                    Terintegrasi langsung dengan Master PK, Ruang Kerja SP, Persuratan, Data Anggota & NIA, Proker/TOR/RAB, dan Visitasi.
                   </p>
                 </div>
                 <span className="text-xs font-medium tabular-nums text-[var(--text-muted)]">
@@ -1300,7 +1300,7 @@ const CoreModule: React.FC = () => {
                     <thead>
                       <tr className="border-b border-[var(--border-main)] text-xs font-semibold text-[var(--text-muted)] bg-[var(--bg-app)]/60">
                         <th className="py-3 px-4">Komisariat & Wilayah</th>
-                        <th className="py-3 px-4">Legalitas SK & Kader</th>
+                        <th className="py-3 px-4">Legalitas SP & Kader</th>
                         <th className="py-3 px-4">Aktivitas Ekosistem Aplikasi</th>
                         <th className="py-3 px-4 text-right">Skor CORE</th>
                         <th className="py-3 px-4">Tahap Pembinaan</th>
@@ -1323,7 +1323,13 @@ const CoreModule: React.FC = () => {
                             </td>
                             <td className="py-3.5 px-4">
                               <div className="text-xs font-semibold text-[var(--text-main)]">
-                                {tel.hasActiveSkWorkspace ? 'Ruang Kerja SK Aktif' : tel.skStatusLabel}
+                                {tel.hasActiveSkWorkspace
+                                  ? 'Ruang Kerja SP Aktif'
+                                  : tel.skStatusLabel === 'SK Aktif'
+                                  ? 'SP Aktif'
+                                  : tel.skStatusLabel === 'Belum Ber-SK'
+                                  ? 'Belum Ber-SP'
+                                  : tel.skStatusLabel}
                               </div>
                               <div className="text-[11px] text-[var(--text-muted)] tabular-nums mt-0.5">
                                 {row.memberCount} kader · {tel.niaCount} NIA
@@ -1453,7 +1459,7 @@ const CoreModule: React.FC = () => {
                               {ev.entityName}
                             </h3>
                             <p className="text-xs text-[var(--text-muted)]">
-                              {ev.period} · {ev.statusSK || 'SK Terdata'}
+                              {ev.period} · {ev.statusSK === 'SK Aktif' ? 'SP Aktif' : ev.statusSK === 'Belum Ber-SK' ? 'Belum Ber-SP' : ev.statusSK || 'SP Terdata'}
                             </p>
                           </div>
                           <div
@@ -1718,7 +1724,7 @@ const CoreModule: React.FC = () => {
                         <div className="flex flex-wrap items-center justify-between gap-2.5 bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl p-3">
                           <div>
                             <p className="text-[11px] text-[var(--text-muted)]">
-                              Evaluasi {activeEv.period} · {normalizeEvaluationStatus(activeEv.status)} · {activeEv.statusSK || 'SK Terdata'}
+                              Evaluasi {activeEv.period} · {normalizeEvaluationStatus(activeEv.status)} · {activeEv.statusSK === 'SK Aktif' ? 'SP Aktif' : activeEv.statusSK === 'Belum Ber-SK' ? 'Belum Ber-SP' : activeEv.statusSK || 'SP Terdata'}
                             </p>
                             <p className="text-base font-bold tabular-nums text-[var(--text-main)] mt-0.5">
                               Skor Ekosistem: {activeEv.finalScore}% (Grade {activeEv.grade})
@@ -1990,7 +1996,7 @@ const CoreModule: React.FC = () => {
                     </div>
 
                     <div className="space-y-1">
-                      <label className="text-[11px] font-medium text-[var(--text-muted)]">Status SK / SP</label>
+                      <label className="text-[11px] font-medium text-[var(--text-muted)]">Status SP</label>
                       <select
                         value={formData.statusSK}
                         onChange={(e) =>
@@ -1998,9 +2004,9 @@ const CoreModule: React.FC = () => {
                         }
                         className="w-full bg-[var(--bg-card)] border border-[var(--border-main)] rounded-lg px-2.5 py-2 text-xs text-[var(--text-main)] outline-none focus:border-emerald-600"
                       >
-                        <option value="SK Aktif">SK Aktif</option>
+                        <option value="SK Aktif">SP Aktif</option>
                         <option value="Masa Perpanjangan">Masa Perpanjangan</option>
-                        <option value="Belum Ber-SK">Belum Ber-SK</option>
+                        <option value="Belum Ber-SK">Belum Ber-SP</option>
                       </select>
                     </div>
 
@@ -2226,7 +2232,7 @@ const CoreModule: React.FC = () => {
                             onChange={(e) =>
                               setFormData({ ...formData, rencanaTindakLanjut: e.target.value })
                             }
-                            placeholder="Contoh: Pengajuan SK baru & Makesta Zona 2"
+                            placeholder="Contoh: Pengajuan SP baru & Makesta Zona 2"
                             className="w-full bg-[var(--bg-card)] border border-[var(--border-main)] rounded-lg px-3 py-2 text-xs text-[var(--text-main)] outline-none focus:border-emerald-600"
                           />
                         </div>

@@ -97,14 +97,14 @@ export const ROLE_GUIDES: RoleGuideItem[] = [
       'Kontrol penuh atas seluruh modul, database Firestore, persetujuan role pengguna, moderasi ruang kerja, siaran pembaruan global, dan audit keamanan.',
     menus: [
       'Semua Menu Utama, Layanan & Ibadah, Administrasi, dan Manajemen',
-      'Ruang Kerja Kepengurusan (/ruang-kerja) & Penerbitan/Aktivasi SK Pimpinan',
+      'Ruang Kerja Kepengurusan (/ruang-kerja) & Penerbitan/Aktivasi SP Pimpinan',
       'Panel Admin, Hak Akses & Moderasi (/admin/users, /admin/roles, /admin/hak-akses)',
       'Manajemen Master PK (/pk-management & /admin/pk)',
       'Security Health Check & Deep Audit Enkripsi AES-256 + HMAC',
     ],
     access: [
       'Menambah, mengedit, menyinkronkan, dan menghapus data pada seluruh database (Anggota, Master PK, Pimpinan, Visitasi, Surat, Agenda, Beasiswa).',
-      'Menerbitkan/mengunggah PDF SK Kepengurusan tervalidasi untuk mengaktifkan Ruang Kerja Pimpinan, melakukan Reshuffle/PAW, dan mengakses Kokpit Koorzon.',
+      'Menerbitkan/mengunggah PDF SP Kepengurusan tervalidasi untuk mengaktifkan Ruang Kerja Pimpinan, melakukan Reshuffle/PAW, dan mengakses Kokpit Koorzon.',
       'Melihat asal PC/PAC/PK/PR serta Banom IPNU/IPPNU dari setiap akun yang login/mendaftar dan menyamakan role RBAC resminya.',
       'Menyetujui atau menolak pengajuan perubahan Master PK dari Ruang Kerja, menyiarkan pengumuman global, serta memantau blokir WAF keamanan.',
     ],
@@ -115,7 +115,7 @@ export const ROLE_GUIDES: RoleGuideItem[] = [
     rolesIncluded: 'PC',
     accent: 'sky',
     description:
-      'Pengurus tingkat Kabupaten Cirebon untuk koordinasi seluruh PAC, PK, PR, persuratan cabang (termasuk SK), Ruang Kerja Cabang, dan evaluasi CORE.',
+      'Pengurus tingkat Kabupaten Cirebon untuk koordinasi seluruh PAC, PK, PR, persuratan cabang (termasuk SP), Ruang Kerja Cabang, dan evaluasi CORE.',
     menus: [
       'Beranda (/), Data Anggota (/anggota), Master PK (/master-pk), Peta Zona (/maps)',
       'Ruang Kerja Pimpinan (/ruang-kerja) — beralih lewat Workspace Switcher',
@@ -124,8 +124,8 @@ export const ROLE_GUIDES: RoleGuideItem[] = [
       'Agenda (/agenda), Presensi QR (/presensi), Database Pimpinan (/database-pimpinan), Layanan & Ibadah, Panduan (/panduan)',
     ],
     access: [
-      'Membuat agenda serta template surat wewenang PC, PAC, PK, dan PR (termasuk kategori SK / kode khusus SK).',
-      'Sekretaris/Sekjen PC berwenang menerbitkan & mengunggah PDF SK Kepengurusan untuk mengaktifkan Ruang Kerja PC/PAC/PK/PR/PAR.',
+      'Membuat agenda serta template surat wewenang PC, PAC, PK, dan PR (termasuk kategori SP / kode khusus SP).',
+      'Sekretaris/Sekjen PC berwenang menerbitkan & mengunggah PDF SP Kepengurusan untuk mengaktifkan Ruang Kerja PC/PAC/PK/PR/PAR.',
       'Akun Koordinator Zona (Koorzon) PC memperoleh akses khusus ke tab Kokpit Koorzon & Wilayah di Ruang Kerja.',
       'Memverifikasi laporan evaluasi 5 Pilar CORE PK untuk mengunci Grade A–D di Leaderboard.',
     ],
@@ -139,14 +139,14 @@ export const ROLE_GUIDES: RoleGuideItem[] = [
       'Pengurus tingkat Kecamatan yang mengelola administrasi, agenda, Ruang Kerja PAC, dan monitoring PK/PR di wilayah kecamatannya.',
     menus: [
       'Beranda (/), Data Anggota (/anggota), Master PK (/master-pk), Peta Zona (/maps)',
-      'Ruang Kerja Pimpinan (/ruang-kerja) — jika SK PAC aktif & akun tertaut',
+      'Ruang Kerja Pimpinan (/ruang-kerja) — jika SP PAC aktif & akun tertaut',
       'Data Visitasi (/visitasi), Pelaporan & Analitik (/laporan), Modul CORE (/core)',
       'Template Surat (/templates), Surat Masuk (/surat-masuk), Surat Keluar (/surat-keluar)',
       'Agenda (/agenda), Presensi QR (/presensi), Database Pimpinan (/database-pimpinan), Layanan & Ibadah, Panduan (/panduan)',
     ],
     access: [
-      'Membuat agenda dan template surat sesuai wewenang PAC, PK, dan PR (tidak termasuk penerbitan SK Pengesahan).',
-      'Mengelola Program Kerja, Log Kebijakan, Buku Notulensi & Kesekretariatan, Kebendaharaan, dan LPJ di Ruang Kerja PAC sesuai peran SK.',
+      'Membuat agenda dan template surat sesuai wewenang PAC, PK, dan PR (tidak termasuk penerbitan SP Pengesahan).',
+      'Mengelola Program Kerja, Log Kebijakan, Buku Notulensi & Kesekretariatan, Kebendaharaan, dan LPJ di Ruang Kerja PAC sesuai peran SP.',
       'Memantau hasil visitasi, laporan organisasi, serta kelengkapan data PK/PR di kecamatannya (Kokpit Koorzon tetap khusus Koorzon PC, Admin & Developer).',
     ],
   },
@@ -159,15 +159,15 @@ export const ROLE_GUIDES: RoleGuideItem[] = [
       'Pengurus tingkat sekolah, madrasah, pesantren, atau perguruan tinggi untuk kaderisasi, administrasi komisariat, dan Ruang Kerja PK (masa khidmat 1 tahun).',
     menus: [
       'Beranda (/), Data Anggota (/anggota), Master PK (/master-pk), Peta Zona (/maps)',
-      'Ruang Kerja Pimpinan (/ruang-kerja) — masa khidmat 1 tahun sesuai SK PK',
+      'Ruang Kerja Pimpinan (/ruang-kerja) — masa khidmat 1 tahun sesuai SP PK',
       'Data Visitasi (/visitasi), Pelaporan & Analitik (/laporan), Modul CORE (/core)',
       'Template Surat (/templates), Surat Masuk (/surat-masuk), Surat Keluar (/surat-keluar)',
       'Agenda (/agenda), Presensi QR (/presensi), Database Pimpinan (/database-pimpinan), Layanan & Ibadah, Panduan (/panduan)',
     ],
     access: [
       'Mengajukan Laporan Evaluasi Mandiri 5 Pilar CORE, pelaporan komisariat, dan memeriksa catatan bimbingan Koorzon.',
-      'Mengoperasikan Ruang Kerja PK (Profil & Sinkronisasi Master PK, QR SK, Data Kepengurusan Dual-NIA, Proker, Kas, Notulensi & Surat, LPJ Otomatis) setelah SK disahkan PC.',
-      'Membuat agenda kegiatan sekolah/pesantren, template surat wewenang PK/PR (termasuk SRP permohonan SK), serta tautan presensi QR publik.',
+      'Mengoperasikan Ruang Kerja PK (Profil & Sinkronisasi Master PK, QR SP, Data Kepengurusan Dual-NIA, Proker, Kas, Notulensi & Surat, LPJ Otomatis) setelah SP disahkan PC.',
+      'Membuat agenda kegiatan sekolah/pesantren, template surat wewenang PK/PR (termasuk SRP permohonan SP), serta tautan presensi QR publik.',
     ],
   },
   {
@@ -179,14 +179,14 @@ export const ROLE_GUIDES: RoleGuideItem[] = [
       'Pengurus tingkat desa/kelurahan untuk pengelolaan agenda ranting, presensi, persuratan tingkat ranting, dan Ruang Kerja PR.',
     menus: [
       'Beranda (/), Data Anggota (/anggota), Master PK (/master-pk), Peta Zona (/maps)',
-      'Ruang Kerja Pimpinan (/ruang-kerja) — jika SK PR aktif & akun tertaut',
+      'Ruang Kerja Pimpinan (/ruang-kerja) — jika SP PR aktif & akun tertaut',
       'Template Surat (/templates), Surat Masuk (/surat-masuk), Surat Keluar (/surat-keluar)',
       'Agenda (/agenda), Presensi QR (/presensi), Database Pimpinan (/database-pimpinan)',
       'Layanan & Ibadah, Tata Aturan CORE (/core-rules), Leaderboard CORE (/leaderboard), Panduan (/panduan)',
     ],
     access: [
       'Membuat agenda kegiatan tingkat PR (otomatis mengirim notifikasi agenda baru ke pengguna).',
-      'Mengelola Ruang Kerja PR sesuai jabatan SK aktif (masa khidmat 2 tahun), mencatat notulensi rapat, dan menerbitkan surat resmi tingkat PR.',
+      'Mengelola Ruang Kerja PR sesuai jabatan SP aktif (masa khidmat 2 tahun), mencatat notulensi rapat, dan menerbitkan surat resmi tingkat PR.',
       'Melihat Database Pimpinan, Leaderboard CORE, dan Tata Aturan CORE.',
     ],
   },
@@ -196,16 +196,16 @@ export const ROLE_GUIDES: RoleGuideItem[] = [
     rolesIncluded: 'Pengurus',
     accent: 'amber',
     description:
-      'Fungsionaris pengurus yang memerlukan akses direktori pimpinan, Ruang Kerja sesuai SK, agenda, presensi, dan layanan organisasi.',
+      'Fungsionaris pengurus yang memerlukan akses direktori pimpinan, Ruang Kerja sesuai SP, agenda, presensi, dan layanan organisasi.',
     menus: [
       'Beranda (/), Data Anggota (/anggota), Master PK (/master-pk), Peta Zona (/maps)',
-      'Ruang Kerja Pimpinan (/ruang-kerja) — bila tercantum dalam SK kepengurusan aktif',
+      'Ruang Kerja Pimpinan (/ruang-kerja) — bila tercantum dalam SP kepengurusan aktif',
       'Database Pimpinan (/database-pimpinan)',
       'Agenda (/agenda), Presensi QR (/presensi)',
       'Layanan & Ibadah, Tata Aturan CORE (/core-rules), Leaderboard CORE (/leaderboard), Panduan (/panduan)',
     ],
     access: [
-      'Melihat Database Pimpinan serta mengakses Ruang Kerja kepengurusan sesuai jabatan pada SK aktif (Ketua/Sekretaris/Bendahara/Departemen/Anggota).',
+      'Melihat Database Pimpinan serta mengakses Ruang Kerja kepengurusan sesuai jabatan pada SP aktif (Ketua/Sekretaris/Bendahara/Departemen/Anggota).',
       'Mengikuti seluruh agenda, mengisi presensi QR, melihat notulensi rapat ruang kerja, dan mengakses Perpustakaan Digital & AI.',
       'Melihat Leaderboard dan Tata Aturan CORE (tanpa akses modul persuratan/visitasi di luar Ruang Kerja).',
     ],
@@ -306,7 +306,7 @@ export const MENU_GUIDES: MenuGuideItem[] = [
     summary:
       'Direktori database kader IPNU & IPPNU Kabupaten Cirebon terenkripsi AES-256 lengkap dengan Dual-NIA (NIA Kab. Cirebon otomatis Caruban Core + NIA Pusat opsional), upload & validasi ketat Sertifikat Pengkaderan per jenjang, KTA Digital + QR, Peta Sebaran, mode offline, dan ekspor Excel.',
     overview:
-      'Modul ini menjadi induk data individu kader se-Kabupaten Cirebon yang menyuplai KTA Digital di Profil Pengguna, pencocokan akun pada SK Ruang Kerja, serta pengkaderan berjenjang dengan bukti sertifikat resmi yang divalidasi langsung oleh sistem.',
+      'Modul ini menjadi induk data individu kader se-Kabupaten Cirebon yang menyuplai KTA Digital di Profil Pengguna, pencocokan akun pada SP Ruang Kerja, serta pengkaderan berjenjang dengan bukti sertifikat resmi yang divalidasi langsung oleh sistem.',
     steps: [
       'Buka Data Anggota (/anggota) dan gunakan kotak pencarian (nama, NIA Kab. Cirebon / NIA Pusat, asal sekolah/komisariat, kecamatan) serta filter Banom & Tingkatan di bagian atas.',
       'Klik tombol "Peta Sebaran" untuk beralih antara tampilan tabel direktori dan visualisasi koordinat sebaran anggota di wilayah Cirebon.',
@@ -324,7 +324,7 @@ export const MENU_GUIDES: MenuGuideItem[] = [
       {
         name: 'Upload Sertifikat Pengkaderan Tervalidasi Ketat',
         detail:
-          'Setiap jenjang kaderisasi (Makesta, Lakmud, Lakut, Laknas) memiliki unggahan bukti sertifikat masing-masing. Sistem menolak file non-sertifikat seperti KTP, SK kepengurusan, kwitansi/invoice, foto selfie beresolusi rendah, file Word/ZIP, atau sertifikat yang berbeda jenjang.',
+          'Setiap jenjang kaderisasi (Makesta, Lakmud, Lakut, Laknas) memiliki unggahan bukti sertifikat masing-masing. Sistem menolak file non-sertifikat seperti KTP, SP kepengurusan, kwitansi/invoice, foto selfie beresolusi rendah, file Word/ZIP, atau sertifikat yang berbeda jenjang.',
       },
       {
         name: 'KTA Digital & Modal QR Resolusi Tinggi',
@@ -348,7 +348,7 @@ export const MENU_GUIDES: MenuGuideItem[] = [
         points: [
           'Format yang diizinkan hanya PDF (.pdf maks. 10 MB, 1–4 halaman) atau gambar asli JPEG/PNG/WEBP (minimal 5 KB, resolusi sisi terpanjang >= 380px dan sisi terpendek >= 240px).',
           'Sistem memeriksa signature biner file (magic bytes) sehingga file Word/HTML atau gambar yang sekadar diganti ekstensinya menjadi .pdf otomatis ditolak.',
-          'Sistem memeriksa nama file dan isi teks PDF: dokumen yang terdeteksi sebagai SK Kepengurusan, Proposal, LPJ, Kwitansi, Invoice, atau KTP ditolak; begitu pula sertifikat Lakmud tidak dapat diunggah ke kolom Makesta dan sebaliknya.',
+          'Sistem memeriksa nama file dan isi teks PDF: dokumen yang terdeteksi sebagai SP Kepengurusan, Proposal, LPJ, Kwitansi, Invoice, atau KTP ditolak; begitu pula sertifikat Lakmud tidak dapat diunggah ke kolom Makesta dan sebaliknya.',
         ],
       },
       {
@@ -370,14 +370,14 @@ export const MENU_GUIDES: MenuGuideItem[] = [
     rolesLabel: 'Semua Role (Kelola/Sinkron: Admin, Pengurus Ruang Kerja)',
     allowedRoles: ALL_AUTHENTICATED_ROLES,
     summary:
-      'Direktori resmi Pimpinan Komisariat (PK) di sekolah, madrasah, dan pondok pesantren se-Kabupaten Cirebon yang terhubung dua arah dengan Ruang Kerja Kepengurusan PK, lengkap dengan Skor Kelengkapan Data (%), status SK aktif, dan tombol sinkronisasi.',
+      'Direktori resmi Pimpinan Komisariat (PK) di sekolah, madrasah, dan pondok pesantren se-Kabupaten Cirebon yang terhubung dua arah dengan Ruang Kerja Kepengurusan PK, lengkap dengan Skor Kelengkapan Data (%), status SP aktif, dan tombol sinkronisasi.',
     overview:
       'Master PK menjadi rujukan tunggal lembaga komisariat yang terhubung langsung ke Ruang Kerja Kepengurusan PK, Modul CORE, Data Anggota, Peta Wilayah, dan Leaderboard CORE—sehingga tidak ada lagi data ganda yang saling tertinggal antara database PK dan Ruang Kerja.',
     steps: [
       'Buka menu Master PK (/master-pk) untuk melihat seluruh daftar SLTP/SLTA, madrasah, dan pesantren yang memiliki atau menjadi target PK.',
       'Gunakan kolom pencarian, filter Zona Koorzon (Zona 1–7), filter Jenjang, dan Status Keaktifan untuk menyaring daftar lembaga.',
-      'Perhatikan indikator "Skor Kelengkapan Data (%)" serta daftar item yang masih kurang pada setiap kartu PK (seperti Nama Sekretaris PK, Email Komisariat, Pembina/Kepala Sekolah, titik GPS presisi, jumlah kader, SK aktif, atau berkas PDF SK).',
-      'Klik tombol "Ruang Kerja" pada PK yang sudah memiliki SK aktif untuk langsung membuka Ruang Kerja Kepengurusan PK tersebut (/ruang-kerja?workspaceId=...), atau klik "Buat SK / Ruang Kerja" jika komisariat belum memiliki Ruang Kerja (membuka /ruang-kerja?createPkId=...).',
+      'Perhatikan indikator "Skor Kelengkapan Data (%)" serta daftar item yang masih kurang pada setiap kartu PK (seperti Nama Sekretaris PK, Email Komisariat, Pembina/Kepala Sekolah, titik GPS presisi, jumlah kader, SP aktif, atau berkas PDF SP).',
+      'Klik tombol "Ruang Kerja" pada PK yang sudah memiliki SP aktif untuk langsung membuka Ruang Kerja Kepengurusan PK tersebut (/ruang-kerja?workspaceId=...), atau klik "Buat SP / Ruang Kerja" jika komisariat belum memiliki Ruang Kerja (membuka /ruang-kerja?createPkId=...).',
       'Jika Anda berada dalam mode Ruang Kerja Pimpinan dan menambah atau mengedit data Master PK, pengajuan Anda otomatis masuk ke antrean Moderasi Admin Utama agar integritas data induk tetap terjaga.',
       'Gunakan tombol "Sinkronkan Semua" (Admin/Pengelola) untuk menyelaraskan jumlah kader dari Data Anggota, menyambungkan Ruang Kerja PK ↔ Master PK dua arah, dan memperbarui status Database Pimpinan sekaligus.',
     ],
@@ -385,7 +385,7 @@ export const MENU_GUIDES: MenuGuideItem[] = [
       {
         name: 'Sinkronisasi 2 Arah Master PK ↔ Ruang Kerja PK',
         detail:
-          'Menyatukan data lembaga dari Master PK (alamat, kecamatan, zona, pembina, koordinat) dengan data operasional dari Ruang Kerja PK (SK aktif, sekretaris, email, PDF SK, struktur pengurus).',
+          'Menyatukan data lembaga dari Master PK (alamat, kecamatan, zona, pembina, koordinat) dengan data operasional dari Ruang Kerja PK (SP aktif, sekretaris, email, PDF SP, struktur pengurus).',
       },
       {
         name: 'Auditor & Skor Kelengkapan Data PK (%)',
@@ -395,7 +395,7 @@ export const MENU_GUIDES: MenuGuideItem[] = [
       {
         name: 'Tautan Langsung Buka / Buat Ruang Kerja',
         detail:
-          'Tombol kontekstual di setiap baris/kartu PK untuk melompat ke Ruang Kerja aktif atau langsung memulai penerbitan SK bagi PK yang belum terbentuk ruang kerjanya.',
+          'Tombol kontekstual di setiap baris/kartu PK untuk melompat ke Ruang Kerja aktif atau langsung memulai penerbitan SP bagi PK yang belum terbentuk ruang kerjanya.',
       },
       {
         name: 'Moderasi Pengajuan Dari Ruang Kerja',
@@ -409,13 +409,13 @@ export const MENU_GUIDES: MenuGuideItem[] = [
         points: [
           'Identitas Komisariat: Nama Sekolah/Ponpes, Banom, Kecamatan, Zona Koorzon, Nama Pembina/Kepala Sekolah.',
           'Kontak & Lokasi: Email Komisariat, Nama Sekretaris PK, serta titik koordinat Latitude/Longitude GPS yang valid di Kabupaten Cirebon.',
-          'Legalitas & Kader: Keberadaan Ruang Kerja SK Aktif, file PDF SK Kepengurusan yang diunggah, serta keterhubungan jumlah anggota terdaftar.',
+          'Legalitas & Kader: Keberadaan Ruang Kerja SP Aktif, file PDF SP Kepengurusan yang diunggah, serta keterhubungan jumlah anggota terdaftar.',
         ],
       },
       {
         heading: 'Alur Kerja Terbaik Pengurus PK & Koorzon',
         points: [
-          'Lengkapi data fisik lembaga dan koordinat GPS di Master PK terlebih dahulu, lalu terbitkan/sinkronkan SK di Ruang Kerja agar skor kelengkapan mencapai 100%.',
+          'Lengkapi data fisik lembaga dan koordinat GPS di Master PK terlebih dahulu, lalu terbitkan/sinkronkan SP di Ruang Kerja agar skor kelengkapan mencapai 100%.',
         ],
       },
     ],
@@ -561,7 +561,7 @@ export const MENU_GUIDES: MenuGuideItem[] = [
       {
         heading: 'Hak Akses Visitasi Dalam Mode Ruang Kerja',
         points: [
-          'Ketika membuka menu Visitasi dalam mode Ruang Kerja Pimpinan, akses input dibatasi sesuai kemampuan jabatan SK (Tim PPK / Koorzon / Pengurus Inti terkait).',
+          'Ketika membuka menu Visitasi dalam mode Ruang Kerja Pimpinan, akses input dibatasi sesuai kemampuan jabatan SP (Tim PPK / Koorzon / Pengurus Inti terkait).',
         ],
       },
     ],
@@ -716,7 +716,7 @@ export const MENU_GUIDES: MenuGuideItem[] = [
       'Di tab Koleksi, ketik kata kunci pada kotak pencarian, saring kategori dokumen (Semua, PD/PRT & PO, Modul Kaderisasi, Sejarah/Ke-NU-an, atau filter "Favorite"), lalu pilih buku atau dokumen arsip yang dicari.',
       'Klik kartu dokumen untuk membukanya langsung di pembaca PDF / Modal Pratinjau internal (juga mendukung dokumen eksternal seperti tautan Google Drive/Google Docs agar tampil rapi).',
       'Klik ikon Bintang pada sampul buku atau dokumen penting agar masuk daftar Koleksi Favorite Anda dan otomatis muncul di panel Beranda untuk akses cepat satu klik (?open=id).',
-      'Untuk bertanya atau merangkum isi pedoman, beralih ke tab "Rekan AI", ketik pertanyaan organisasi (misalnya aturan penomoran surat Konbes 2024 atau tata cara SK), lalu kirim untuk menerima jawaban terstruktur secara streaming.',
+      'Untuk bertanya atau merangkum isi pedoman, beralih ke tab "Rekan AI", ketik pertanyaan organisasi (misalnya aturan penomoran surat Konbes 2024 atau tata cara SP), lalu kirim untuk menerima jawaban terstruktur secara streaming.',
     ],
     features: [
       {
@@ -941,25 +941,25 @@ export const MENU_GUIDES: MenuGuideItem[] = [
     rolesLabel: 'Semua Role (Tombol Header Atas & Sidebar Kiri)',
     allowedRoles: ALL_AUTHENTICATED_ROLES,
     summary:
-      'Pemindai kamera QR serbaguna yang selalu tersedia di header atas dan sidebar kiri untuk memindai QR Presensi Acara, QR KTA Anggota, QR Ayat Al-Qur\'an, dan QR Verifikasi Surat maupun SK Kepengurusan.',
+      'Pemindai kamera QR serbaguna yang selalu tersedia di header atas dan sidebar kiri untuk memindai QR Presensi Acara, QR KTA Anggota, QR Ayat Al-Qur\'an, dan QR Verifikasi Surat maupun SP Kepengurusan.',
     overview:
       'Global QR Scanner menghilangkan keharusan membuka menu tertentu terlebih dahulu. Dari halaman mana pun Anda berada, cukup tekan tombol Scan QR untuk memindai dan langsung diarahkan ke tujuan yang tepat.',
     steps: [
       'Klik tombol "Scan QR" di pojok kanan atas header atau tombol "Pindai QR" di bagian atas sidebar kiri.',
       'Berikan izin penggunaan kamera browser pada perangkat HP atau laptop Anda saat diminta.',
-      'Arahkan kotak bidik ke QR Code yang ingin diperiksa: QR KTA Kader, QR Presensi Agenda, QR Verifikasi Surat Keluar, QR SK Kepengurusan di Ruang Kerja, atau QR Ayat Al-Qur\'an.',
-      'Sistem mengenali pola tautan/muatan QR secara otomatis dan langsung membuka halaman validasi surat/SK (/verify), proses check-in presensi, profil anggota, atau surah/ayat tujuan.',
+      'Arahkan kotak bidik ke QR Code yang ingin diperiksa: QR KTA Kader, QR Presensi Agenda, QR Verifikasi Surat Keluar, QR SP Kepengurusan di Ruang Kerja, atau QR Ayat Al-Qur\'an.',
+      'Sistem mengenali pola tautan/muatan QR secara otomatis dan langsung membuka halaman validasi surat/SP (/verify), proses check-in presensi, profil anggota, atau surah/ayat tujuan.',
     ],
     features: [
       {
         name: 'Tersedia Di Seluruh Halaman Aplikasi',
         detail:
-          'Terpasang permanen di header dan menu samping agar dapat dipakai cepat saat rapat, registrasi acara, maupun pemeriksaan keabsahan SK.',
+          'Terpasang permanen di header dan menu samping agar dapat dipakai cepat saat rapat, registrasi acara, maupun pemeriksaan keabsahan SP.',
       },
       {
         name: 'Pengenalan Otomatis Multi-Tipe QR',
         detail:
-          'Mendeteksi apakah QR berisi tautan absensi kegiatan, ID KTA anggota, tautan /verify surat & SK kepengurusan, atau rujukan ayat Al-Qur\'an.',
+          'Mendeteksi apakah QR berisi tautan absensi kegiatan, ID KTA anggota, tautan /verify surat & SP kepengurusan, atau rujukan ayat Al-Qur\'an.',
       },
     ],
     relatedCategories: ['AGENDA', 'PERSURATAN'],
@@ -978,7 +978,7 @@ export const MENU_GUIDES: MenuGuideItem[] = [
     steps: [
       'Di bar atas, cek identitas peran Anda (Wewenang Tingkatan) serta tombol bantu seperti "Pedoman IPNU 2024", "Pedoman IPPNU 2024", "Log Audit", "Salin Teks", "Pratinjau", "Unduh PDF", "Cetak", dan "Simpan Template".',
       'Langkah 1 (1. Draf): Pilih jenis organisasi (IPNU, IPPNU, atau Bersama), cari nama/perihal surat, saring kategori (Semua, Rapat, Internal A, Eksternal B, NU & Banom C, Panitia, Berita Acara, atau Favorit), dan filter tingkatan. Klik salah satu template lalu klik "Lanjut: Kop & Nomor" (klik ikon bintang untuk menandai draf favorit Anda).',
-      'Langkah 2 (2. Kop & No): Pilih Tingkatan Kop (PC, PAC, PK, PR) sesuai batas wewenang role Anda—atau jika membuka dari Ruang Kerja aktif, kop otomatis terkunci agar konsisten. Pilih Kecamatan / Desa Ranting / Sekolah Komisariat asal, periksa Masa Khidmat otomatis (1 tahun PK/PAR; 2 tahun PC/PAC/PR), pilih Mode Penomoran Umum (A / B / C — tanpa kategori D sesuai Konbes II 2024) atau Kode Indeks Khusus (SK, SM, ST, SE, SRP, SPt, SKt, SPm, SR, SB, dll.), atau aktifkan Mode Panitia (Pan-[ACARA]) dan Tanggal Hijriyah otomatis/manual.',
+      'Langkah 2 (2. Kop & No): Pilih Tingkatan Kop (PC, PAC, PK, PR) sesuai batas wewenang role Anda—atau jika membuka dari Ruang Kerja aktif, kop otomatis terkunci agar konsisten. Pilih Kecamatan / Desa Ranting / Sekolah Komisariat asal, periksa Masa Khidmat otomatis (1 tahun PK/PAR; 2 tahun PC/PAC/PR), pilih Mode Penomoran Umum (A / B / C — tanpa kategori D sesuai Konbes II 2024) atau Kode Indeks Khusus (SP, SM, ST, SE, SRP, SPt, SKt, SPm, SR, SB, dll.), atau aktifkan Mode Panitia (Pan-[ACARA]) dan Tanggal Hijriyah otomatis/manual.',
       'Langkah 3 (3. Isi): Isi Perihal, Lampiran, Penerima/Pihak Terkait, Alamat Tujuan, Hari/Tanggal/Waktu/Tempat Kegiatan, NIA & Jabatan pihak terkait, serta edit paragraf isi surat (placeholder seperti [NOMOR_LENGKAP], [HARI_TANGGAL], [TEMPAT], [NIA], [MASA_KHIDMAT] otomatis terisi di pratinjau).',
       'Menambah Lampiran & Halaman Lebih Dari 1 Lembar (masih di Langkah 3): Pada bagian "Lampiran Tambahan & Multi-Halaman", lihat jenis lampiran yang direkomendasikan sistem untuk template Anda, pilih jenis lembar dari 6 pilihan (Susunan Pengurus/Kepanitiaan, Susunan/Rundown Acara, Daftar Peserta/Delegasi, Rincian Anggaran Biaya/RAB, Daftar Berkas Terlampir, atau Lembar Lanjutan Naskah Surat), lalu klik "Tambah Lembar". Edit kolom/baris tabel atau isi teks lanjutan, aktifkan centang blok TTD di lampiran bila perlu; field Lampiran surat utama otomatis diperbarui (mis. "1 Lembar", "2 Lembar") dan setiap lampiran otomatis menjadi halaman terpisah saat dicetak PDF.',
       'Langkah 4 (4. TTD): Isi Nama & NIA Penandatangan (Ketua & Sekretaris, atau ditambah Ketua & Sekretaris Panitia jika Mode Panitia aktif). Untuk masing-masing penandatangan, pilih "TTD Digital" (menggambar langsung di kanvas sentuh/mouse) ATAU "Upload TTD" (mengunggah foto/gambar TTD yang latar putihnya dibersihkan menjadi transparan otomatis), unggah Stempel Resmi, atur centang "MENGETAHUI," bila dibutuhkan, atau buka "Kirim Notifikasi Status Persuratan" (Disetujui / Revisi / Ditolak).',
@@ -1003,7 +1003,7 @@ export const MENU_GUIDES: MenuGuideItem[] = [
       {
         name: 'Penjagaan Hierarki & Kunci Kop Workspace',
         detail:
-          'Template SK Pengesahan dikunci mutlak hanya untuk PC/Admin/Dev. Jika PAC/PK/PR mencoba memilih SK, penerbitan otomatis diblokir dan tersedia tombol pintas "Alihkan ke SRP". Saat mode Ruang Kerja aktif, kop tingkatan otomatis terkunci.',
+          'Template SP Pengesahan dikunci mutlak hanya untuk PC/Admin/Dev. Jika PAC/PK/PR mencoba memilih SP, penerbitan otomatis diblokir dan tersedia tombol pintas "Alihkan ke SRP". Saat mode Ruang Kerja aktif, kop tingkatan otomatis terkunci.',
       },
       {
         name: 'TTD Digital, Upload TTD Transparan, Stempel & Audit Log',
@@ -1015,9 +1015,9 @@ export const MENU_GUIDES: MenuGuideItem[] = [
       {
         heading: 'Aturan Kertas, Font & Kode Indeks Otomatis (Konbes 2024)',
         points: [
-          'Kertas F4/Folio (215 × 330 mm) otomatis dipakai pada surat legalitas/keputusan seperti SK dan berita acara tertentu, sedangkan surat menyurat standar (Undangan, Tugas, Mandat, SRP, Edaran) menggunakan A4 (210 × 297 mm) sesuai pedoman.',
+          'Kertas F4/Folio (215 × 330 mm) otomatis dipakai pada surat legalitas/pengesahan seperti SP dan berita acara tertentu, sedangkan surat menyurat standar (Undangan, Tugas, Mandat, SRP, Edaran) menggunakan A4 (210 × 297 mm) sesuai pedoman.',
           'Rumus Penomoran Umum/Khusus IPNU memakai kode organisasi 7354 ([No]/[Tingkat]/[Kode]/[Periodisasi]/7354/[Bulan]/[2-Digit Tahun]), sedangkan PP IPPNU memakai 7455 ([No]/[Tingkat]/[Kode]/7455/[Periodisasi]/[Bulan]/[4-Digit Tahun]).',
-          'Klasifikasi D ditiadakan mengacu Pedoman Administrasi Konbes II 2024; keperluan mandat/tugas/keputusan/edaran dapat memakai tombol "Khusus (SK, SM, ST, SE, SRP, dll.)".',
+          'Klasifikasi D ditiadakan mengacu Pedoman Administrasi Konbes II 2024; keperluan mandat/tugas/pengesahan/edaran dapat memakai tombol "Khusus (SP, SM, ST, SE, SRP, dll.)".',
         ],
       },
       {
@@ -1030,7 +1030,7 @@ export const MENU_GUIDES: MenuGuideItem[] = [
       {
         heading: 'Pemecahan Kendala Umum',
         points: [
-          'Jika tombol "Unduh PDF" berubah merah ("Penerbitan Diblokir"), artinya tingkatan kop yang dipilih belum sesuai wewenang draf tersebut (mis. SK dipilih sebagai PAC/PK/PR)—klik "Alihkan ke SRP" atau ganti ke tingkatan yang berwenang.',
+          'Jika tombol "Unduh PDF" berubah merah ("Penerbitan Diblokir"), artinya tingkatan kop yang dipilih belum sesuai wewenang draf tersebut (mis. SP dipilih sebagai PAC/PK/PR)—klik "Alihkan ke SRP" atau ganti ke tingkatan yang berwenang.',
           'Jika Upload TTD terlihat buram, gunakan foto tanda tangan bertinta hitam pekat di kertas HVS putih terang tanpa bayangan gelap.',
         ],
       },
@@ -1102,7 +1102,7 @@ export const MENU_GUIDES: MenuGuideItem[] = [
       {
         name: 'Bintang Favorit & Cetak Ulang PDF',
         detail:
-          'Menandai arsip surat penting (seperti SK atau surat permohonan prioritas) agar langsung terbuka kapan pun dibutuhkan.',
+          'Menandai arsip surat penting (seperti SP atau surat permohonan prioritas) agar langsung terbuka kapan pun dibutuhkan.',
       },
       {
         name: 'Audit Trail Administrasi',
@@ -1125,8 +1125,8 @@ export const MENU_GUIDES: MenuGuideItem[] = [
       'CORE adalah mesin kendali mutu Departemen PPK untuk memantau kondisi tiap PK (SLTP/SLTA/Ponpes) secara objektif melalui pelaporan mandiri PK yang diverifikasi langsung oleh tim PC/Koorzon.',
     steps: [
       'Buka Modul CORE (/core) dan gunakan 3 tab utama di bagian atas: Kondisi & Ekosistem PK, Evaluasi & Laporan Mandiri, serta Catatan Bimbingan & RTL.',
-      'Di tab 1 ("Ekosistem PK"), pantau status kesehatan seluruh lembaga komisariat (sudah SK atau belum, jumlah kader aktif, rating visitasi, dan grade terkini) tersinkron dari Master PK & Data Anggota.',
-      'Untuk Pengurus PK: masuk ke tab 2 ("Evaluasi & Laporan Mandiri") atau klik "Ajukan Laporan Mandiri", isi skor 5 Pilar (Legalitas & SK, Kesekretariatan, Kaderisasi, Program Kerja, Pelaporan/Keuangan) beserta kendala lapangan di sekolah/pesantren, lalu kirim ajuan.',
+      'Di tab 1 ("Ekosistem PK"), pantau status kesehatan seluruh lembaga komisariat (sudah SP atau belum, jumlah kader aktif, rating visitasi, dan grade terkini) tersinkron dari Master PK & Data Anggota.',
+      'Untuk Pengurus PK: masuk ke tab 2 ("Evaluasi & Laporan Mandiri") atau klik "Ajukan Laporan Mandiri", isi skor 5 Pilar (Legalitas & SP, Kesekretariatan, Kaderisasi, Program Kerja, Pelaporan/Keuangan) beserta kendala lapangan di sekolah/pesantren, lalu kirim ajuan.',
       'Untuk PC, Koorzon & Admin: tinjau ajuan evaluasi PK pada tab 2, lakukan verifikasi nilai sesuai bukti lapangan/visitasi, lalu klik "Simpan & Verifikasi" agar status berubah menjadi Terverifikasi dan mengunci Grade (A, B, C, atau D) di Leaderboard CORE.',
       'Di tab 3 ("Catatan Bimbingan & RTL"), catat kendala utama lembaga (misal: izin kepala sekolah, kekurangan kader kelas X) beserta arahan Rencana Tindak Lanjut (RTL) dan tenggat pendampingan.',
     ],
@@ -1134,7 +1134,7 @@ export const MENU_GUIDES: MenuGuideItem[] = [
       {
         name: 'Tab 1 — Kondisi & Ekosistem PK Real-Time',
         detail:
-          'Memadukan status Master PK, jumlah kader, kepemilikan SK Ruang Kerja, dan hasil visitasi ke dalam satu peta kondisi komisariat.',
+          'Memadukan status Master PK, jumlah kader, kepemilikan SP Ruang Kerja, dan hasil visitasi ke dalam satu peta kondisi komisariat.',
       },
       {
         name: 'Tab 2 — Evaluasi 5 Pilar & Akreditasi Grade A–D',
@@ -1152,7 +1152,7 @@ export const MENU_GUIDES: MenuGuideItem[] = [
         heading: 'Keterkaitan Skor CORE Dengan Visitasi & Leaderboard',
         points: [
           'Nilai akhir CORE hanya resmi masuk ke peringkat utama Leaderboard setelah melewati verifikasi PC/Admin.',
-          'Jika membuka Modul CORE saat berada dalam mode Ruang Kerja, hak input verifikasi atau laporan mandiri mengikuti jabatan SK pada Ruang Kerja tersebut.',
+          'Jika membuka Modul CORE saat berada dalam mode Ruang Kerja, hak input verifikasi atau laporan mandiri mengikuti jabatan SP pada Ruang Kerja tersebut.',
         ],
       },
     ],
@@ -1172,7 +1172,7 @@ export const MENU_GUIDES: MenuGuideItem[] = [
       'Menjadi acuan aturan baku agar pengurus PK, PAC, Koorzon, dan tim PC menilai dan membina komisariat berdasarkan standar organisasi yang seragam dan transparan.',
     steps: [
       'Buka Tata Aturan CORE (/core-rules); pada tampilan desktop, Sidebar Kiri otomatis memunculkan Daftar Isi 6 bagian aturan untuk melompat cepat antar pasal.',
-      'Baca Bagian 1 dan 2 guna memahami syarat minimum legalitas SK PK (masa khidmat 1 tahun), standar kesekretariatan, dan bobot masing-masing dari 5 Pilar Akreditasi.',
+      'Baca Bagian 1 dan 2 guna memahami syarat minimum legalitas SP PK (masa khidmat 1 tahun), standar kesekretariatan, dan bobot masing-masing dari 5 Pilar Akreditasi.',
       'Pelajari Bagian 3 dan 4 sebelum melakukan supervisi lapangan atau ketika menghadapi penolakan kegiatan di sekolah/pesantren melalui Matriks Kendala & Solusi Resmi.',
       'Rujuk Bagian 5 dan 6 untuk melihat pembagian tanggung jawab PK, PAC, Koorzon, dan PC beserta penghargaan bagi PK terbaik atau skema pembinaan khusus.',
     ],
@@ -1226,36 +1226,36 @@ export const MENU_GUIDES: MenuGuideItem[] = [
   },
   {
     id: 'ruang-kerja',
-    title: 'Ruang Kerja Kepengurusan (Workspace SK)',
+    title: 'Ruang Kerja Kepengurusan (Workspace SP)',
     route: '/ruang-kerja',
     category: 'manajemen',
-    rolesLabel: 'Pengurus SK Aktif · Terbitkan SK: Admin, Dev, Sekretaris PC',
+    rolesLabel: 'Pengurus SP Aktif · Terbitkan SP: Admin, Dev, Sekretaris PC',
     allowedRoles: PIMPINAN_DIRECTORY_ROLES,
     summary:
-      'Ruang kerja organisasi berbasis SK Kepengurusan untuk PC, PAC, PK, PR, dan PAR dengan 9 modul kerja lengkap: Profil & Koneksi Master PK + QR SK, Struktur & Reshuffle/PAW, Data Kepengurusan & Anggota (Dual-NIA vs Pelindung non-NIA), Log Kebijakan, Program Kerja, Kokpit Koorzon (khusus Koorzon/Admin/Dev), Kesekretariatan & Buku Notulensi Rapat, Kebendaharaan, serta Kompilasi LPJ Otomatis.',
+      'Ruang kerja organisasi berbasis SP Kepengurusan untuk PC, PAC, PK, PR, dan PAR dengan 9 modul kerja lengkap: Profil & Koneksi Master PK + QR SP, Struktur & Reshuffle/PAW, Data Kepengurusan & Anggota (Dual-NIA vs Pelindung non-NIA), Log Kebijakan, Program Kerja, Kokpit Koorzon (khusus Koorzon/Admin/Dev), Kesekretariatan & Buku Notulensi Rapat, Kebendaharaan, serta Kompilasi LPJ Otomatis.',
     overview:
-      'Setiap kepengurusan yang SK-nya telah diterbitkan dan diaktifkan bekerja di dalam Ruang Kerja khusus yang terpisah dari akun pribadi melalui Workspace Switcher. Seluruh masa khidmat, hitung mundur SK, kop surat, susunan pengurus QR SK, notulensi rapat, kas, hingga LPJ dikelola secara terintegrasi di 9 modul tab vertikal/menu.',
+      'Setiap kepengurusan yang SP-nya telah diterbitkan dan diaktifkan bekerja di dalam Ruang Kerja khusus yang terpisah dari akun pribadi melalui Workspace Switcher. Seluruh masa khidmat, hitung mundur SP, kop surat, susunan pengurus QR SP, notulensi rapat, kas, hingga LPJ dikelola secara terintegrasi di 9 modul tab vertikal/menu.',
     steps: [
-      'Aktivasi & Penerbitan SK Baru (khusus Admin, Developer, atau Sekretaris/Sekjen PC): klik "Terbitkan & Unggah SK Kepengurusan", pilih Banom (IPNU/IPPNU), Tingkatan (PC, PAC, PK, PR, atau PAR), Nama Lembaga/Wilayah, Nomor SK, Tanggal Mulai SK (Tanggal Berakhir dihitung otomatis: +1 tahun untuk PK/PAR dan +2 tahun untuk PC/PAC/PR), lalu unggah file PDF SK asli (wajib PDF SK tervalidasi—bukan sertifikat, gambar, atau dokumen non-SK) serta tempel daftar "Jabatan : Nama" agar akun dan NIA kader langsung tertaut.',
-      'Masuk & Beralih Ruang Kerja: gunakan pemilih "Workspace Switcher" di bar atas atau sidebar untuk berpindah dari "Akun Personal" ke "Ruang Kerja Pimpinan" mana pun di mana akun Anda tercatat pada SK aktif.',
-      '1. Tab Profil & Legalitas: pantau Hitung Mundur Masa Khidmat SK yang akurat (mis. PK/PAR 1 tahun), klik QR SK Kepengurusan untuk menyalin/mengunduh QR yang menampilkan data & PDF SK saat dipindai (/verify), unggah/ganti PDF SK resmi bila belum ada, dan khusus Ruang Kerja PK lihat panel "Koneksi Database Master PK & Kelengkapan Data" (% skor kelengkapan, daftar item yang masih kurang, serta tombol Sinkronkan Master PK ↔ Ruang Kerja).',
-      '2. Tab Struktur & Reshuffle / PAW: kelola daftar Pengurus Harian, Departemen, Badan (CBP/KPP), Lembaga, serta Pelindung/Pembina. Gunakan fitur Reshuffle/PAW untuk mengganti personalia tanpa menghapus riwayat kerja pengurus sebelumnya (sk_version naik otomatis), dan klik tombol "Sinkronkan Susunan ke QR Code SK" agar pemindai QR menampilkan susunan terbaru.',
-      '3. Tab Data Kepengurusan & Anggota: lihat seluruh personalia SK dan direktori kader terkait dengan pemisahan jelas antara Kader (menampilkan Dual-NIA: NIA Kab. Cirebon otomatis Caruban Core dan NIA Pusat opsional) serta unsur Pelindung (Kepala Sekolah / Pihak Pesantren / MWCNU tanpa kolom NIA IPNU/IPPNU), lengkap dengan ekspor Excel.',
+      'Aktivasi & Penerbitan SP Baru (khusus Admin, Developer, atau Sekretaris/Sekjen PC): klik "Terbitkan & Unggah SP Kepengurusan", pilih Banom (IPNU/IPPNU), Tingkatan (PC, PAC, PK, PR, atau PAR), Nama Lembaga/Wilayah, Nomor SP, Tanggal Mulai SP (Tanggal Berakhir dihitung otomatis: +1 tahun untuk PK/PAR dan +2 tahun untuk PC/PAC/PR), lalu unggah file PDF SP asli (wajib PDF SP tervalidasi—bukan sertifikat, gambar, atau dokumen non-SP) serta tempel daftar "Jabatan : Nama" agar akun dan NIA kader langsung tertaut.',
+      'Masuk & Beralih Ruang Kerja: gunakan pemilih "Workspace Switcher" di bar atas atau sidebar untuk berpindah dari "Akun Personal" ke "Ruang Kerja Pimpinan" mana pun di mana akun Anda tercatat pada SP aktif.',
+      '1. Tab Profil & Legalitas: pantau Hitung Mundur Masa Khidmat SP yang akurat (mis. PK/PAR 1 tahun), klik QR SP Kepengurusan untuk menyalin/mengunduh QR yang menampilkan data & PDF SP saat dipindai (/verify), unggah/ganti PDF SP resmi bila belum ada, dan khusus Ruang Kerja PK lihat panel "Koneksi Database Master PK & Kelengkapan Data" (% skor kelengkapan, daftar item yang masih kurang, serta tombol Sinkronkan Master PK ↔ Ruang Kerja).',
+      '2. Tab Struktur & Reshuffle / PAW: kelola daftar Pengurus Harian, Departemen, Badan (CBP/KPP), Lembaga, serta Pelindung/Pembina. Gunakan fitur Reshuffle/PAW untuk mengganti personalia tanpa menghapus riwayat kerja pengurus sebelumnya (sk_version naik otomatis), dan klik tombol "Sinkronkan Susunan ke QR Code SP" agar pemindai QR menampilkan susunan terbaru.',
+      '3. Tab Data Kepengurusan & Anggota: lihat seluruh personalia SP dan direktori kader terkait dengan pemisahan jelas antara Kader (menampilkan Dual-NIA: NIA Kab. Cirebon otomatis Caruban Core dan NIA Pusat opsional) serta unsur Pelindung (Kepala Sekolah / Pihak Pesantren / MWCNU tanpa kolom NIA IPNU/IPPNU), lengkap dengan ekspor Excel.',
       '4 & 5. Tab Log Kebijakan Pimpinan & Program Kerja: catat ketetapan rapat resmi (Rapat Harian, Pleno, Rapim, Raker, Konferensi) di Log Kebijakan serta kelola daftar proker, anggaran, progres realisasi, dan bukti foto di Program Kerja.',
       '6. Tab Kokpit Koorzon & Wilayah (hanya muncul untuk akun Koordinator Zona, Admin, dan Developer): pantau radar pembinaan komisariat/ranting per zona, agenda turun lapangan, dan capaian kelengkapan wilayah.',
-      '7. Tab Kesekretariatan (Sekretaris): kelola dua sub-tab penting—(a) "Persuratan" untuk membuka Generator Template Surat dengan Kop & Tingkatan Terkunci sesuai Ruang Kerja serta pantau surat masuk/keluar, dan (b) "Buku Notulensi Rapat & Diskusi" untuk mencatat notulensi setiap rapat/diskusi lengkap dengan jenis rapat, pimpinan rapat, notulis, tautan Agenda terkait, daftar peserta hadir dari roster SK, pembahasan, poin keputusan, tabel Rencana Tindak Lanjut (RTL) ber-PIC & tenggat, status (Draft/Final), tombol Salin Ringkasan WhatsApp, dan Unduh PDF Notulensi resmi.',
-      '8 & 9. Tab Kebendaharaan & Kas serta Kompilasi LPJ Otomatis: catat transaksi pemasukan/pengeluaran & saldo kas (Bendahara), lalu pada akhir masa khidmat kompilasi seluruh data profil, SK, arsip PAW, kebijakan, proker, surat, notulensi, dan kas menjadi draf LPJ terstruktur.',
+      '7. Tab Kesekretariatan (Sekretaris): kelola dua sub-tab penting—(a) "Persuratan" untuk membuka Generator Template Surat dengan Kop & Tingkatan Terkunci sesuai Ruang Kerja serta pantau surat masuk/keluar, dan (b) "Buku Notulensi Rapat & Diskusi" untuk mencatat notulensi setiap rapat/diskusi lengkap dengan jenis rapat, pimpinan rapat, notulis, tautan Agenda terkait, daftar peserta hadir dari roster SP, pembahasan, poin keputusan, tabel Rencana Tindak Lanjut (RTL) ber-PIC & tenggat, status (Draft/Final), tombol Salin Ringkasan WhatsApp, dan Unduh PDF Notulensi resmi.',
+      '8 & 9. Tab Kebendaharaan & Kas serta Kompilasi LPJ Otomatis: catat transaksi pemasukan/pengeluaran & saldo kas (Bendahara), lalu pada akhir masa khidmat kompilasi seluruh data profil, SP, arsip PAW, kebijakan, proker, surat, notulensi, dan kas menjadi draf LPJ terstruktur.',
     ],
     features: [
       {
-        name: 'Validasi Ketat Upload PDF SK Kepengurusan',
+        name: 'Validasi Ketat Upload PDF SP Kepengurusan',
         detail:
           'Menolak file yang bukan PDF asli (pengecekan magic bytes), file PDF kosong/rusak/terkunci password, dokumen > 45 halaman, serta file bernama atau berisi sertifikat, piagam, KTP, atau kwitansi.',
       },
       {
-        name: 'QR Code Verifikasi SK & Hitung Mundur Akurat',
+        name: 'QR Code Verifikasi SP & Hitung Mundur Akurat',
         detail:
-          'QR Code pada Profil & Legalitas membuka halaman verifikasi SK (/verify?workspace=...&sk=...) yang menampilkan identitas kepengurusan, salinan susunan pengurus, dan tombol baca/unduh PDF SK asli. Hitung mundur SK mematuhi batas 1 tahun untuk PK/PAR dan 2 tahun untuk PC/PAC/PR.',
+          'QR Code pada Profil & Legalitas membuka halaman verifikasi SP (/verify?workspace=...&sk=...) yang menampilkan identitas kepengurusan, salinan susunan pengurus, dan tombol baca/unduh PDF SP asli. Hitung mundur SP mematuhi batas 1 tahun untuk PK/PAR dan 2 tahun untuk PC/PAC/PR.',
       },
       {
         name: 'Sinkronisasi 2 Arah Master PK & Skor Kelengkapan',
@@ -1270,7 +1270,7 @@ export const MENU_GUIDES: MenuGuideItem[] = [
       {
         name: 'Buku Notulensi Rapat & Diskusi (Sub-Tab Sekretaris)',
         detail:
-          'Mencatat seluruh pembahasan rapat BPH, Pleno, Panitia, hingga Koordinasi Zona, memilih peserta hadir langsung dari roster SK, menyimpan RTL ber-tenggat, menyalin ringkasan WhatsApp satu klik, dan mencetak PDF Notulensi.',
+          'Mencatat seluruh pembahasan rapat BPH, Pleno, Panitia, hingga Koordinasi Zona, memilih peserta hadir langsung dari roster SP, menyimpan RTL ber-tenggat, menyalin ringkasan WhatsApp satu klik, dan mencetak PDF Notulensi.',
       },
       {
         name: 'Kokpit Koorzon Eksklusif & Moderasi Pengurus',
@@ -1283,13 +1283,13 @@ export const MENU_GUIDES: MenuGuideItem[] = [
         heading: 'Panduan Peran Jabatan Di Dalam Ruang Kerja',
         points: [
           'Ketua (VALIDATOR_KETUA): meninjau seluruh modul, memvalidasi kebijakan, proker, persuratan, notulensi, dan laporan LPJ.',
-          'Sekretaris (SEKRETARIS_ADMIN): mengelola Surat dengan kop terkunci, menulis & memfinalisasi Buku Notulensi Rapat, memperbarui Profil & Upload SK, serta mengatur Log Kebijakan.',
+          'Sekretaris (SEKRETARIS_ADMIN): mengelola Surat dengan kop terkunci, menulis & memfinalisasi Buku Notulensi Rapat, memperbarui Profil & Upload SP, serta mengatur Log Kebijakan.',
           'Bendahara (BENDAHARA_KEUANGAN): mengelola Kebendaharaan, kas masuk/keluar, dan laporan realisasi anggaran.',
-          'Departemen / Lembaga / Anggota SK: mengusulkan program kerja bidang, mengikuti rapat, melihat notulensi, dan memantau progres kompilasi LPJ.',
+          'Departemen / Lembaga / Anggota SP: mengusulkan program kerja bidang, mengikuti rapat, melihat notulensi, dan memantau progres kompilasi LPJ.',
         ],
       },
       {
-        heading: 'Jika Hitung Mundur SK PK Terlihat 2 Tahun Pada Data Lama',
+        heading: 'Jika Hitung Mundur SP PK Terlihat 2 Tahun Pada Data Lama',
         points: [
           'Buka tab Profil & Legalitas pada Ruang Kerja PK/PAR tersebut, lalu klik tombol sinkronisasi / koreksi tanggal baku masa khidmat 1 tahun agar hitung mundur langsung akurat sesuai pedoman organisasi.',
         ],
@@ -1306,7 +1306,7 @@ export const MENU_GUIDES: MenuGuideItem[] = [
     rolesLabel: 'Admin, Dev, PC, PAC, PK, PR, Pengurus',
     allowedRoles: PIMPINAN_DIRECTORY_ROLES,
     summary:
-      'Direktori struktur fungsionaris dan pengurus aktif tingkat PC, PAC, PK, dan PR se-Kabupaten Cirebon lengkap dengan masa khidmat, jabatan, keterhubungan SK Ruang Kerja, serta kontak terenkripsi.',
+      'Direktori struktur fungsionaris dan pengurus aktif tingkat PC, PAC, PK, dan PR se-Kabupaten Cirebon lengkap dengan masa khidmat, jabatan, keterhubungan SP Ruang Kerja, serta kontak terenkripsi.',
     overview:
       'Memudahkan koordinasi struktural lintas tingkatan pimpinan sehingga sekretaris, panitia, maupun tim Koorzon dapat langsung menemukan kontak resmi Ketua atau Sekretaris di wilayah tujuan.',
     steps: [
@@ -1344,7 +1344,7 @@ export const MENU_GUIDES: MenuGuideItem[] = [
     summary:
       'Halaman identitas pribadi kader: KTA Digital & QR Code presensi, identitas Banom & Tingkatan terkunci, penautan NIA otomatis, foto profil, kalender kontribusi, login biometrik perangkat, serta instalasi PWA.',
     overview:
-      'Menjadi pusat identitas akun selama menggunakan Caruban Core sekaligus jembatan sinkronisasi antara akun login, KTA Digital pada Data Anggota, serta jabatan pada Ruang Kerja SK.',
+      'Menjadi pusat identitas akun selama menggunakan Caruban Core sekaligus jembatan sinkronisasi antara akun login, KTA Digital pada Data Anggota, serta jabatan pada Ruang Kerja SP.',
     steps: [
       'Buka Profil Pengguna (/profile) melalui foto avatar di pojok kanan atas atau menu Manajemen & Akun di sidebar.',
       'Periksa nama lengkap, Role RBAC aktif, Banom (IPNU/IPPNU), Tingkatan (PC/PAC/PK/PR), dan Asal Pimpinan Anda.',
@@ -1541,7 +1541,7 @@ export const FORM_GUIDES: FormGuideItem[] = [
       {
         name: 'Riwayat Pengkaderan & Bukti Sertifikat',
         instruction:
-          'Untuk setiap jenjang yang diikuti (Makesta, Lakmud, Lakut, Laknas), unggah file sertifikat berformat PDF (1–4 halaman, maks 10MB) atau gambar JPEG/PNG/WEBP beresolusi jelas. File non-sertifikat seperti SK, KTP, atau berbeda jenjang otomatis ditolak oleh validator sistem.',
+          'Untuk setiap jenjang yang diikuti (Makesta, Lakmud, Lakut, Laknas), unggah file sertifikat berformat PDF (1–4 halaman, maks 10MB) atau gambar JPEG/PNG/WEBP beresolusi jelas. File non-sertifikat seperti SP, KTP, atau berbeda jenjang otomatis ditolak oleh validator sistem.',
       },
     ],
   },
@@ -1559,7 +1559,7 @@ export const FORM_GUIDES: FormGuideItem[] = [
       {
         name: 'Koordinat Peta & Tautan Ruang Kerja',
         instruction:
-          'Pastikan titik Latitude/Longitude sesuai lokasi sekolah di Kabupaten Cirebon. Jika SK aktif sudah ada, gunakan tombol Sinkronkan untuk menyamakan data Master PK ↔ Ruang Kerja.',
+          'Pastikan titik Latitude/Longitude sesuai lokasi sekolah di Kabupaten Cirebon. Jika SP aktif sudah ada, gunakan tombol Sinkronkan untuk menyamakan data Master PK ↔ Ruang Kerja.',
       },
     ],
   },
@@ -1572,7 +1572,7 @@ export const FORM_GUIDES: FormGuideItem[] = [
       {
         name: 'Langkah 1 & 2 — Draf, Kop & Penomoran Konbes 2024',
         instruction:
-          'Pilih Banom (IPNU/IPPNU/BERSAMA) dan Tingkatan Kop (SK mutlak khusus PC/Admin), lalu pilih Mode Umum (A/B/C tanpa D) atau Mode Khusus (SK/SM/ST/SE/SRP/dll.) atau aktifkan Mode Panitia.',
+          'Pilih Banom (IPNU/IPPNU/BERSAMA) dan Tingkatan Kop (SP mutlak khusus PC/Admin), lalu pilih Mode Umum (A/B/C tanpa D) atau Mode Khusus (SP/SM/ST/SE/SRP/dll.) atau aktifkan Mode Panitia.',
       },
       {
         name: 'Langkah 3 — Isi Surat & Tambah Lembar Lampiran',
@@ -1623,20 +1623,20 @@ export const FORM_GUIDES: FormGuideItem[] = [
     ],
   },
   {
-    title: 'Formulir Penerbitan SK, Reshuffle, Pelindung & Notulensi Ruang Kerja (/ruang-kerja)',
+    title: 'Formulir Penerbitan SP, Reshuffle, Pelindung & Notulensi Ruang Kerja (/ruang-kerja)',
     route: '/ruang-kerja',
     description:
-      'Digunakan Admin/Developer/Sekretaris PC untuk aktivasi SK serta pengurus aktif untuk mencatat kebijakan, proker, notulensi rapat, dan kas.',
+      'Digunakan Admin/Developer/Sekretaris PC untuk aktivasi SP serta pengurus aktif untuk mencatat kebijakan, proker, notulensi rapat, dan kas.',
     fields: [
       {
-        name: 'Banom, Tingkatan & Masa Berlaku SK',
+        name: 'Banom, Tingkatan & Masa Berlaku SP',
         instruction:
-          'Pilih IPNU/IPPNU dan tingkatan (PC/PAC/PK/PR/PAR). Tanggal berakhir SK otomatis dihitung +1 tahun untuk PK/PAR dan +2 tahun untuk PC/PAC/PR.',
+          'Pilih IPNU/IPPNU dan tingkatan (PC/PAC/PK/PR/PAR). Tanggal berakhir SP otomatis dihitung +1 tahun untuk PK/PAR dan +2 tahun untuk PC/PAC/PR.',
       },
       {
-        name: 'Unggah PDF SK Tervalidasi & Parser Susunan',
+        name: 'Unggah PDF SP Tervalidasi & Parser Susunan',
         instruction:
-          'Unggah file PDF SK Kepengurusan asli (sistem menolak gambar, file non-PDF, sertifikat, atau file yang tidak memuat unsur SK), lalu tempel daftar "Jabatan : Nama" agar akun/NIA langsung tertaut.',
+          'Unggah file PDF SP Kepengurusan asli (sistem menolak gambar, file non-PDF, sertifikat, atau file yang tidak memuat unsur SP), lalu tempel daftar "Jabatan : Nama" agar akun/NIA langsung tertaut.',
       },
       {
         name: 'Pelindung Non-NIA vs Kader Dual-NIA',
@@ -1646,7 +1646,7 @@ export const FORM_GUIDES: FormGuideItem[] = [
       {
         name: 'Buku Notulensi Rapat (Sub-Tab Kesekretariatan)',
         instruction:
-          'Isi Jenis Rapat, Judul, Tanggal/Jam/Tempat, Pimpinan Rapat, Notulis, Agenda terkait, centang Peserta Hadir dari roster SK, Pembahasan, Poin Keputusan, serta tabel RTL (Tugas/PIC/Tenggat) sebelum menyimpan atau mencetak PDF Notulensi.',
+          'Isi Jenis Rapat, Judul, Tanggal/Jam/Tempat, Pimpinan Rapat, Notulis, Agenda terkait, centang Peserta Hadir dari roster SP, Pembahasan, Poin Keputusan, serta tabel RTL (Tugas/PIC/Tenggat) sebelum menyimpan atau mencetak PDF Notulensi.',
       },
     ],
   },
@@ -1680,24 +1680,24 @@ export const FAQ_ITEMS = [
     a: 'Pada menu Template Surat (/templates), masuk ke Langkah "3. Isi", lalu gulir ke panel "Lampiran Tambahan & Multi-Halaman". Pilih jenis lampiran yang sesuai (atau pilih "Lembar Lanjutan Naskah Surat" untuk narasi panjang), klik "Tambah Lembar", sunting isi tabel/teks dan centang TTD jika diperlukan. Jumlah lampiran di surat utama otomatis bertambah dan saat diunduh menjadi PDF, setiap lampiran dicetak rapi pada halaman terpisah.',
   },
   {
-    q: 'Mengapa file yang saya unggah pada Sertifikat Pengkaderan atau Upload SK Kepengurusan ditolak oleh sistem?',
-    a: 'Untuk menjaga keaslian arsip, aplikasi memeriksa isi biner asli (magic bytes), jumlah halaman, resolusi, nama file, dan kata kunci teks dokumen. Kolom Upload Sertifikat Pengkaderan hanya menerima sertifikat asli PDF/JPG/PNG/WEBP sesuai jenjangnya (menolak KTP, SK, proposal, atau beda jenjang). Sementara Upload SK Kepengurusan hanya menerima dokumen resmi PDF SK (menolak gambar, sertifikat, atau kuitansi).',
+    q: 'Mengapa file yang saya unggah pada Sertifikat Pengkaderan atau Upload SP Kepengurusan ditolak oleh sistem?',
+    a: 'Untuk menjaga keaslian arsip, aplikasi memeriksa isi biner asli (magic bytes), jumlah halaman, resolusi, nama file, dan kata kunci teks dokumen. Kolom Upload Sertifikat Pengkaderan hanya menerima sertifikat asli PDF/JPG/PNG/WEBP sesuai jenjangnya (menolak KTP, SP, proposal, atau beda jenjang). Sementara Upload SP Kepengurusan hanya menerima dokumen resmi PDF SP (menolak gambar, sertifikat, atau kuitansi).',
   },
   {
     q: 'Di mana sekretaris dapat mencatat Notulensi Rapat atau Diskusi beserta daftar hadir dan tindak lanjutnya?',
-    a: 'Buka Ruang Kerja Kepengurusan (/ruang-kerja), masuk ke tab "Kesekretariatan (Sekretaris)", lalu klik sub-tab "Buku Notulensi Rapat & Diskusi". Anda dapat mencatat rapat BPH/Pleno/Panitia, memilih daftar hadir dari susunan SK, menyusun tabel RTL, menyalin ringkasan siap kirim ke WhatsApp, serta mengekspor Notulensi ke PDF.',
+    a: 'Buka Ruang Kerja Kepengurusan (/ruang-kerja), masuk ke tab "Kesekretariatan (Sekretaris)", lalu klik sub-tab "Buku Notulensi Rapat & Diskusi". Anda dapat mencatat rapat BPH/Pleno/Panitia, memilih daftar hadir dari susunan SP, menyusun tabel RTL, menyalin ringkasan siap kirim ke WhatsApp, serta mengekspor Notulensi ke PDF.',
   },
   {
     q: 'Bagaimana cara menyinkronkan data antara Master PK dan Ruang Kerja Kepengurusan PK agar saling melengkapi?',
-    a: 'Buka menu Master PK (/master-pk) untuk melihat Skor Kelengkapan Data (%) dan tombol langsung "Ruang Kerja" atau "Buat SK / Ruang Kerja" di tiap lembaga, serta gunakan tombol "Sinkronkan Semua" untuk menyelaraskan keduanya. Di dalam Ruang Kerja PK (/ruang-kerja) pada tab "Profil & Legalitas", tersedia juga panel "Koneksi Database Master PK & Kelengkapan Data" beserta tombol sinkronisasi dua arah.',
+    a: 'Buka menu Master PK (/master-pk) untuk melihat Skor Kelengkapan Data (%) dan tombol langsung "Ruang Kerja" atau "Buat SP / Ruang Kerja" di tiap lembaga, serta gunakan tombol "Sinkronkan Semua" untuk menyelaraskan keduanya. Di dalam Ruang Kerja PK (/ruang-kerja) pada tab "Profil & Legalitas", tersedia juga panel "Koneksi Database Master PK & Kelengkapan Data" beserta tombol sinkronisasi dua arah.',
   },
   {
     q: 'Sudah memilih PC/PAC/PK/PR saat mendaftar, mengapa menu Surat atau Visitasi belum terbuka?',
     a: 'Demi keamanan hak akses, akun baru otomatis mendapat role dasar hingga Admin/Developer memverifikasi dan menyamakan role RBAC Anda melalui menu Admin & Hak Akses. Namun identitas PC/PAC/PK/PR & IPNU/IPPNU Anda sudah langsung terlihat di Profil Pengguna dan daftar Admin.',
   },
   {
-    q: 'Mengapa masa khidmat dan hitung mundur SK Pimpinan Komisariat (PK) berbeda dengan PAC/PC?',
-    a: 'Mengacu pedoman administrasi PP IPNU-IPPNU, masa khidmat PK dan PAR adalah 1 tahun sedangkan PC, PAC, dan PR adalah 2 tahun. Hitung mundur SK di Ruang Kerja otomatis menyesuaikan batas masa khidmat berdasarkan tingkatan serta menyertakan QR Code verifikasi publik (/verify) yang juga menampilkan susunan pengurus dan file PDF SK asli.',
+    q: 'Mengapa masa khidmat dan hitung mundur SP Pimpinan Komisariat (PK) berbeda dengan PAC/PC?',
+    a: 'Mengacu pedoman administrasi PP IPNU-IPPNU, masa khidmat PK dan PAR adalah 1 tahun sedangkan PC, PAC, dan PR adalah 2 tahun. Hitung mundur SP di Ruang Kerja otomatis menyesuaikan batas masa khidmat berdasarkan tingkatan serta menyertakan QR Code verifikasi publik (/verify) yang juga menampilkan susunan pengurus dan file PDF SP asli.',
   },
   {
     q: 'Siapa yang dapat mengakses Kokpit Koorzon, dan bagaimana aturan Dual-NIA serta data Pelindung di Ruang Kerja?',
@@ -1740,6 +1740,7 @@ export function mapNotificationToGuideUpdate(notif: {
     link.includes('workspace=') ||
     text.includes('ruang kerja') ||
     text.includes('sk kepengurusan') ||
+    text.includes('sp kepengurusan') ||
     text.includes('reshuffle') ||
     text.includes('kompilasi lpj') ||
     text.includes('notulensi') ||
@@ -1747,9 +1748,9 @@ export function mapNotificationToGuideUpdate(notif: {
   ) {
     return {
       menuId: 'ruang-kerja',
-      menuTitle: 'Ruang Kerja Kepengurusan (Workspace SK)',
+      menuTitle: 'Ruang Kerja Kepengurusan (Workspace SP)',
       route: '/ruang-kerja',
-      note: 'Terdapat pembaruan pada Ruang Kerja Kepengurusan, SK aktif, notulensi rapat, struktur PAW, atau pembinaan zona.',
+      note: 'Terdapat pembaruan pada Ruang Kerja Kepengurusan, SP aktif, notulensi rapat, struktur PAW, atau pembinaan zona.',
     };
   }
   if (link.includes('/presensi') || text.includes('presensi') || text.includes('absensi')) {

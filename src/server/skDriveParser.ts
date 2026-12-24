@@ -309,7 +309,7 @@ export function registerSkDriveParserRoutes(
     } catch (error: any) {
       console.error('SK Drive Scan Error:', error);
       return res.status(502).json({
-        error: error?.message || 'Gagal membaca dokumen SK dari folder Google Drive',
+        error: error?.message || 'Gagal membaca dokumen SP dari folder Google Drive',
       });
     }
   });
@@ -368,7 +368,7 @@ export function registerSkDriveParserRoutes(
       });
     } catch (error: any) {
       return res.status(502).json({
-        error: error?.message || 'Gagal memproses batch SK Google Drive',
+        error: error?.message || 'Gagal memproses batch SP Google Drive',
       });
     }
   });

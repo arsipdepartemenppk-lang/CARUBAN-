@@ -224,11 +224,18 @@ export function computePkAppTelemetry(input: CoreTelemetryInputs): PkAppTelemetr
     clampScore((completedProgramCount + visitCount + (memberCount >= 15 ? 1 : 0)) >= 3 ? 4 : 2),
   ];
 
+  const displaySpStatus =
+    skStatusLabel === 'SK Aktif'
+      ? 'SP Aktif'
+      : skStatusLabel === 'Belum Ber-SK'
+        ? 'Belum Ber-SP'
+        : skStatusLabel;
+
   const pillarEvidence: Record<keyof CoreScores, CorePillarEvidence> = {
     legalitas: {
       summary: hasActiveSkWorkspace
-        ? `Ruang Kerja SK aktif (${skPengurusCount} pengurus SK) · ${skStatusLabel}`
-        : `${skStatusLabel}${input.pk?.nomor_sk ? ` · No. ${input.pk.nomor_sk}` : ' · Belum terhubung Ruang Kerja SK'}`,
+        ? `Ruang Kerja SP aktif (${skPengurusCount} pengurus SP) · ${displaySpStatus}`
+        : `${displaySpStatus}${input.pk?.nomor_sk ? ` · No. ${input.pk.nomor_sk}` : ' · Belum terhubung Ruang Kerja SP'}`,
       appMenuLabel: 'Ruang Kerja & Master PK',
       appRoute: '/ruang-kerja',
       hasEvidence: hasActiveSkWorkspace || Boolean(input.pk?.nomor_sk),

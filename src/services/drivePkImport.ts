@@ -152,10 +152,10 @@ export async function scanKomisariatFromDriveFolder(
   );
   const payload = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(payload?.error || `Gagal membaca folder SK Google Drive (HTTP ${res.status})`);
+    throw new Error(payload?.error || `Gagal membaca folder SP Google Drive (HTTP ${res.status})`);
   }
 
-  const folderName = String(payload.folderName || 'Folder SK Komisariat');
+  const folderName = String(payload.folderName || 'Folder SP Komisariat');
   const totalFilesScanned = Number(payload.totalFilesScanned || 0);
   let skippedWithoutStrukturCount = Number(payload.skippedWithoutStrukturCount || 0);
   let finalRawRecords: ParsedDrivePkRecord[] = Array.isArray(payload.records) ? payload.records : [];

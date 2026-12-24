@@ -517,7 +517,7 @@ export const AdminUserManagement: React.FC = () => {
           )}
         >
           <FolderKanban size={16} />
-          <span>Moderasi SK &amp; Wakil Admin</span>
+          <span>Moderasi SP &amp; Wakil Admin</span>
         </button>
       </div>
 
@@ -1019,7 +1019,7 @@ export const AdminUserManagement: React.FC = () => {
               {newRole === 'PC' && (
                 <div className="p-3 rounded-xl border border-emerald-500/30 bg-emerald-500/5 space-y-2">
                   <label className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 block">
-                    Jabatan Struktural PC &amp; Wewenang Terbitkan SK
+                    Jabatan Struktural PC &amp; Wewenang Terbitkan SP
                   </label>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-center">
                     <input
@@ -1048,7 +1048,7 @@ export const AdminUserManagement: React.FC = () => {
                         }}
                         className="rounded accent-emerald-600"
                       />
-                      <span>Wewenang Terbitkan &amp; Unggah SK (Sekjen / Sekretaris PC)</span>
+                      <span>Wewenang Terbitkan &amp; Unggah SP (Sekjen / Sekretaris PC)</span>
                     </label>
                   </div>
                 </div>

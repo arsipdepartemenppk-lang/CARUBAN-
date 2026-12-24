@@ -206,7 +206,7 @@ export function evaluateSkDurationVsPedoman(
       expectedYears,
       actualMonthsApprox: 0,
       isMismatch: true,
-      summaryLabel: `Tanggal berakhir SK tidak boleh lebih awal dari tanggal mulai SK.`,
+      summaryLabel: `Tanggal berakhir SP tidak boleh lebih awal dari tanggal mulai SP.`,
     };
   }
 
@@ -223,7 +223,7 @@ export function evaluateSkDurationVsPedoman(
 
   const tierLabel = String(tingkatan || 'PAC').toUpperCase();
   const summaryLabel = isMismatch
-    ? `Durasi SK tersimpan ~${actualMonthsApprox} bulan, tidak sesuai masa khidmat baku ${tierLabel} (${expectedYears} Tahun / ${expectedMonths} bulan).`
+    ? `Durasi SP tersimpan ~${actualMonthsApprox} bulan, tidak sesuai masa khidmat baku ${tierLabel} (${expectedYears} Tahun / ${expectedMonths} bulan).`
     : '';
 
   return {
@@ -312,7 +312,7 @@ export function getPedomanBanomProfile(
       : `[No]/${tingkatan}/[A|B|C|Kode]/[Periodisasi]/7354/[Bulan]/[Tahun 2 Digit]`,
     paperRuleSummary: isIppnu
       ? 'Umum/Khusus: F4 (22 × 33 cm) · Surat Pengesahan (SP): A4 (21 × 29,7 cm) · Sertifikat: A4 Landscape'
-      : 'Surat Umum: A4 (21 × 29,7 cm) · Konsideran/SK: F4 (21,5 × 33 cm) · Sertifikat: A4 Landscape',
+      : 'Surat Umum: A4 (21 × 29,7 cm) · Konsideran/SP: F4 (21,5 × 33 cm) · Sertifikat: A4 Landscape',
     semiOtonomLabel: isIppnu
       ? 'Korps Pelajar Putri (KPP) / DKC-DKAC-DKP'
       : 'Corp Brigade Pembangunan (CBP) / DKC-DKAC-DKP',

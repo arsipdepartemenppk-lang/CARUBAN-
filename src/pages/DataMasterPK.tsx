@@ -297,7 +297,7 @@ export const DataMasterPK: React.FC = () => {
           ? ` (${result.skippedWithoutStrukturCount} dokumen Surat Pengesahan/tanpa struktur dilewati)`
           : '';
       showToast(
-        `Berhasil membaca ${result.records.length} SK berkepengurusan dari Google Drive (${result.folderName})${skipNote}.`,
+        `Berhasil membaca ${result.records.length} SP berkepengurusan dari Google Drive (${result.folderName})${skipNote}.`,
         'success'
       );
     } catch (err: any) {
@@ -312,7 +312,7 @@ export const DataMasterPK: React.FC = () => {
 
   const handleSaveScannedDriveRecords = async () => {
     if (!canManageMasterPk) {
-      showToast('Akses ditolak: Hanya Admin, Developer, atau Sekretaris PC yang dapat menyimpan hasil impor SK ke Master PK.', 'error');
+      showToast('Akses ditolak: Hanya Admin, Developer, atau Sekretaris PC yang dapat menyimpan hasil impor SP ke Master PK.', 'error');
       return;
     }
     if (scannedDriveRecords.length === 0) return;
@@ -326,13 +326,13 @@ export const DataMasterPK: React.FC = () => {
         .filter(Boolean)
         .join(' · ');
       showToast(
-        `Tersimpan ${res.importedCount} lembaga (${res.createdCount} baru, ${res.updatedCount} diperbarui · ${res.periodesSavedCount} periode SK · ${res.activeCount} Aktif, ${res.graceCount} Masa Tenggang, ${res.revitalisasiCount} Perlu Revitalisasi · ${res.cadreHistoryLinkedCount} jejak kader${syncExtras ? ` · ${syncExtras}` : ''}).`,
+        `Tersimpan ${res.importedCount} lembaga (${res.createdCount} baru, ${res.updatedCount} diperbarui · ${res.periodesSavedCount} periode SP · ${res.activeCount} Aktif, ${res.graceCount} Masa Tenggang, ${res.revitalisasiCount} Perlu Revitalisasi · ${res.cadreHistoryLinkedCount} jejak kader${syncExtras ? ` · ${syncExtras}` : ''}).`,
         'success'
       );
       setIsDriveModalOpen(false);
       await loadPksPage(true);
     } catch (err: any) {
-      showToast('Gagal menyimpan data SK ke Master PK: ' + (err?.message || 'error'), 'error');
+      showToast('Gagal menyimpan data SP ke Master PK: ' + (err?.message || 'error'), 'error');
     } finally {
       setIsDriveSaving(false);
     }
@@ -566,12 +566,12 @@ export const DataMasterPK: React.FC = () => {
         else if (res.action === 'updated') updated++;
       }
       showToast(
-        `${created + updated} SK Komisariat dari Ruang Kerja berhasil didata & disinkronkan ke Master PK.`,
+        `${created + updated} SP Komisariat dari Ruang Kerja berhasil didata & disinkronkan ke Master PK.`,
         'success'
       );
       await loadPksPage(true);
     } catch (err: any) {
-      showToast('Gagal menyinkronkan SK Ruang Kerja ke Master PK: ' + (err?.message || 'error'), 'error');
+      showToast('Gagal menyinkronkan SP Ruang Kerja ke Master PK: ' + (err?.message || 'error'), 'error');
     } finally {
       setIsReconcilingWorkspaces(false);
     }
@@ -1244,11 +1244,11 @@ export const DataMasterPK: React.FC = () => {
 
       const summaryRows: Array<{ Kategori: string; Keterangan: string; Jumlah: number }> = [
         { Kategori: 'Ringkasan', Keterangan: 'Total Lembaga Komisariat Diekspor', Jumlah: targetPks.length },
-        { Kategori: 'Ringkasan', Keterangan: 'Total Riwayat Periode SK', Jumlah: periodeRows.length },
+        { Kategori: 'Ringkasan', Keterangan: 'Total Riwayat Periode SP', Jumlah: periodeRows.length },
         { Kategori: 'Status Aktif', Keterangan: 'Aktif', Jumlah: aktifCount },
         { Kategori: 'Status Aktif', Keterangan: 'Masa Tenggang (< 60 Hari)', Jumlah: graceCount },
         { Kategori: 'Status Aktif', Keterangan: 'Perlu Revitalisasi', Jumlah: revitalisasiCount },
-        { Kategori: 'Kelengkapan Arsip', Keterangan: 'SK Lengkap', Jumlah: skLengkapCount },
+        { Kategori: 'Kelengkapan Arsip', Keterangan: 'SP Lengkap', Jumlah: skLengkapCount },
         { Kategori: 'Kelengkapan Arsip', Keterangan: 'Arsip Susunan Pengurus', Jumlah: arsipSusunanCount },
         ...ALL_MASTER_PK_ZONAS.map((z) => ({
           Kategori: 'Distribusi Zona',
@@ -1309,14 +1309,14 @@ export const DataMasterPK: React.FC = () => {
 
       const workbook = XLSX.utils.book_new();
       XLSX.utils.book_append_sheet(workbook, wsMaster, 'Master PK');
-      XLSX.utils.book_append_sheet(workbook, wsPeriodes, 'Riwayat Periode SK');
+      XLSX.utils.book_append_sheet(workbook, wsPeriodes, 'Riwayat Periode SP');
       XLSX.utils.book_append_sheet(workbook, wsSummary, 'Rekapitulasi');
       XLSX.writeFile(
         workbook,
         `Master_PK_IPNU_IPPNU_${new Date().toISOString().slice(0, 10)}.xlsx`
       );
       showToast(
-        `Berhasil mengekspor ${targetPks.length} lembaga PK (${periodeRows.length} riwayat periode SK) ke Excel.`,
+        `Berhasil mengekspor ${targetPks.length} lembaga PK (${periodeRows.length} riwayat periode SP) ke Excel.`,
         'success'
       );
     } catch (err: any) {
@@ -1389,7 +1389,7 @@ export const DataMasterPK: React.FC = () => {
             Master Pimpinan Komisariat (PK)
           </h1>
           <p className="text-sm text-[var(--text-muted)] mt-1">
-            Direktori Induk Lembaga Komisariat, Riwayat Periode SK, &amp; Radar Revitalisasi.
+            Direktori Induk Lembaga Komisariat, Riwayat Periode SP, &amp; Radar Revitalisasi.
           </p>
         </div>
 
@@ -1548,7 +1548,7 @@ export const DataMasterPK: React.FC = () => {
           <div className="flex items-center gap-2.5 min-w-0">
             <FolderKanban size={15} className="text-teal-500 shrink-0" />
             <p className="text-xs text-[var(--text-muted)] truncate">
-              <strong className="text-[var(--text-main)]">{unlinkedPkWorkspaces.length} SK Komisariat Ruang Kerja</strong> belum masuk Master PK:{' '}
+              <strong className="text-[var(--text-main)]">{unlinkedPkWorkspaces.length} SP Komisariat Ruang Kerja</strong> belum masuk Master PK:{' '}
               {unlinkedPkWorkspaces.slice(0, 2).map((ws) => ws.nama_lembaga).join(', ')}
               {unlinkedPkWorkspaces.length > 2 ? ` +${unlinkedPkWorkspaces.length - 2} lainnya` : ''}
             </p>
@@ -2663,7 +2663,7 @@ export const DataMasterPK: React.FC = () => {
                     Sinkronisasi Drive SP Komisariat &amp; Arsip Pengurus
                   </h3>
                   <p className="text-xs text-[var(--text-muted)] mt-1">
-                    Mendukung <strong>Surat Pengesahan (SP)</strong> (dengan Nomor SP) maupun file <strong>Arsip Susunan Pengurus</strong> (tanpa halaman SP / dari folder <em>SK Komisariat - Susunan Kepengurusan</em>) dan otomatis menyatukan riwayat periode ke lembaga induk yang sama.
+                    Mendukung <strong>Surat Pengesahan (SP)</strong> (dengan Nomor SP) maupun file <strong>Arsip Susunan Pengurus</strong> (tanpa halaman SP / dari folder <em>SP Komisariat - Susunan Kepengurusan</em>) dan otomatis menyatukan riwayat periode ke lembaga induk yang sama.
                   </p>
                 </div>
                 <button
@@ -2680,7 +2680,7 @@ export const DataMasterPK: React.FC = () => {
                   type="text"
                   value={driveUrlInput}
                   onChange={(e) => setDriveUrlInput(e.target.value)}
-                  placeholder="Tempel link folder Google Drive SP/SK Komisariat..."
+                  placeholder="Tempel link folder Google Drive SP Komisariat..."
                   className="flex-1 bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl px-3 py-2 text-xs text-[var(--text-main)] font-mono focus:outline-none focus:ring-1 focus:ring-teal-500"
                 />
                 <button
@@ -2758,14 +2758,14 @@ export const DataMasterPK: React.FC = () => {
                     <Loader2 size={28} className="animate-spin text-teal-500 mx-auto" />
                     <p className="font-bold text-[var(--text-main)]">
                       {driveScanProgress
-                        ? `Membaca SK Google Drive (${driveScanProgress.processed}/${driveScanProgress.total} berkas)...`
-                        : 'Membaca dokumen SK Komisariat & Susunan Pengurus dari Google Drive...'}
+                        ? `Membaca SP Google Drive (${driveScanProgress.processed}/${driveScanProgress.total} berkas)...`
+                        : 'Membaca dokumen SP Komisariat & Susunan Pengurus dari Google Drive...'}
                     </p>
                     <p>Mengekstrak Nama Lembaga, Periode Masa Khidmat, Nomor SP (bila ada), dan Struktur Kepengurusan.</p>
                   </div>
                 ) : scannedDriveRecords.length === 0 ? (
                   <div className="py-12 text-center text-xs text-[var(--text-muted)]">
-                    Belum ada SP/SK terbaca. Klik &quot;Pindai Ulang Drive&quot; atau unggah 1 file Surat Pengesahan (SP) (.pdf/.docx/gambar).
+                    Belum ada SP terbaca. Klik &quot;Pindai Ulang Drive&quot; atau unggah 1 file Surat Pengesahan (SP) (.pdf/.docx/gambar).
                   </div>
                 ) : (
                   <table className="w-full text-left border-collapse text-xs">
@@ -3162,7 +3162,7 @@ export const DataMasterPK: React.FC = () => {
                         className="rounded border-[var(--border-main)] text-teal-600 focus:ring-teal-500"
                       />
                       <span className="font-semibold text-[var(--text-main)]">
-                        Sertakan komisariat Non-Aktif / Perlu Revitalisasi (SK kedaluwarsa: {cleanupPreview.revitalisasiCount} lembaga)
+                        Sertakan komisariat Non-Aktif / Perlu Revitalisasi (SP kedaluwarsa: {cleanupPreview.revitalisasiCount} lembaga)
                       </span>
                     </label>
                   </div>

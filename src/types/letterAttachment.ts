@@ -26,7 +26,7 @@ export const ATTACHMENT_KIND_OPTIONS: Array<{
   {
     kind: 'susunan_pengurus',
     label: 'Susunan Pengurus / Kepanitiaan',
-    shortDesc: 'Cocok untuk SK Pengesahan, SRP, atau SK Panitia',
+    shortDesc: 'Cocok untuk SP Pengesahan, SRP, atau SP Panitia',
   },
   {
     kind: 'rundown_acara',
@@ -90,7 +90,7 @@ export function inferAttachmentPresetForTemplate(
   if (
     tpl.category === 'SK' ||
     tpl.indeks === '01' ||
-    /\b(surat keputusan|pengesahan|reshuffle|rekomendasi pengesahan|panitia|kepengurusan|srp)\b/i.test(haystack)
+    /\b(surat keputusan|surat pengesahan|pengesahan|reshuffle|rekomendasi pengesahan|panitia|kepengurusan|srp)\b/i.test(haystack)
   ) {
     return 'susunan_pengurus';
   }

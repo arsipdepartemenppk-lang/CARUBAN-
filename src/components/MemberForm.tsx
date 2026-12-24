@@ -1636,7 +1636,7 @@ export const MemberForm: React.FC<MemberFormProps> = ({
                         </div>
                       ) : (
                         <p className="text-[10px] text-[var(--text-muted)] leading-snug">
-                          Hanya menerima file Sertifikat/Syahadah asli (PDF maks. 4 hal atau JPG/PNG/WEBP). File SK, proposal, struk, atau dokumen lain otomatis ditolak.
+                          Hanya menerima file Sertifikat/Syahadah asli (PDF maks. 4 hal atau JPG/PNG/WEBP). File SP, proposal, struk, atau dokumen lain otomatis ditolak.
                         </p>
                       )}
 

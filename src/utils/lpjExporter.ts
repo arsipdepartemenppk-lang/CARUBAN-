@@ -70,8 +70,8 @@ export function evaluateLpjCompleteness(payload: LpjCompilationPayload): LpjMiss
   if (!payload.workspace.nomor_sk || !payload.workspace.tgl_mulai_sk || !payload.workspace.tgl_berakhir_sk) {
     alerts.push({
       key: 'sk',
-      label: 'Identitas & Legalitas SK Belum Lengkap',
-      description: 'Nomor SK atau masa berlaku SK belum terisi lengkap pada Profil Lembaga.',
+      label: 'Identitas & Legalitas SP Belum Lengkap',
+      description: 'Nomor SP atau masa berlaku SP belum terisi lengkap pada Profil Lembaga.',
       severity: 'warning',
     });
   }
@@ -79,8 +79,8 @@ export function evaluateLpjCompleteness(payload: LpjCompilationPayload): LpjMiss
   if (payload.activeMembers.length === 0) {
     alerts.push({
       key: 'struktur',
-      label: 'Daftar Pengurus SK Kosong',
-      description: 'Unggah lampiran SK atau tambahkan struktur pengurus beserta tupoksinya.',
+      label: 'Daftar Pengurus SP Kosong',
+      description: 'Unggah lampiran SP atau tambahkan struktur pengurus beserta tupoksinya.',
       severity: 'warning',
     });
   } else {
@@ -263,7 +263,7 @@ export async function exportLpjToPdf(payload: LpjCompilationPayload): Promise<vo
   doc.setFontSize(9.2);
   doc.setFont(kop.pdfFont, 'normal');
   doc.text(
-    `SK Nomor: ${safeRenderText(ws.nomor_sk)}  |  Masa Khidmat: ${toReadableDateString(ws.tgl_mulai_sk)} s.d. ${toReadableDateString(ws.tgl_berakhir_sk)}`,
+    `SP Nomor: ${safeRenderText(ws.nomor_sk)}  |  Masa Khidmat: ${toReadableDateString(ws.tgl_mulai_sk)} s.d. ${toReadableDateString(ws.tgl_berakhir_sk)}`,
     pageWidth / 2,
     y,
     { align: 'center' }
@@ -300,7 +300,7 @@ export async function exportLpjToPdf(payload: LpjCompilationPayload): Promise<vo
     y += 2;
     autoTable(doc, {
       startY: y,
-      head: [['SK v', 'Unit / Jabatan', 'Nama', 'Catatan Reshuffle']],
+      head: [['SP v', 'Unit / Jabatan', 'Nama', 'Catatan Reshuffle']],
       body: payload.archivedMembers.map((m) => [
         `v${m.sk_version || 1}`,
         `${safeRenderText(m.unit_bidang)} — ${safeRenderText(m.jabatan)}`,
@@ -561,7 +561,7 @@ export async function exportLpjToDocx(payload: LpjCompilationPayload): Promise<v
       afterSpacing: 40,
     }),
     docxParagraph(
-      `SK Nomor: ${safeRenderText(ws.nomor_sk)} | Masa Khidmat: ${toReadableDateString(ws.tgl_mulai_sk)} s.d. ${toReadableDateString(ws.tgl_berakhir_sk)}`,
+      `SP Nomor: ${safeRenderText(ws.nomor_sk)} | Masa Khidmat: ${toReadableDateString(ws.tgl_mulai_sk)} s.d. ${toReadableDateString(ws.tgl_berakhir_sk)}`,
       { sizeHalfPt: 20, center: true, fontName: kop.docxFont, afterSpacing: 160 }
     ),
     docxParagraph('BAB I. STRUKTUR KEPENGURUSAN & TUPOKSI', {
@@ -594,7 +594,7 @@ export async function exportLpjToDocx(payload: LpjCompilationPayload): Promise<v
         fontName: kop.docxFont,
       }),
       docxTable(
-        ['Versi SK', 'Bidang & Jabatan', 'Nama Pengurus', 'Catatan Reshuffle'],
+        ['Versi SP', 'Bidang & Jabatan', 'Nama Pengurus', 'Catatan Reshuffle'],
         payload.archivedMembers.map((m) => [
           `v${m.sk_version || 1}`,
           `${safeRenderText(m.unit_bidang)} - ${safeRenderText(m.jabatan)}`,

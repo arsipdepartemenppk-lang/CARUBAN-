@@ -77,7 +77,7 @@ export default function CoreRules() {
               Tata Aturan & Standar Operasional Ekosistem PK
             </h1>
             <p className="text-[var(--text-muted)] text-base lg:text-lg max-w-2xl leading-relaxed">
-              Panduan menyeluruh Departemen Pengembangan & Pembinaan Komisariat (PPK) PC IPNU–IPPNU Kabupaten Cirebon: mulai dari legalitas SK, tata arsip, kaderisasi, visitasi, pembimbingan, hingga akreditasi Grade A–D.
+              Panduan menyeluruh Departemen Pengembangan & Pembinaan Komisariat (PPK) PC IPNU–IPPNU Kabupaten Cirebon: mulai dari legalitas SP, tata arsip, kaderisasi, visitasi, pembimbingan, hingga akreditasi Grade A–D.
             </p>
 
             <div className="flex flex-wrap items-center gap-4 text-xs text-[var(--text-muted)]">
@@ -120,7 +120,7 @@ export default function CoreRules() {
                 01. Standar Legalitas & Pengarsipan PK
               </h2>
               <p className="text-xs text-[var(--text-muted)]">
-                Fondasi keabsahan SK/SP dan tertib kesekretariatan sekolah atau pondok pesantren
+                Fondasi keabsahan SP dan tertib kesekretariatan sekolah atau pondok pesantren
               </p>
             </div>
           </div>
@@ -129,11 +129,11 @@ export default function CoreRules() {
             <div className="bg-[var(--bg-card)] border border-[var(--border-main)] p-6 rounded-2xl space-y-3">
               <h3 className="text-base font-bold text-[var(--text-main)] flex items-center gap-2">
                 <Database size={18} className="text-sky-600" />
-                <span>Legalitas SK & Arsip Digital</span>
+                <span>Legalitas SP & Arsip Digital</span>
               </h3>
               <ul className="space-y-2 text-sm text-[var(--text-muted)] leading-relaxed list-disc pl-5">
-                <li>Setiap PK wajib memiliki SK/SP kepengurusan aktif dari PC (atau rekomendasi PAC) serta melaporkannya pada menu Master PK & Modul CORE.</li>
-                <li>Dokumen resmi (SK, surat menyurat, proposal, dan LPJ Makesta/proker) diarsipkan dalam format PDF rapi dengan penamaan <code className="font-mono text-xs">[KODE_PK]_[TAHUN]_[DOKUMEN].pdf</code>.</li>
+                <li>Setiap PK wajib memiliki SP kepengurusan aktif dari PC (atau rekomendasi PAC) serta melaporkannya pada menu Master PK & Modul CORE.</li>
+                <li>Dokumen resmi (SP, surat menyurat, proposal, dan LPJ Makesta/proker) diarsipkan dalam format PDF rapi dengan penamaan <code className="font-mono text-xs">[KODE_PK]_[TAHUN]_[DOKUMEN].pdf</code>.</li>
                 <li>Pengurus wajib memperbarui data anggota hasil Makesta ke Master Data Anggota agar NIA dan statistik kader tercatat otomatis.</li>
               </ul>
             </div>
@@ -241,7 +241,7 @@ export default function CoreRules() {
               {
                 title: '1. Laporan Mandiri PK (Self-Report)',
                 icon: Smartphone,
-                desc: 'PK mengisi capaian 5 pilar, status SK, kendala sekolah/pondok, dan tautan bukti arsip di Modul CORE dengan status Diajukan.',
+                desc: 'PK mengisi capaian 5 pilar, status SP, kendala sekolah/pondok, dan tautan bukti arsip di Modul CORE dengan status Diajukan.',
               },
               {
                 title: '2. Visitasi & Pendampingan Koorzon',
@@ -294,9 +294,9 @@ export default function CoreRules() {
                 </thead>
                 <tbody className="divide-y divide-[var(--border-main)]">
                   <tr>
-                    <td className="py-3 px-4 font-semibold text-[var(--text-main)]">Belum ber-SK / SK kedaluwarsa</td>
+                    <td className="py-3 px-4 font-semibold text-[var(--text-main)]">Belum ber-SP / SP kedaluwarsa</td>
                     <td className="py-3 px-4 text-[var(--text-muted)]">Masa khidmat berakhir &gt; 30 hari tanpa Raker/reorganisasi</td>
-                    <td className="py-3 px-4 text-[var(--text-muted)]">Pendampingan rapat anggota/reorganisasi bersama PAC, percepatan penerbitan SP/SK di PC.</td>
+                    <td className="py-3 px-4 text-[var(--text-muted)]">Pendampingan rapat anggota/reorganisasi bersama PAC, percepatan penerbitan SP di PC.</td>
                   </tr>
                   <tr>
                     <td className="py-3 px-4 font-semibold text-[var(--text-main)]">Belum ada izin sekolah / pembina</td>
@@ -339,7 +339,7 @@ export default function CoreRules() {
             <div className="bg-[var(--bg-card)] border border-[var(--border-main)] p-6 rounded-2xl space-y-2.5">
               <h3 className="text-base font-bold text-[var(--text-main)]">PC (Departemen PPK & Koorzon)</h3>
               <ul className="text-xs text-[var(--text-muted)] space-y-1.5 list-disc pl-4 leading-relaxed">
-                <li>Memetakan kondisi seluruh PK per zona & memverifikasi keabsahan SK.</li>
+                <li>Memetakan kondisi seluruh PK per zona & memverifikasi keabsahan SP.</li>
                 <li>Menjadwalkan visitasi lapangan, menulis catatan pembimbingan, serta menetapkan target RTL.</li>
                 <li>Memverifikasi skor 5 pilar CORE yang otomatis masuk ke Leaderboard PK & Zona.</li>
               </ul>
@@ -348,7 +348,7 @@ export default function CoreRules() {
             <div className="bg-[var(--bg-card)] border border-[var(--border-main)] p-6 rounded-2xl space-y-2.5">
               <h3 className="text-base font-bold text-[var(--text-main)]">Pengurus PK (SLTP / SLTA / Ponpes)</h3>
               <ul className="text-xs text-[var(--text-muted)] space-y-1.5 list-disc pl-4 leading-relaxed">
-                <li>Melaporkan profil kepengurusan, jumlah kader, status SK, dan agenda kegiatan.</li>
+                <li>Melaporkan profil kepengurusan, jumlah kader, status SP, dan agenda kegiatan.</li>
                 <li>Mengisi laporan evaluasi mandiri (Self-Report) beserta kendala riil di lembaga.</li>
                 <li>Menjalankan target Rencana Tindak Lanjut (RTL) bersama pembina zona.</li>
               </ul>
@@ -386,7 +386,7 @@ export default function CoreRules() {
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
               <div className="p-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] space-y-1">
                 <p className="font-bold text-emerald-600">Tahap 1 · Pendataan</p>
-                <p className="text-[var(--text-muted)]">Verifikasi Master PK, masa berlaku SK, dan struktur pengurus.</p>
+                <p className="text-[var(--text-muted)]">Verifikasi Master PK, masa berlaku SP, dan struktur pengurus.</p>
               </div>
               <div className="p-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] space-y-1">
                 <p className="font-bold text-sky-600">Tahap 2 · Pengajuan Mandiri</p>
@@ -431,7 +431,7 @@ export default function CoreRules() {
               <ul className="space-y-2.5 text-xs text-[var(--text-main)]">
                 {[
                   'Pendampingan prioritas oleh Koorzon bagi PK Grade C/D atau belum Makesta.',
-                  'Peringatan administratif tertulis jika keterlambatan laporan & SK melebihi 30 hari.',
+                  'Peringatan administratif tertulis jika keterlambatan laporan & SP melebihi 30 hari.',
                   'Penundaan rekomendasi program cabang hingga target Rencana Tindak Lanjut (RTL) diselesaikan.',
                 ].map((item) => (
                   <li key={item} className="flex gap-2.5 items-start">

@@ -259,14 +259,14 @@ export function evaluatePkCompleteness(
 
   const hasWorkspaceSk = Boolean(linkedWorkspace && linkedWorkspace.status_sk === 'active');
   if (!linkedWorkspace) {
-    missingWorkspaceFields.push('Belum terbit SK / Ruang Kerja PK');
+    missingWorkspaceFields.push('Belum terbit SP / Ruang Kerja PK');
   } else if (linkedWorkspace.status_sk !== 'active') {
-    missingWorkspaceFields.push(`Status SK Workspace: ${linkedWorkspace.status_sk}`);
+    missingWorkspaceFields.push(`Status SP Workspace: ${linkedWorkspace.status_sk}`);
   }
 
   const hasSkPdf = Boolean(linkedWorkspace?.sk_file_url);
   if (!hasSkPdf) {
-    missingWorkspaceFields.push('Berkas PDF SK belum diunggah');
+    missingWorkspaceFields.push('Berkas PDF SP belum diunggah');
   }
 
   let hasValidCountdown = false;
@@ -279,10 +279,10 @@ export function evaluatePkCompleteness(
     const countdown = getSkCountdownInfo(resolved.effectiveEndDate);
     hasValidCountdown = countdown.status !== 'expired';
     if (!hasValidCountdown) {
-      missingWorkspaceFields.push('Masa berlaku SK sudah kedaluwarsa');
+      missingWorkspaceFields.push('Masa berlaku SP sudah kedaluwarsa');
     }
   } else {
-    missingWorkspaceFields.push('Masa khidmat SK belum tercatat');
+    missingWorkspaceFields.push('Masa khidmat SP belum tercatat');
   }
 
   const totalCount = masterChecks.length + 3;
