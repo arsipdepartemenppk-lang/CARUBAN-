@@ -290,6 +290,7 @@ export const KaderisasiLinktreeTab: React.FC<KaderisasiLinktreeTabProps> = ({
         return;
       }
       const imported = data.profile;
+      const importedLinks = Array.isArray(imported.links) ? imported.links : [];
       const merged = normalizeConfig({
         ...config,
         title: imported.title || config.title,
@@ -297,15 +298,22 @@ export const KaderisasiLinktreeTab: React.FC<KaderisasiLinktreeTabProps> = ({
         bio: imported.bio || config.bio,
         sourceUrl: imported.sourceUrl || target,
         avatarUrl: imported.avatarUrl || config.avatarUrl,
-        links: Array.isArray(imported.links) && imported.links.length > 0 ? imported.links : config.links,
+        links: importedLinks.length > 0 ? importedLinks : config.links,
       });
       setConfig(merged);
       setImportUrl(merged.sourceUrl);
       setShowEditor(true);
-      showToast(
-        `Berhasil menarik ${imported.links?.length || 0} tautan dari Linktree. Klik "Simpan" untuk menerapkan ke seluruh pengguna.`,
-        'success'
-      );
+      if (importedLinks.length > 0) {
+        showToast(
+          `Berhasil menarik ${importedLinks.length} tautan dari Linktree. Klik "Simpan" untuk menerapkan ke seluruh pengguna.`,
+          'success'
+        );
+      } else {
+        showToast(
+          'Profil Linktree berhasil ditarik, tetapi belum ada tombol tautan publik yang terbaca. Anda dapat menambahkannya secara manual lalu klik "Simpan".',
+          'info'
+        );
+      }
     } catch (err: any) {
       showToast(err?.message || 'Gagal menghubungi server impor Linktree.', 'error');
     } finally {

@@ -158,6 +158,7 @@ export default function MarketplacePimpinan() {
   const { showToast } = useToast();
   const isAdmin = isAdminOrDeveloper(role);
   const isDeveloper = isDeveloperRole(role, user?.email);
+  const canManagePaymentSettings = isAdmin || isDeveloper;
   const canSell = Boolean(user) && isPROrAbove(role);
 
   const [items, setItems] = useState<MarketplaceItem[]>([]);
@@ -1428,12 +1429,12 @@ export default function MarketplacePimpinan() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          {isDeveloper && (
+          {canManagePaymentSettings && (
             <button
               type="button"
               onClick={() => setIsSettingsOpen(true)}
               className="h-10 px-3.5 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] hover:border-emerald-500/40 text-xs font-bold inline-flex items-center gap-2 cursor-pointer transition-colors"
-              title="Pengaturan Gateway Pembayaran (Khusus Developer)"
+              title="Pengaturan Gateway & Metode Pembayaran"
             >
               <Settings size={15} className="text-emerald-500" />
               <span className="hidden sm:inline">Pembayaran</span>
@@ -3175,8 +3176,8 @@ export default function MarketplacePimpinan() {
         onOrderUpdated={patchLocalOrder}
       />
 
-      {/* Developer-Only Payment Gateway Settings Modal */}
-      {isDeveloper && user && (
+      {/* Admin & Developer Payment Gateway Settings Modal */}
+      {canManagePaymentSettings && user && (
         <MarketplacePaymentSettingsModal
           isOpen={isSettingsOpen}
           onClose={() => setIsSettingsOpen(false)}

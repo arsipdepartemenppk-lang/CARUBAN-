@@ -2110,9 +2110,11 @@ service cloud.firestore {
       allow get: if isValidId(itemId) && isSignedIn();
       allow list: if isSignedIn();
       allow create: if isValidId(itemId) &&
-                       isPR() &&
                        isValidMarketplaceItem(request.resource.data) &&
-                       request.resource.data.sellerUid == request.auth.uid;
+                       (
+                         isAdmin() ||
+                         (isPR() && request.resource.data.sellerUid == request.auth.uid)
+                       );
       allow update: if isValidId(itemId) &&
                        isValidMarketplaceItem(request.resource.data) &&
                        request.resource.data.sellerUid == resource.data.sellerUid &&
@@ -2151,9 +2153,9 @@ service cloud.firestore {
 
     match /marketplace_payment_config/{configId} {
       allow get: if isValidId(configId) && isSignedIn();
-      allow list: if isDeveloper();
-      allow create, update: if isValidId(configId) && isDeveloper() && isValidMarketplacePaymentConfig(request.resource.data);
-      allow delete: if isValidId(configId) && isDeveloper();
+      allow list: if isAdmin() || isDeveloper();
+      allow create, update: if isValidId(configId) && (isAdmin() || isDeveloper()) && isValidMarketplacePaymentConfig(request.resource.data);
+      allow delete: if isValidId(configId) && (isAdmin() || isDeveloper());
     }
 
     function isValidMarketplaceOrder(data) {
@@ -2292,8 +2294,8 @@ service cloud.firestore {
                              request.resource.data.status == resource.data.status ||
                              (resource.data.paymentProvider == 'manual' && !(resource.data.paymentMethod in ['cod', 'cash_on_pickup']) && resource.data.status in ['menunggu_pembayaran', 'menunggu_verifikasi'] && request.resource.data.status == 'lunas') ||
                              (resource.data.paymentMethod in ['cod', 'cash_on_pickup'] && resource.data.status in ['menunggu_pembayaran', 'diproses', 'siap_diambil'] && request.resource.data.status == 'lunas') ||
-                             (resource.data.paymentMethod in ['cod', 'cash_on_pickup'] && resource.data.status == 'menunggu_pembayaran' && request.resource.data.status == 'diproses') ||
-                             (resource.data.status == 'lunas' && request.resource.data.status in ['diproses', 'siap_diambil']) ||
+                             (resource.data.paymentMethod in ['cod', 'cash_on_pickup'] && resource.data.status == 'menunggu_pembayaran' && request.resource.data.status in ['diproses', 'siap_diambil']) ||
+                             (resource.data.status == 'lunas' && request.resource.data.status in ['diproses', 'siap_diambil', 'selesai']) ||
                              (resource.data.status == 'diproses' && request.resource.data.status in ['siap_diambil', 'selesai']) ||
                              (resource.data.status == 'siap_diambil' && request.resource.data.status == 'selesai') ||
                              (resource.data.status in ['menunggu_pembayaran', 'menunggu_verifikasi'] && request.resource.data.status == 'dibatalkan')
@@ -2325,7 +2327,10 @@ service cloud.firestore {
                          ) ||
                          (
                            resource.data.buyerUid == request.auth.uid &&
-                           resource.data.status == 'menunggu_pembayaran' &&
+                           (
+                             resource.data.status == 'menunggu_pembayaran' ||
+                             (resource.data.paymentProvider == 'manual' && resource.data.status == 'menunggu_verifikasi')
+                           ) &&
                            request.resource.data.status == 'dibatalkan' &&
                            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt'])
                          )
@@ -2441,7 +2446,7 @@ service cloud.firestore {
       allow create: if isValidId(storeId) &&
                        isSignedIn() &&
                        isValidStore(request.resource.data) &&
-                       request.resource.data.sellerUid == request.auth.uid;
+                       (isAdmin() || request.resource.data.sellerUid == request.auth.uid);
       allow update: if isValidId(storeId) &&
                        isSignedIn() &&
                        isValidStore(request.resource.data) &&

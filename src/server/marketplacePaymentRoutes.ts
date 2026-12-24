@@ -1322,7 +1322,7 @@ export function registerMarketplacePaymentRoutes(
   // Public-safe capability endpoint (never exposes secrets; webhook details restricted to developer)
   app.get('/api/marketplace/payment/config-status', requireAuth, async (req, res) => {
     const env = getGatewayEnv();
-    const callerIsDev = isCallerDeveloper(req.authUser);
+    const callerIsDev = isCallerAdmin(req.authUser);
     const appBase = isSafeRedirectBaseUrl(process.env.APP_URL).replace(/\/+$/, '');
     const xenditWebhookUrl =
       callerIsDev && appBase ? `${appBase}/api/marketplace/payment/webhook/xendit` : '';
@@ -1364,10 +1364,10 @@ export function registerMarketplacePaymentRoutes(
   app.put('/api/marketplace/payment/settings', requireAuth, async (req, res) => {
     try {
       const user = req.authUser!;
-      if (!isCallerDeveloper(user)) {
+      if (!isCallerAdmin(user)) {
         return res.status(403).json({
           ok: false,
-          error: 'Hanya Developer atau Admin Utama yang berwenang mengubah aturan komisi.',
+          error: 'Hanya Admin atau Developer yang berwenang mengubah aturan komisi dan pembayaran.',
         });
       }
       const body = req.body || {};
@@ -2264,7 +2264,17 @@ export function registerMarketplacePaymentRoutes(
 
       const channel = sanitizeText(body.paymentChannel || row.method || 'MANUAL', 80);
       const refId = sanitizeText(body.paymentRef || `MANUAL-${orderId}`, 160);
+      const requestedFulfill = sanitizeText(body.fulfillmentStatus || '', 30);
       const fin = await finalizeOrderPaid(orderId, channel, refId, user.uid);
+      if (
+        (requestedFulfill === 'diproses' || requestedFulfill === 'siap_diambil') &&
+        row.fulfillment_status !== 'selesai'
+      ) {
+        await dbRun(
+          `UPDATE marketplace_payments SET fulfillment_status = 'diproses', updated_at = ? WHERE order_id = ? AND status = 'lunas'`,
+          [new Date().toISOString(), orderId]
+        );
+      }
       const latest = await getPaymentRow(orderId);
       return res.json({
         ok: true,

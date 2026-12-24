@@ -21,12 +21,12 @@ import { registerMarketplacePaymentRoutes } from './src/server/marketplacePaymen
 import { registerBiometricAuthRoutes } from './src/server/biometricAuthRoutes';
 import { registerMarketplacePreviewRoutes } from './src/server/marketplacePreviewRoutes';
 import {
-  isAllowedLinktreeUrl,
   isCorsOriginAllowed,
   isDisallowedUploadMimeOrExtension,
   isStaticAssetOrSpecialPath,
   shouldForceAttachmentDisposition,
 } from './src/server/securityPolicy';
+import { fetchAndParseLinktreeProfile } from './src/utils/linktreeParser';
 import {
   NOTIFICATION_PRIVILEGED_ROLES,
   encryptMemberWebhookPayload,
@@ -2896,226 +2896,12 @@ Aturan:
 
   // SSRF-safe Linktree Importer for Kaderisasi Linktree Tab (Admin/Developer only)
   app.post('/api/linktree/fetch', requireAdmin, async (req, res) => {
-    try {
-      const rawUrl = String(req.body?.url || '').trim();
-      if (!rawUrl) {
-        return res.status(400).json({ ok: false, error: 'URL Linktree wajib diisi.' });
-      }
-      const normalizedInput = /^https?:\/\//i.test(rawUrl)
-        ? rawUrl
-        : rawUrl.includes('linktr.ee')
-          ? `https://${rawUrl.replace(/^\/+/, '')}`
-          : `https://linktr.ee/${rawUrl.replace(/^@/, '').replace(/^\/+/, '')}`;
-
-      let parsedUrl: URL;
-      try {
-        parsedUrl = new URL(normalizedInput);
-      } catch {
-        return res.status(400).json({ ok: false, error: 'Format URL Linktree tidak valid.' });
-      }
-
-      if (!isAllowedLinktreeUrl(parsedUrl.toString())) {
-        return res.status(400).json({
-          ok: false,
-          error: 'Hanya URL resmi https://linktr.ee/... yang didukung.',
-        });
-      }
-
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 8000);
-      let html = '';
-      try {
-        let currentUrl = parsedUrl.toString();
-        let upstream: Response | null = null;
-        for (let hop = 0; hop <= 3; hop++) {
-          const hopRes = await fetch(currentUrl, {
-            signal: controller.signal,
-            redirect: 'manual',
-            headers: {
-              'User-Agent': 'Mozilla/5.0 (compatible; CarubanCoreBot/1.0)',
-              Accept: 'text/html,application/xhtml+xml',
-              'Accept-Language': 'id,en;q=0.9',
-            },
-          });
-          if (hopRes.status >= 300 && hopRes.status < 400) {
-            const loc = hopRes.headers.get('location');
-            await hopRes.body?.cancel().catch(() => {});
-            if (!loc || hop === 3) {
-              return res.status(400).json({ ok: false, error: 'Terlalu banyak pengalihan URL Linktree.' });
-            }
-            const nextUrl = new URL(loc, currentUrl).toString();
-            if (!isAllowedLinktreeUrl(nextUrl)) {
-              return res.status(400).json({ ok: false, error: 'Redirect di luar domain linktr.ee ditolak.' });
-            }
-            currentUrl = nextUrl;
-            continue;
-          }
-          upstream = hopRes;
-          break;
-        }
-        if (!upstream || !upstream.ok) {
-          return res.status(502).json({
-            ok: false,
-            error: `Linktree mengembalikan status ${upstream?.status || 502}. Pastikan halaman bersifat publik.`,
-          });
-        }
-        const finalHost = new URL(upstream.url || currentUrl).hostname.toLowerCase();
-        if (finalHost !== 'linktr.ee' && finalHost !== 'www.linktr.ee') {
-          return res.status(400).json({ ok: false, error: 'Redirect di luar domain linktr.ee ditolak.' });
-        }
-        const rawText = await upstream.text();
-        html = rawText.slice(0, 2 * 1024 * 1024);
-      } finally {
-        clearTimeout(timer);
-      }
-
-      const guessCategory = (label: string, url: string) => {
-        const hay = `${label} ${url}`.toLowerCase();
-        if (/daftar|registrasi|form|forms\.gle|bit\.ly.*daftar|pendaftaran/.test(hay)) return 'Pendaftaran';
-        if (/modul|materi|pdf|drive\.google|silabus|kurikulum|juknis|buku|dokumen/.test(hay)) return 'Dokumen & Modul';
-        if (/jadwal|agenda|timeline|info|pengumuman|syahadah|sertifikat/.test(hay)) return 'Jadwal & Info';
-        if (/instagram|tiktok|youtube|facebook|twitter|x\.com|threads/.test(hay)) return 'Media Sosial';
-        if (/wa\.me|whatsapp|t\.me|telegram|mailto:|kontak|hubungi|cp\b/.test(hay)) return 'Kontak';
-        return 'Lainnya';
-      };
-
-      const sanitizeLinkUrl = (val: unknown): string => {
-        const s = String(val || '').trim();
-        if (!s) return '';
-        try {
-          const u = new URL(s);
-          return u.protocol === 'https:' || u.protocol === 'http:' || u.protocol === 'mailto:' ? u.toString() : '';
-        } catch {
-          return '';
-        }
-      };
-
-      let title = '';
-      let handle = parsedUrl.pathname.replace(/^\/+|\/+$/g, '').split('/')[0] || '';
-      let bio = '';
-      let avatarUrl = '';
-      const links: Array<{
-        id: string;
-        label: string;
-        url: string;
-        description?: string;
-        category: string;
-        enabled: boolean;
-      }> = [];
-      const seenUrls = new Set<string>();
-
-      const nextDataMatch = html.match(/<script[^>]*id="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/i);
-      if (nextDataMatch?.[1]) {
-        try {
-          const nextJson = JSON.parse(nextDataMatch[1]);
-          const pageProps = nextJson?.props?.pageProps || {};
-          const account = pageProps.account || {};
-          title = String(account.pageTitle || account.username || pageProps.pageTitle || '').trim();
-          handle = String(account.username || handle || '').trim();
-          bio = String(account.description || pageProps.description || '').trim();
-          avatarUrl = sanitizeLinkUrl(account.profilePictureUrl || pageProps.profilePictureUrl || '');
-
-          const rawLinks: any[] = Array.isArray(pageProps.links)
-            ? pageProps.links
-            : Array.isArray(account.links)
-              ? account.links
-              : [];
-
-          rawLinks.forEach((item, idx) => {
-            if (links.length >= 50) return;
-            const url = sanitizeLinkUrl(item?.url);
-            const label = String(item?.title || item?.label || '').trim();
-            if (!url || !label || seenUrls.has(url)) return;
-            seenUrls.add(url);
-            links.push({
-              id: `lt_${Date.now()}_${idx}`,
-              label: label.slice(0, 120),
-              url: url.slice(0, 500),
-              description: '',
-              category: guessCategory(label, url),
-              enabled: item?.active !== false,
-            });
-          });
-        } catch {
-          // Fall through to OpenGraph fallback
-        }
-      }
-
-      const decodeHtml = (s: string) =>
-        s
-          .replace(/&amp;/g, '&')
-          .replace(/&lt;/g, '<')
-          .replace(/&gt;/g, '>')
-          .replace(/&quot;/g, '"')
-          .replace(/&#39;/g, "'")
-          .replace(/&#x27;/g, "'");
-
-      if (!title) {
-        const ogTitle = html.match(/<meta[^>]*property="og:title"[^>]*content="([^"]*)"/i);
-        const titleTag = html.match(/<title[^>]*>([^<]*)<\/title>/i);
-        title = decodeHtml((ogTitle?.[1] || titleTag?.[1] || handle || 'Linktree Kaderisasi').trim())
-          .replace(/\s*\|\s*Linktree\s*$/i, '')
-          .slice(0, 140);
-      }
-      if (!bio) {
-        const ogDesc = html.match(/<meta[^>]*property="og:description"[^>]*content="([^"]*)"/i);
-        bio = decodeHtml((ogDesc?.[1] || '').trim()).slice(0, 500);
-      }
-      if (!avatarUrl) {
-        const ogImg = html.match(/<meta[^>]*property="og:image"[^>]*content="([^"]*)"/i);
-        avatarUrl = sanitizeLinkUrl(ogImg?.[1] || '');
-      }
-
-      if (links.length === 0) {
-        const anchorRegex = /<a[^>]+href="(https?:\/\/[^"]+)"[^>]*>([\s\S]*?)<\/a>/gi;
-        let match: RegExpExecArray | null;
-        let idx = 0;
-        while ((match = anchorRegex.exec(html)) !== null && links.length < 40) {
-          const url = sanitizeLinkUrl(match[1]);
-          if (!url || seenUrls.has(url)) continue;
-          const lower = url.toLowerCase();
-          if (
-            lower.includes('linktr.ee/s/') ||
-            lower.includes('linktr.ee/register') ||
-            lower.includes('linktr.ee/login') ||
-            lower.includes('linktr.ee/privacy') ||
-            lower.includes('linktr.ee/terms') ||
-            lower.includes('onetrust.com')
-          ) {
-            continue;
-          }
-          const text = decodeHtml(match[2].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim());
-          if (!text || text.length < 2) continue;
-          seenUrls.add(url);
-          links.push({
-            id: `lt_${Date.now()}_${idx++}`,
-            label: text.slice(0, 120),
-            url: url.slice(0, 500),
-            description: '',
-            category: guessCategory(text, url),
-            enabled: true,
-          });
-        }
-      }
-
-      return res.json({
-        ok: true,
-        profile: {
-          title: title.slice(0, 140),
-          handle: handle.replace(/^@/, '').slice(0, 80),
-          bio: bio.slice(0, 500),
-          sourceUrl: parsedUrl.toString().slice(0, 400),
-          avatarUrl: avatarUrl.slice(0, 1000),
-          links,
-        },
-      });
-    } catch (err: any) {
-      const msg =
-        err?.name === 'AbortError'
-          ? 'Permintaan ke Linktree melewati batas waktu (timeout).'
-          : err?.message || 'Gagal membaca isi Linktree.';
-      return res.status(500).json({ ok: false, error: msg });
+    const result = await fetchAndParseLinktreeProfile(req.body?.url);
+    if (result.ok === false) {
+      const fail = result as { ok: false; status: number; error: string };
+      return res.status(fail.status).json({ ok: false, error: fail.error });
     }
+    return res.json({ ok: true, profile: result.profile });
   });
 
   // Register modular library proxy routes (Google Drive public shelves + Archive.org PDF/OCR proxies)

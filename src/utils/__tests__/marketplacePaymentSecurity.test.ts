@@ -349,6 +349,21 @@ describe('isAuthorizedManualVerifier (QRIS / bank transfer / e-wallet / COD)', (
       })
     ).toBe(false);
   });
-});
 
+  it('computes commission and zero gateway fees consistently across manual methods (ewallet, bank_transfer, qris, cod, cash_on_pickup)', () => {
+    for (const method of ['ewallet', 'bank_transfer', 'qris', 'cod', 'cash_on_pickup'] as const) {
+      const snap = calculateCommissionSnapshot({
+        subtotalAmountRp: 75_000,
+        shippingAmountRp: 5_000,
+        uniqueCodeRp: method === 'bank_transfer' || method === 'ewallet' ? 234 : 0,
+        method,
+        unitTier: 'PAC',
+        settings: DEFAULT_COMMISSION_SETTINGS_SERVER,
+      });
+      expect(snap.gateway_fee_rp).toBe(0);
+      expect(snap.commission_amount_rp).toBe(1_500);
+      expect(snap.seller_net_amount_rp).toBe(73_500);
+    }
+  });
+});
 

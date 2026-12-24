@@ -208,9 +208,12 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
   const handleUpdateStatus = async (order: MarketplaceOrder, nextStatus: MarketplaceOrderStatus) => {
     if (busyId) return;
     setBusyId(order.orderId);
+    const orderDocId = order.id || order.orderId;
     try {
       const isAutomated =
         order.paymentProvider === 'xendit' || order.paymentProvider === 'midtrans';
+      const isPayLaterMethod =
+        order.paymentMethod === 'cod' || order.paymentMethod === 'cash_on_pickup';
 
       if (isAutomated && (nextStatus === 'diproses' || nextStatus === 'selesai')) {
         const res = await authFetch(
@@ -246,6 +249,8 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
 
       // Server-side manual payment verification (Seller / Admin / Developer) -> calls finalizeOrderPaid
       if (!isAutomated && nextStatus === 'lunas') {
+        const preserveInProgress =
+          order.status === 'diproses' || order.status === 'siap_diambil';
         const vRes = await authFetch(
           `/api/marketplace/payment/verify-manual/${encodeURIComponent(order.orderId)}`,
           {
@@ -263,6 +268,7 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
               method: order.paymentMethod,
               unitTier: order.unit_tier || 'PAC',
               paymentRef: order.paymentRef || `MANUAL-${order.orderId}`,
+              ...(preserveInProgress ? { fulfillmentStatus: 'diproses' } : {}),
             }),
           }
         );
@@ -278,13 +284,10 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
           ledger_status: vData.ledger_status || 'HELD',
           updatedAt: nowIso,
         };
-        try {
-          await updateDoc(doc(db, 'marketplace_orders', order.orderId), patch);
-        } catch (fsErr) {
-          console.warn('Firestore sync after verify-manual notice:', fsErr);
-        }
+        await updateDoc(doc(db, 'marketplace_orders', orderDocId), patch);
         onOrderUpdated(order.orderId, {
           ...patch,
+          ...(preserveInProgress ? { fulfillmentStatus: 'diproses' } : {}),
           commission_percent_snapshot: vData.commission_percent_snapshot,
           commission_amount_rp: vData.commission_amount_rp,
           seller_net_amount_rp: vData.seller_net_amount_rp,
@@ -293,45 +296,129 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
         return;
       }
 
-      // Server-side completion triggers releaseOrderFunds (HELD -> POSTED, PENDING -> AVAILABLE)
-      if (nextStatus === 'selesai' && order.ledger_status === 'HELD') {
-        const res = await authFetch(
+      // Sync manual paid orders advancing to 'diproses' or 'siap_diambil' with D1 fulfillment_status
+      if (
+        !isAutomated &&
+        (nextStatus === 'diproses' || nextStatus === 'siap_diambil') &&
+        (order.status === 'lunas' || order.ledger_status === 'HELD') &&
+        order.fulfillmentStatus !== 'diproses' &&
+        order.fulfillmentStatus !== 'selesai'
+      ) {
+        const fRes = await authFetch(
           `/api/marketplace/payment/fulfill/${encodeURIComponent(order.orderId)}`,
           {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ status: 'selesai' }),
+            body: JSON.stringify({ status: 'diproses' }),
           }
         );
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok || !data.ok) {
-          showToast(data.error || 'Gagal mengonfirmasi pesanan selesai di server.', 'error');
+        if (fRes.status === 403) {
+          const fData = await fRes.json().catch(() => ({}));
+          showToast(fData?.error || 'Anda tidak berwenang memproses pesanan ini.', 'error');
           return;
         }
-        const nowIso = new Date().toISOString();
-        const patch: Partial<MarketplaceOrder> = {
-          status: 'selesai',
-          fulfillmentStatus: 'selesai',
-          ledger_status: data.ledger_status || 'POSTED',
-          updatedAt: nowIso,
-        };
-        await updateDoc(doc(db, 'marketplace_orders', order.orderId), {
-          status: 'selesai',
-          ledger_status: data.ledger_status || 'POSTED',
-          updatedAt: nowIso,
-        }).catch(() => {});
-        onOrderUpdated(order.orderId, patch);
-        showToast('Pesanan selesai! Komisi masuk Kas Resmi & saldo penjual siap cair.', 'success');
-        return;
+      }
+
+      // Server-side completion triggers releaseOrderFunds (HELD -> POSTED, PENDING -> AVAILABLE)
+      if (nextStatus === 'selesai') {
+        let effectiveLedgerStatus = order.ledger_status;
+
+        // If pay-later (COD / Cash on Pickup) is completed by seller/admin before verify-manual, settle cash first
+        if (
+          !isAutomated &&
+          isPayLaterMethod &&
+          effectiveLedgerStatus !== 'HELD' &&
+          effectiveLedgerStatus !== 'POSTED' &&
+          (mode === 'seller' || isAdmin)
+        ) {
+          const vRes = await authFetch(
+            `/api/marketplace/payment/verify-manual/${encodeURIComponent(order.orderId)}`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                subtotal: order.subtotal,
+                shippingFee: order.shippingFee || 0,
+                uniqueCode: order.uniqueCode || 0,
+                sellerUid: order.sellerUid,
+                sellerUnitId: order.sellerUid,
+                buyerUid: order.buyerUid,
+                itemId: order.itemId,
+                itemTitle: order.itemTitle,
+                method: order.paymentMethod,
+                unitTier: order.unit_tier || 'PAC',
+                paymentRef: order.paymentRef || `TUNAI-${order.orderId}`,
+                fulfillmentStatus: 'diproses',
+              }),
+            }
+          );
+          const vData = await vRes.json().catch(() => ({}));
+          if (!vRes.ok || !vData?.ok) {
+            showToast(vData?.error || 'Gagal mencatat verifikasi pembayaran tunai.', 'error');
+            return;
+          }
+          effectiveLedgerStatus = vData.ledger_status || 'HELD';
+        }
+
+        if (effectiveLedgerStatus === 'HELD') {
+          if (order.fulfillmentStatus !== 'diproses' && (mode === 'seller' || isAdmin)) {
+            await authFetch(
+              `/api/marketplace/payment/fulfill/${encodeURIComponent(order.orderId)}`,
+              {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ status: 'diproses' }),
+              }
+            ).catch(() => {});
+          }
+          const res = await authFetch(
+            `/api/marketplace/payment/fulfill/${encodeURIComponent(order.orderId)}`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ status: 'selesai' }),
+            }
+          );
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok || !data.ok) {
+            showToast(data.error || 'Gagal mengonfirmasi pesanan selesai di server.', 'error');
+            return;
+          }
+          const nowIso = new Date().toISOString();
+          const postedStatus = data.ledger_status || 'POSTED';
+          await updateDoc(doc(db, 'marketplace_orders', orderDocId), {
+            status: 'selesai',
+            ledger_status: postedStatus,
+            updatedAt: nowIso,
+          });
+          onOrderUpdated(order.orderId, {
+            status: 'selesai',
+            fulfillmentStatus: 'selesai',
+            ledger_status: postedStatus,
+            updatedAt: nowIso,
+          });
+          showToast('Pesanan selesai! Komisi masuk Kas Resmi & saldo penjual siap cair.', 'success');
+          return;
+        }
       }
 
       const nowIso = new Date().toISOString();
       const patch: Partial<MarketplaceOrder> = {
         status: nextStatus,
+        ...(nextStatus === 'diproses' || nextStatus === 'siap_diambil'
+          ? { fulfillmentStatus: 'diproses' }
+          : nextStatus === 'selesai'
+            ? { fulfillmentStatus: 'selesai' }
+            : {}),
         updatedAt: nowIso,
         ...(nextStatus === 'lunas' ? { paidAt: nowIso } : {}),
       };
-      await updateDoc(doc(db, 'marketplace_orders', order.orderId), patch);
+      const fsPatch: Record<string, unknown> = {
+        status: nextStatus,
+        updatedAt: nowIso,
+        ...(nextStatus === 'lunas' ? { paidAt: nowIso } : {}),
+      };
+      await updateDoc(doc(db, 'marketplace_orders', orderDocId), fsPatch);
       onOrderUpdated(order.orderId, patch);
       showToast(`Status pesanan diperbarui ke "${ORDER_STATUS_META[nextStatus].label}".`, 'success');
     } catch (error) {
@@ -339,7 +426,7 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
         handleFirestoreError(
           error,
           OperationType.UPDATE,
-          `marketplace_orders/${order.orderId}`,
+          `marketplace_orders/${orderDocId}`,
           auth
         );
       } catch (formatted: unknown) {
@@ -360,6 +447,7 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
   const handleCancelOrder = async (order: MarketplaceOrder) => {
     if (busyId) return;
     setBusyId(order.orderId);
+    const orderDocId = order.id || order.orderId;
     try {
       // Expire/cancel on server payment ledger first (blocks canceling already-paid Xendit invoices)
       const gwRes = await authFetch(
@@ -382,7 +470,7 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
         status: 'dibatalkan',
         updatedAt: nowIso,
       };
-      await updateDoc(doc(db, 'marketplace_orders', order.orderId), patch);
+      await updateDoc(doc(db, 'marketplace_orders', orderDocId), patch);
       onOrderUpdated(order.orderId, patch);
       showToast('Pesanan berhasil dibatalkan.', 'success');
     } catch (error) {
@@ -390,11 +478,18 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
         handleFirestoreError(
           error,
           OperationType.UPDATE,
-          `marketplace_orders/${order.orderId}`,
+          `marketplace_orders/${orderDocId}`,
           auth
         );
-      } catch {
-        showToast('Gagal membatalkan pesanan.', 'error');
+      } catch (formatted: unknown) {
+        let msg = 'Gagal membatalkan pesanan.';
+        try {
+          const parsed = JSON.parse(formatted instanceof Error ? formatted.message : '');
+          if (parsed?.userFriendlyMessage) msg = parsed.userFriendlyMessage;
+        } catch {
+          // Keep default fallback
+        }
+        showToast(msg, 'error');
       }
     } finally {
       setBusyId(null);
@@ -404,6 +499,7 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
   const handleReverseOrder = async (order: MarketplaceOrder) => {
     if (busyId) return;
     setBusyId(order.orderId);
+    const orderDocId = order.id || order.orderId;
     try {
       const res = await authFetch(
         `/api/marketplace/payment/reverse/${encodeURIComponent(order.orderId)}`,
@@ -419,11 +515,11 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
         return;
       }
       const nowIso = new Date().toISOString();
-      await updateDoc(doc(db, 'marketplace_orders', order.orderId), {
+      await updateDoc(doc(db, 'marketplace_orders', orderDocId), {
         status: 'dibatalkan',
         ledger_status: 'REVERSED',
         updatedAt: nowIso,
-      }).catch(() => {});
+      });
       onOrderUpdated(order.orderId, {
         status: 'dibatalkan',
         ledger_status: 'REVERSED',
@@ -916,7 +1012,10 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
                       </button>
                     )}
 
-                    {mode === 'seller' && (displayStatus === 'diproses' || displayStatus === 'siap_diambil') && (
+                    {mode === 'seller' &&
+                      (displayStatus === 'diproses' ||
+                        displayStatus === 'siap_diambil' ||
+                        displayStatus === 'lunas') && (
                       <button
                         type="button"
                         disabled={isBusy}

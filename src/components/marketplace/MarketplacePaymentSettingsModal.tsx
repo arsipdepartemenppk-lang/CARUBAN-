@@ -263,7 +263,7 @@ export const MarketplacePaymentSettingsModal: React.FC<MarketplacePaymentSetting
             <div>
               <h2 className="text-base font-black">Pengaturan Gateway Pembayaran</h2>
               <p className="text-[11px] text-[var(--text-muted)]">
-                Khusus Developer — kelola saluran pembayaran resmi Marketplace Pimpinan
+                Admin &amp; Developer — kelola saluran pembayaran resmi Marketplace Pimpinan
               </p>
             </div>
           </div>

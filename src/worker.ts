@@ -15,6 +15,7 @@ import {
 } from './utils/skDocumentParser';
 import { handleWorkerBiometricRoute } from './workerBiometric';
 import { handleWorkerMediaRoute } from './workerMedia';
+import { fetchAndParseLinktreeProfile } from './utils/linktreeParser';
 import {
   handleWorkerSecurityRoute,
   inspectWorkerApiRequest,
@@ -3828,7 +3829,7 @@ export default {
       if ('response' in auth) return auth.response;
 
       const gw = getGatewayEnv(env);
-      const callerIsDev = isCallerDeveloper(auth.user);
+      const callerIsDev = isCallerAdmin(auth.user);
       const appBase = (isSafeRedirectBaseUrl(env.APP_URL) || url.origin).replace(/\/+$/, '');
       const xenditWebhookUrl =
         callerIsDev && appBase ? `${appBase}/api/marketplace/payment/webhook/xendit` : '';
@@ -3873,11 +3874,11 @@ export default {
     if (pathname === '/api/marketplace/payment/settings' && method === 'PUT') {
       const auth = await requireAuth(request, env);
       if ('response' in auth) return auth.response;
-      if (!isCallerDeveloper(auth.user)) {
+      if (!isCallerAdmin(auth.user)) {
         return jsonResponse(
           {
             ok: false,
-            error: 'Hanya akun Developer / Admin Utama yang dapat mengubah aturan komisi.',
+            error: 'Hanya akun Admin / Developer yang dapat mengubah aturan komisi dan pembayaran.',
           },
           403
         );
@@ -4920,7 +4921,19 @@ export default {
         }
         const channel = sanitizeText(body.paymentChannel || row.method || 'MANUAL', 80);
         const refId = sanitizeText(body.paymentRef || `MANUAL-${orderId}`, 160);
+        const requestedFulfill = sanitizeText(body.fulfillmentStatus || '', 30);
         const fin = await finalizeOrderPaid(env.DB, orderId, channel, refId, auth.user.uid);
+        if (
+          (requestedFulfill === 'diproses' || requestedFulfill === 'siap_diambil') &&
+          row.fulfillment_status !== 'selesai'
+        ) {
+          await env.DB
+            .prepare(
+              `UPDATE marketplace_payments SET fulfillment_status = 'diproses', updated_at = ? WHERE order_id = ? AND status = 'lunas'`
+            )
+            .bind(new Date().toISOString(), orderId)
+            .run();
+        }
         const latest = await getPaymentRow(env.DB, orderId);
         return jsonResponse({
           ok: true,
@@ -5314,6 +5327,25 @@ export default {
         (user) => isCallerAdmin(user as AuthenticatedUser)
       );
       if (secRes) return secRes;
+    }
+
+    // Linktree Hub Auto-Importer (/api/linktree/fetch - Admin/Developer only)
+    if (pathname === '/api/linktree/fetch' && method === 'POST') {
+      const auth = await requireAuth(request, env);
+      if ('response' in auth) return auth.response;
+      if (!isCallerAdmin(auth.user)) {
+        return jsonResponse(
+          { ok: false, error: 'Hanya Admin atau Developer yang dapat menarik data Linktree.' },
+          403
+        );
+      }
+      const body = (await readJsonBody(request)) || {};
+      const result = await fetchAndParseLinktreeProfile(body.url);
+      if (result.ok === false) {
+        const fail = result as { ok: false; status: number; error: string };
+        return jsonResponse({ ok: false, error: fail.error }, fail.status);
+      }
+      return jsonResponse({ ok: true, profile: result.profile });
     }
 
     // Media Upload & Delivery API (/api/media/*)

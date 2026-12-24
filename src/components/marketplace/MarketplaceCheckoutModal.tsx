@@ -1050,8 +1050,9 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
         showToast(gwData.error || 'Pembatalan ditolak oleh server pembayaran.', 'error');
         return;
       }
+      const orderDocId = activeOrder.id || activeOrder.orderId;
       const patch = { status: 'dibatalkan' as const, updatedAt: new Date().toISOString() };
-      await updateDoc(doc(db, 'marketplace_orders', activeOrder.orderId), patch);
+      await updateDoc(doc(db, 'marketplace_orders', orderDocId), patch);
       setActiveOrder((prev) => (prev ? { ...prev, ...patch } : prev));
       onOrderUpdated?.(activeOrder.orderId, patch);
       showToast('Tagihan berhasil dibatalkan.', 'success');
@@ -1060,7 +1061,7 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
         handleFirestoreError(
           error,
           OperationType.UPDATE,
-          `marketplace_orders/${activeOrder.orderId}`,
+          `marketplace_orders/${activeOrder.id || activeOrder.orderId}`,
           auth
         );
       } catch (formatted: unknown) {
@@ -1133,7 +1134,8 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
         proofNote: proofNote.trim().slice(0, 500),
         updatedAt: nowIso,
       };
-      await updateDoc(doc(db, 'marketplace_orders', activeOrder.orderId), patch);
+      const orderDocId = activeOrder.id || activeOrder.orderId;
+      await updateDoc(doc(db, 'marketplace_orders', orderDocId), patch);
       setActiveOrder((prev) => (prev ? { ...prev, ...patch } : prev));
       onOrderUpdated?.(activeOrder.orderId, patch);
       showToast('Konfirmasi pembayaran dikirim. Menunggu verifikasi penjual.', 'success');
@@ -1142,7 +1144,7 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
         handleFirestoreError(
           error,
           OperationType.UPDATE,
-          `marketplace_orders/${activeOrder.orderId}`,
+          `marketplace_orders/${activeOrder.id || activeOrder.orderId}`,
           auth
         );
       } catch (formatted: unknown) {
