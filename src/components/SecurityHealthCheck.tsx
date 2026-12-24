@@ -167,9 +167,13 @@ export const SecurityHealthCheck: React.FC<SecurityHealthCheckProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ mode })
       });
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
+        if (data?.stats) setWafStats(data.stats);
+        else fetchWafStats();
         showToast(`Mode Pertahanan Siber dialihkan ke: ${mode.toUpperCase()}`, 'success');
-        fetchWafStats();
+      } else {
+        showToast(data?.error || 'Gagal mengubah mode pertahanan WAF.', 'error');
       }
     } catch {
       showToast('Gagal mengubah mode pertahanan', 'error');
@@ -255,6 +259,8 @@ export const SecurityHealthCheck: React.FC<SecurityHealthCheckProps> = ({
         if (data.stats) setWafStats(data.stats);
         else await fetchWafStats();
         showToast(`IP ${ip} berhasil dipulihkan dari daftar blokir`, 'success');
+      } else {
+        showToast(data?.error || 'Gagal memulihkan IP dari daftar blokir.', 'error');
       }
     } catch {
       showToast('Gagal memulihkan IP', 'error');

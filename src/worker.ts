@@ -14,6 +14,11 @@ import {
   type SpOnlyHint,
 } from './utils/skDocumentParser';
 import { handleWorkerBiometricRoute } from './workerBiometric';
+import {
+  handleWorkerSecurityRoute,
+  inspectWorkerApiRequest,
+  type SecurityIntegrationsEnv,
+} from './workerSecurity';
 
 interface AssetsFetcher {
   fetch(input: Request | string | URL, init?: RequestInit): Promise<Response>;
@@ -30,7 +35,7 @@ interface D1DatabaseLike {
   prepare(query: string): D1PreparedStatementLike;
 }
 
-export interface Env {
+export interface Env extends SecurityIntegrationsEnv {
   ASSETS: AssetsFetcher;
   DB?: D1DatabaseLike;
   XENDIT_SECRET_KEY?: string;
@@ -3110,6 +3115,12 @@ export default {
     const { pathname } = url;
     const method = request.method.toUpperCase();
 
+    // Lightweight D1-backed WAF request guard for /api/* traffic
+    if (pathname.startsWith('/api/')) {
+      const wafBlock = await inspectWorkerApiRequest(request, url, env.DB);
+      if (wafBlock) return wafBlock;
+    }
+
     // 0. GET /api/marketplace/image-proxy (SSRF-safe image proxy)
     if (pathname === '/api/marketplace/image-proxy' && method === 'GET') {
       const normalized = normalizeExternalUrl(String(url.searchParams.get('url') || ''));
@@ -5278,6 +5289,27 @@ export default {
         requireAuth(req, env)
       );
       if (bioRes) return bioRes;
+    }
+
+    // Security WAF, Deep Audit & System Integrations API (/api/security/*, /api/system/integrations-status)
+    if (
+      pathname.startsWith('/api/security/') ||
+      pathname === '/api/system/integrations-status'
+    ) {
+      const secRes = await handleWorkerSecurityRoute(
+        request,
+        url,
+        env.DB,
+        env,
+        {
+          projectId: (firebaseConfig as any)?.projectId,
+          apiKey: (firebaseConfig as any)?.apiKey,
+          firestoreDatabaseId: (firebaseConfig as any)?.firestoreDatabaseId,
+        },
+        (req) => requireAuth(req, env),
+        (user) => isCallerAdmin(user as AuthenticatedUser)
+      );
+      if (secRes) return secRes;
     }
 
     if (pathname.startsWith('/api/')) {
