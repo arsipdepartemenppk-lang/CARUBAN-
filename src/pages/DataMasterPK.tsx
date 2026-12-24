@@ -59,15 +59,18 @@ import {
 import {
   ALL_MASTER_PK_ZONAS,
   computeMasterPkStatusAktif,
+  filterValidPkStrukturItems,
   flatStrukturToGrouped,
   formatPacInduk,
   groupedStrukturToFlat,
   inferJenisLembaga,
+  isKonsideranOrNoiseStrukturEntry,
   JenisLembaga,
   KelengkapanArsipSk,
   mapStatusAktifToLegacyStatus,
   MasterPkPeriode,
   MasterPkStatusAktif,
+  sanitizeGroupedStruktur,
 } from '../utils/masterPkUtils';
 import {
   matchPkToWorkspace,
@@ -110,17 +113,24 @@ const INITIAL_PK_DATA = {
 };
 
 const getEffectiveStruktur = (pk: MasterPK): PkStrukturItem[] => {
-  if (Array.isArray(pk.strukturKepengurusan) && pk.strukturKepengurusan.length > 0) {
-    return pk.strukturKepengurusan;
+  const filteredFlat = filterValidPkStrukturItems(pk.strukturKepengurusan || []);
+  if (filteredFlat.length > 0) {
+    return filteredFlat;
+  }
+  if (pk.struktur) {
+    const fromGrouped = groupedStrukturToFlat(sanitizeGroupedStruktur(pk.struktur));
+    if (fromGrouped.length > 0) {
+      return fromGrouped;
+    }
   }
   const fallback: PkStrukturItem[] = [];
-  if (pk.namaPembina) {
+  if (pk.namaPembina && !isKonsideranOrNoiseStrukturEntry('Dewan Pembina', pk.namaPembina)) {
     fallback.push({ jabatan: 'Dewan Pembina', nama: pk.namaPembina, kategori: 'Pelindung & Pembina' });
   }
-  if (pk.namaKetua) {
+  if (pk.namaKetua && !isKonsideranOrNoiseStrukturEntry('Ketua', pk.namaKetua)) {
     fallback.push({ jabatan: 'Ketua', nama: pk.namaKetua, kategori: 'Badan Pengurus Harian' });
   }
-  if (pk.namaSekretaris) {
+  if (pk.namaSekretaris && !isKonsideranOrNoiseStrukturEntry('Sekretaris', pk.namaSekretaris)) {
     fallback.push({ jabatan: 'Sekretaris', nama: pk.namaSekretaris, kategori: 'Badan Pengurus Harian' });
   }
   return fallback;
@@ -260,7 +270,13 @@ export const DataMasterPK: React.FC = () => {
   const [selectedDetailPreviewOnly, setSelectedDetailPreviewOnly] = useState(false);
   const [isParsingUpload, setIsParsingUpload] = useState(false);
   const [spUploadProgress, setSpUploadProgress] = useState<number | null>(null);
-  const [previewSpModal, setPreviewSpModal] = useState<{ url: string; fileName?: string; title?: string } | null>(null);
+  const [previewSpModal, setPreviewSpModal] = useState<{
+    url: string;
+    fileName?: string;
+    fileType?: string;
+    title?: string;
+  } | null>(null);
+  const [uploadedSpFileType, setUploadedSpFileType] = useState<string>('');
   const [syncReport, setSyncReport] = useState<SyncReport | null>(null);
   const [isSyncModalOpen, setIsSyncModalOpen] = useState(false);
   const [isMergeConfirmOpen, setIsMergeConfirmOpen] = useState(false);
@@ -492,6 +508,7 @@ export const DataMasterPK: React.FC = () => {
               : parsed.status || prev.status,
           };
         });
+        setUploadedSpFileType(uploaded.fileType || file.type || '');
 
         if (parsed.isScanOnly) {
           showToast(
@@ -907,6 +924,7 @@ export const DataMasterPK: React.FC = () => {
       lat: resolved.lat,
       lng: resolved.lng
     });
+    setUploadedSpFileType('');
     setIsModalOpen(true);
   };
 
@@ -2106,6 +2124,24 @@ export const DataMasterPK: React.FC = () => {
                     </button>
 
                     <div className="flex items-center gap-1.5">
+                      {p.fileSpUrl?.trim() && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPreviewSpModal({
+                              url: p.fileSpUrl!.trim(),
+                              fileName:
+                                p.driveFileName ||
+                                `SP_${p.namaPK}_${p.masaKhidmat || p.periodeTerakhir || 'Terbaru'}`,
+                              title: `Surat Pengesahan (SP) — ${p.namaPK}`,
+                            })
+                          }
+                          className="min-w-[44px] min-h-[44px] rounded-2xl bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 flex items-center justify-center transition-colors cursor-pointer"
+                          title="Pratinjau Surat Pengesahan (SP)"
+                        >
+                          <Eye size={15} />
+                        </button>
+                      )}
                       {linkedWs && canEnterWs && (
                         <Link
                           to={`/ruang-kerja?workspaceId=${encodeURIComponent(linkedWs.id)}&tab=profil`}
@@ -2322,26 +2358,28 @@ export const DataMasterPK: React.FC = () => {
                           onClick={() =>
                             setPreviewSpModal({
                               url: formData.fileSpUrl,
-                              fileName: formData.driveFileName || `SP_${formData.namaPK || 'PK'}.pdf`,
+                              fileName: formData.driveFileName || `SP_${formData.namaPK || 'PK'}`,
+                              fileType: uploadedSpFileType || undefined,
                               title: `Surat Pengesahan (SP) — ${formData.namaPK || 'Komisariat'}`,
                             })
                           }
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 border border-emerald-500/25 text-[11px] font-bold transition-colors"
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 border border-emerald-500/25 text-[11px] font-bold transition-colors cursor-pointer"
                         >
                           <Eye size={12} /> Pratinjau SP
                         </button>
                         <button
                           type="button"
-                          onClick={() =>
+                          onClick={() => {
+                            setUploadedSpFileType('');
                             setFormData((prev: any) => ({
                               ...prev,
                               fileSpUrl: '',
                               driveFileName: '',
                               statusArsipTerakhir:
                                 prev.nomor_sk && prev.nomor_sk !== '-' ? 'SK Lengkap' : 'Arsip Susunan Pengurus',
-                            }))
-                          }
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-500 border border-rose-500/25 text-[11px] font-bold transition-colors"
+                            }));
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-500 border border-rose-500/25 text-[11px] font-bold transition-colors cursor-pointer"
                           title="Lepas berkas SP"
                         >
                           <Trash2 size={12} /> Hapus SP
@@ -2841,8 +2879,8 @@ export const DataMasterPK: React.FC = () => {
                                     namaKetua: rec.namaKetua,
                                     namaSekretaris: rec.namaSekretaris,
                                     namaPembina: rec.namaPembina,
-                                    strukturKepengurusan: rec.strukturKepengurusan,
-                                    struktur: rec.struktur || flatStrukturToGrouped(rec.strukturKepengurusan),
+                                    strukturKepengurusan: filterValidPkStrukturItems(rec.strukturKepengurusan),
+                                    struktur: sanitizeGroupedStruktur(rec.struktur || flatStrukturToGrouped(rec.strukturKepengurusan)),
                                     nomor_sk: rec.nomor_sk,
                                     masaKhidmat: rec.masaKhidmat,
                                     tgl_mulai_sk: rec.tgl_mulai_sk,
@@ -3038,6 +3076,7 @@ export const DataMasterPK: React.FC = () => {
         onClose={() => setPreviewSpModal(null)}
         fileUrl={previewSpModal?.url || ''}
         fileName={previewSpModal?.fileName}
+        fileType={previewSpModal?.fileType}
         title={previewSpModal?.title || 'Pratinjau Surat Pengesahan (SP)'}
       />
 

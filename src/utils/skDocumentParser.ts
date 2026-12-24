@@ -5,6 +5,7 @@ import {
   flatStrukturToGrouped,
   formatPacInduk,
   inferJenisLembaga,
+  isKonsideranOrNoiseStrukturEntry,
   JenisLembaga,
   KelengkapanArsipSk,
   mapStatusAktifToLegacyStatus,
@@ -99,10 +100,10 @@ const UPPERCASE_WORDS = new Set([
 ]);
 
 const DECREE_NOISE_LABEL_REGEX =
-  /^(Lampiran|Nomor|Tentang|Menimbang|Mengingat|Memperhatikan|Memutuskan|Menetapkan|Pertama|Kedua|Ketiga|Keempat|Kelima|Ditetapkan|Pada\s+tanggal|Tembusan|Surat\s+Pengesahan|Masa\s+Khidmat|Berlaku|Bismillah|Assalamu|Dengan\s+senantiasa|Wallahul|Salinan|Arsip|Ketua\s+Umum|Sekretaris\s+Umum|Pimpinan\s+Cabang|Tanggal|Hijriyah|Hijriah|Masehi)/i;
+  /^(?:[a-z0-9]+[.)]\s*)?(Lampiran|Nomor|Tentang|Menimbang|Mengingat|Memperhatikan|Memutuskan|Menetapkan|Mengetahui|Menyetujui|Mengesahkan|Membaca|Berdasarkan|Merujuk|Kesatu|Pertama|Kedua|Ketiga|Keempat|Kelima|Keenam|Ditetapkan|Pada\s+tanggal|Tembusan|Ditembuskan|Di\s*tembuskan|Surat\s+Pengesahan|Surat\s+Keputusan|Masa\s+Khidmat|Masa\s+Bakti|Berlaku|Bismillah|Assalamu|Dengan\s+senantiasa|Wallahul|Salinan|Arsip|Ketua\s+Umum|Sekretaris\s+Umum|Pimpinan\s+Cabang|Tanggal|Hijriyah|Hijriah|Masehi|Yth|Kepada)/i;
 
 const DECREE_NOISE_VALUE_REGEX =
-  /^(Bahwa\b|Undang|Peraturan|Keputusan|Kongres|Konferensi|Mengesahkan\b|Berlaku\b|Ditetapkan\b|Surat\s+Pengesahan|Assalamu|Bismillah|Wallahul|Menimbang\b|Mengingat\b|Memutuskan\b|Tembusan\b|Jakarta\b|Cirebon\b|Arsip\b)/i;
+  /^(?:[a-z0-9]+[.)]\s*)?(Bahwa\b|Undang|Peraturan|Keputusan|Ketetapan|Kongres|Konferensi|Konfercab|Konferancab|Mengesahkan\b|Menimbang\b|Mengingat\b|Memperhatikan\b|Memutuskan\b|Menetapkan\b|Mengetahui\b|Berlaku\b|Ditetapkan\b|Surat\s+Pengesahan|Surat\s+Keputusan|Berita\s+Acara|Hasil\s+(?:Rapat|Konfer|Musyawarah|Makesta)|Rekomendasi\b|Assalamu|Bismillah|Wallahul|Tembusan\b|Ditembuskan\b|Jakarta\b|Cirebon\b|Arsip\b|Salinan\b)/i;
 
 export function decodeHtmlEntities(str: string): string {
   return str
@@ -277,9 +278,14 @@ export async function extractDocxContent(bytes: Uint8Array): Promise<ExtractedDo
     const beforeInPara = cleanedXml
       .slice(pStart > -1 ? pStart : Math.max(0, m.index - 300), m.index)
       .replace(/<[^>]+>/g, '');
+    const contextBefore = cleanedXml
+      .slice(Math.max(0, m.index - 220), m.index)
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/\s+/g, ' ');
     if (
       /mengesahkan\s*$/i.test(beforeInPara) ||
-      /(?:pada|dalam|di|sebagaimana)\s*$/i.test(beforeInPara)
+      /(?:pada|dalam|di|sebagaimana|tentang|pengesahan)\s*$/i.test(beforeInPara) ||
+      /\b(?:tentang|pengesahan|mengesahkan|menetapkan)\s*[:\-–]?\s*$/i.test(contextBefore)
     ) {
       continue;
     }
@@ -349,7 +355,7 @@ export function extractLegacyDocContent(bytes: Uint8Array): ExtractedDocContent 
   const findSusunanLine = (linesArr: string[]) => {
     for (let idx = linesArr.length - 1; idx >= 0; idx--) {
       const l = linesArr[idx];
-      if (/mengesahkan\s+(?:susunan|struktur)/i.test(l)) continue;
+      if (/(?:mengesahkan|pengesahan|tentang\s*:?)\s+(?:susunan|struktur)/i.test(l)) continue;
       if (
         /^Lampiran\b/i.test(l) ||
         /(?:SUSUNAN|STRUKTUR)\s+(?:KE)?PENGURUS(?:AN)?/i.test(l) ||
@@ -457,7 +463,7 @@ export async function extractPdfContentLite(bytes: Uint8Array): Promise<Extracte
   let susunanStartLine = -1;
   for (let idx = allLines.length - 1; idx >= 0; idx--) {
     const l = allLines[idx];
-    if (/mengesahkan\s+(?:susunan|struktur)/i.test(l)) continue;
+    if (/(?:mengesahkan|pengesahan|tentang\s*:?)\s+(?:susunan|struktur)/i.test(l)) continue;
     if (
       /^Lampiran\b/i.test(l) ||
       /(?:SUSUNAN|STRUKTUR)\s+(?:KE)?PENGURUS(?:AN)?/i.test(l) ||
@@ -535,6 +541,7 @@ export function parseStrukturFromContent(content: ExtractedDocContent): ParsedSk
     const nama = cleanPersonName(rawNama);
     if (!jabatan || !nama || isSkFooterNoise(nama)) return;
     if (DECREE_NOISE_LABEL_REGEX.test(jabatan) || DECREE_NOISE_VALUE_REGEX.test(nama)) return;
+    if (isKonsideranOrNoiseStrukturEntry(jabatan, nama)) return;
     if (nama.length < 2 || nama.length > 90) return;
     if (/^[-–—_./\\:]+$/.test(nama) || /^\d+$/.test(nama)) return;
     const kategori = forcedCategory || classifyRoleCategory(jabatan);
@@ -554,6 +561,15 @@ export function parseStrukturFromContent(content: ExtractedDocContent): ParsedSk
         .filter((l) => l && l !== ':');
 
       if (labelLines.length > 0 && valueLines.length > 0) {
+        if (
+          labelLines.some((l) =>
+            /^(?:[0-9]+[.)]\s*|[a-z][.)]\s*)?(?:menimbang|mengingat|memperhatikan|memutuskan|menetapkan|mengetahui|menyetujui|membaca|merujuk|berdasarkan|tembusan|ditembuskan|ditetapkan(?:\s+di)?|pada\s+tanggal|lampiran|nomor|tentang)\b/i.test(
+              l
+            )
+          )
+        ) {
+          continue;
+        }
         if (
           labelLines.some((l) =>
             /^(AHMAD YUSUF|SIHABUDIN|NIA\.|PC\.?\s*IPP?NU|PIMPINAN\s+CABANG)/i.test(l)
@@ -622,8 +638,17 @@ export function parseStrukturFromContent(content: ExtractedDocContent): ParsedSk
     if (!line) continue;
 
     if (
+      /^(?:menimbang|mengingat|memperhatikan|memutuskan|menetapkan|bismillah|surat\s+pengesahan)\b/i.test(
+        line
+      )
+    ) {
+      currentSectionCategory = null;
+      currentUnitTitle = '';
+      continue;
+    }
+    if (
       /(?:SUSUNAN|STRUKTUR)\s+(?:KE)?PENGURUS(?:AN)?/i.test(line) &&
-      !/mengesahkan/i.test(line)
+      !/(?:mengesahkan|pengesahan|tentang)/i.test(line)
     ) {
       inSusunan = true;
       continue;
@@ -633,7 +658,9 @@ export function parseStrukturFromContent(content: ExtractedDocContent): ParsedSk
       continue;
     }
     if (
-      /^(PC\.?\s*IPP?NU|KABUPATEN CIREBON|AHMAD YUSUF|SIHABUDIN)/i.test(line) &&
+      /^(?:PC\.?\s*IPP?NU|KABUPATEN CIREBON|AHMAD YUSUF|SIHABUDIN|DITETAPKAN\s+DI|PADA\s+TANGGAL|MENGETAHUI\b|TEMBUSAN\b|DITEMBUSKAN\b|WALLAHUL\s+MUWAFFIQ)/i.test(
+        line
+      ) &&
       (items.length > 0 || currentUnitTitle)
     ) {
       break;
@@ -704,7 +731,9 @@ export function parseStrukturFromContent(content: ExtractedDocContent): ParsedSk
     if (
       currentUnitTitle &&
       !isSkFooterNoise(line) &&
-      !/MASA KHIDMAT|IKATAN PELAJAR/i.test(line)
+      !/MASA KHIDMAT|IKATAN PELAJAR/i.test(line) &&
+      !DECREE_NOISE_VALUE_REGEX.test(line) &&
+      !isKonsideranOrNoiseStrukturEntry(currentUnitTitle, line)
     ) {
       pushEntry(
         currentUnitTitle,

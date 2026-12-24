@@ -26,10 +26,13 @@ import { MasterPK, pkService } from '../services/pkService';
 import {
   computeMasterPkStatusAktif,
   EMPTY_MASTER_PK_STRUKTUR,
+  filterValidPkStrukturItems,
   flatStrukturToGrouped,
+  isKonsideranOrNoiseStrukturEntry,
   MasterPkPeriode,
   MasterPkStatusAktif,
   MasterPkStrukturGrouped,
+  sanitizeGroupedStruktur,
 } from '../utils/masterPkUtils';
 import { FilePreviewModal } from './FilePreviewModal';
 
@@ -65,15 +68,15 @@ function getStatusBadgeMeta(status: MasterPkStatusAktif) {
 
 function buildFallbackPeriode(pk: MasterPK): MasterPkPeriode {
   const struktur: MasterPkStrukturGrouped = pk.struktur
-    ? {
+    ? sanitizeGroupedStruktur({
         pelindung: pk.struktur.pelindung || [],
         dewanPembina: pk.struktur.dewanPembina || [],
         bph: pk.struktur.bph || [],
         departemen: pk.struktur.departemen || [],
         lembaga: pk.struktur.lembaga || [],
-      }
+      })
     : pk.strukturKepengurusan && pk.strukturKepengurusan.length > 0
-      ? flatStrukturToGrouped(pk.strukturKepengurusan)
+      ? flatStrukturToGrouped(filterValidPkStrukturItems(pk.strukturKepengurusan))
       : { ...EMPTY_MASTER_PK_STRUKTUR };
 
   return {
@@ -89,9 +92,9 @@ function buildFallbackPeriode(pk: MasterPK): MasterPkPeriode {
     fileName: pk.driveFileName || '',
     driveFileId: pk.driveFileId || '',
     organisasi: pk.organisasi,
-    namaKetua: pk.namaKetua || '',
-    namaSekretaris: pk.namaSekretaris || '',
-    namaPembina: pk.namaPembina || '',
+    namaKetua: !isKonsideranOrNoiseStrukturEntry('Ketua', pk.namaKetua) ? pk.namaKetua || '' : '',
+    namaSekretaris: !isKonsideranOrNoiseStrukturEntry('Sekretaris', pk.namaSekretaris) ? pk.namaSekretaris || '' : '',
+    namaPembina: !isKonsideranOrNoiseStrukturEntry('Dewan Pembina', pk.namaPembina) ? pk.namaPembina || '' : '',
     struktur,
   };
 }
@@ -120,6 +123,7 @@ export const MasterPkDetailModal: React.FC<MasterPkDetailModalProps> = ({
     url: string;
     title: string;
     fileName?: string;
+    fileType?: string;
   } | null>(null);
 
   useEffect(() => {
@@ -263,8 +267,11 @@ export const MasterPkDetailModal: React.FC<MasterPkDetailModalProps> = ({
     ? pelindungPembinaCount > 0
     : openPelindung;
 
-  const hasSpFile = Boolean(activePeriode.fileSpUrl);
-  const hasLampiranFile = Boolean(activePeriode.fileLampiranUrl);
+  const spFileUrl = (activePeriode.fileSpUrl || '').trim();
+  const lampiranFileUrl = (activePeriode.fileLampiranUrl || '').trim();
+  const hasSpFile = Boolean(spFileUrl);
+  const hasLampiranFile = Boolean(lampiranFileUrl);
+  const isLampiranDistinct = hasLampiranFile && lampiranFileUrl !== spFileUrl;
   const isArsipTanpaSp =
     activePeriode.kelengkapanArsip === 'Arsip Susunan Pengurus' || !hasSpFile;
 
@@ -382,46 +389,60 @@ export const MasterPkDetailModal: React.FC<MasterPkDetailModalProps> = ({
 
               <div className="flex flex-wrap items-center gap-2">
                 {hasSpFile && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setPreviewDoc({
-                        url: activePeriode.fileSpUrl,
-                        title: `Surat Pengesahan (SP) — ${pk.namaPk}`,
-                        fileName: `SP_${pk.namaPk}_${activePeriode.masaKhidmat}.pdf`,
-                      })
-                    }
-                    className="min-h-[44px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition-colors"
-                  >
-                    <FileCheck2 size={14} />
-                    <span>Surat Pengesahan (SP)</span>
-                  </button>
-                )}
-
-                {hasLampiranFile && (
                   <>
                     <button
                       type="button"
                       onClick={() =>
                         setPreviewDoc({
-                          url: activePeriode.fileLampiranUrl,
-                          title: `Lampiran Susunan Pengurus — ${pk.namaPk}`,
+                          url: spFileUrl,
+                          title: `Surat Pengesahan (SP) — ${pk.namaPk || pk.namaPK}`,
                           fileName:
                             activePeriode.fileName ||
-                            `Susunan_Pengurus_${pk.namaPk}_${activePeriode.masaKhidmat}`,
+                            `SP_${pk.namaPk || pk.namaPK}_${activePeriode.masaKhidmat}`,
                         })
                       }
-                      className="min-h-[44px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-teal-600/15 hover:bg-teal-600/25 text-teal-600 dark:text-teal-400 border border-teal-500/30 text-xs font-bold transition-colors"
+                      className="min-h-[44px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition-colors cursor-pointer"
+                    >
+                      <Eye size={14} />
+                      <span>Pratinjau SP</span>
+                    </button>
+                    <a
+                      href={spFileUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="min-h-[44px] inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-xs font-bold text-[var(--text-main)] hover:border-emerald-500/40 transition-colors"
+                      title="Buka berkas SP di tab baru"
+                    >
+                      <ExternalLink size={13} />
+                      <span className="hidden sm:inline">Buka SP</span>
+                    </a>
+                  </>
+                )}
+
+                {isLampiranDistinct && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPreviewDoc({
+                          url: lampiranFileUrl,
+                          title: `Lampiran Susunan Pengurus — ${pk.namaPk || pk.namaPK}`,
+                          fileName:
+                            activePeriode.fileName ||
+                            `Susunan_Pengurus_${pk.namaPk || pk.namaPK}_${activePeriode.masaKhidmat}`,
+                        })
+                      }
+                      className="min-h-[44px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-teal-600/15 hover:bg-teal-600/25 text-teal-600 dark:text-teal-400 border border-teal-500/30 text-xs font-bold transition-colors cursor-pointer"
                     >
                       <Eye size={14} />
                       <span>Lampiran Susunan Pengurus</span>
                     </button>
                     <a
-                      href={activePeriode.fileLampiranUrl}
+                      href={lampiranFileUrl}
                       target="_blank"
-                      rel="noreferrer"
+                      rel="noopener noreferrer"
                       className="min-h-[44px] inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-xs font-bold text-[var(--text-main)] hover:border-teal-500/40 transition-colors"
-                      title="Buka berkas di Google Drive"
+                      title="Buka berkas lampiran di tab baru"
                     >
                       <ExternalLink size={13} />
                       <span>Drive</span>
@@ -968,6 +989,7 @@ export const MasterPkDetailModal: React.FC<MasterPkDetailModalProps> = ({
           onClose={() => setPreviewDoc(null)}
           fileUrl={previewDoc?.url || ''}
           fileName={previewDoc?.fileName}
+          fileType={previewDoc?.fileType}
           title={previewDoc?.title || 'Pratinjau Dokumen SP'}
         />
       </div>

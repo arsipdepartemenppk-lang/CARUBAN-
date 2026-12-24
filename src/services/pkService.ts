@@ -27,10 +27,12 @@ import {
   computeMasterPkStatusAktif,
   EMPTY_MASTER_PK_STRUKTUR,
   extractBphLeadersFromGrouped,
+  filterValidPkStrukturItems,
   flatStrukturToGrouped,
   formatPacInduk,
   groupedStrukturToFlat,
   inferJenisLembaga,
+  isKonsideranOrNoiseStrukturEntry,
   isPengesahanOnlyRecord,
   JenisLembaga,
   KelengkapanArsipSk,
@@ -172,20 +174,24 @@ export function mapMasterPkDoc(id: string, raw: Record<string, any>): MasterPK {
         ? 'SK Lengkap'
         : 'Arsip Susunan Pengurus';
 
-  const groupedStruktur: MasterPkStrukturGrouped = raw.struktur
-    ? {
-        pelindung: Array.isArray(raw.struktur.pelindung) ? raw.struktur.pelindung : [],
-        dewanPembina: Array.isArray(raw.struktur.dewanPembina) ? raw.struktur.dewanPembina : [],
-        bph: Array.isArray(raw.struktur.bph) ? raw.struktur.bph : [],
-        departemen: Array.isArray(raw.struktur.departemen) ? raw.struktur.departemen : [],
-        lembaga: Array.isArray(raw.struktur.lembaga) ? raw.struktur.lembaga : [],
-      }
-    : flatStrukturToGrouped(Array.isArray(raw.strukturKepengurusan) ? raw.strukturKepengurusan : []);
+  const groupedStruktur: MasterPkStrukturGrouped = sanitizeGroupedStruktur(
+    raw.struktur
+      ? {
+          pelindung: Array.isArray(raw.struktur.pelindung) ? raw.struktur.pelindung : [],
+          dewanPembina: Array.isArray(raw.struktur.dewanPembina) ? raw.struktur.dewanPembina : [],
+          bph: Array.isArray(raw.struktur.bph) ? raw.struktur.bph : [],
+          departemen: Array.isArray(raw.struktur.departemen) ? raw.struktur.departemen : [],
+          lembaga: Array.isArray(raw.struktur.lembaga) ? raw.struktur.lembaga : [],
+        }
+      : flatStrukturToGrouped(Array.isArray(raw.strukturKepengurusan) ? raw.strukturKepengurusan : [])
+  );
 
-  const flatStruktur =
+  const flatFromRaw =
     Array.isArray(raw.strukturKepengurusan) && raw.strukturKepengurusan.length > 0
-      ? (raw.strukturKepengurusan as PkStrukturItem[])
-      : groupedStrukturToFlat(groupedStruktur);
+      ? filterValidPkStrukturItems(raw.strukturKepengurusan as PkStrukturItem[])
+      : [];
+  const flatStruktur =
+    flatFromRaw.length > 0 ? flatFromRaw : groupedStrukturToFlat(groupedStruktur);
 
   const leaders = extractBphLeadersFromGrouped(groupedStruktur);
 
@@ -213,9 +219,9 @@ export function mapMasterPkDoc(id: string, raw: Record<string, any>): MasterPK {
     statusArsipTerakhir,
     organisasi,
     alamat: String(raw.alamat || '').trim(),
-    namaKetua: String(raw.namaKetua || leaders.namaKetua || '').trim(),
-    namaSekretaris: String(raw.namaSekretaris || leaders.namaSekretaris || '').trim(),
-    namaPembina: String(raw.namaPembina || leaders.namaPembina || '').trim(),
+    namaKetua: (!isKonsideranOrNoiseStrukturEntry('Ketua', raw.namaKetua) ? String(raw.namaKetua || '').trim() : '') || leaders.namaKetua || '',
+    namaSekretaris: (!isKonsideranOrNoiseStrukturEntry('Sekretaris', raw.namaSekretaris) ? String(raw.namaSekretaris || '').trim() : '') || leaders.namaSekretaris || '',
+    namaPembina: (!isKonsideranOrNoiseStrukturEntry('Dewan Pembina', raw.namaPembina) ? String(raw.namaPembina || '').trim() : '') || leaders.namaPembina || '',
     noHp: String(raw.noHp || '').trim(),
     emailKomisariat: String(raw.emailKomisariat || '').trim(),
     tanggalBerdiri: String(raw.tanggalBerdiri || tanggalMulaiTerakhir || '').trim(),
@@ -246,17 +252,19 @@ export function mapMasterPkDoc(id: string, raw: Record<string, any>): MasterPK {
 }
 
 export function mapPeriodeDoc(id: string, raw: Record<string, any>): MasterPkPeriode {
-  const struktur: MasterPkStrukturGrouped = raw.struktur
-    ? {
-        pelindung: Array.isArray(raw.struktur.pelindung) ? raw.struktur.pelindung : [],
-        dewanPembina: Array.isArray(raw.struktur.dewanPembina) ? raw.struktur.dewanPembina : [],
-        bph: Array.isArray(raw.struktur.bph) ? raw.struktur.bph : [],
-        departemen: Array.isArray(raw.struktur.departemen) ? raw.struktur.departemen : [],
-        lembaga: Array.isArray(raw.struktur.lembaga) ? raw.struktur.lembaga : [],
-      }
-    : Array.isArray(raw.strukturKepengurusan)
-      ? flatStrukturToGrouped(raw.strukturKepengurusan)
-      : { ...EMPTY_MASTER_PK_STRUKTUR };
+  const struktur: MasterPkStrukturGrouped = sanitizeGroupedStruktur(
+    raw.struktur
+      ? {
+          pelindung: Array.isArray(raw.struktur.pelindung) ? raw.struktur.pelindung : [],
+          dewanPembina: Array.isArray(raw.struktur.dewanPembina) ? raw.struktur.dewanPembina : [],
+          bph: Array.isArray(raw.struktur.bph) ? raw.struktur.bph : [],
+          departemen: Array.isArray(raw.struktur.departemen) ? raw.struktur.departemen : [],
+          lembaga: Array.isArray(raw.struktur.lembaga) ? raw.struktur.lembaga : [],
+        }
+      : Array.isArray(raw.strukturKepengurusan)
+        ? flatStrukturToGrouped(raw.strukturKepengurusan)
+        : { ...EMPTY_MASTER_PK_STRUKTUR }
+  );
 
   const leaders = extractBphLeadersFromGrouped(struktur);
   const nomorSp = String(raw.nomorSp || raw.nomor_sk || '-').trim() || '-';

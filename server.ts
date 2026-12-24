@@ -1365,13 +1365,18 @@ async function startServer() {
 
       const safeName = (row.filename || 'dokumen').replace(/["\r\n]/g, '_');
       const forceAttachment = isDownload || shouldForceAttachmentDisposition(row.mimeType, row.filename);
+      const mimeLower = String(row.mimeType || '').toLowerCase();
+      const isInlinePdf = !forceAttachment && mimeLower.includes('pdf');
       res.setHeader('Content-Type', row.mimeType || 'application/octet-stream');
       res.setHeader(
         'Content-Disposition',
         `${forceAttachment ? 'attachment' : 'inline'}; filename="${safeName}"`
       );
       res.setHeader('X-Content-Type-Options', 'nosniff');
-      res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+      res.setHeader(
+        'Content-Security-Policy',
+        isInlinePdf ? "frame-ancestors 'self'" : "default-src 'none'; sandbox"
+      );
       res.setHeader('Cache-Control', 'public, max-age=31536000');
 
       if (row.localPath) {

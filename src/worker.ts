@@ -14,6 +14,7 @@ import {
   type SpOnlyHint,
 } from './utils/skDocumentParser';
 import { handleWorkerBiometricRoute } from './workerBiometric';
+import { handleWorkerMediaRoute } from './workerMedia';
 import {
   handleWorkerSecurityRoute,
   inspectWorkerApiRequest,
@@ -5313,6 +5314,14 @@ export default {
         (user) => isCallerAdmin(user as AuthenticatedUser)
       );
       if (secRes) return secRes;
+    }
+
+    // Media Upload & Delivery API (/api/media/*)
+    if (pathname === '/api/media/upload' || pathname.startsWith('/api/media/')) {
+      const mediaRes = await handleWorkerMediaRoute(request, url, env, (req) =>
+        requireAuth(req, env)
+      );
+      if (mediaRes) return mediaRes;
     }
 
     if (pathname.startsWith('/api/')) {

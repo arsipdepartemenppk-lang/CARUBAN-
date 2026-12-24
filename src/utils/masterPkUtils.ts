@@ -99,6 +99,65 @@ export function normalizePersonNameKey(name?: string | null): string {
     .trim();
 }
 
+const KONSIDERAN_JABATAN_PREFIX_RE =
+  /^(?:menimbang|mengingat|memperhatikan|memutuskan|menetapkan|membaca|merujuk|berdasarkan|mengetahui|menyetujui|mengesahkan|memberhentikan|mengangkat|mengukuhkan|kesatu|kedua|ketiga|keempat|kelima|keenam|ketujuh|kedelapan|kesembilan|kesepuluh|pertama|ditetapkan(?:\s+di)?|pada\s+tanggal|tanggal|tgl|tembusan(?:\s+(?:kepada|yth))?|ditembuskan|di\s*tembus(?:kan)?|kepada(?:\s+yth)?|yth|lampiran|nomor|no(?:\s+(?:sk|sp|surat))?|tentang|perihal|hal|sifat|klasifikasi|masa\s+(?:khidmat|bakti|berlaku)|berlaku(?:\s+(?:mulai|sampai|hingga|s\.?\s*d))?|periode|surat\s+(?:pengesahan|keputusan|mandat|tugas|permohonan)|keputusan|bismillah.*|assalamu.*|wallahul.*|salinan|arsip|catatan|keterangan|ket|nb|hijriyah|hijriah|masehi|sekretariat|alamat|e-?mail|telepon|telp|whatsapp|website|nia|nik|nip|ttd|pimpinan\s+cabang|ketua\s+umum|sekretaris\s+umum|bahwa|undang|peraturan|ketetapan|hasil|rekomendasi|permohonan|berita\s+acara|sebagaimana|dengan\s+ini|untuk)\b/i;
+
+const KONSIDERAN_JABATAN_CONTAINS_RE =
+  /\b(?:menimbang|mengingat|memperhatikan|memutuskan|menetapkan|mengetahui|mengesahkan|tembusan|ditembuskan|di\s*tembus|ditetapkan\s+di|pada\s+tanggal|surat\s+pengesahan|surat\s+keputusan|masa\s+khidmat|masa\s+bakti|wallahul\s+muwaffiq|bismillahirrahmanirrahim|assalamu['’`]?alaikum|peraturan\s+dasar|peraturan\s+rumah\s+tangga)\b/i;
+
+const KONSIDERAN_NAMA_PREFIX_RE =
+  /^(?:bahwa|menimbang|mengingat|memperhatikan|memutuskan|menetapkan|mengetahui|mengesahkan|membaca|merujuk|berdasarkan|memberhentikan|mengangkat|mengukuhkan|undang(?:-?undang)?|peraturan|keputusan|ketetapan|kongres|konferensi|konfercab|konferancab|makesta|lakmud|lakut|rapat\s+(?:anggota|kerja|pimpinan|pleno|pengurus)|hasil\s+(?:rapat|pemilihan|konferensi|konfercab|makesta|musyawarah)|rekomendasi|surat\s+(?:pengesahan|keputusan|permohonan|mandat|rekomendasi)|berita\s+acara|susunan\s+(?:ke)?pengurus|struktur\s+(?:ke)?pengurus|berlaku(?:\s+(?:mulai|sampai|sejak))?|ditetapkan(?:\s+di)?|terhitung|apabila|demikian|sebagaimana|untuk\s+(?:diketahui|dilaksanakan|kelancaran|keperluan)|dengan\s+(?:ini|senantiasa)|agar\s+(?:dapat|dilaksanakan)|kepada\s+(?:yang|yth)|yth|tembusan|ditembuskan|di\s*tembus|assalamu|bismillah|wallahul|salinan|arsip|nihil|kosong|\(kosong\)|tidak\s*ada|\(tidak\s*ada\)|belum\s*(?:ada|diisi|terisi)|none|null|vacant|pc\.?\s*ipp?nu|pimpinan\s+cabang|kabupaten\s+cirebon|jakarta|cirebon\s*,?\s*\d|nia\.)\b/i;
+
+const KONSIDERAN_NAMA_CONTAINS_RE =
+  /\b(?:menimbang|mengingat|memperhatikan|memutuskan|menetapkan|mengetahui|tembusan|ditembuskan|surat\s+pengesahan|surat\s+keputusan|undang-undang|peraturan\s+(?:dasar|rumah\s+tangga|organisasi|pimpinan)|pd\s*\/?\s*prt|ppoa|apabila\s+terdapat\s+kekeliruan|dikemudian\s+hari|ditetapkan\s+di\s+cirebon|wallahul\s+muwaffiq|bismillahirrahmanirrahim|assalamu['’`]?alaikum)\b/i;
+
+function stripListBulletPrefix(raw: string): string {
+  return String(raw || '')
+    .replace(/^[\s•\-–—*]+/, '')
+    .replace(/^(?:[IVXLCDM]+\.|[0-9]+[.)]|[a-z][.)])\s*/i, '')
+    .replace(/[:;.,]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function isKonsideranOrNoiseStrukturEntry(
+  jabatan?: string | null,
+  nama?: string | null
+): boolean {
+  const cleanJab = stripListBulletPrefix(String(jabatan || ''));
+  const cleanNama = stripListBulletPrefix(String(nama || ''));
+
+  if (!cleanJab || !cleanNama) return true;
+  if (!/[a-zA-Z]/.test(cleanJab) || !/[a-zA-Z]/.test(cleanNama)) return true;
+  if (cleanNama.length < 2 || cleanNama.length > 95 || cleanJab.length > 90) return true;
+  if (/^[-–—_./\\:]+$/.test(cleanNama) || /^\d+$/.test(cleanNama)) return true;
+
+  const jabWords = cleanJab.split(/\s+/).filter(Boolean).length;
+  const namaWords = cleanNama.split(/\s+/).filter(Boolean).length;
+  if (jabWords > 10 || namaWords > 10) return true;
+
+  if (KONSIDERAN_JABATAN_PREFIX_RE.test(cleanJab) || KONSIDERAN_JABATAN_CONTAINS_RE.test(cleanJab)) {
+    return true;
+  }
+  if (KONSIDERAN_NAMA_PREFIX_RE.test(cleanNama) || KONSIDERAN_NAMA_CONTAINS_RE.test(cleanNama)) {
+    return true;
+  }
+  if (KONSIDERAN_NAMA_PREFIX_RE.test(String(nama || '').trim())) {
+    return true;
+  }
+  if (/[;]/.test(cleanNama) && namaWords >= 5) {
+    return true;
+  }
+
+  return false;
+}
+
+export function filterValidPkStrukturItems(items: PkStrukturItem[] = []): PkStrukturItem[] {
+  return (Array.isArray(items) ? items : []).filter(
+    (item) => item && !isKonsideranOrNoiseStrukturEntry(item.jabatan, item.nama)
+  );
+}
+
 export function inferJenisLembaga(namaPk?: string | null): JenisLembaga {
   const s = String(namaPk || '').toLowerCase();
   if (
@@ -249,6 +308,7 @@ export function flatStrukturToGrouped(
     const jabatan = String(raw.jabatan || '').trim();
     const nama = String(raw.nama || '').trim();
     if (!jabatan || !nama) continue;
+    if (isKonsideranOrNoiseStrukturEntry(jabatan, nama)) continue;
 
     const jLower = jabatan.toLowerCase();
     const kat = raw.kategori;
@@ -366,7 +426,7 @@ export function groupedStrukturToFlat(
       }
     }
   }
-  return items;
+  return filterValidPkStrukturItems(items);
 }
 
 export function countStrukturMembers(struktur?: Partial<MasterPkStrukturGrouped> | null): number {
@@ -416,11 +476,11 @@ export function sanitizeGroupedStruktur(
   return {
     pelindung: (Array.isArray(src.pelindung) ? src.pelindung : [])
       .map((n) => clampStr(n, 200))
-      .filter(Boolean)
+      .filter((n) => Boolean(n) && !isKonsideranOrNoiseStrukturEntry('Pelindung', n))
       .slice(0, 50),
     dewanPembina: (Array.isArray(src.dewanPembina) ? src.dewanPembina : [])
       .map((n) => clampStr(n, 200))
-      .filter(Boolean)
+      .filter((n) => Boolean(n) && !isKonsideranOrNoiseStrukturEntry('Dewan Pembina', n))
       .slice(0, 50),
     bph: (Array.isArray(src.bph) ? src.bph : [])
       .filter((b) => b && (b.jabatan || b.nama))
@@ -428,25 +488,43 @@ export function sanitizeGroupedStruktur(
         jabatan: clampStr(b.jabatan || 'Pengurus', 160),
         nama: clampStr(b.nama, 200),
       }))
-      .filter((b) => b.nama)
+      .filter((b) => b.nama && !isKonsideranOrNoiseStrukturEntry(b.jabatan, b.nama))
       .slice(0, 60),
     departemen: (Array.isArray(src.departemen) ? src.departemen : [])
-      .filter((d) => d && d.namaDepartemen)
+      .filter(
+        (d) =>
+          d &&
+          d.namaDepartemen &&
+          !isKonsideranOrNoiseStrukturEntry(d.namaDepartemen, 'Anggota')
+      )
       .map((d) => {
         const cleanedDept: MasterPkDepartemenEntry = {
           namaDepartemen: clampStr(d.namaDepartemen, 160),
           anggota: (Array.isArray(d.anggota) ? d.anggota : [])
             .map((a) => clampStr(a, 200))
-            .filter(Boolean)
+            .filter(
+              (a) => Boolean(a) && !isKonsideranOrNoiseStrukturEntry(d.namaDepartemen, a)
+            )
             .slice(0, 50),
         };
         const koordinator = clampStr(d.koordinator, 200);
-        if (koordinator) cleanedDept.koordinator = koordinator;
+        if (
+          koordinator &&
+          !isKonsideranOrNoiseStrukturEntry(`${d.namaDepartemen} (Koordinator)`, koordinator)
+        ) {
+          cleanedDept.koordinator = koordinator;
+        }
         return cleanedDept;
       })
+      .filter((d) => Boolean(d.koordinator) || d.anggota.length > 0)
       .slice(0, 30),
     lembaga: (Array.isArray(src.lembaga) ? src.lembaga : [])
-      .filter((l) => l && l.namaLembaga)
+      .filter(
+        (l) =>
+          l &&
+          l.namaLembaga &&
+          !isKonsideranOrNoiseStrukturEntry(l.namaLembaga, 'Anggota')
+      )
       .map((l) => ({
         namaLembaga: clampStr(l.namaLembaga, 160),
         anggota: (Array.isArray(l.anggota) ? l.anggota : [])
@@ -455,8 +533,14 @@ export function sanitizeGroupedStruktur(
             jabatan: clampStr(a.jabatan || 'Anggota', 120),
             nama: clampStr(a.nama, 200),
           }))
+          .filter(
+            (a) =>
+              !isKonsideranOrNoiseStrukturEntry(a.jabatan, a.nama) &&
+              !isKonsideranOrNoiseStrukturEntry(l.namaLembaga, a.nama)
+          )
           .slice(0, 50),
       }))
+      .filter((l) => l.anggota.length > 0)
       .slice(0, 30),
   };
 }

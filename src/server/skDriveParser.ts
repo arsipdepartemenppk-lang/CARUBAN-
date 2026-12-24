@@ -68,7 +68,7 @@ async function extractPdfContentWithPdfjs(bytes: Uint8Array): Promise<ExtractedD
   let susunanStartLine = -1;
   for (let idx = allLines.length - 1; idx >= 0; idx--) {
     const l = allLines[idx];
-    if (/mengesahkan\s+(?:susunan|struktur)/i.test(l)) continue;
+    if (/(?:mengesahkan|pengesahan|tentang\s*:?)\s+(?:susunan|struktur)/i.test(l)) continue;
     if (
       /^Lampiran\b/i.test(l) ||
       /(?:SUSUNAN|STRUKTUR)\s+(?:KE)?PENGURUS(?:AN)?/i.test(l) ||
