@@ -70,6 +70,7 @@ export interface StoreDocument {
   codAreas?: string;
   localDeliveryFee?: number;
   roadshowEnabled?: boolean;
+  hidden?: boolean;
   description?: string;
   createdAt?: string;
   updatedAt?: string;

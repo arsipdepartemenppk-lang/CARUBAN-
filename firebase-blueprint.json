@@ -888,6 +888,7 @@
         "codAreas": { "type": "string", "maxLength": 300 },
         "localDeliveryFee": { "type": "integer" },
         "roadshowEnabled": { "type": "boolean" },
+        "hidden": { "type": "boolean" },
         "description": { "type": "string", "maxLength": 800 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }

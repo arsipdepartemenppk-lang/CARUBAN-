@@ -51,6 +51,7 @@ export const BiometricSecurityCard: React.FC = () => {
   const { showToast } = useToast();
 
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [passkeys, setPasskeys] = useState<EnrolledPasskey[]>([]);
   const [faceEnabled, setFaceEnabled] = useState(false);
   const [faceUpdatedAt, setFaceUpdatedAt] = useState<string | null>(null);
@@ -102,6 +103,7 @@ export const BiometricSecurityCard: React.FC = () => {
   const fetchBiometricSummary = useCallback(async (): Promise<{ passkeyCount: number; faceEnabled: boolean } | null> => {
     if (!user) return null;
     setLoading(true);
+    setLoadError('');
     try {
       const res = await authFetch('/api/auth/biometric/me');
       const data = await res.json().catch(() => ({}));
@@ -132,8 +134,10 @@ export const BiometricSecurityCard: React.FC = () => {
         }
         return { passkeyCount: list.length, faceEnabled: face };
       }
+      setLoadError(data?.error || 'Gagal memuat status biometrik dari server.');
       return null;
     } catch {
+      setLoadError('Tidak dapat terhubung ke server biometrik.');
       return null;
     } finally {
       setLoading(false);
@@ -265,13 +269,25 @@ export const BiometricSecurityCard: React.FC = () => {
               <p className="text-xs text-[var(--text-muted)]">
                 {loading
                   ? 'Memeriksa status keamanan...'
-                  : hasAnyMethod
-                    ? `${passkeys.length} perangkat biometrik · Wajah ${faceEnabled ? 'aktif' : 'belum aktif'}`
-                    : 'Belum diaktifkan pada akun ini.'}
+                  : loadError
+                    ? loadError
+                    : hasAnyMethod
+                      ? `${passkeys.length} perangkat biometrik · Wajah ${faceEnabled ? 'aktif' : 'belum aktif'}`
+                      : 'Belum diaktifkan pada akun ini.'}
               </p>
             </div>
           </div>
-          {loading && <Loader2 size={16} className="animate-spin text-[var(--text-muted)] shrink-0" />}
+          {loading ? (
+            <Loader2 size={16} className="animate-spin text-[var(--text-muted)] shrink-0" />
+          ) : loadError ? (
+            <button
+              type="button"
+              onClick={() => void fetchBiometricSummary()}
+              className="px-3 py-1.5 rounded-xl border border-rose-500/30 bg-rose-500/10 text-rose-600 dark:text-rose-400 text-[11px] font-bold hover:bg-rose-500/20 cursor-pointer shrink-0"
+            >
+              Coba Lagi
+            </button>
+          ) : null}
         </div>
 
         {(inlineError || inlineSuccess) && (
@@ -463,9 +479,9 @@ export const BiometricSecurityCard: React.FC = () => {
           setShowFaceEnrollModal(false);
           setInlineSuccess('Pengenalan wajah berhasil disimpan.');
           showToast('Pengenalan wajah berhasil diaktifkan', 'success');
-          await fetchBiometricSummary();
+          const fresh = await fetchBiometricSummary();
           await syncPrefsToStorageAndFirestore({
-            passkeyEnabled: passkeys.length > 0,
+            passkeyEnabled: fresh ? fresh.passkeyCount > 0 : passkeys.length > 0,
             faceEnabled: true,
             autoLockOnReturn,
           });

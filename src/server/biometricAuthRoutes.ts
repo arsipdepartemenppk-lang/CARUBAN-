@@ -6,8 +6,8 @@ import { isValidWebAuthnOrigin } from './securityPolicy';
 
 const CHALLENGE_TTL_MS = 5 * 60 * 1000;
 const FACE_DESCRIPTOR_LENGTH = 128;
-const FACE_COSINE_THRESHOLD = 0.82;
-const FACE_DISTANCE_THRESHOLD = 0.60;
+const FACE_COSINE_THRESHOLD = 0.78;
+const FACE_DISTANCE_THRESHOLD = 0.66;
 const MAX_FAILED_FACE_ATTEMPTS = 5;
 const FACE_LOCKOUT_MS = 5 * 60 * 1000;
 
@@ -746,7 +746,13 @@ export function registerBiometricAuthRoutes(
         });
       }
 
-      const stored = normalizeDescriptor(JSON.parse(template.descriptor_json));
+      let parsedStored: unknown = null;
+      try {
+        parsedStored = JSON.parse(template.descriptor_json);
+      } catch {
+        return res.status(500).json({ ok: false, error: 'Template wajah di server rusak. Silakan daftar ulang.' });
+      }
+      const stored = normalizeDescriptor(parsedStored);
       if (!stored) {
         return res.status(500).json({ ok: false, error: 'Template wajah di server rusak. Silakan daftar ulang.' });
       }

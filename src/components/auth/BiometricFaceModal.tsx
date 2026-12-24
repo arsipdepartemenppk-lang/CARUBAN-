@@ -86,7 +86,27 @@ export const BiometricFaceModal: React.FC<BiometricFaceModalProps> = ({
   const [motionScore, setMotionScore] = useState(0);
   const [verifyAttempted, setVerifyAttempted] = useState(false);
   const cumulativeMotionRef = useRef(0);
+  const samplesLengthRef = useRef(0);
+  const livenessPassedRef = useRef(false);
+  const processingRef = useRef(false);
+  const successMsgRef = useRef('');
   const inIframe = isInCrossOriginIframe();
+
+  useEffect(() => {
+    samplesLengthRef.current = samples.length;
+  }, [samples.length]);
+
+  useEffect(() => {
+    livenessPassedRef.current = livenessPassed;
+  }, [livenessPassed]);
+
+  useEffect(() => {
+    processingRef.current = processing;
+  }, [processing]);
+
+  useEffect(() => {
+    successMsgRef.current = successMsg;
+  }, [successMsg]);
 
   const stopCamera = useCallback(() => {
     if (streamRef.current) {
@@ -230,52 +250,61 @@ export const BiometricFaceModal: React.FC<BiometricFaceModalProps> = ({
     }
   }, [isOpen, mode, startCamera, stopCamera]);
 
-  // Continuous lightweight quality & liveness analysis loop
+  // Continuous lightweight quality & liveness analysis loop (stable interval via refs)
   useEffect(() => {
     if (!isOpen || !cameraReady || (mode !== 'enroll-face' && mode !== 'verify-face')) {
       return;
     }
 
     let cancelled = false;
+    let running = false;
     const interval = window.setInterval(async () => {
-      if (cancelled || processing || successMsg) return;
+      if (cancelled || running || processingRef.current || successMsgRef.current) return;
       const video = videoRef.current;
       const canvas = canvasRef.current;
       if (!video || !canvas || video.readyState < 2) return;
 
-      const analysis = await extractFaceDescriptorFromVideo(video, canvas);
-      if (cancelled || !analysis) return;
+      running = true;
+      try {
+        const analysis = await extractFaceDescriptorFromVideo(video, canvas);
+        if (cancelled || !analysis) return;
 
-      setQualityOk(analysis.qualityOk);
-      if (!analysis.qualityOk) {
-        setStatusText(analysis.qualityMessage);
-      } else if (mode === 'enroll-face') {
-        setStatusText(
-          `Sampel ${samples.length}/${REQUIRED_ENROLL_SAMPLES} siap diambil. Tatap kamera.`
-        );
-      } else if (!livenessPassed) {
-        setStatusText('Kedipkan mata atau miringkan kepala sedikit untuk cek keaktifan.');
-      } else {
-        setStatusText('Keaktifan terverifikasi! Memproses pencocokan wajah...');
-      }
-
-      if (lastPatchRef.current) {
-        const delta = computeFrameMotionDelta(lastPatchRef.current, analysis.previewPatch);
-        cumulativeMotionRef.current += delta;
-        const effectiveScore = Math.max(delta, cumulativeMotionRef.current * 0.5);
-        setMotionScore((prev) => Math.max(prev * 0.7, effectiveScore));
-        if (delta >= MOTION_LIVENESS_THRESHOLD || cumulativeMotionRef.current >= CUMULATIVE_MOTION_TARGET) {
-          setLivenessPassed(true);
+        setQualityOk(analysis.qualityOk);
+        if (!analysis.qualityOk) {
+          setStatusText(analysis.qualityMessage);
+        } else if (mode === 'enroll-face') {
+          setStatusText(
+            `Sampel ${samplesLengthRef.current}/${REQUIRED_ENROLL_SAMPLES} siap diambil. Tatap kamera.`
+          );
+        } else if (!livenessPassedRef.current) {
+          setStatusText('Kedipkan mata atau miringkan kepala sedikit untuk cek keaktifan.');
+        } else {
+          setStatusText('Keaktifan terverifikasi! Siap mencocokkan wajah.');
         }
+
+        if (lastPatchRef.current) {
+          const delta = computeFrameMotionDelta(lastPatchRef.current, analysis.previewPatch);
+          cumulativeMotionRef.current += delta;
+          const effectiveScore = Math.max(delta, cumulativeMotionRef.current * 0.5);
+          setMotionScore((prev) => Math.max(prev * 0.7, effectiveScore));
+          if (
+            delta >= MOTION_LIVENESS_THRESHOLD ||
+            cumulativeMotionRef.current >= CUMULATIVE_MOTION_TARGET
+          ) {
+            setLivenessPassed(true);
+          }
+        }
+        lastPatchRef.current = analysis.previewPatch;
+      } finally {
+        running = false;
       }
-      lastPatchRef.current = analysis.previewPatch;
     }, 320);
 
     return () => {
       cancelled = true;
       window.clearInterval(interval);
     };
-  }, [isOpen, cameraReady, mode, processing, successMsg, samples.length, livenessPassed]);
+  }, [isOpen, cameraReady, mode]);
 
   const handleCaptureEnrollSample = async () => {
     const video = videoRef.current;
@@ -350,17 +379,17 @@ export const BiometricFaceModal: React.FC<BiometricFaceModalProps> = ({
       setSuccessMsg('Pengenalan wajah berhasil diaktifkan untuk akun Anda.');
       stopCamera();
       window.setTimeout(() => {
-        onEnrolled?.();
+        if (mountedRef.current) onEnrolled?.();
       }, 900);
     } finally {
-      setProcessing(false);
+      if (mountedRef.current) setProcessing(false);
     }
   };
 
   const handleRunVerify = useCallback(async () => {
     const video = videoRef.current;
     const canvas = canvasRef.current;
-    if (!video || !canvas || processing || successMsg) return;
+    if (!video || !canvas || processingRef.current || successMsgRef.current) return;
 
     const cleanEmail = email.trim().toLowerCase();
     if (!cleanEmail || !cleanEmail.includes('@')) {
@@ -368,7 +397,7 @@ export const BiometricFaceModal: React.FC<BiometricFaceModalProps> = ({
       return;
     }
 
-    if (!livenessPassed && cumulativeMotionRef.current < 1.2) {
+    if (!livenessPassedRef.current && cumulativeMotionRef.current < 1.2) {
       setErrorMsg('Gerakkan kepala sedikit atau kedipkan mata sekali di depan kamera untuk verifikasi keaktifan.');
       return;
     }
@@ -377,22 +406,35 @@ export const BiometricFaceModal: React.FC<BiometricFaceModalProps> = ({
     setProcessing(true);
     setVerifyAttempted(true);
     try {
-      const analysis = await extractFaceDescriptorFromVideo(video, canvas);
-      if (!analysis) {
-        setErrorMsg('Frame kamera belum siap. Coba lagi.');
-        return;
+      setStatusText('Memindai & mencocokkan beberapa frame wajah...');
+      const frames: number[][] = [];
+      let lastQualityMsg = 'Frame kamera belum siap. Coba lagi.';
+      for (let i = 0; i < 3; i++) {
+        if (!mountedRef.current) return;
+        const analysis = await extractFaceDescriptorFromVideo(video, canvas);
+        if (analysis?.qualityOk) {
+          frames.push(analysis.descriptor);
+        } else if (analysis?.qualityMessage) {
+          lastQualityMsg = analysis.qualityMessage;
+        }
+        if (i < 2) {
+          await new Promise((r) => window.setTimeout(r, 110));
+        }
       }
-      if (!analysis.qualityOk) {
-        setErrorMsg(analysis.qualityMessage);
+
+      if (frames.length === 0) {
+        setErrorMsg(lastQualityMsg);
         return;
       }
 
+      const averaged = averageFaceDescriptors(frames);
       const result = await verifyFaceDescriptor({
         email: cleanEmail,
-        descriptor: analysis.descriptor,
+        descriptor: averaged,
         livenessPassed: true,
       });
 
+      if (!mountedRef.current) return;
       if (!result.ok || !result.verified) {
         setErrorMsg(
           result.error ||
@@ -406,12 +448,12 @@ export const BiometricFaceModal: React.FC<BiometricFaceModalProps> = ({
       );
       stopCamera();
       window.setTimeout(() => {
-        onVerified?.(result);
+        if (mountedRef.current) onVerified?.(result);
       }, 650);
     } finally {
-      setProcessing(false);
+      if (mountedRef.current) setProcessing(false);
     }
-  }, [email, livenessPassed, onVerified, processing, stopCamera, successMsg]);
+  }, [email, onVerified, stopCamera]);
 
   // Auto-trigger verification once liveness + quality are both achieved (first attempt only)
   useEffect(() => {
@@ -642,18 +684,31 @@ export const BiometricFaceModal: React.FC<BiometricFaceModalProps> = ({
                     </div>
                   )}
 
-                  {cameraReady && mode === 'verify-face' && (
-                    <div className="absolute top-3 left-3 right-3 flex items-center justify-between gap-2 pointer-events-none">
-                      <span
-                        className={cn(
-                          'px-2.5 py-1 rounded-full text-[10px] font-bold backdrop-blur-md border',
-                          livenessPassed
-                            ? 'bg-emerald-500/80 border-emerald-300/60 text-white'
-                            : 'bg-black/60 border-white/20 text-slate-100'
-                        )}
+                  {cameraReady && !cameraError && (
+                    <div className="absolute top-3 left-3 right-3 flex items-center justify-between gap-2">
+                      {mode === 'verify-face' ? (
+                        <span
+                          className={cn(
+                            'px-2.5 py-1 rounded-full text-[10px] font-bold backdrop-blur-md border pointer-events-none',
+                            livenessPassed
+                              ? 'bg-emerald-500/80 border-emerald-300/60 text-white'
+                              : 'bg-black/60 border-white/20 text-slate-100'
+                          )}
+                        >
+                          {livenessPassed ? 'Keaktifan OK' : `Gerak: ${Math.min(100, Math.round((motionScore / MOTION_LIVENESS_THRESHOLD) * 100))}%`}
+                        </span>
+                      ) : (
+                        <span />
+                      )}
+                      <button
+                        type="button"
+                        disabled={processing}
+                        onClick={() => void startCamera()}
+                        title="Muat ulang kamera"
+                        className="p-1.5 rounded-full bg-black/60 border border-white/20 text-white hover:bg-black/80 transition-colors cursor-pointer disabled:opacity-50"
                       >
-                        {livenessPassed ? 'Keaktifan OK' : `Gerak: ${Math.min(100, Math.round((motionScore / MOTION_LIVENESS_THRESHOLD) * 100))}%`}
-                      </span>
+                        <RefreshCw size={12} />
+                      </button>
                     </div>
                   )}
                 </div>

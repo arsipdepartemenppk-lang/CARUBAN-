@@ -595,6 +595,7 @@ export function buildMarketplaceStoreGroups(
     codAreas?: string;
     localDeliveryFee?: number;
     roadshowEnabled?: boolean;
+    hidden?: boolean;
     description?: string;
   }> = []
 ): MarketplaceStoreGroup[] {
@@ -606,6 +607,8 @@ export function buildMarketplaceStoreGroups(
       fsItems: MarketplaceItem[];
     }
   >();
+  const hiddenOfficialSlugs = new Set<string>();
+  const hiddenStoreIds = new Set<string>();
 
   // 0) Seed groups from unified Firestore stores/{storeId} documents
   for (const storeDoc of firestoreStores) {
@@ -614,6 +617,11 @@ export function buildMarketplaceStoreGroups(
       storeName: storeDoc.name,
       storeUrl: storeDoc.websiteUrl,
     });
+    if (storeDoc.hidden) {
+      hiddenStoreIds.add(storeDoc.id);
+      if (officialDef) hiddenOfficialSlugs.add(officialDef.profile.slug);
+      continue;
+    }
     const correctedName = officialDef
       ? officialDef.profile.name
       : normalizeStoreNameSpelling(storeDoc.name);
@@ -634,6 +642,8 @@ export function buildMarketplaceStoreGroups(
       storeName: raw.storeName || raw.pimpinanName,
       storeUrl: raw.storeUrl,
     });
+    if (officialDef && hiddenOfficialSlugs.has(officialDef.profile.slug)) continue;
+    if (raw.storeId && hiddenStoreIds.has(raw.storeId)) continue;
     const correctedStoreName = officialDef
       ? officialDef.profile.name
       : normalizeStoreNameSpelling(raw.storeName || raw.pimpinanName);
@@ -670,8 +680,9 @@ export function buildMarketplaceStoreGroups(
     }
   }
 
-  // 2) Ensure every official store (e.g. Rice Bowl Syifaudin) always exists with its full catalog
+  // 2) Ensure every official store (e.g. Rice Bowl Syifaudin) always exists with its full catalog unless hidden/deleted
   for (const def of OFFICIAL_MARKETPLACE_STORES) {
+    if (hiddenOfficialSlugs.has(def.profile.slug)) continue;
     const key = `official:${def.profile.slug}`;
     if (!groupsByKey.has(key)) {
       groupsByKey.set(key, { officialDef: def, fsItems: [] });

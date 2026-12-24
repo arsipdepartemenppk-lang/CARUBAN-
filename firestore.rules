@@ -2347,7 +2347,7 @@ service cloud.firestore {
                'orderSystem', 'websiteUrl', 'lastSyncedAt',
                'sellerUid', 'sellerName', 'tingkat', 'banom', 'category',
                'deliveryOptions', 'supportsCod', 'codMaxAmount', 'codAreas',
-               'localDeliveryFee', 'roadshowEnabled',
+               'localDeliveryFee', 'roadshowEnabled', 'hidden',
                'description', 'createdAt', 'updatedAt'
              ]) &&
              (!('slug' in data) || (data.slug is string && data.slug.size() <= 80)) &&
@@ -2374,10 +2374,11 @@ service cloud.firestore {
              (!('codAreas' in data) || (data.codAreas is string && data.codAreas.size() <= 300)) &&
              (!('localDeliveryFee' in data) || (data.localDeliveryFee is number && data.localDeliveryFee >= 0 && data.localDeliveryFee <= 5000000)) &&
              (!('roadshowEnabled' in data) || data.roadshowEnabled is bool) &&
+             (!('hidden' in data) || data.hidden is bool) &&
              (!('description' in data) || (data.description is string && data.description.size() <= 800)) &&
              (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 64)) &&
              (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64)) &&
-             data.size() <= 27;
+             data.size() <= 28;
     }
 
     function isValidStoreItem(data) {

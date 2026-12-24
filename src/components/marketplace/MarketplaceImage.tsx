@@ -294,6 +294,34 @@ export function primeStorePreviewCache(url: string, data: StorePreviewData): voi
   persistPreviewToCache(normalized, data);
 }
 
+export function invalidateStorePreviewCache(url?: string): void {
+  if (!url) {
+    previewCache.clear();
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        window.localStorage.removeItem(PREVIEW_STORAGE_KEY);
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return;
+  }
+  const normalized = normalizeStoreInputUrl(url);
+  if (!normalized) return;
+  previewCache.delete(normalized);
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const map = readPersistedPreviewMap();
+      if (normalized in map) {
+        delete map[normalized];
+        window.localStorage.setItem(PREVIEW_STORAGE_KEY, JSON.stringify(map));
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export async function fetchStorePreviewCached(
   rawUrl: string,
   forceRefresh = false

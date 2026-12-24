@@ -287,7 +287,16 @@ export const AdminUserManagement: React.FC = () => {
     setIsPromotingSyifaudin(true);
 
     try {
-      const existing = users.find(u => (u.email || '').toLowerCase().trim() === emailToUse);
+      let existing = users.find(u => (u.email || '').toLowerCase().trim() === emailToUse);
+      if (!existing) {
+        const snap = await getDocs(
+          query(collection(db, 'users'), where('email', '==', emailToUse), limit(1))
+        );
+        if (!snap.empty) {
+          const d = snap.docs[0];
+          existing = { id: d.id, ...(d.data() as Omit<AppUser, 'id'>) };
+        }
+      }
 
       if (existing) {
         const nextRole: Role = existing.role === 'developer' ? 'developer' : 'admin';
@@ -653,22 +662,34 @@ export const AdminUserManagement: React.FC = () => {
             />
           </div>
 
-          <div className="flex items-center gap-1.5 p-1 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] shrink-0">
-            {(['Semua', 'IPNU', 'IPPNU'] as const).map((b) => (
-              <button
-                key={b}
-                type="button"
-                onClick={() => setBanomFilter(b)}
-                className={cn(
-                  'px-3 py-1.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap',
-                  banomFilter === b
-                    ? 'bg-emerald-600 text-white'
-                    : 'text-[var(--text-muted)] hover:text-[var(--text-main)]'
-                )}
-              >
-                {b === 'Semua' ? 'Semua Banom' : b}
-              </button>
-            ))}
+          <div className="flex items-center gap-2 shrink-0">
+            <div className="flex items-center gap-1.5 p-1 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] shrink-0">
+              {(['Semua', 'IPNU', 'IPPNU'] as const).map((b) => (
+                <button
+                  key={b}
+                  type="button"
+                  onClick={() => setBanomFilter(b)}
+                  className={cn(
+                    'px-3 py-1.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap',
+                    banomFilter === b
+                      ? 'bg-emerald-600 text-white'
+                      : 'text-[var(--text-muted)] hover:text-[var(--text-main)]'
+                  )}
+                >
+                  {b === 'Semua' ? 'Semua Banom' : b}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={() => void loadUsersPage(true)}
+              disabled={loading}
+              title="Muat ulang daftar pengguna langsung dari database"
+              className="h-9 px-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] hover:border-emerald-500/40 text-xs font-bold text-[var(--text-main)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw size={13} className={loading ? 'animate-spin' : ''} />
+              <span className="hidden sm:inline">Refresh</span>
+            </button>
           </div>
         </div>
 
@@ -907,7 +928,12 @@ export const AdminUserManagement: React.FC = () => {
       </div>
     </div>
   ) : activeTab === 'security' ? (
-    <SecurityHealthCheck users={users} currentUser={currentUser} currentRole={currentRole} />
+    <SecurityHealthCheck
+      users={users}
+      currentUser={currentUser}
+      currentRole={currentRole}
+      onRefreshUsers={() => void loadUsersPage(true)}
+    />
   ) : (
     <AdminModerationPanel users={users} />
   )}

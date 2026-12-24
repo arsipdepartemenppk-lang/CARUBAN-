@@ -1211,9 +1211,9 @@ export const MarketplaceStoreFormModal: React.FC<MarketplaceStoreFormModalProps>
       const isEdit = Boolean(editingItem);
       const payload = buildSanitizedPayload(undefined, isEdit);
 
-      if (editingItem) {
+      if (editingItem && !editingItem.isCatalogSeed && !editingItem.id.startsWith('seed-')) {
         await updateDoc(doc(db, 'marketplace_items', editingItem.id), payload);
-      } else {
+      } else if (!editingItem) {
         await addDoc(collection(db, 'marketplace_items'), payload);
       }
 
@@ -1251,8 +1251,10 @@ export const MarketplaceStoreFormModal: React.FC<MarketplaceStoreFormModalProps>
             whatsapp: waClean,
             orderSystem: form.orderSystem,
             websiteUrl: form.storeUrl.trim(),
-            sellerUid:
-              hydratedStoreSellerUidRef.current || (editingItem ? editingItem.sellerUid : user.uid),
+            sellerUid: hydratedStoreExistsRef.current
+              ? hydratedStoreSellerUidRef.current ||
+                (editingItem && !editingItem.isCatalogSeed ? editingItem.sellerUid : user.uid)
+              : user.uid,
             sellerName,
             tingkat: form.tingkat,
             banom: form.banom,

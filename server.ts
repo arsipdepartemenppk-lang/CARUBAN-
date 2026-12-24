@@ -283,12 +283,14 @@ async function startServer() {
     }
   });
 
-  setInterval(() => {
+  const persistWafStats = () => {
     const data = waf.getPersistenceData();
     Object.entries(data).forEach(([key, value]) => {
       db.run('INSERT OR REPLACE INTO security_stats (key, value) VALUES (?, ?)', [key, value]);
     });
-  }, 5 * 60 * 1000);
+  };
+
+  setInterval(persistWafStats, 5 * 60 * 1000);
 
   // --- Web Application Firewall (WAF) Management & Audit API (Admin-only) ---
   app.get('/api/security/waf-stats', requireAdmin, (_req, res) => {
@@ -299,34 +301,52 @@ async function startServer() {
     const { mode } = req.body || {};
     if (mode && ['normal', 'high_alert', 'under_attack'].includes(mode)) {
       waf.setDefenseMode(mode);
-      return res.json({ success: true, mode: waf.defenseMode });
+      return res.json({ success: true, mode: waf.defenseMode, stats: waf.getStats() });
     }
-    res.status(400).json({ error: 'Invalid mode. Allowed: normal, high_alert, under_attack' });
+    res.status(400).json({ error: 'Mode tidak valid. Pilihan: normal, high_alert, under_attack' });
+  });
+
+  app.post('/api/security/ban-ip', requireAdmin, (req, res) => {
+    const rawIp = String(req.body?.ip || '').trim();
+    const rawReason = String(req.body?.reason || 'Pemblokiran manual oleh administrator')
+      .replace(/[\r\n\t<>]/g, ' ')
+      .trim()
+      .slice(0, 180);
+    const durationMinutes = Math.min(1440, Math.max(1, Math.round(Number(req.body?.durationMinutes) || 60)));
+
+    const isIpv4 = /^(\d{1,3}\.){3}\d{1,3}$/.test(rawIp) &&
+      rawIp.split('.').every((octet) => Number(octet) >= 0 && Number(octet) <= 255);
+    const isIpv6 = /^[0-9a-fA-F:]{2,45}$/.test(rawIp) && rawIp.includes(':');
+    if (!isIpv4 && !isIpv6) {
+      return res.status(400).json({ error: 'Format alamat IP tidak valid (contoh: 203.0.113.10).' });
+    }
+    if (rawIp === '127.0.0.1' || rawIp === '::1') {
+      return res.status(400).json({ error: 'Alamat IP loopback server tidak dapat diblokir.' });
+    }
+
+    waf.banIp(rawIp, rawReason || 'Pemblokiran manual oleh administrator', durationMinutes * 60 * 1000);
+    waf.recordAttack(
+      rawIp,
+      '/admin/manual-ban',
+      'ADMIN',
+      `MANUAL_BAN: ${rawReason || 'Pemblokiran manual oleh administrator'}`,
+      'Admin Security Panel',
+      'MEDIUM'
+    );
+    persistWafStats();
+    return res.json({ success: true, ip: rawIp, durationMinutes, stats: waf.getStats() });
   });
 
   app.post('/api/security/unban-ip', requireAdmin, (req, res) => {
     const { ip } = req.body || {};
     if (!ip || typeof ip !== 'string') return res.status(400).json({ error: 'Missing IP' });
     const success = waf.unbanIp(ip.trim());
-    res.json({ success, ip: ip.trim() });
+    res.json({ success, ip: ip.trim(), stats: waf.getStats() });
   });
 
-  app.post('/api/security/simulate-mitigation', requireAdmin, (req, res) => {
-    const { attackType = 'HTTP_FLOOD', count = 1000 } = req.body || {};
-    const safeCount = Math.min(Math.max(Number(count) || 500, 1), 50000);
-    waf.totalAttacksBlocked += safeCount;
-    if (attackType === 'HTTP_FLOOD') waf.totalFloodAttempts += safeCount;
-    if (attackType === 'SCANNER_PROBE') waf.totalScannerProbes += safeCount;
-    if (attackType === 'BRUTE_FORCE') waf.totalBruteForceBlocked += safeCount;
-
-    waf.recordAttack(
-      `185.${Math.floor(Math.random() * 255)}.${Math.floor(Math.random() * 255)}.${Math.floor(Math.random() * 255)}`,
-      '/api/auth/login-probe',
-      'POST',
-      `Simulated ${attackType} wave mitigation`,
-      'Mozilla/5.0 (Bot-Attack-Simulation)',
-      'HIGH'
-    );
+  app.post('/api/security/reset-stats', requireAdmin, (_req, res) => {
+    waf.resetCounters();
+    persistWafStats();
     res.json({ success: true, stats: waf.getStats() });
   });
 

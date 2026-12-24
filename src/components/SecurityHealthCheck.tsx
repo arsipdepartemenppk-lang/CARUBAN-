@@ -53,10 +53,14 @@ export const SecurityHealthCheck: React.FC<SecurityHealthCheckProps> = ({
   const [generatedPassword, setGeneratedPassword] = useState('');
   const [copiedPassword, setCopiedPassword] = useState(false);
 
-  // WAF & Cyber Defense State
+  // WAF & Cyber Defense State (live server telemetry)
   const [wafStats, setWafStats] = useState<any>(null);
   const [loadingWaf, setLoadingWaf] = useState(false);
-  const [isSimulating, setIsSimulating] = useState(false);
+  const [isResettingStats, setIsResettingStats] = useState(false);
+  const [isBanningIp, setIsBanningIp] = useState(false);
+  const [manualBanIp, setManualBanIp] = useState('');
+  const [manualBanReason, setManualBanReason] = useState('');
+  const [manualBanMinutes, setManualBanMinutes] = useState('60');
 
   // Active Security Integrity Scan State
   const [isScanning, setIsScanning] = useState(false);
@@ -106,15 +110,16 @@ export const SecurityHealthCheck: React.FC<SecurityHealthCheckProps> = ({
 
   const handleRunIntegrityCheck = async () => {
     setIsScanning(true);
-    // Simulate deep database traversal/analysis time
-    await new Promise(r => setTimeout(r, 2500));
-    
     try {
-      const result = await runSecurityIntegrityCheck(users, auditLogs);
+      const [result] = await Promise.all([
+        runSecurityIntegrityCheck(users, auditLogs),
+        fetchWafStats(),
+        fetchIntegrationsStatus(),
+      ]);
       setScanResult(result);
       setShowScanResult(true);
       showToast('Pemindaian integritas keamanan selesai. Skor telah diperbarui.', 'success');
-      
+
       await logSecurityAudit({
         action: 'DEEP_SECURITY_SCAN_EXECUTED',
         module: 'SecurityHealth',
@@ -122,7 +127,7 @@ export const SecurityHealthCheck: React.FC<SecurityHealthCheckProps> = ({
         role: currentRole || 'admin',
         reason: `Administrator menjalankan pemindaian integritas sistem menyeluruh. Skor: ${result.score}/100.`
       });
-    } catch (err) {
+    } catch {
       showToast('Gagal menjalankan pemindaian sistem.', 'error');
     } finally {
       setIsScanning(false);
@@ -173,22 +178,68 @@ export const SecurityHealthCheck: React.FC<SecurityHealthCheckProps> = ({
     }
   };
 
-  const handleSimulateMitigation = async () => {
-    setIsSimulating(true);
+  const handleResetWafStats = async () => {
+    setIsResettingStats(true);
     try {
-      const res = await authFetch('/api/security/simulate-mitigation', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ attackType: 'HTTP_FLOOD', count: 3200 })
-      });
-      if (res.ok) {
-        showToast('Simulasi serangan siber 3.200+ request berhasil dicegah & dimitigasi oleh WAF Shield!', 'success');
-        fetchWafStats();
+      const res = await authFetch('/api/security/reset-stats', { method: 'POST' });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        if (data.stats) setWafStats(data.stats);
+        else await fetchWafStats();
+        showToast('Counter statistik WAF berhasil di-reset ke 0.', 'success');
+      } else {
+        showToast(data?.error || 'Gagal me-reset statistik WAF.', 'error');
       }
     } catch {
-      showToast('Gagal menjalankan simulasi', 'error');
+      showToast('Gagal me-reset statistik WAF.', 'error');
     } finally {
-      setIsSimulating(false);
+      setIsResettingStats(false);
+    }
+  };
+
+  const handleManualBanIp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const ip = manualBanIp.trim();
+    if (!ip) {
+      showToast('Masukkan alamat IP yang ingin diblokir.', 'info');
+      return;
+    }
+    setIsBanningIp(true);
+    try {
+      const res = await authFetch('/api/security/ban-ip', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ip,
+          reason: manualBanReason.trim() || 'Pemblokiran manual oleh administrator',
+          durationMinutes: Number(manualBanMinutes) || 60,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        if (data.stats) setWafStats(data.stats);
+        else await fetchWafStats();
+        setManualBanIp('');
+        setManualBanReason('');
+        showToast(`IP ${ip} berhasil diblokir selama ${data.durationMinutes || 60} menit.`, 'success');
+      } else {
+        showToast(data?.error || 'Gagal memblokir alamat IP.', 'error');
+      }
+    } catch {
+      showToast('Gagal terhubung ke server WAF.', 'error');
+    } finally {
+      setIsBanningIp(false);
+    }
+  };
+
+  const handleRefreshTelemetry = async () => {
+    setLoadingWaf(true);
+    try {
+      await Promise.all([fetchWafStats(), fetchIntegrationsStatus()]);
+      onRefreshUsers?.();
+      showToast('Telemetri keamanan diperbarui dari server.', 'success');
+    } finally {
+      setLoadingWaf(false);
     }
   };
 
@@ -199,9 +250,11 @@ export const SecurityHealthCheck: React.FC<SecurityHealthCheckProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ ip })
       });
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
+        if (data.stats) setWafStats(data.stats);
+        else await fetchWafStats();
         showToast(`IP ${ip} berhasil dipulihkan dari daftar blokir`, 'success');
-        fetchWafStats();
       }
     } catch {
       showToast('Gagal memulihkan IP', 'error');
@@ -609,7 +662,7 @@ export const SecurityHealthCheck: React.FC<SecurityHealthCheckProps> = ({
         </div>
       </div>
 
-      {/* WAF CYBER DEFENSE & 200K+ ATTACK MITIGATION CENTER */}
+      {/* WAF CYBER DEFENSE & LIVE TELEMETRY CENTER */}
       <div className="bg-gradient-to-br from-rose-950/40 via-zinc-950 to-[var(--bg-card)] border-2 border-rose-500/30 rounded-3xl p-6 shadow-2xl relative overflow-hidden space-y-6">
         <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-6 relative z-10 border-b border-rose-500/20 pb-5">
           <div className="space-y-2 max-w-2xl">
@@ -619,7 +672,7 @@ export const SecurityHealthCheck: React.FC<SecurityHealthCheckProps> = ({
               </span>
               <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 flex items-center gap-1">
                 <span className="w-2 h-2 rounded-full bg-emerald-400" />
-                Mitigasi Serangan 200K+ Aktif
+                Pemantauan Real-Time Aktif
               </span>
               <span className={cn(
                 "px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider border",
@@ -629,48 +682,55 @@ export const SecurityHealthCheck: React.FC<SecurityHealthCheckProps> = ({
                   ? "bg-amber-500/20 text-amber-300 border-amber-500/40"
                   : "bg-blue-500/20 text-blue-300 border-blue-500/40"
               )}>
-                Mode: {wafStats?.defenseMode === 'under_attack' ? 'MAXIMUM UNDER ATTACK SHIELD' : (wafStats?.defenseMode || 'HIGH_ALERT').toUpperCase()}
+                Mode: {wafStats?.defenseMode === 'under_attack' ? 'UNDER ATTACK SHIELD' : (wafStats?.defenseMode || 'HIGH_ALERT').toUpperCase()}
               </span>
             </div>
 
             <h2 className="text-xl md:text-2xl font-black text-white tracking-tight flex items-center gap-2.5">
               <ShieldAlert className="text-rose-400 shrink-0" size={24} />
-              Pusat Mitigasi Serangan Siber & Anti-DDoS 200K+
+              Pusat Keamanan Server &amp; WAF (Real-Time)
             </h2>
             <p className="text-xs md:text-sm text-zinc-300 leading-relaxed">
-              Sistem perlindungan proaktif yang memfilter trafik berbahaya secara real-time, menolak banjir request (HTTP Flood/DDoS), memblokir bot scanner otomatis, dan mengunci upaya <em>credential stuffing</em>/<em>brute-force</em> pada server Caruban Core.
+              Seluruh angka di bawah berasal langsung dari middleware WAF server Caruban Core yang memfilter request berbahaya, membatasi banjir trafik (rate-limit), dan mengelola blokir IP aktif.
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5 w-full lg:w-auto">
-            <button
-              onClick={() => handleToggleShield(
-                wafStats?.defenseMode === 'under_attack' ? 'high_alert' : 'under_attack'
-              )}
+          <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto">
+            <select
+              value={wafStats?.defenseMode || 'high_alert'}
               disabled={loadingWaf}
-              className={cn(
-                "px-4 py-2.5 rounded-2xl font-black text-xs uppercase tracking-wider shadow-lg transition-all active:scale-95 flex items-center gap-2",
-                wafStats?.defenseMode === 'under_attack'
-                  ? "bg-amber-500 hover:bg-amber-400 text-black shadow-amber-500/30"
-                  : "bg-rose-600 hover:bg-rose-500 text-white shadow-rose-600/30"
-              )}
+              onChange={(e) => void handleToggleShield(e.target.value as 'normal' | 'high_alert' | 'under_attack')}
+              aria-label="Mode Pertahanan WAF"
+              className="h-10 px-3 rounded-2xl bg-zinc-900 border border-zinc-700 text-white text-xs font-bold focus:outline-none focus:ring-2 focus:ring-rose-500/50 cursor-pointer disabled:opacity-50"
             >
-              <Shield size={16} />
-              {wafStats?.defenseMode === 'under_attack' ? 'Kembali ke Mode High Alert' : 'Aktifkan Mode Darurat Serangan'}
+              <option value="normal">Mode: Normal</option>
+              <option value="high_alert">Mode: High Alert</option>
+              <option value="under_attack">Mode: Under Attack</option>
+            </select>
+
+            <button
+              type="button"
+              onClick={() => void handleRefreshTelemetry()}
+              disabled={loadingWaf}
+              className="h-10 px-4 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs uppercase tracking-wider active:scale-95 transition-all flex items-center gap-2 cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw size={14} className={loadingWaf ? 'animate-spin' : ''} />
+              Refresh
             </button>
 
             <button
-              onClick={handleSimulateMitigation}
-              disabled={isSimulating}
-              className="px-4 py-2.5 rounded-2xl bg-zinc-800 hover:bg-zinc-700 text-white font-bold text-xs uppercase tracking-wider border border-zinc-700 active:scale-95 transition-all flex items-center gap-2"
+              type="button"
+              onClick={() => void handleResetWafStats()}
+              disabled={isResettingStats}
+              className="h-10 px-4 rounded-2xl bg-zinc-800 hover:bg-zinc-700 text-white font-bold text-xs uppercase tracking-wider border border-zinc-700 active:scale-95 transition-all flex items-center gap-2 cursor-pointer disabled:opacity-50"
             >
-              {isSimulating ? <RefreshCw size={14} className="animate-spin" /> : <Activity size={14} />}
-              Uji Simulasi Mitigasi (3.2K Req)
+              {isResettingStats ? <RefreshCw size={14} className="animate-spin" /> : <Activity size={14} />}
+              Reset Counter
             </button>
           </div>
         </div>
 
-        {/* 4 Telemetry Metrics Cards */}
+        {/* 4 Live Telemetry Metrics Cards */}
         <div className="grid grid-cols-2 md:grid-cols-4 gap-3 relative z-10">
           <div className="p-4 rounded-2xl bg-black/50 border border-rose-500/20 space-y-1">
             <div className="flex items-center justify-between text-zinc-400 text-[10px] font-black uppercase">
@@ -678,9 +738,11 @@ export const SecurityHealthCheck: React.FC<SecurityHealthCheckProps> = ({
               <ShieldAlert size={14} className="text-rose-400" />
             </div>
             <div className="text-2xl md:text-3xl font-black text-rose-400 font-mono">
-              {(wafStats?.totalAttacksBlocked || 208450).toLocaleString()}
+              {Number(wafStats?.totalAttacksBlocked ?? 0).toLocaleString('id-ID')}
             </div>
-            <span className="text-[10px] text-zinc-500 block">Termasuk gelombang serangan 200k+</span>
+            <span className="text-[10px] text-zinc-500 block">
+              Dari {Number(wafStats?.totalRequestsHandled ?? 0).toLocaleString('id-ID')} request masuk
+            </span>
           </div>
 
           <div className="p-4 rounded-2xl bg-black/50 border border-rose-500/20 space-y-1">
@@ -689,20 +751,20 @@ export const SecurityHealthCheck: React.FC<SecurityHealthCheckProps> = ({
               <Activity size={14} className="text-amber-400" />
             </div>
             <div className="text-2xl md:text-3xl font-black text-amber-400 font-mono">
-              {(wafStats?.totalFloodAttempts || 194200).toLocaleString()}
+              {Number(wafStats?.totalFloodAttempts ?? 0).toLocaleString('id-ID')}
             </div>
             <span className="text-[10px] text-zinc-500 block">Ditolak via Sliding-Window Rate Limit</span>
           </div>
 
           <div className="p-4 rounded-2xl bg-black/50 border border-rose-500/20 space-y-1">
             <div className="flex items-center justify-between text-zinc-400 text-[10px] font-black uppercase">
-              <span>Scanner & Probes Terblokir</span>
+              <span>Scanner &amp; Probes Terblokir</span>
               <Globe size={14} className="text-blue-400" />
             </div>
             <div className="text-2xl md:text-3xl font-black text-blue-400 font-mono">
-              {(wafStats?.totalScannerProbes || 11340).toLocaleString()}
+              {Number(wafStats?.totalScannerProbes ?? 0).toLocaleString('id-ID')}
             </div>
-            <span className="text-[10px] text-zinc-500 block">Bot, sqlmap, nikto & path exploit</span>
+            <span className="text-[10px] text-zinc-500 block">Bot, sqlmap, nikto &amp; path exploit</span>
           </div>
 
           <div className="p-4 rounded-2xl bg-black/50 border border-rose-500/20 space-y-1">
@@ -711,27 +773,62 @@ export const SecurityHealthCheck: React.FC<SecurityHealthCheckProps> = ({
               <Ban size={14} className="text-emerald-400" />
             </div>
             <div className="text-2xl md:text-3xl font-black text-emerald-400 font-mono">
-              {(wafStats?.totalBruteForceBlocked || 2910).toLocaleString()}
+              {Number(wafStats?.totalBruteForceBlocked ?? 0).toLocaleString('id-ID')}
             </div>
-            <span className="text-[10px] text-zinc-500 block">Terkunci otomatis via client/server guard</span>
+            <span className="text-[10px] text-zinc-500 block">Terkunci otomatis via server guard</span>
           </div>
         </div>
 
-        {/* IP Blacklist & Threat Defense Status */}
-        <div className="p-4 rounded-2xl bg-black/40 border border-rose-500/20 relative z-10 space-y-3">
+        {/* IP Blacklist & Manual Ban Control */}
+        <div className="p-4 rounded-2xl bg-black/40 border border-rose-500/20 relative z-10 space-y-4">
           <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <span className="text-xs font-black uppercase text-rose-400 flex items-center gap-1.5">
-                <Ban size={14} /> Daftar IP Terblokir Otomatis (Dynamic IP Banlist)
+                <Ban size={14} /> Daftar IP Terblokir (Dynamic IP Banlist)
               </span>
               <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-rose-500/20 text-rose-300">
                 {wafStats?.bannedIpsCount || 0} IP Terisolasi
               </span>
             </div>
             <span className="text-[11px] text-zinc-400">
-              IP yang melebihi batas request otomatis dikarantina selama 15 menit.
+              Blokir otomatis maupun manual langsung diterapkan pada server.
             </span>
           </div>
+
+          <form onSubmit={handleManualBanIp} className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+            <input
+              type="text"
+              value={manualBanIp}
+              onChange={(e) => setManualBanIp(e.target.value)}
+              placeholder="Alamat IP (mis. 203.0.113.10)"
+              className="sm:col-span-3 h-9 px-3 rounded-xl bg-zinc-900 border border-zinc-700 text-xs text-white placeholder-zinc-500 font-mono focus:outline-none focus:ring-2 focus:ring-rose-500/50"
+            />
+            <input
+              type="text"
+              value={manualBanReason}
+              onChange={(e) => setManualBanReason(e.target.value)}
+              placeholder="Alasan pemblokiran..."
+              className="sm:col-span-5 h-9 px-3 rounded-xl bg-zinc-900 border border-zinc-700 text-xs text-white placeholder-zinc-500 focus:outline-none focus:ring-2 focus:ring-rose-500/50"
+            />
+            <select
+              value={manualBanMinutes}
+              onChange={(e) => setManualBanMinutes(e.target.value)}
+              className="sm:col-span-2 h-9 px-2 rounded-xl bg-zinc-900 border border-zinc-700 text-xs text-white focus:outline-none"
+            >
+              <option value="15">15 Menit</option>
+              <option value="60">1 Jam</option>
+              <option value="360">6 Jam</option>
+              <option value="1440">24 Jam</option>
+            </select>
+            <button
+              type="submit"
+              disabled={isBanningIp}
+              className="sm:col-span-2 h-9 px-3 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+            >
+              <Ban size={13} />
+              <span>{isBanningIp ? 'Memblokir...' : 'Blokir IP'}</span>
+            </button>
+          </form>
 
           {wafStats?.bannedIpsList && wafStats.bannedIpsList.length > 0 ? (
             <div className="overflow-x-auto">
@@ -754,8 +851,9 @@ export const SecurityHealthCheck: React.FC<SecurityHealthCheckProps> = ({
                       <td className="py-2 text-zinc-400">{ban.expiresInSeconds} detik</td>
                       <td className="py-2 text-right">
                         <button
-                          onClick={() => handleUnbanIp(ban.ip)}
-                          className="px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 font-bold text-[10px] transition-all"
+                          type="button"
+                          onClick={() => void handleUnbanIp(ban.ip)}
+                          className="px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 font-bold text-[10px] transition-all cursor-pointer"
                         >
                           Buka Blokir
                         </button>
@@ -769,9 +867,48 @@ export const SecurityHealthCheck: React.FC<SecurityHealthCheckProps> = ({
             <div className="py-3 px-4 rounded-xl bg-zinc-900/60 border border-zinc-800 flex items-center justify-between text-xs text-zinc-400">
               <span className="flex items-center gap-2">
                 <CheckCircle2 size={16} className="text-emerald-400" />
-                Seluruh lalu lintas server saat ini terkendali dalam batas aman WAF. Tidak ada IP anomali yang sedang dikarantina.
+                Tidak ada alamat IP yang sedang diblokir saat ini.
               </span>
-              <span className="text-[10px] text-zinc-500 font-mono">Status: Green (Protected)</span>
+              <span className="text-[10px] text-zinc-500 font-mono">Status: Terkendali</span>
+            </div>
+          )}
+
+          {/* Recent Live Attack Events Log */}
+          {Array.isArray(wafStats?.recentAttackEvents) && wafStats.recentAttackEvents.length > 0 && (
+            <div className="pt-3 border-t border-zinc-800/80 space-y-2">
+              <span className="text-[10px] font-black uppercase tracking-wider text-zinc-400">
+                Kejadian Keamanan Terbaru ({wafStats.recentAttackEvents.length})
+              </span>
+              <div className="overflow-x-auto max-h-48 overflow-y-auto">
+                <table className="w-full text-left text-[11px]">
+                  <thead>
+                    <tr className="border-b border-zinc-800 text-zinc-500">
+                      <th className="py-1.5 font-bold">Waktu</th>
+                      <th className="py-1.5 font-bold">IP</th>
+                      <th className="py-1.5 font-bold">Jalur</th>
+                      <th className="py-1.5 font-bold">Keterangan</th>
+                      <th className="py-1.5 font-bold">Tingkat</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-zinc-800/50 font-mono">
+                    {wafStats.recentAttackEvents.slice(0, 15).map((evt: any) => (
+                      <tr key={evt.id} className="hover:bg-white/5">
+                        <td className="py-1.5 text-zinc-400 whitespace-nowrap">
+                          {new Date(evt.timestamp).toLocaleTimeString('id-ID')}
+                        </td>
+                        <td className="py-1.5 text-rose-300">{evt.ip}</td>
+                        <td className="py-1.5 text-zinc-300 max-w-[160px] truncate">{evt.path}</td>
+                        <td className="py-1.5 text-zinc-300 font-sans">{evt.reason}</td>
+                        <td className="py-1.5">
+                          <span className="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 text-[9px] font-bold">
+                            {evt.severity}
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             </div>
           )}
         </div>
@@ -906,7 +1043,7 @@ export const SecurityHealthCheck: React.FC<SecurityHealthCheckProps> = ({
                     <div className="h-1.5 w-full bg-black/40 rounded-full overflow-hidden">
                       <div 
                         className="h-full bg-emerald-500" 
-                        style={{ width: `${(stats.encrypted / stats.totalScanned) * 100}%` }}
+                        style={{ width: `${stats.totalScanned > 0 ? Math.round((stats.encrypted / stats.totalScanned) * 100) : 0}%` }}
                       />
                     </div>
                   </div>
@@ -962,18 +1099,9 @@ export const SecurityHealthCheck: React.FC<SecurityHealthCheckProps> = ({
             )}
 
             {isScanning && (
-              <div className="space-y-2">
-                <div className="flex items-center justify-between text-[10px] font-bold text-zinc-400">
-                  <span>Mentraversal koleksi Firestore...</span>
-                  <span>45%</span>
-                </div>
-                <div className="h-1.5 w-full bg-black/40 rounded-full overflow-hidden border border-white/5">
-                  <motion.div 
-                    initial={{ width: 0 }}
-                    animate={{ width: '45%' }}
-                    className="h-full bg-teal-500"
-                  />
-                </div>
+              <div className="flex items-center gap-3 p-3 rounded-2xl bg-teal-500/10 border border-teal-500/20 text-xs text-teal-300 font-semibold">
+                <RefreshCw size={15} className="animate-spin shrink-0" />
+                <span>Memeriksa akun pengguna, log audit, status server, dan integrasi secara langsung...</span>
               </div>
             )}
 

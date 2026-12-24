@@ -28,6 +28,8 @@ import {
   ShoppingCart,
   Sparkles,
   Copy,
+  RefreshCw,
+  Loader2,
 } from 'lucide-react';
 import {
   collection,
@@ -57,11 +59,18 @@ import {
   MarketplaceImage,
   StorefrontHomepagePreview,
   extractHostname,
+  invalidateStorePreviewCache,
   looksLikeWebpageUrl,
   normalizeStoreInputUrl,
 } from '../components/marketplace/MarketplaceImage';
 import { StoreLogoAvatar } from '../components/marketplace/StoreLogoAvatar';
-import { fetchUnifiedStoresFromFirestore } from '../services/marketplaceStoreSync';
+import {
+  deleteUnifiedStoreFromFirestore,
+  fetchUnifiedStoresFromFirestore,
+  saveUnifiedStoreToFirestore,
+  slugifyStoreId,
+  syncStoreFromUrl,
+} from '../services/marketplaceStoreSync';
 import {
   buildBidirectionalCheckoutLink,
   buildMarketplaceStoreGroups,
@@ -176,6 +185,9 @@ export default function MarketplacePimpinan() {
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [editingItem, setEditingItem] = useState<MarketplaceItem | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<MarketplaceItem | null>(null);
+  const [deleteStoreTarget, setDeleteStoreTarget] = useState<MarketplaceStoreGroup | null>(null);
+  const [isDeletingStore, setIsDeletingStore] = useState(false);
+  const [refreshingStoreKey, setRefreshingStoreKey] = useState<string | null>(null);
 
   // Payment Gateway & Orders State
   const [activeTab, setActiveTab] = useState<
@@ -212,6 +224,16 @@ export default function MarketplacePimpinan() {
   const [isCheckoutOpen, setIsCheckoutOpen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [pendingDeepLinkNotice, setPendingDeepLinkNotice] = useState<string | null>(null);
+
+  const reloadStores = React.useCallback(async () => {
+    if (!user) return;
+    try {
+      const rows = await fetchUnifiedStoresFromFirestore(50);
+      setFirestoreStores(rows);
+    } catch {
+      // keep previous store list
+    }
+  }, [user]);
 
   useEffect(() => {
     if (!user) {
@@ -1160,6 +1182,194 @@ export default function MarketplacePimpinan() {
     }
   };
 
+  const findStoreDoc = (group: MarketplaceStoreGroup): StoreDocument | undefined =>
+    firestoreStores.find(
+      (s) => (group.storeId && s.id === group.storeId) || s.slug === group.slug
+    );
+
+  const canManageStore = (group: MarketplaceStoreGroup): boolean => {
+    if (!user) return false;
+    if (isAdmin || isDeveloper) return true;
+    const existingDoc = findStoreDoc(group);
+    if (existingDoc?.sellerUid && existingDoc.sellerUid === user.uid) return true;
+    if (group.profile.sellerUid && group.profile.sellerUid === user.uid) return true;
+    return group.items.some((it) => !it.isCatalogSeed && it.sellerUid === user.uid);
+  };
+
+  const openEditStore = (group: MarketplaceStoreGroup) => {
+    const primaryItem =
+      group.items.find((it) => !it.isCatalogSeed) ||
+      group.purchasableItems[0] ||
+      group.items[0];
+    if (primaryItem) {
+      openEditModal(primaryItem);
+      return;
+    }
+    const fallbackSeed: MarketplaceItem = {
+      id: `seed-${group.slug}`,
+      isCatalogSeed: true,
+      storeId: group.storeId || group.slug,
+      storeSlug: group.slug,
+      title: group.profile.name,
+      category: group.profile.category || 'Lainnya',
+      price: 0,
+      unit: 'pcs',
+      status: group.profile.orderSystem === 'PO' ? 'Pre-Order' : 'Tersedia',
+      description: group.profile.description || '',
+      imageUrl: group.profile.bannerUrl || group.profile.coverImageUrl || '',
+      storeUrl: group.profile.storeUrl || '',
+      storeMode: group.profile.storeUrl ? 'link' : 'manual',
+      storeName: group.profile.name,
+      storeAddress: group.profile.address || group.profile.location || '',
+      storeHours: group.profile.hours || '',
+      deliveryOptions: group.profile.deliveryOptions || [],
+      sellerUid: group.profile.sellerUid || user?.uid || '',
+      sellerName: group.profile.sellerName || userData?.displayName || user?.displayName || 'Admin',
+      pimpinanName: group.profile.pimpinanName || group.profile.commissionOrigin || '',
+      tingkat: group.profile.tingkat || 'PC',
+      banom: group.profile.banom || 'Bersama',
+      whatsapp: group.profile.whatsapp || '',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    openEditModal(fallbackSeed);
+  };
+
+  const handleRefreshStore = async (group: MarketplaceStoreGroup) => {
+    if (!user) return;
+    if (!canManageStore(group)) {
+      showToast('Hanya pemilik toko atau admin/developer yang dapat menyinkronkan toko.', 'error');
+      return;
+    }
+    const rawUrl = (group.profile.storeUrl || '').trim();
+    if (!rawUrl || !isSafeHttpUrl(rawUrl)) {
+      showToast('Toko ini belum terhubung dengan URL website toko online.', 'info');
+      return;
+    }
+    setRefreshingStoreKey(group.key);
+    try {
+      invalidateStorePreviewCache(rawUrl);
+      const synced = await syncStoreFromUrl(rawUrl, { forceRefresh: true });
+      const existingDoc = findStoreDoc(group);
+      const targetStoreId = existingDoc?.id || group.storeId || slugifyStoreId(group.slug || group.profile.name);
+      await saveUnifiedStoreToFirestore({
+        storeId: targetStoreId,
+        preserveCreatedAt: Boolean(existingDoc),
+        store: {
+          slug: existingDoc?.slug || group.slug || slugifyStoreId(synced.name || group.profile.name),
+          name: synced.name || group.profile.name,
+          logoUrl: synced.logoUrl || group.profile.logoUrl || '',
+          bannerUrl: synced.bannerUrl || group.profile.bannerUrl || '',
+          commissionOrigin: group.profile.commissionOrigin || 'PC IPNU IPPNU Kab. Cirebon',
+          location: synced.location || group.profile.location || 'Kabupaten Cirebon',
+          address: synced.address || group.profile.address || '',
+          openHours: synced.openHours || group.profile.hours || 'Hubungi Penjual',
+          hoursNote: group.profile.hoursNote || '',
+          whatsapp: synced.whatsapp || group.profile.whatsapp || '',
+          orderSystem: synced.orderSystem || group.profile.orderSystem || 'Ready',
+          websiteUrl: synced.sourceUrl || rawUrl,
+          sellerUid: existingDoc ? existingDoc.sellerUid : user.uid,
+          sellerName:
+            existingDoc?.sellerName ||
+            group.profile.sellerName ||
+            userData?.displayName ||
+            user.displayName ||
+            'Pengurus',
+          tingkat: group.profile.tingkat || 'PC',
+          banom: group.profile.banom || 'Bersama',
+          category: synced.category || group.profile.category || 'Lainnya',
+          deliveryOptions: group.profile.deliveryOptions || [],
+          supportsCod: group.profile.supportsCod ?? true,
+          codMaxAmount: group.profile.codMaxAmount ?? 0,
+          codAreas: group.profile.codAreas || '',
+          localDeliveryFee: group.profile.localDeliveryFee ?? 0,
+          roadshowEnabled: group.profile.roadshowEnabled ?? false,
+          hidden: false,
+          description: synced.description || group.profile.description || '',
+        },
+        items: synced.items,
+        promos: synced.promos,
+      });
+      await reloadStores();
+      showToast(
+        `Toko ${group.profile.name} berhasil di-refresh dari website (${synced.items.length} menu).`,
+        'success'
+      );
+    } catch (err: any) {
+      showToast(err?.message || 'Gagal me-refresh toko dari website.', 'error');
+    } finally {
+      setRefreshingStoreKey(null);
+    }
+  };
+
+  const handleConfirmDeleteStore = async () => {
+    if (!deleteStoreTarget || !user) return;
+    if (!canManageStore(deleteStoreTarget)) {
+      showToast('Anda tidak memiliki izin untuk menghapus toko ini.', 'error');
+      setDeleteStoreTarget(null);
+      return;
+    }
+    setIsDeletingStore(true);
+    try {
+      const existingDoc = findStoreDoc(deleteStoreTarget);
+      const targetStoreId = existingDoc?.id || deleteStoreTarget.storeId || deleteStoreTarget.slug;
+      const realItemIds = deleteStoreTarget.items
+        .filter((it) => !it.isCatalogSeed && !it.id.startsWith('seed-'))
+        .map((it) => it.id);
+      const shouldMarkHidden = deleteStoreTarget.isOfficialStore;
+
+      await deleteUnifiedStoreFromFirestore({
+        storeId: existingDoc || shouldMarkHidden ? targetStoreId : undefined,
+        marketplaceItemIds: realItemIds,
+        markHidden: shouldMarkHidden
+          ? {
+              store: {
+                slug: deleteStoreTarget.slug,
+                name: deleteStoreTarget.profile.name,
+                logoUrl: deleteStoreTarget.profile.logoUrl || '',
+                commissionOrigin:
+                  deleteStoreTarget.profile.commissionOrigin || 'PC IPNU IPPNU Kab. Cirebon',
+                location: deleteStoreTarget.profile.location || 'Kabupaten Cirebon',
+                openHours: deleteStoreTarget.profile.hours || 'Hubungi Penjual',
+                whatsapp: deleteStoreTarget.profile.whatsapp || '',
+                orderSystem: deleteStoreTarget.profile.orderSystem || 'Ready',
+                websiteUrl: deleteStoreTarget.profile.storeUrl || '',
+                sellerUid: existingDoc ? existingDoc.sellerUid : user.uid,
+                sellerName:
+                  existingDoc?.sellerName ||
+                  deleteStoreTarget.profile.sellerName ||
+                  userData?.displayName ||
+                  user.displayName ||
+                  'Admin',
+                tingkat: deleteStoreTarget.profile.tingkat || 'PC',
+                banom: deleteStoreTarget.profile.banom || 'Bersama',
+                category: deleteStoreTarget.profile.category || 'Lainnya',
+                hidden: true,
+              },
+            }
+          : undefined,
+      });
+
+      if (deleteStoreTarget.profile.storeUrl) {
+        invalidateStorePreviewCache(deleteStoreTarget.profile.storeUrl);
+      }
+      await reloadStores();
+      if (
+        activeStoreFilter &&
+        (activeStoreFilter.slug === deleteStoreTarget.slug ||
+          activeStoreFilter.name.toLowerCase() === deleteStoreTarget.profile.name.toLowerCase())
+      ) {
+        setActiveStoreFilter(null);
+      }
+      showToast(`Toko ${deleteStoreTarget.profile.name} berhasil dihapus.`, 'success');
+      setDeleteStoreTarget(null);
+    } catch (err: any) {
+      showToast(err?.message || 'Gagal menghapus toko. Periksa izin akun Anda.', 'error');
+    } finally {
+      setIsDeletingStore(false);
+    }
+  };
+
   const buildOrderUrl = (
     item: MarketplaceItem,
     variant?: MarketplaceProductVariant | null
@@ -1616,30 +1826,68 @@ export default function MarketplacePimpinan() {
                         </a>
                       )}
                       {activeStoreGroup && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const link = buildBidirectionalCheckoutLink({
-                              storeSlug: activeStoreGroup.slug,
-                              itemCode:
-                                activeStoreGroup.paketItems[0]?.code ||
-                                activeStoreGroup.satuanItems[0]?.code,
-                              qty: 1,
-                              promoCode: activeStoreGroup.promos[0]?.code,
-                            });
-                            navigator.clipboard
-                              .writeText(link)
-                              .then(() =>
-                                showToast('Link Checkout 2 Arah berhasil disalin!', 'success')
-                              )
-                              .catch(() => showToast('Gagal menyalin link checkout.', 'error'));
-                          }}
-                          title="Salin link deep-link untuk tombol Checkout via Caruban Core di web toko"
-                          className="h-9 px-3 rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] text-[var(--text-main)] text-xs font-bold inline-flex items-center gap-1.5 hover:border-emerald-500/40 cursor-pointer"
-                        >
-                          <Copy size={13} className="text-emerald-500" />
-                          <span className="hidden sm:inline">Link 2 Arah</span>
-                        </button>
+                        <>
+                          {canManageStore(activeStoreGroup) && (
+                            <>
+                              {activeStoreMeta.storeUrl && isSafeHttpUrl(activeStoreMeta.storeUrl) && (
+                                <button
+                                  type="button"
+                                  disabled={refreshingStoreKey === activeStoreGroup.key}
+                                  onClick={() => void handleRefreshStore(activeStoreGroup)}
+                                  title="Sinkronkan ulang profil & menu dari website toko online"
+                                  className="h-9 px-3 rounded-xl border border-sky-500/30 bg-sky-500/10 text-sky-600 dark:text-sky-400 text-xs font-bold inline-flex items-center gap-1.5 hover:bg-sky-500/20 disabled:opacity-60 cursor-pointer"
+                                >
+                                  {refreshingStoreKey === activeStoreGroup.key ? (
+                                    <Loader2 size={13} className="animate-spin" />
+                                  ) : (
+                                    <RefreshCw size={13} />
+                                  )}
+                                  <span>Refresh Web</span>
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => openEditStore(activeStoreGroup)}
+                                className="h-9 px-3 rounded-xl border border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300 text-xs font-bold inline-flex items-center gap-1.5 hover:bg-amber-500/20 cursor-pointer"
+                              >
+                                <Edit2 size={13} />
+                                <span>Edit Toko</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setDeleteStoreTarget(activeStoreGroup)}
+                                className="h-9 px-3 rounded-xl border border-rose-500/30 bg-rose-500/10 text-rose-600 dark:text-rose-400 text-xs font-bold inline-flex items-center gap-1.5 hover:bg-rose-500/20 cursor-pointer"
+                              >
+                                <Trash2 size={13} />
+                                <span>Hapus Toko</span>
+                              </button>
+                            </>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const link = buildBidirectionalCheckoutLink({
+                                storeSlug: activeStoreGroup.slug,
+                                itemCode:
+                                  activeStoreGroup.paketItems[0]?.code ||
+                                  activeStoreGroup.satuanItems[0]?.code,
+                                qty: 1,
+                                promoCode: activeStoreGroup.promos[0]?.code,
+                              });
+                              navigator.clipboard
+                                .writeText(link)
+                                .then(() =>
+                                  showToast('Link Checkout 2 Arah berhasil disalin!', 'success')
+                                )
+                                .catch(() => showToast('Gagal menyalin link checkout.', 'error'));
+                            }}
+                            title="Salin link deep-link untuk tombol Checkout via Caruban Core di web toko"
+                            className="h-9 px-3 rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] text-[var(--text-main)] text-xs font-bold inline-flex items-center gap-1.5 hover:border-emerald-500/40 cursor-pointer"
+                          >
+                            <Copy size={13} className="text-emerald-500" />
+                            <span className="hidden sm:inline">Link 2 Arah</span>
+                          </button>
+                        </>
                       )}
                       <button
                         type="button"
@@ -2111,6 +2359,42 @@ export default function MarketplacePimpinan() {
                             <MessageCircle size={13} className="text-emerald-500" />
                             <span>WA</span>
                           </a>
+                        )}
+                        {canManageStore(group) && (
+                          <div className="w-full flex flex-wrap items-center gap-1.5 pt-1.5 border-t border-dashed border-[var(--border-main)]">
+                            {group.profile.storeUrl && isSafeHttpUrl(group.profile.storeUrl) && (
+                              <button
+                                type="button"
+                                disabled={refreshingStoreKey === group.key}
+                                onClick={() => void handleRefreshStore(group)}
+                                title="Refresh data toko dari website"
+                                className="h-8 px-2.5 rounded-lg border border-sky-500/30 bg-sky-500/10 text-sky-600 dark:text-sky-400 text-[11px] font-bold inline-flex items-center gap-1 hover:bg-sky-500/20 disabled:opacity-60 cursor-pointer"
+                              >
+                                {refreshingStoreKey === group.key ? (
+                                  <Loader2 size={12} className="animate-spin" />
+                                ) : (
+                                  <RefreshCw size={12} />
+                                )}
+                                <span>Refresh Web</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => openEditStore(group)}
+                              className="h-8 px-2.5 rounded-lg border border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300 text-[11px] font-bold inline-flex items-center gap-1 hover:bg-amber-500/20 cursor-pointer"
+                            >
+                              <Edit2 size={12} />
+                              <span>Edit Toko</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setDeleteStoreTarget(group)}
+                              className="h-8 px-2.5 rounded-lg border border-rose-500/30 bg-rose-500/10 text-rose-600 dark:text-rose-400 text-[11px] font-bold inline-flex items-center gap-1 hover:bg-rose-500/20 cursor-pointer ml-auto"
+                            >
+                              <Trash2 size={12} />
+                              <span>Hapus Toko</span>
+                            </button>
+                          </div>
                         )}
                       </div>
                     </div>
@@ -2753,9 +3037,7 @@ export default function MarketplacePimpinan() {
           setEditingItem(null);
         }}
         onSaved={() => {
-          fetchUnifiedStoresFromFirestore(50)
-            .then((rows) => setFirestoreStores(rows))
-            .catch(() => {});
+          void reloadStores();
         }}
         editingItem={editingItem}
         user={user}
@@ -2793,6 +3075,48 @@ export default function MarketplacePimpinan() {
                 className="h-9 px-4 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold cursor-pointer"
               >
                 Hapus
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Store Confirmation Modal */}
+      {deleteStoreTarget && (
+        <div
+          className="fixed inset-0 z-[60] bg-black/60 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => !isDeletingStore && setDeleteStoreTarget(null)}
+        >
+          <div
+            className="w-full max-w-sm bg-[var(--bg-card)] border border-[var(--border-main)] rounded-2xl p-5 space-y-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 className="text-base font-black">Hapus Toko?</h3>
+            <p className="text-xs text-[var(--text-muted)] leading-relaxed">
+              Toko{' '}
+              <strong className="text-[var(--text-main)]">
+                {deleteStoreTarget.profile.name}
+              </strong>{' '}
+              beserta seluruh produk dan promo yang terhubung akan dihapus dari katalog Marketplace
+              Pimpinan.
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={isDeletingStore}
+                onClick={() => setDeleteStoreTarget(null)}
+                className="h-9 px-4 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-xs font-semibold cursor-pointer disabled:opacity-60"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={isDeletingStore}
+                onClick={() => void handleConfirmDeleteStore()}
+                className="h-9 px-4 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+              >
+                {isDeletingStore && <Loader2 size={13} className="animate-spin" />}
+                <span>{isDeletingStore ? 'Menghapus...' : 'Hapus Toko'}</span>
               </button>
             </div>
           </div>

@@ -32,12 +32,12 @@ class WebApplicationFirewall {
   private bannedIps = new Map<string, BlockedIpRecord>();
   private attackEvents: SecurityAttackEvent[] = [];
 
-  // Global metrics
+  // Global live metrics (initialized at 0; hydrated from persisted SQLite stats)
   public totalRequestsHandled = 0;
-  public totalAttacksBlocked = 208450; // Initialized with baseline including the recent 200k+ attack wave
-  public totalFloodAttempts = 194200;
-  public totalScannerProbes = 11340;
-  public totalBruteForceBlocked = 2910;
+  public totalAttacksBlocked = 0;
+  public totalFloodAttempts = 0;
+  public totalScannerProbes = 0;
+  public totalBruteForceBlocked = 0;
   
   // Defense Mode: 'normal' | 'high_alert' | 'under_attack'
   public defenseMode: 'normal' | 'high_alert' | 'under_attack' = 'high_alert';
@@ -275,11 +275,15 @@ class WebApplicationFirewall {
   }
 
   public loadStats(stats: Record<string, number>): void {
-    if (stats.totalAttacksBlocked !== undefined) this.totalAttacksBlocked = stats.totalAttacksBlocked;
-    if (stats.totalFloodAttempts !== undefined) this.totalFloodAttempts = stats.totalFloodAttempts;
-    if (stats.totalScannerProbes !== undefined) this.totalScannerProbes = stats.totalScannerProbes;
-    if (stats.totalBruteForceBlocked !== undefined) this.totalBruteForceBlocked = stats.totalBruteForceBlocked;
-    if (stats.totalRequestsHandled !== undefined) this.totalRequestsHandled = stats.totalRequestsHandled;
+    const toSafeCount = (v: unknown) => {
+      const n = Number(v);
+      return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 0;
+    };
+    if (stats.totalAttacksBlocked !== undefined) this.totalAttacksBlocked = toSafeCount(stats.totalAttacksBlocked);
+    if (stats.totalFloodAttempts !== undefined) this.totalFloodAttempts = toSafeCount(stats.totalFloodAttempts);
+    if (stats.totalScannerProbes !== undefined) this.totalScannerProbes = toSafeCount(stats.totalScannerProbes);
+    if (stats.totalBruteForceBlocked !== undefined) this.totalBruteForceBlocked = toSafeCount(stats.totalBruteForceBlocked);
+    if (stats.totalRequestsHandled !== undefined) this.totalRequestsHandled = toSafeCount(stats.totalRequestsHandled);
   }
 
   public getPersistenceData(): Record<string, number> {
@@ -290,6 +294,16 @@ class WebApplicationFirewall {
       totalBruteForceBlocked: this.totalBruteForceBlocked,
       totalRequestsHandled: this.totalRequestsHandled
     };
+  }
+
+  public resetCounters(): void {
+    this.totalRequestsHandled = 0;
+    this.totalAttacksBlocked = 0;
+    this.totalFloodAttempts = 0;
+    this.totalScannerProbes = 0;
+    this.totalBruteForceBlocked = 0;
+    this.attackEvents = [];
+    this.requestMap.clear();
   }
 
   public clearStats(): void {

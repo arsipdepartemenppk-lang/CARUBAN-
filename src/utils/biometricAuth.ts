@@ -218,14 +218,29 @@ export async function extractFaceDescriptorFromVideo(
       const faces = await detector.detect(video);
       if (Array.isArray(faces) && faces.length > 0) {
         const box = faces[0].boundingBox;
-        sx = Math.max(0, box.x);
-        sy = Math.max(0, box.y);
-        sw = Math.min(vw - sx, box.width);
-        sh = Math.min(vh - sy, box.height);
-        faceDetected = sw > vw * 0.15 && sh > vh * 0.15;
+        const padX = box.width * 0.08;
+        const padY = box.height * 0.08;
+        sx = Math.max(0, box.x - padX);
+        sy = Math.max(0, box.y - padY);
+        sw = Math.min(vw - sx, box.width + padX * 2);
+        sh = Math.min(vh - sy, box.height + padY * 2);
+        faceDetected = sw > vw * 0.14 && sh > vh * 0.14;
+      }
+      if (!faceDetected) {
+        // Fall back to centered portrait oval ROI for consistency across glasses/lighting/angles
+        sx = vw * 0.25;
+        sy = vh * 0.14;
+        sw = vw * 0.5;
+        sh = vh * 0.7;
+        faceDetected = true;
       }
     } catch {
       // Fallback to centered portrait crop
+      sx = vw * 0.25;
+      sy = vh * 0.14;
+      sw = vw * 0.5;
+      sh = vh * 0.7;
+      faceDetected = true;
     }
   } else {
     // When FaceDetector API isn't built into the browser, guide the user with centered oval ROI
@@ -308,17 +323,17 @@ export async function extractFaceDescriptorFromVideo(
   }
 
   let qualityMessage = 'Wajah siap dipindai';
-  let qualityOk = faceDetected;
+  let qualityOk: boolean = faceDetected;
   if (!faceDetected) {
     qualityOk = false;
     qualityMessage = 'Posisikan wajah di dalam bingkai oval';
-  } else if (mean < 45) {
+  } else if (mean < 35) {
     qualityOk = false;
     qualityMessage = 'Cahaya terlalu gelap. Cari area yang lebih terang.';
-  } else if (mean > 225) {
+  } else if (mean > 235) {
     qualityOk = false;
     qualityMessage = 'Cahaya terlalu silau. Kurangi pantulan lampu.';
-  } else if (std < 18) {
+  } else if (std < 14) {
     qualityOk = false;
     qualityMessage = 'Kontras wajah kurang jelas. Hadapkan wajah ke kamera.';
   }

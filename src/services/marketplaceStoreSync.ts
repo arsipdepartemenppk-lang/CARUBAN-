@@ -230,6 +230,7 @@ export async function saveUnifiedStoreToFirestore(input: {
     codAreas: String(input.store.codAreas || '').slice(0, 300),
     localDeliveryFee: clampedLocalFee,
     roadshowEnabled: Boolean(input.store.roadshowEnabled ?? false),
+    hidden: Boolean(input.store.hidden ?? false),
     description: String(input.store.description || '').slice(0, 800),
     ...(input.preserveCreatedAt ? {} : { createdAt: nowIso }),
     updatedAt: nowIso,
@@ -346,4 +347,115 @@ export async function fetchStoreSubcollections(storeId: string): Promise<{
   } catch {
     return { items: [], promos: [] };
   }
+}
+
+/**
+ * Deletes a store document (`stores/{storeId}`), its `items` and `promos` subcollections,
+ * and all linked `marketplace_items` documents in bounded batches.
+ * If `markHiddenFallback` is true (for official built-in catalog stores), persists a
+ * `hidden: true` flag on `stores/{storeId}` so the built-in store stays removed across reloads.
+ */
+export async function deleteUnifiedStoreFromFirestore(params: {
+  storeId?: string;
+  marketplaceItemIds?: string[];
+  markHidden?: {
+    store: Omit<StoreDocument, 'id' | 'lastSyncedAt' | 'createdAt' | 'updatedAt'>;
+  };
+}): Promise<{ deletedItemsCount: number; deletedStoreDoc: boolean }> {
+  const cleanStoreId =
+    params.storeId && /^[a-zA-Z0-9_-]{4,80}$/.test(params.storeId) ? params.storeId : '';
+  const realItemIds = Array.from(
+    new Set(
+      (params.marketplaceItemIds || []).filter(
+        (id) => Boolean(id) && !id.startsWith('seed-')
+      )
+    )
+  );
+
+  let deletedItemsCount = 0;
+  let deletedStoreDoc = false;
+
+  // 1) Delete linked marketplace_items documents in chunks of 40
+  for (let i = 0; i < realItemIds.length; i += 40) {
+    const chunk = realItemIds.slice(i, i + 40);
+    const batch = writeBatch(db);
+    for (const itemId of chunk) {
+      batch.delete(doc(db, 'marketplace_items', itemId));
+    }
+    try {
+      await batch.commit();
+      deletedItemsCount += chunk.length;
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `marketplace_items/${chunk[0]}`, auth);
+      throw err;
+    }
+  }
+
+  // 2) Delete subcollections items & promos under stores/{storeId}
+  if (cleanStoreId) {
+    try {
+      const [itemsSnap, promosSnap] = await Promise.all([
+        getDocs(query(collection(db, 'stores', cleanStoreId, 'items'), limit(100))),
+        getDocs(query(collection(db, 'stores', cleanStoreId, 'promos'), limit(50))),
+      ]);
+      const refs = [...itemsSnap.docs.map((d) => d.ref), ...promosSnap.docs.map((d) => d.ref)];
+      for (let i = 0; i < refs.length; i += 40) {
+        const batch = writeBatch(db);
+        for (const ref of refs.slice(i, i + 40)) {
+          batch.delete(ref);
+        }
+        await batch.commit();
+      }
+    } catch {
+      // Non-fatal if store document doesn't exist yet or has no subcollections
+    }
+
+    // 3) Either mark built-in official store as hidden or delete stores/{storeId}
+    if (params.markHidden) {
+      const nowIso = new Date().toISOString();
+      const s = params.markHidden.store;
+      const batch = writeBatch(db);
+      batch.set(
+        doc(db, 'stores', cleanStoreId),
+        {
+          slug: slugifyStoreId(s.slug || s.name),
+          name: normalizeStoreNameSpelling(s.name).slice(0, 140),
+          commissionOrigin: String(s.commissionOrigin || 'PC IPNU IPPNU Kab. Cirebon').slice(0, 180),
+          location: String(s.location || 'Kabupaten Cirebon').slice(0, 200),
+          openHours: String(s.openHours || '').slice(0, 160),
+          whatsapp: normalizeWhatsApp(s.whatsapp || '').slice(0, 30),
+          orderSystem: s.orderSystem === 'PO' ? 'PO' : 'Ready',
+          websiteUrl: String(s.websiteUrl || '').slice(0, 1000),
+          lastSyncedAt: nowIso,
+          sellerUid: String(s.sellerUid || auth.currentUser?.uid || '').slice(0, 160),
+          sellerName: String(s.sellerName || '').slice(0, 140),
+          tingkat: s.tingkat || 'PC',
+          banom: s.banom || 'Bersama',
+          category: s.category || 'Lainnya',
+          hidden: true,
+          updatedAt: nowIso,
+        },
+        { merge: true }
+      );
+      try {
+        await batch.commit();
+        deletedStoreDoc = true;
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, `stores/${cleanStoreId}`, auth);
+        throw err;
+      }
+    } else {
+      try {
+        const batch = writeBatch(db);
+        batch.delete(doc(db, 'stores', cleanStoreId));
+        await batch.commit();
+        deletedStoreDoc = true;
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `stores/${cleanStoreId}`, auth);
+        throw err;
+      }
+    }
+  }
+
+  return { deletedItemsCount, deletedStoreDoc };
 }
