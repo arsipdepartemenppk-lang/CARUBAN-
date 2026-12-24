@@ -13,6 +13,7 @@ import {
   selectUniqueSkFiles,
   type SpOnlyHint,
 } from './utils/skDocumentParser';
+import { handleWorkerBiometricRoute } from './workerBiometric';
 
 interface AssetsFetcher {
   fetch(input: Request | string | URL, init?: RequestInit): Promise<Response>;
@@ -5269,6 +5270,14 @@ export default {
       } catch {
         return jsonResponse({ ok: false, error: 'Gagal memproses pengajuan penarikan.' }, 500);
       }
+    }
+
+    // Biometric & Face Recognition API (/api/auth/biometric/*)
+    if (pathname.startsWith('/api/auth/biometric/')) {
+      const bioRes = await handleWorkerBiometricRoute(request, url, env.DB, (req) =>
+        requireAuth(req, env)
+      );
+      if (bioRes) return bioRes;
     }
 
     if (pathname.startsWith('/api/')) {
