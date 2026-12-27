@@ -841,7 +841,7 @@ export const MENU_GUIDES: MenuGuideItem[] = [
     steps: [
       'Buka menu Marketplace Pimpinan (/marketplace) pada tab "Katalog Produk". Telusuri toko resmi atau katalog item, saring berdasarkan Kategori, Tingkatan (PC/PAC/PK/PR), Banom, atau kata kunci, dan klik kartu produk untuk memilih varian harga serta melihat etalase web toko.',
       'Klik "Beli / Checkout" atau masukkan ke keranjang toko, lalu pada modal Checkout isi Nama Pembeli, No. WhatsApp, Metode Pengambilan/Pengiriman (Ambil di Sekretariat, Kurir Lokal, atau Pre-Order/Kirim), catatan/kode promo bila ada.',
-      'Pilih Metode Pembayaran sesuai kanal yang aktif: QRIS (scan QR statis/dinamis), Transfer Bank (lihat daftar rekening resmi), E-Wallet (DANA/OVO/GoPay/ShopeePay), COD / Bayar di Tempat, Bayar Tunai saat Ambil, atau gateway otomatis (Xendit / Midtrans bila dikonfigurasi server), lalu klik "Buat Pesanan".',
+      'Pilih Metode Pembayaran sesuai kanal yang aktif: QRIS (scan QR statis/dinamis), Transfer Bank (lihat daftar rekening resmi), E-Wallet (DANA/OVO/GoPay/ShopeePay), COD / Bayar di Tempat, Bayar Tunai saat Ambil, atau gateway otomatis (Xendit / Midtrans bila dikonfigurasi server), lalu klik "Buat Tagihan & Bayar".',
       'Untuk pembayaran manual (QRIS/Transfer/E-Wallet), lihat instruksi pada modal Invoice/Pembayaran lalu kirim bukti atau minta verifikasi; untuk transaksi Tunai/COD, serahkan pembayaran saat pengambilan/pengantaran.',
       'Pantau status pesanan Anda di tab "Pesanan Saya" (edit catatan/ubah sebelum diproses, batalkan, atau cetak Nota Digital Siap LPJ). Penjual (PR ke atas) dan Admin/Developer memantau tab "Pesanan Masuk" untuk menandai pembayaran Lunas/Terverifikasi, memperbarui status pengiriman/pengambilan, dan mencetak Nota LPJ.',
       'Penjual/unit usaha dapat memantau saldo bersih dan riwayat mutasi di tab "Dompet Unit". Khusus Admin & Developer: buka tab "Kas & Payout" untuk melihat komisi kas Caruban CORE, atau klik tombol "Pengaturan Pembayaran" di header untuk menambah/mengedit QRIS merchant, daftar Rekening Bank, daftar E-Wallet, status COD/Tunai, aturan komisi (%), dan memeriksa koneksi Xendit/Midtrans.',
@@ -883,7 +883,7 @@ export const MENU_GUIDES: MenuGuideItem[] = [
         heading: 'Jika Pilihan QRIS, E-Wallet, Rekening Bank, atau Tunai Belum Muncul / Gagal Checkout',
         points: [
           'Pastikan Admin atau Developer telah mengisi daftar Rekening Bank, akun E-Wallet, payload/nama merchant QRIS, dan mengaktifkan opsi COD/Tunai melalui tombol "Pengaturan Pembayaran" di header Marketplace.',
-          'Jika muncul pesan gagal atau kendala izin langsung di dalam modal Checkout, periksa kembali kelengkapan nama, nomor WhatsApp, dan alamat pengiriman, lalu muat ulang aplikasi atau login ulang bila sesi akun berakhir.',
+          'Jika muncul pesan gagal atau kendala izin langsung di dalam modal Checkout, periksa kembali kelengkapan nama, nomor WhatsApp, koneksi internet, lalu muat ulang aplikasi (atau tutup dan buka ulang PWA) agar versi aplikasi terbaru aktif.',
         ],
       },
       {

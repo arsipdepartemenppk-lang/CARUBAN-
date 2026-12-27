@@ -677,6 +677,13 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
       showToast(msg, 'error');
     };
 
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      failCheckout(
+        'Perangkat sedang offline. Aktifkan koneksi internet Anda terlebih dahulu sebelum membuat tagihan.'
+      );
+      return;
+    }
+
     const activeUser = auth.currentUser;
     if (!user || !activeUser) {
       failCheckout(
@@ -1231,10 +1238,14 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
   );
   const statusMeta = ORDER_STATUS_META[displayOrderStatus];
 
+  const isBusyAction = isCreating || isCanceling || isConfirming;
+
   return (
     <div
       className="fixed inset-0 z-[1050] bg-black/65 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4"
-      onClick={onClose}
+      onClick={() => {
+        if (!isBusyAction) onClose();
+      }}
     >
       <div
         className="w-full max-w-2xl bg-[var(--bg-card)] border border-[var(--border-main)] rounded-3xl shadow-2xl max-h-[92dvh] flex flex-col overflow-hidden text-[var(--text-main)]"
@@ -1259,9 +1270,12 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
           </div>
           <button
             type="button"
-            onClick={onClose}
+            disabled={isBusyAction}
+            onClick={() => {
+              if (!isBusyAction) onClose();
+            }}
             aria-label="Tutup"
-            className="p-1.5 rounded-lg hover:bg-[var(--bg-card)] text-[var(--text-muted)] cursor-pointer"
+            className="p-1.5 rounded-lg hover:bg-[var(--bg-card)] text-[var(--text-muted)] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <X size={18} />
           </button>
@@ -1272,7 +1286,7 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
           <form onSubmit={handleCreateOrder} className="p-5 overflow-y-auto space-y-5 text-xs">
             {/* Store Identity Strip (1 order per store) + Two-Way Action (Arah 1) */}
             <div className="p-3 rounded-2xl bg-[var(--bg-app)] border border-[var(--border-main)] space-y-2.5">
-              <div className="flex flex-wrap items-start justify-between gap-2.5 pb-2.5 border-b border-[var(--border-main)]">
+              <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2.5 pb-2.5 border-b border-[var(--border-main)]">
                 <div className="flex items-start gap-2.5 min-w-0 flex-1">
                   <StoreLogoAvatar
                     logoUrl={resolvedStoreLogoUrl}
@@ -1280,14 +1294,14 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
                     size="md"
                     rounded="squircle"
                   />
-                  <div className="min-w-0 space-y-1">
+                  <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <p className="text-sm font-black text-[var(--text-main)] truncate">
+                      <p className="text-sm font-black text-[var(--text-main)] leading-snug break-words">
                         {resolvedStoreName}
                       </p>
                       <span
                         className={cn(
-                          'px-1.5 py-0.5 rounded-md text-[9px] font-bold border',
+                          'px-1.5 py-0.5 rounded-md text-[9px] font-bold border shrink-0',
                           resolvedOrderSystem === 'PO'
                             ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-500/25'
                             : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-500/25'
@@ -1297,15 +1311,15 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
                       </span>
                     </div>
                     {resolvedCommissionOrigin && (
-                      <p className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 truncate">
+                      <p className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 leading-snug break-words">
                         {resolvedCommissionOrigin}
                       </p>
                     )}
-                    <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[10px] text-[var(--text-muted)]">
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-[var(--text-muted)]">
                       {leadItem.storeAddress && (
-                        <span className="inline-flex items-center gap-1">
-                          <MapPin size={10} className="text-emerald-500 shrink-0" />
-                          <span className="truncate max-w-[240px]">{leadItem.storeAddress}</span>
+                        <span className="inline-flex items-start gap-1">
+                          <MapPin size={10} className="text-emerald-500 shrink-0 mt-0.5" />
+                          <span className="leading-snug break-words">{leadItem.storeAddress}</span>
                         </span>
                       )}
                       {resolvedOpenHours && (
@@ -1992,8 +2006,11 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
               <div className="flex items-center gap-2 ml-auto">
                 <button
                   type="button"
-                  onClick={onClose}
-                  className="h-10 px-4 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] font-semibold text-[var(--text-muted)] cursor-pointer"
+                  disabled={isCreating}
+                  onClick={() => {
+                    if (!isCreating) onClose();
+                  }}
+                  className="h-10 px-4 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] font-semibold text-[var(--text-muted)] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
                 >
                   Batal
                 </button>

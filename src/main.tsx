@@ -15,6 +15,19 @@ if (
     window.location.hostname === '127.0.0.1')
 ) {
   try {
+    const hadController = Boolean(navigator.serviceWorker.controller);
+    let swReloadTriggered = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadController || swReloadTriggered) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      const lastSwReload = safeSessionStorage.getItem('sw_controller_reload');
+      const now = Date.now();
+      if (lastSwReload && now - parseInt(lastSwReload, 10) < 15_000) return;
+      swReloadTriggered = true;
+      safeSessionStorage.setItem('sw_controller_reload', String(now));
+      window.location.reload();
+    });
+
     const updateSW = registerSW({
       immediate: true,
       onRegisteredSW(_swUrl, registration) {
