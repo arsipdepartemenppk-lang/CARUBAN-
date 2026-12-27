@@ -1,3 +1,5 @@
+import fs from 'fs';
+import path from 'path';
 import { describe, expect, it } from 'vitest';
 import {
   FAQ_ITEMS,
@@ -8,51 +10,38 @@ import {
   ROLE_GUIDES,
   mapNotificationToGuideUpdate,
 } from '../../data/panduanData';
+import {
+  ALIAS_OR_STANDALONE_ROUTES,
+  getEffectiveMenuGuides,
+  getLiveAppSyncInfo,
+} from '../panduanAutoSync';
 
-describe('panduanData completeness & integrity', () => {
+describe('panduanData completeness, auto-sync & integrity', () => {
   it('provides complete metadata, login steps, roles, form guides, and FAQs', () => {
-    expect(HANDBOOK_LAST_UPDATED).toBe('26 Desember 2026');
+    expect(HANDBOOK_LAST_UPDATED.trim().length).toBeGreaterThan(4);
     expect(LOGIN_REGISTER_STEPS.length).toBeGreaterThanOrEqual(4);
     expect(ROLE_GUIDES.length).toBeGreaterThanOrEqual(7);
-    expect(FORM_GUIDES.length).toBeGreaterThanOrEqual(10);
-    expect(FAQ_ITEMS.length).toBeGreaterThanOrEqual(15);
+    expect(FORM_GUIDES.length).toBeGreaterThanOrEqual(11);
+    expect(FAQ_ITEMS.length).toBeGreaterThanOrEqual(17);
   });
 
-  it('covers all application menu modules with detailed steps and feature descriptions', () => {
-    const expectedRoutes = [
-      '/',
-      '/anggota',
-      '/master-pk',
-      '/pk-management',
-      '/maps',
-      '/visitasi',
-      '/laporan',
-      '/alquran',
-      '/amaliah',
-      '/perpustakaan',
-      '/kaderisasi',
-      '/beasiswa',
-      '/marketplace',
-      '/agenda',
-      '/presensi',
-      '/templates',
-      '/surat-masuk',
-      '/surat-keluar',
-      '/core',
-      '/core-rules',
-      '/leaderboard',
-      '/ruang-kerja',
-      '/database-pimpinan',
-      '/profile',
-      '/pengaturan',
-      '/panduan',
-      '/admin/users',
-    ];
+  it('matches all active authenticated routes in src/App.tsx and covers every module cleanly', () => {
+    const appTsx = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf8');
+    const routeRe = /<Route\s+path=["']([^"']+)["']/g;
+    const appRoutes = new Set<string>();
+    let match: RegExpExecArray | null;
+    while ((match = routeRe.exec(appTsx)) !== null) {
+      if (match[1] && match[1] !== '*') {
+        appRoutes.add(match[1]);
+      }
+    }
 
     const coveredRoutes = new Set(MENU_GUIDES.map((m) => m.route));
-    expectedRoutes.forEach((route) => {
-      expect(coveredRoutes.has(route)).toBe(true);
-    });
+    for (const route of appRoutes) {
+      if (!ALIAS_OR_STANDALONE_ROUTES.has(route)) {
+        expect(coveredRoutes.has(route)).toBe(true);
+      }
+    }
 
     const ids = new Set<string>();
     MENU_GUIDES.forEach((guide) => {
@@ -73,7 +62,25 @@ describe('panduanData completeness & integrity', () => {
     });
   });
 
-  it('documents recent features across modules (Marketplace, Linktree, Master PK SP, Core Rules PDF, SMTP, 1 email 1 akun)', () => {
+  it('reflects the live Beranda Pustaka & Mimbar Pelajar (no stale Stories feature) and recent modules', () => {
+    const berandaGuide = MENU_GUIDES.find((m) => m.id === 'beranda');
+    expect(berandaGuide).toBeDefined();
+    const berandaText = JSON.stringify(berandaGuide).toLowerCase();
+
+    expect(berandaText).not.toContain('stories 24 jam');
+    expect(berandaText).not.toContain('lingkaran stories');
+    expect(berandaText).not.toContain('unggah foto story');
+
+    expect(berandaText).toContain('pustaka & mimbar pelajar');
+    expect(berandaText).toContain('tulis karya');
+    expect(berandaText).toContain('cerpen');
+    expect(berandaText).toContain('puisi');
+    expect(berandaText).toContain('pantun');
+    expect(berandaText).toContain('kutip');
+    expect(berandaText).toContain('penulis');
+    expect(berandaText).toContain('simpan');
+    expect(berandaText).toContain('marketplace pimpinan');
+
     const serialized = JSON.stringify({
       LOGIN_REGISTER_STEPS,
       ROLE_GUIDES,
@@ -109,7 +116,28 @@ describe('panduanData completeness & integrity', () => {
     expect(serialized).toContain('1 email');
   });
 
-  it('maps notification events to the correct guide module', () => {
+  it('auto-detects new APK routes via panduanAutoSync', () => {
+    const syncWithoutExtra = getLiveAppSyncInfo(MENU_GUIDES, ['/', '/anggota', '/panduan']);
+    expect(syncWithoutExtra.isFullySynced).toBe(true);
+    expect(syncWithoutExtra.autoDetectedRoutes).toEqual([]);
+
+    const expanded = getEffectiveMenuGuides(MENU_GUIDES, ['/', '/forum-pelajar']);
+    expect(expanded.length).toBe(MENU_GUIDES.length + 1);
+    const autoModule = expanded.find((m) => m.route === '/forum-pelajar');
+    expect(autoModule).toBeDefined();
+    expect(autoModule?.title).toContain('Forum Pelajar');
+
+    const syncWithExtra = getLiveAppSyncInfo(MENU_GUIDES, ['/', '/forum-pelajar']);
+    expect(syncWithExtra.autoDetectedRoutes).toEqual(['/forum-pelajar']);
+  });
+
+  it('maps notification events to the correct guide module including Beranda & Pengaturan', () => {
+    expect(mapNotificationToGuideUpdate({ link: '/', title: 'Cerpen Baru Kader' }).menuId).toBe(
+      'beranda'
+    );
+    expect(mapNotificationToGuideUpdate({ link: '/pengaturan', title: 'Mode Gelap' }).menuId).toBe(
+      'pengaturan-notifikasi'
+    );
     expect(mapNotificationToGuideUpdate({ link: '/ruang-kerja', title: 'Notulensi Rapat' }).menuId).toBe(
       'ruang-kerja'
     );

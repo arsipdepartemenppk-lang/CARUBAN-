@@ -292,14 +292,79 @@ await esbuild.build({
   };
 }
 
+function collectAppSyncMetadata() {
+  const now = new Date();
+  const buildIso = now.toISOString();
+  const buildEdition = new Intl.DateTimeFormat('id-ID', {
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+    timeZone: 'Asia/Jakarta',
+  }).format(now);
+
+  const appTsxPath = path.resolve(__dirname, 'src/App.tsx');
+  const layoutTsxPath = path.resolve(__dirname, 'src/components/Layout/AppLayout.tsx');
+  const panduanTsPath = path.resolve(__dirname, 'src/data/panduanData.ts');
+
+  const routeSet = new Set<string>();
+  if (fs.existsSync(appTsxPath)) {
+    const appSource = fs.readFileSync(appTsxPath, 'utf8');
+    const routeRe = /<Route\s+path=["']([^"']+)["']/g;
+    let match: RegExpExecArray | null;
+    while ((match = routeRe.exec(appSource)) !== null) {
+      if (match[1] && match[1] !== '*') {
+        routeSet.add(match[1]);
+      }
+    }
+  }
+
+  let hashAcc = 2166136261;
+  for (const filePath of [appTsxPath, layoutTsxPath, panduanTsPath]) {
+    if (!fs.existsSync(filePath)) continue;
+    const text = fs.readFileSync(filePath, 'utf8');
+    for (let i = 0; i < text.length; i++) {
+      hashAcc ^= text.charCodeAt(i);
+      hashAcc = Math.imul(hashAcc, 16777619) >>> 0;
+    }
+  }
+
+  const pkgPath = path.resolve(__dirname, 'package.json');
+  let pkgVersion = '1.0.0';
+  if (fs.existsSync(pkgPath)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+      if (parsed?.version && parsed.version !== '0.0.0') {
+        pkgVersion = String(parsed.version);
+      }
+    } catch {
+      // ignore invalid package.json
+    }
+  }
+
+  const dateStamp = buildIso.slice(0, 10).replace(/-/g, '');
+  const shortHash = hashAcc.toString(16).padStart(8, '0').slice(0, 6).toUpperCase();
+
+  return {
+    buildEdition,
+    buildIso,
+    buildSignature: `v${pkgVersion} · ${dateStamp}-${shortHash}`,
+    activeRoutes: Array.from(routeSet),
+  };
+}
+
 export default defineConfig(({ command, mode }) => {
   const isProdBuild = command === 'build' || mode === 'production';
   if (command === 'build') {
     process.env.NODE_ENV = 'production';
   }
+  const appSyncMeta = collectAppSyncMetadata();
   return {
     define: {
       'process.env.NODE_ENV': JSON.stringify(isProdBuild ? 'production' : mode || 'development'),
+      '__APP_BUILD_EDITION__': JSON.stringify(appSyncMeta.buildEdition),
+      '__APP_BUILD_ISO__': JSON.stringify(appSyncMeta.buildIso),
+      '__APP_BUILD_SIGNATURE__': JSON.stringify(appSyncMeta.buildSignature),
+      '__APP_ACTIVE_ROUTES__': JSON.stringify(appSyncMeta.activeRoutes),
     },
     build: {
       outDir: 'dist',

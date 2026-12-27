@@ -1,4 +1,5 @@
 import { Role } from '../types';
+import { getInjectedBuildInfo } from '../utils/panduanAutoSync';
 import {
   ADMINISTRATION_ROLES,
   ADMIN_ONLY_ROLES,
@@ -58,7 +59,7 @@ export interface NotificationGuideMapping {
   note: string;
 }
 
-export const HANDBOOK_LAST_UPDATED = '26 Desember 2026';
+export const HANDBOOK_LAST_UPDATED = getInjectedBuildInfo().editionLabel;
 
 export const LOGIN_REGISTER_STEPS = [
   {
@@ -234,67 +235,68 @@ export const ROLE_GUIDES: RoleGuideItem[] = [
 export const MENU_GUIDES: MenuGuideItem[] = [
   {
     id: 'beranda',
-    title: 'Beranda & Feed Internal',
+    title: 'Beranda — Pustaka & Mimbar Pelajar',
     route: '/',
     category: 'utama',
     rolesLabel: 'Semua Role',
     allowedRoles: ALL_AUTHENTICATED_ROLES,
     summary:
-      'Dashboard utama organisasi yang menampilkan statistik real-time, bilah Akses Cepat, daftar Item Berbintang/Favorit langsung buka, Stories 24 jam, sinkronisasi offline, dan linimasa publikasi kader.',
+      'Halaman utama bertema Pustaka & Mimbar Pelajar dengan statistik real-time (Anggota, Master PK, Agenda, Surat Aktif), pintasan Marketplace Pimpinan, jadwal sholat berikutnya, komposer & feed karya sastra pelajar (Cerpen, Puisi, Pantun, Artikel, Esai, Resensi, Tanggapan), antologi bawaan, fitur Kutip (sitasi) & Utas, panel samping Penulis / Simpan (Item Berbintang) / Aktivitas, serta sinkronisasi offline.',
     overview:
-      'Menu Beranda adalah halaman pembuka setelah login yang merangkum kondisi terkini PC IPNU & IPPNU Kabupaten Cirebon, memunculkan antrean sinkronisasi offline, serta mengumpulkan pintasan dokumen/surat/buku yang Anda tandai bintang agar langsung terbuka.',
+      'Menu Beranda (/) merupakan ruang literasi dan komando pembuka setelah masuk: memantau statistik organisasi terkini, mengakses Marketplace Pimpinan, sekaligus membaca, menulis, mengutip, dan menyimpan karya tulis pelajar se-Kabupaten Cirebon (menggantikan konsep linimasa lama dengan Pustaka & Mimbar Pelajar).',
     steps: [
-      'Buka Beranda (/) untuk memantau kartu statistik live di bagian atas (jumlah anggota terenkripsi, lembaga Master PK, surat aktif, dan agenda mendatang).',
-      'Klik tombol di bilah Akses Cepat (seperti Presensi QR, Peta Zona, Agenda, Template Surat, atau Al-Qur\'an) untuk langsung menuju fitur yang dibutuhkan.',
-      'Bila Anda pernah menandai bintang pada Surat Masuk, Surat Keluar, Template Surat, atau Buku Perpustakaan, lihat panel "Item Berbintang / Favorit" di Beranda lalu klik item tersebut—sistem otomatis mengarahkan ke halaman terkait dan langsung membuka pratinjau/editor item tersebut.',
-      'Ketuk lingkaran Stories di bagian atas linimasa untuk melihat pembaruan kegiatan 24 jam terakhir dari kader/pengurus lain, atau klik tombol "+" untuk mengunggah foto Story baru.',
-      'Untuk memposting pengumuman atau dokumentasi kegiatan, tulis teks pada komposer kiriman, lampirkan foto (terkompresi otomatis), lalu klik Publikasikan (Admin/Developer juga dapat menjadwalkan waktu tayang postingan).',
-      'Jika muncul bar notifikasi antrean offline saat koneksi kembali pulih, klik tombol Sinkronkan untuk mengirim perubahan lokal ke server.',
+      'Buka Beranda (/) untuk memantau sapaan personal, jadwal Sholat berikutnya (WIB), dan 4 kartu KPI ringkas di bagian atas (Anggota Terdata, Lembaga Master PK, Agenda Mendatang, serta Surat Aktif atau Visitasi & Zona sesuai role)—klik kartu mana saja untuk langsung menuju modulnya.',
+      'Klik kartu pintasan "Marketplace Pimpinan" tepat di bawah kartu KPI untuk langsung menuju katalog produk, pesanan, komisi kas, dan dompet unit.',
+      'Klik tombol "Tulis Karya" di kanan atas atau ketuk kolom komposer ("Tulis cerpen, berbagai macam puisi, pantun, atau gagasan pelajar..." beserta tombol cepat Cerpen & Puisi) untuk menerbitkan karya baru: pilih Kategori, Jenis Cerpen / Macam Puisi, isi Judul & Naskah, tambah lanjutan via "Tambah Utas", kutip karya lain, lampirkan "Ilustrasi" gambar & tagar #topik, cek "Pratinjau", lalu klik "Terbitkan" (Admin/Developer dapat memilih "Jadwalkan").',
+      'Saring karya di Pustaka & Mimbar Pelajar memakai kotak pencarian (judul, isi, penulis, jenis karya, atau #topik), pengurutan (Terbaru, Paling Banyak Dikutip, Paling Populer), tombol "Karya Saya", tab utama (Semua, Cerpen, Puisi, Pantun, Artikel, Esai), dropdown "Lainnya..." (Resensi, Tanggapan, Kegiatan, Informasi, Tersimpan, Terjadwal), serta sub-filter Jenis Cerpen / Macam Puisi.',
+      'Pada setiap kartu karya (termasuk Antologi Pustaka Pelajar), klik "Baca" / "Baca Cerpen" untuk membuka modal pembaca penuh, beri tanda Suka, tulis Komentar, klik "Kutip" untuk mengutip karya kader lain (otomatis menambah hitungan sitasi penulis), klik ikon Simpan (bookmark), atau Bagikan tautannya.',
+      'Gunakan panel samping kanan untuk melihat "Agenda Mendatang" (klik "Semua" ke /agenda) dan berpindah 3 tab panel terpadu: "Penulis" (indeks penulis & ringkasan Karya Anda), "Simpan" (daftar Item Berbintang dari Surat Masuk, Surat Keluar, Template Surat, & Perpustakaan dengan tautan langsung ?open= dan Pratinjau), serta "Aktivitas" sistem terbaru. Jika muncul banner antrean offline saat koneksi pulih, klik "Sinkronkan".',
     ],
     features: [
       {
-        name: 'Kartu Ringkasan Statistik Live',
+        name: 'Kartu KPI Organisasi Live & Pintasan Marketplace',
         detail:
-          'Menampilkan angka real-time jumlah kader terdata, lembaga PK, aktivitas persuratan, dan agenda mendatang sesuai data terbaru di Firestore.',
+          'Menampilkan angka real-time Anggota Terdata, Lembaga Master PK, Agenda Mendatang, dan Surat Aktif / Visitasi yang langsung tertaut ke menunya, ditambah kartu akses cepat Marketplace Pimpinan.',
       },
       {
-        name: 'Panel Item Berbintang (Akses Langsung)',
+        name: 'Pustaka & Mimbar Pelajar (Komposer, Jenis Cerpen/Puisi & Utas)',
         detail:
-          'Menampilkan pintasan Surat Masuk, Surat Keluar, Template Surat, dan Dokumen Perpustakaan yang dibintangi lengkap dengan tautan langsung (?open=id) yang membuka modal pratinjau/editor tujuan tanpa mencari ulang.',
+          'Mendukung penulisan 9 kategori (Cerpen, Puisi, Pantun, Artikel, Esai, Resensi, Tanggapan, Kegiatan, Informasi), pilihan Jenis Cerpen & Macam Puisi, utas berseri, ilustrasi gambar terkompresi, pratinjau draf, serta penjadwalan tayang khusus Admin/Developer.',
       },
       {
-        name: 'Bilah Akses Cepat (Quick Actions)',
+        name: 'Antologi Pustaka, Fitur Kutip (Sitasi) & Indeks Penulis',
         detail:
-          'Pintasan satu klik menuju Presensi QR, Peta Wilayah, Surat, Agenda, dan Layanan Ibadah tanpa perlu membuka drawer sidebar.',
+          'Menyajikan karya antologi kurasi plus karya kader real-time lengkap dengan penghitung Dibaca & Dikutip, tombol Kutip untuk merespons karya lain, serta papan peringkat Penulis di panel kanan.',
       },
       {
-        name: 'Stories Kader 24 Jam & Viewer Interaktif',
+        name: 'Panel Simpan (Item Berbintang) & Aktivitas Terpadu',
         detail:
-          'Menyajikan dokumentasi singkat kegiatan lapangan yang otomatis kedaluwarsa setelah 24 jam.',
+          'Mengumpulkan item berbintang dari Surat Masuk, Surat Keluar, Template Surat, dan Perpustakaan pada tab "Simpan" lengkap dengan tombol Buka Langsung (?open=id) dan Pratinjau, berdampingan dengan tab "Penulis" dan "Aktivitas".',
       },
       {
-        name: 'Linimasa Internal & Penjadwalan (Admin)',
+        name: 'Jadwal Sholat, Agenda Mendatang & Antrean Offline',
         detail:
-          'Mendukung reaksi, komentar real-time, unggah foto terkompresi, serta penjadwalan publikasi otomatis bagi role Admin/Developer.',
+          'Menampilkan waktu sholat terdekat di header, 3 agenda terdekat di panel kanan, serta banner Sinkronkan otomatis apabila ada perubahan lokal saat offline.',
       },
     ],
     sections: [
       {
-        heading: 'Mekanisme Item Berbintang & Antrean Offline',
+        heading: 'Mekanisme Kategori, Sitasi & Item Berbintang',
         points: [
-          'Setiap item yang dibintangi dari Surat Masuk, Surat Keluar, Template Surat, maupun Perpustakaan tersimpan per akun dan dapat dibuka langsung dari Beranda—baik ke modal pratinjau file, dialog detail surat, maupun langsung memuat draf template surat.',
-          'Jika koneksi internet terputus saat mengedit atau menyimpan data tertentu, antrean sinkronisasi lokal otomatis mencoba mengirim ulang saat koneksi kembali aktif.',
+          'Karya yang diterbitkan atau dibintangi dapat disaring cepat lewat tab kategori, tombol "Karya Saya", maupun kategori "Tersimpan" di dropdown Lainnya.',
+          'Item berbintang dari Surat Masuk, Surat Keluar, Template Surat, dan Perpustakaan di tab "Simpan" akan langsung membuka modal pratinjau atau halaman aslinya saat diklik.',
         ],
       },
       {
         heading: 'Tips Penggunaan Harian',
         points: [
-          'Aktifkan izin notifikasi browser melalui menu Pengaturan atau ikon lonceng agar pengumuman agenda baru dan pembaruan surat muncul segera.',
-          'Gunakan tombol hapus bintang pada kartu favorit di Beranda bila dokumen sudah selesai ditindaklanjuti.',
+          'Klik tagar #topik atau nama penulis pada kartu karya maupun tab Penulis untuk menyaring seluruh portofolio karya penulis atau topik tersebut.',
+          'Gunakan tombol "Kutip" saat ingin menanggapi atau mengulas cerpen, puisi, maupun esai kader lain agar rekam jejak sitasi tetap terhubung.',
         ],
       },
     ],
-    tips: 'Jika mengklik item berbintang dari Beranda, tunggu sejenak saat daftar dokumen dimuat—pratinjau atau template pilihan Anda akan terbuka otomatis.',
+    tips: 'Klik item berbintang pada tab "Simpan" di panel kanan Beranda untuk langsung melompat ke modal pratinjau dokumen atau editor template surat tujuan.',
+    relatedCategories: ['AGENDA', 'PERSURATAN', 'DATABASE', 'KOORDINASI_ORGANISASI'],
   },
   {
     id: 'anggota',
@@ -1478,30 +1480,36 @@ export const MENU_GUIDES: MenuGuideItem[] = [
     rolesLabel: 'Semua Role',
     allowedRoles: ALL_AUTHENTICATED_ROLES,
     summary:
-      'Manual book interaktif seluruh modul aplikasi: alur Login & Daftar, peta hak akses per role, panduan detail lengkap seluruh menu (Alur, Fungsi Fitur, Tata Letak & Aturan Teknis), standar pengisian formulir, FAQ, Pembaruan Otomatis live, dan ekspor PDF Manual Book.',
+      'Manual book hidup yang tersinkron otomatis dengan sistem APK: membaca versi build & rute modul aktif aplikasi, alur Login & Daftar, peta hak akses per role, panduan detail seluruh menu, standar pengisian formulir, FAQ, Pembaruan Otomatis real-time, serta ekspor PDF Manual Book terbaru.',
     overview:
-      'Dokumentasi hidup yang tersambung ke sistem notifikasi Firestore sehingga perubahan kebijakan, siaran fitur baru, atau agenda penting langsung tercatat di tab Pembaruan Otomatis serta menandai kartu menu terkait.',
+      'Dokumentasi ini terhubung ganda dengan sistem APK: secara otomatis memperbarui edisi build & mendeteksi daftar rute/menu aktif setiap kali aplikasi diperbarui, serta menarik pengumuman/agenda Firestore secara real-time ke tab Pembaruan Otomatis, kartu menu terkait, dan PDF Manual Book.',
     steps: [
-      'Gunakan kolom pencarian di bagian atas untuk mencari menu, istilah teknis (misal: "notulensi", "lampiran", "sertifikat", "koorzon", "7354"), role, formulir, atau kendala FAQ.',
-      'Telusuri 6 tab utama: Login & Daftar, Role & Hak Akses, Semua Menu (dilengkapi Daftar Isi Cepat untuk melompat langsung ke menu mana saja), Panduan Form, Pembaruan Otomatis, dan Bantuan (FAQ).',
-      'Pada tab "Semua Menu", saring modul berdasarkan Kategori (Utama & Peta, Layanan & Ibadah, Administrasi, Manajemen & Akun) atau Filter Role Masuk Anda, serta ganti antara Mode Detail Penuh dan Mode Ringkas.',
-      'Klik "Unduh PDF Manual" di pojok kanan atas kapan saja untuk menyimpan keseluruhan buku panduan resmi versi terbaru dalam format PDF siap baca offline.',
+      'Periksa bilah "Auto-Sync Sistem & APK" di bagian atas halaman (/panduan) untuk melihat edisi rilis aplikasi aktif, jumlah modul & rute yang terpantau, serta waktu sinkronisasi live terakhir.',
+      'Gunakan kolom pencarian di bagian atas untuk mencari menu, istilah teknis (misal: "cerpen", "kutip", "notulensi", "lampiran", "sertifikat", "qris", "linktree", "7354"), role, formulir, atau FAQ.',
+      'Telusuri 6 tab utama: Login & Daftar, Role & Hak Akses, Semua Menu (dilengkapi Daftar Isi Cepat & filter Kategori serta Filter Role Masuk), Panduan Form, Pembaruan Otomatis, dan Bantuan (FAQ).',
+      'Pada tab "Semua Menu", beralih antara Mode Detail Penuh dan Mode Ringkas sesuai kebutuhan; apabila sistem APK menambah rute baru, modul tersebut otomatis terdeteksi di daftar menu Panduan.',
+      'Klik tombol "Unduh PDF Manual Book" di pojok kanan atas kapan saja untuk mengekspor keseluruhan buku panduan edisi build terbaru beserta ringkasan pembaruan sistem aktif dalam format PDF offline.',
     ],
     features: [
       {
+        name: 'Auto-Sync Sistem, Rute Aktif & Versi Build APK',
+        detail:
+          'Menarik tanggal edisi build, tanda tangan versi aplikasi, serta memindai daftar rute aktif router setiap APK dibangun ulang sehingga modul baru otomatis tercatat di Panduan dan PDF.',
+      },
+      {
+        name: 'Auto-Sync Pemberitahuan Live & Siaran Admin',
+        detail:
+          'Menyinkronkan notifikasi sistem secara real-time ke tab Pembaruan Otomatis, menandai kartu menu yang terdampak, dan menyediakan form siaran admin ke seluruh menu aktif.',
+      },
+      {
         name: 'Panduan Detail Semua Menu + Daftar Isi Cepat',
         detail:
-          'Setiap menu dijabarkan lengkap mulai dari tata letak halaman, langkah kerja berurutan, fungsi tiap tombol/tab, aturan validasi teknis, hingga solusi kendala.',
+          'Setiap modul dijabarkan terstruktur mulai dari langkah penggunaan, fungsi fitur, aturan validasi teknis, hingga solusi kendala.',
       },
       {
-        name: 'Auto-Sync Pemberitahuan & Siaran Admin',
+        name: 'Generator Buku Manual PDF Lengkap Terbaru',
         detail:
-          'Menarik notifikasi organisasi secara live ke tab Pembaruan Otomatis dan memberi Admin/Developer formulir siaran pembaruan terpadu.',
-      },
-      {
-        name: 'Generator Buku Manual PDF Lengkap',
-        detail:
-          'Menyusun Login, Role, Seluruh Modul Menu beserta aturan teknisnya, Standar Formulir, FAQ, dan Ringkasan Pembaruan menjadi satu dokumen PDF.',
+          'Menyusun Login, Role, Seluruh Modul Aktif, Standar Formulir, FAQ, serta Ringkasan Pembaruan Sistem ke dalam satu berkas PDF berstempel edisi build terbaru.',
       },
     ],
     relatedCategories: ['AGENDA', 'PERSURATAN', 'DATABASE', 'KOORDINASI_ORGANISASI'],
@@ -1555,6 +1563,29 @@ export const MENU_GUIDES: MenuGuideItem[] = [
 ];
 
 export const FORM_GUIDES: FormGuideItem[] = [
+  {
+    title: 'Formulir Tulis Karya Pustaka & Mimbar Pelajar (/)',
+    route: '/',
+    description:
+      'Digunakan seluruh kader dan pimpinan di Beranda untuk menerbitkan cerpen, puisi, pantun, artikel, esai, resensi, tanggapan, laporan kegiatan, maupun pengumuman resmi.',
+    fields: [
+      {
+        name: 'Kategori & Jenis/Macam Karya',
+        instruction:
+          'Pilih salah satu dari 9 kategori (Cerpen, Puisi, Pantun, Artikel, Esai, Resensi, Tanggapan, Kegiatan, Informasi). Jika memilih Cerpen atau Puisi, tentukan sub-genre-nya (mis. Pesantren & Santri, Fiksi Mini, Puisi Religi, Akrostik, Haiku).',
+      },
+      {
+        name: 'Judul, Naskah, Tambah Utas & Kutip',
+        instruction:
+          'Isi judul karya agar rapi di indeks Pustaka, tuliskan naskah utama, klik "Tambah Utas" bila karya berseri/multi-paragraf, atau gunakan tombol "Kutip" dari karya kader lain untuk menyertakan rujukan sitasi.',
+      },
+      {
+        name: 'Topik Tagar, Ilustrasi, Pratinjau & Jadwalkan',
+        instruction:
+          'Tambahkan #topik (mis. #SantriCirebon #Aswaja), unggah foto "Ilustrasi" terkompresi bila diperlukan, periksa tampilan lewat "Pratinjau", lalu klik "Terbitkan" (Admin/Developer dapat menentukan waktu tayang terjadwal).',
+      },
+    ],
+  },
   {
     title: 'Formulir Pendaftaran Akun (/login)',
     route: '/login',
@@ -1782,6 +1813,14 @@ export const FORM_GUIDES: FormGuideItem[] = [
 
 export const FAQ_ITEMS = [
   {
+    q: 'Mengapa tampilan Beranda sekarang bertema Pustaka & Mimbar Pelajar dan tidak lagi menampilkan Stories?',
+    a: 'Beranda Caruban Core telah diperbarui menjadi Pustaka & Mimbar Pelajar agar kader dan pengurus lebih fokus membaca Antologi Pustaka serta menulis karya sastra maupun gagasan (Cerpen, Puisi, Pantun, Artikel, Esai, Resensi, hingga Utas dan Kutipan/Sitasi). Statistik KPI, pintasan Marketplace Pimpinan, Agenda Mendatang, indeks Penulis, daftar Item Berbintang ("Simpan"), serta Aktivitas sistem tetap tersedia lengkap di halaman utama.',
+  },
+  {
+    q: 'Bagaimana cara kerja Auto-Sync sehingga Panduan Penggunaan & PDF Manual Book ikut terupdate otomatis saat APK diperbarui?',
+    a: 'Sistem Panduan Penggunaan terhubung langsung dengan konfigurasi build APK dan router aplikasi untuk memperbarui tanggal edisi build, tanda tangan versi, serta memindai daftar rute/modul aktif secara otomatis. Selain itu, halaman Panduan tersambung real-time ke pemberitahuan Firestore—sehingga pembaruan menu maupun siaran Admin langsung tercatat di tab Pembaruan Otomatis, kartu menu terkait, dan PDF Manual Book saat diunduh.',
+  },
+  {
     q: 'Bagaimana cara memilih metode QRIS, E-Wallet, Rekening Bank, atau Tunai/Cash di Marketplace Pimpinan?',
     a: 'Pilih produk lalu klik Checkout, isi data pembeli dan metode pengiriman, kemudian pilih salah satu kanal pembayaran yang tersedia (QRIS, Transfer Bank, E-Wallet, COD, atau Bayar Tunai saat Ambil). Jika kanal pembayaran belum terisi atau perlu diperbarui, Admin/Developer dapat membukanya melalui tombol "Pengaturan Pembayaran" di header Marketplace (/marketplace). Setelah pesanan masuk, Penjual/Admin/Developer bisa memverifikasi pembayaran manual di tab "Pesanan Masuk" dan mencetak Nota Digital Siap LPJ. Bila muncul kendala izin saat checkout, pastikan Anda masih login lalu muat ulang halaman dan coba lagi.',
   },
@@ -1850,8 +1889,8 @@ export const FAQ_ITEMS = [
     a: 'Buka menu Peta (/maps), lalu pilih tab PC IPNU (7 Zona) atau PC IPPNU (6 Zona). Gunakan kontrol mengambang di kanan peta untuk mengganti gaya Positron/Dark/Satelit atau sudut 2D/3D, dan klik tombol Rute pada marker untuk melihat petunjuk jalur di Floating Route Bar yang ringkas.',
   },
   {
-    q: 'Bagaimana cara Panduan Penggunaan ikut terupdate otomatis saat ada pemberitahuan?',
-    a: 'Halaman Panduan Penggunaan terhubung real-time ke sistem Notifikasi. Setiap kali Admin atau Pengurus mengirim pemberitahuan baru (agenda baru, review surat, perubahan data, atau info organisasi), tab Pembaruan Otomatis dan highlight pembaruan pada kartu menu terkait langsung diperbarui otomatis.',
+    q: 'Bagaimana cara Panduan Penggunaan ikut terupdate otomatis saat ada pemberitahuan atau perubahan aplikasi?',
+    a: 'Halaman Panduan Penggunaan membaca metadata build dan daftar rute aktif aplikasi secara otomatis setiap sistem diperbarui, sekaligus terhubung real-time ke sistem Notifikasi Firestore. Setiap kali APK diperbarui atau Admin/Pengurus mengirim pemberitahuan baru, tab Pembaruan Otomatis, penanda pada kartu menu terkait, dan ekspor PDF Manual Book ikut tersinkron otomatis.',
   },
   {
     q: 'Lupa Kata Sandi atau akun terkunci saat login?',
@@ -2045,6 +2084,32 @@ export function mapNotificationToGuideUpdate(notif: {
       menuTitle: 'Peta Wilayah & Zona Koorzon',
       route: '/maps',
       note: 'Ada informasi koordinasi organisasi antar zona PC/PAC/PK/PR.',
+    };
+  }
+  if (
+    link === '/' ||
+    text.includes('beranda') ||
+    text.includes('pustaka & mimbar') ||
+    text.includes('mimbar pelajar') ||
+    text.includes('cerpen') ||
+    text.includes('puisi') ||
+    text.includes('pantun') ||
+    text.includes('antologi') ||
+    text.includes('tulis karya')
+  ) {
+    return {
+      menuId: 'beranda',
+      menuTitle: 'Beranda — Pustaka & Mimbar Pelajar',
+      route: '/',
+      note: 'Terdapat pembaruan pada Beranda Pustaka & Mimbar Pelajar, statistik ringkas, atau karya kader terbaru.',
+    };
+  }
+  if (link.includes('/pengaturan') || link.includes('/settings') || text.includes('pengaturan') || text.includes('waktu tenang')) {
+    return {
+      menuId: 'pengaturan-notifikasi',
+      menuTitle: 'Pengaturan & Pemberitahuan',
+      route: '/pengaturan',
+      note: 'Terdapat pembaruan pada preferensi tema, latar belakang, atau pengaturan notifikasi.',
     };
   }
   if (link.includes('/panduan') || text.includes('panduan')) {

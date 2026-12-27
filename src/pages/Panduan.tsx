@@ -39,6 +39,7 @@ import {
   ROLE_GUIDES,
   mapNotificationToGuideUpdate,
 } from '../data/panduanData';
+import { getEffectiveMenuGuides, getLiveAppSyncInfo } from '../utils/panduanAutoSync';
 
 type PanduanTab = 'login' | 'roles' | 'menu' | 'forms' | 'updates' | 'faq';
 
@@ -157,6 +158,9 @@ export default function Panduan() {
     return { latestNotifByCategory: catMap, latestNotifByMenuId: menuMap };
   }, [liveUpdates]);
 
+  const syncInfo = useMemo(() => getLiveAppSyncInfo(MENU_GUIDES), []);
+  const effectiveMenus = useMemo(() => getEffectiveMenuGuides(MENU_GUIDES), []);
+
   const q = searchTerm.trim().toLowerCase();
 
   const filteredRoles = useMemo(
@@ -175,7 +179,7 @@ export default function Panduan() {
 
   const filteredMenus = useMemo(
     () =>
-      MENU_GUIDES.filter((m) => {
+      effectiveMenus.filter((m) => {
         const catOk = menuCategoryFilter === 'all' || m.category === menuCategoryFilter;
         const roleOk = menuRoleFilter === 'all' || m.allowedRoles.includes(menuRoleFilter);
         if (!catOk || !roleOk) return false;
@@ -198,7 +202,7 @@ export default function Panduan() {
           )
         );
       }),
-    [menuCategoryFilter, menuRoleFilter, q]
+    [effectiveMenus, menuCategoryFilter, menuRoleFilter, q]
   );
 
   const filteredForms = useMemo(
@@ -318,7 +322,9 @@ export default function Panduan() {
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(10);
       doc.text(
-        sanitizePdfText(`PC IPNU & IPPNU Kabupaten Cirebon · Edisi ${HANDBOOK_LAST_UPDATED}`),
+        sanitizePdfText(
+          `PC IPNU & IPPNU Kabupaten Cirebon · Edisi ${syncInfo.editionLabel} (${syncInfo.buildSignature})`
+        ),
         pageWidth / 2,
         y,
         { align: 'center' }
@@ -344,9 +350,9 @@ export default function Panduan() {
       });
 
       y += 4;
-      writeWrapped(`III. Panduan Lengkap Seluruh Menu Aplikasi (${MENU_GUIDES.length} Modul)`, 14, 12, true);
+      writeWrapped(`III. Panduan Lengkap Seluruh Menu Aplikasi (${effectiveMenus.length} Modul)`, 14, 12, true);
       y += 2;
-      MENU_GUIDES.forEach((m, idx) => {
+      effectiveMenus.forEach((m, idx) => {
         writeWrapped(`${idx + 1}. ${m.title} (${m.route}) — ${m.rolesLabel}`, 14, 10.2, true);
         writeWrapped(m.summary, 18, 9, false);
         if (m.overview) {
@@ -397,10 +403,16 @@ export default function Panduan() {
         y += 2;
       });
 
-      if (liveUpdates.length > 0) {
+      if (liveUpdates.length > 0 || syncInfo.activeRoutes.length > 0) {
         y += 4;
-        writeWrapped('VI. Ringkasan Pemberitahuan Sistem Terbaru', 14, 12, true);
+        writeWrapped('VI. Status Auto-Sync Sistem & Pemberitahuan Terbaru', 14, 12, true);
         y += 2;
+        writeWrapped(
+          `- Build Sistem: ${syncInfo.buildSignature} (${syncInfo.activeRoutes.length || effectiveMenus.length} rute terpantau, ${effectiveMenus.length} modul panduan)`,
+          16,
+          8.8,
+          false
+        );
         liveUpdates.slice(0, 10).forEach((u) => {
           writeWrapped(`- ${u.title}: ${u.message}`, 16, 8.8, false);
         });
@@ -414,7 +426,7 @@ export default function Panduan() {
         doc.setTextColor(100, 116, 139);
         doc.text(
           sanitizePdfText(
-            `Caruban Core · Manual Book (Edisi ${HANDBOOK_LAST_UPDATED}) | Halaman ${i} dari ${totalPages}`
+            `Caruban Core · Manual Book (Edisi ${HANDBOOK_LAST_UPDATED} · ${syncInfo.buildSignature}) | Halaman ${i} dari ${totalPages}`
           ),
           pageWidth / 2,
           pageHeight - 9,
@@ -443,7 +455,7 @@ export default function Panduan() {
   const tabs: { id: PanduanTab; label: string; icon: React.ElementType; count?: number }[] = [
     { id: 'login', label: 'Login & Daftar', icon: LogIn },
     { id: 'roles', label: 'Role & Hak Akses', icon: UserCheck, count: ROLE_GUIDES.length },
-    { id: 'menu', label: 'Semua Menu', icon: LayoutDashboard, count: MENU_GUIDES.length },
+    { id: 'menu', label: 'Semua Menu', icon: LayoutDashboard, count: effectiveMenus.length },
     { id: 'forms', label: 'Panduan Form', icon: Edit3, count: FORM_GUIDES.length },
     { id: 'updates', label: 'Pembaruan Otomatis', icon: Bell, count: liveUpdates.length },
     { id: 'faq', label: 'Bantuan (FAQ)', icon: AlertTriangle, count: FAQ_ITEMS.length },
@@ -459,10 +471,12 @@ export default function Panduan() {
           <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--text-muted)] mt-1.5">
             <span>Manual Book Lengkap Caruban Core</span>
             <span aria-hidden="true">·</span>
-            <span>Edisi {HANDBOOK_LAST_UPDATED}</span>
+            <span>Edisi {syncInfo.editionLabel}</span>
+            <span aria-hidden="true">·</span>
+            <span className="font-mono text-[11px] text-[var(--text-main)]">{syncInfo.buildSignature}</span>
             <span aria-hidden="true">·</span>
             <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400 font-semibold">
-              <RefreshCw size={12} /> Tersinkron otomatis ({formatDisplayDate(lastSyncedAt)})
+              <RefreshCw size={12} /> Auto-Sync Sistem &amp; Notifikasi ({effectiveMenus.length} modul · {formatDisplayDate(lastSyncedAt)})
             </span>
           </div>
         </div>
@@ -645,7 +659,7 @@ export default function Panduan() {
                   <span>Panduan Terperinci Seluruh Menu Aplikasi</span>
                 </h2>
                 <p className="text-sm text-[var(--text-muted)] mt-1">
-                  Alur penggunaan langkah demi langkah, rincian fungsi tiap fitur &amp; tombol, serta hak akses untuk seluruh {MENU_GUIDES.length} modul Caruban Core ({filteredMenus.length} ditampilkan).
+                  Alur penggunaan langkah demi langkah, rincian fungsi tiap fitur &amp; tombol, serta hak akses untuk seluruh {effectiveMenus.length} modul Caruban Core ({filteredMenus.length} ditampilkan).
                 </p>
               </div>
 
@@ -1018,18 +1032,14 @@ export default function Panduan() {
                     onChange={(e) => setBroadcastLink(e.target.value)}
                     className="bg-[var(--bg-card)] border border-[var(--border-main)] rounded-xl px-3 py-2.5 text-xs text-[var(--text-main)] focus:outline-none focus:border-emerald-500"
                   >
-                    <option value="/panduan">Menu: Panduan Penggunaan</option>
-                    <option value="/ruang-kerja">Menu: Ruang Kerja Kepengurusan</option>
-                    <option value="/master-pk">Menu: Master PK</option>
-                    <option value="/anggota">Menu: Data Anggota</option>
-                    <option value="/agenda">Menu: Agenda & Presensi</option>
-                    <option value="/templates">Menu: Template Surat</option>
-                    <option value="/surat-masuk">Menu: Surat Masuk</option>
-                    <option value="/surat-keluar">Menu: Surat Keluar</option>
-                    <option value="/perpustakaan">Menu: Perpustakaan Digital & AI</option>
-                    <option value="/maps">Menu: Peta Zona</option>
-                    <option value="/profile">Menu: Profil Pengguna</option>
-                    <option value="/core">Menu: Modul CORE</option>
+                    <option value="/panduan">Menu: Panduan Penggunaan (Auto-Sync)</option>
+                    {effectiveMenus
+                      .filter((m) => m.route !== '/panduan')
+                      .map((m) => (
+                        <option key={m.id} value={m.route}>
+                          Menu: {m.title} ({m.route})
+                        </option>
+                      ))}
                   </select>
                 </div>
                 <div className="flex flex-col sm:flex-row gap-3">
