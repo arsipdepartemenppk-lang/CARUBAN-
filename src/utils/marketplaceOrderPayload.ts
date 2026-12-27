@@ -368,6 +368,18 @@ const ALLOWED_KEYS = new Set<string>([
   'discountAmountRp',
 ]);
 
+const ALLOWED_PROVIDERS: readonly PaymentProvider[] = ['midtrans', 'xendit', 'manual'];
+const ALLOWED_ORDER_STATUSES = [
+  'menunggu_pembayaran',
+  'menunggu_verifikasi',
+  'lunas',
+  'diproses',
+  'siap_diambil',
+  'selesai',
+  'kedaluwarsa',
+  'dibatalkan',
+] as const;
+
 /**
  * Mirrors firestore.rules `isValidMarketplaceOrder` locally so malformed payloads
  * are rejected before hitting network / payment gateway.
@@ -396,6 +408,25 @@ export function validateMarketplaceOrderPayload(
   if (typeof data.orderId !== 'string' || !VALID_ID_RE.test(data.orderId)) {
     return { ok: false, reason: 'Order ID tidak valid.' };
   }
+  if (typeof data.itemId !== 'string' || !data.itemId.length || data.itemId.length > 160) {
+    return { ok: false, reason: 'ID produk tidak valid.' };
+  }
+  if (typeof data.itemTitle !== 'string' || !data.itemTitle.length || data.itemTitle.length > 160) {
+    return { ok: false, reason: 'Nama produk tidak valid.' };
+  }
+  if (typeof data.sellerUid !== 'string' || !data.sellerUid.length || data.sellerUid.length > 160) {
+    return { ok: false, reason: 'UID penjual tidak valid.' };
+  }
+  if (typeof data.sellerName !== 'string' || !data.sellerName.length || data.sellerName.length > 140) {
+    return { ok: false, reason: 'Nama penjual tidak valid.' };
+  }
+  if (
+    typeof data.sellerPimpinan !== 'string' ||
+    !data.sellerPimpinan.length ||
+    data.sellerPimpinan.length > 180
+  ) {
+    return { ok: false, reason: 'Nama pimpinan penjual tidak valid.' };
+  }
   if (typeof data.buyerUid !== 'string' || !data.buyerUid.length || data.buyerUid.length > 160) {
     return { ok: false, reason: 'UID pembeli tidak valid.' };
   }
@@ -422,23 +453,163 @@ export function validateMarketplaceOrderPayload(
   if (!ALLOWED_PAYMENT_METHODS.includes(data.paymentMethod)) {
     return { ok: false, reason: 'Metode pembayaran tidak valid.' };
   }
+  if (!ALLOWED_PROVIDERS.includes(data.paymentProvider)) {
+    return { ok: false, reason: 'Penyedia pembayaran tidak valid.' };
+  }
+  if (!(ALLOWED_ORDER_STATUSES as readonly string[]).includes(String(data.status))) {
+    return { ok: false, reason: 'Status pesanan tidak valid.' };
+  }
+
+  const stringMaxLengths: Array<[string, number]> = [
+    ['itemImageUrl', 1000],
+    ['variantName', 80],
+    ['buyerEmail', 160],
+    ['shippingAddress', 500],
+    ['locationLandmark', 400],
+    ['courierNote', 400],
+    ['deliveryDate', 40],
+    ['deliveryTimeSlot', 80],
+    ['notes', 600],
+    ['storeId', 80],
+    ['storeName', 140],
+    ['storeLogoUrl', 120000],
+    ['commissionOrigin', 180],
+    ['poBatchSlot', 120],
+    ['promoCode', 40],
+    ['payment_channel', 80],
+    ['payment_ref_id', 160],
+    ['paymentRef', 160],
+    ['proofUrl', 1000],
+    ['proofNote', 500],
+    ['sellerNote', 500],
+    ['expiresAt', 64],
+    ['paidAt', 64],
+    ['createdAt', 64],
+    ['updatedAt', 64],
+  ];
+  for (const [field, maxLen] of stringMaxLengths) {
+    if (field in data && (typeof data[field] !== 'string' || data[field].length > maxLen)) {
+      return { ok: false, reason: `Field "${field}" tidak valid atau melebihi ${maxLen} karakter.` };
+    }
+  }
+
+  if (
+    'deliveryScheduleType' in data &&
+    data.deliveryScheduleType !== 'now' &&
+    data.deliveryScheduleType !== 'po_schedule'
+  ) {
+    return { ok: false, reason: 'Tipe jadwal pengantaran tidak valid.' };
+  }
+  if ('unit_tier' in data && !(ALLOWED_TIERS as readonly string[]).includes(String(data.unit_tier))) {
+    return { ok: false, reason: 'Tingkatan unit tidak valid.' };
+  }
+  if (
+    'ledger_status' in data &&
+    !(ALLOWED_LEDGER_STATUSES as readonly string[]).includes(String(data.ledger_status))
+  ) {
+    return { ok: false, reason: 'Status buku besar tidak valid.' };
+  }
+
+  if (
+    typeof data.unitPrice !== 'number' ||
+    !Number.isFinite(data.unitPrice) ||
+    data.unitPrice < 0 ||
+    data.unitPrice > 1_000_000_000
+  ) {
+    return { ok: false, reason: 'Harga satuan tidak valid.' };
+  }
   if (!Number.isInteger(data.quantity) || data.quantity < 1 || data.quantity > 1000) {
     return { ok: false, reason: 'Jumlah pembelian tidak valid.' };
-  }
-  if (!Number.isInteger(data.uniqueCode) || data.uniqueCode < 0 || data.uniqueCode > 999) {
-    return { ok: false, reason: 'Kode unik verifikasi tidak valid.' };
   }
   if (typeof data.subtotal !== 'number' || data.subtotal !== data.unitPrice * data.quantity) {
     return { ok: false, reason: 'Perhitungan subtotal pesanan tidak konsisten.' };
   }
+  if (
+    typeof data.shippingFee !== 'number' ||
+    !Number.isFinite(data.shippingFee) ||
+    data.shippingFee < 0 ||
+    data.shippingFee > 50_000_000
+  ) {
+    return { ok: false, reason: 'Biaya pengiriman tidak valid.' };
+  }
+  if (!Number.isInteger(data.uniqueCode) || data.uniqueCode < 0 || data.uniqueCode > 999) {
+    return { ok: false, reason: 'Kode unik verifikasi tidak valid.' };
+  }
+  if (
+    'gateway_fee_rp' in data &&
+    (typeof data.gateway_fee_rp !== 'number' ||
+      !Number.isFinite(data.gateway_fee_rp) ||
+      data.gateway_fee_rp < 0 ||
+      data.gateway_fee_rp > 50_000_000)
+  ) {
+    return { ok: false, reason: 'Biaya layanan gateway tidak valid.' };
+  }
+  if (
+    'discountAmountRp' in data &&
+    (typeof data.discountAmountRp !== 'number' ||
+      !Number.isFinite(data.discountAmountRp) ||
+      data.discountAmountRp < 0 ||
+      data.discountAmountRp > data.subtotal)
+  ) {
+    return { ok: false, reason: 'Potongan diskon melebihi subtotal pesanan.' };
+  }
+
   const gatewayFee = Number(data.gateway_fee_rp || 0);
   const discount = Number(data.discountAmountRp || 0);
   if (
     typeof data.totalAmount !== 'number' ||
+    !Number.isFinite(data.totalAmount) ||
+    data.totalAmount < 0 ||
+    data.totalAmount > 2_000_000_000 ||
     data.totalAmount !== data.subtotal - discount + data.shippingFee + data.uniqueCode + gatewayFee
   ) {
     return { ok: false, reason: 'Perhitungan total tagihan tidak konsisten.' };
   }
+
+  if (
+    'subtotal_amount_rp' in data &&
+    (typeof data.subtotal_amount_rp !== 'number' || data.subtotal_amount_rp < 0)
+  ) {
+    return { ok: false, reason: 'Snapshot subtotal tidak valid.' };
+  }
+  if (
+    'shipping_amount_rp' in data &&
+    (typeof data.shipping_amount_rp !== 'number' || data.shipping_amount_rp < 0)
+  ) {
+    return { ok: false, reason: 'Snapshot ongkos kirim tidak valid.' };
+  }
+  if (
+    'gross_amount_rp' in data &&
+    (typeof data.gross_amount_rp !== 'number' || data.gross_amount_rp < 0)
+  ) {
+    return { ok: false, reason: 'Snapshot total tagihan tidak valid.' };
+  }
+  if (
+    'commission_percent_snapshot' in data &&
+    (typeof data.commission_percent_snapshot !== 'number' ||
+      !Number.isFinite(data.commission_percent_snapshot) ||
+      data.commission_percent_snapshot < 0 ||
+      data.commission_percent_snapshot > 25)
+  ) {
+    return { ok: false, reason: 'Persentase komisi melebihi batas (0 - 25%).' };
+  }
+  if (
+    'commission_amount_rp' in data &&
+    (typeof data.commission_amount_rp !== 'number' ||
+      data.commission_amount_rp < 0 ||
+      data.commission_amount_rp > data.subtotal)
+  ) {
+    return { ok: false, reason: 'Nominal komisi tidak valid.' };
+  }
+  if (
+    'seller_net_amount_rp' in data &&
+    (typeof data.seller_net_amount_rp !== 'number' ||
+      data.seller_net_amount_rp < 0 ||
+      data.seller_net_amount_rp > data.subtotal)
+  ) {
+    return { ok: false, reason: 'Nominal bersih penjual tidak valid.' };
+  }
+
   if (
     data.paymentUrl !== undefined &&
     (typeof data.paymentUrl !== 'string' ||

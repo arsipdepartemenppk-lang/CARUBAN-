@@ -514,18 +514,22 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
     activePromos.find((p) => p.code.toUpperCase() === appliedPromoCode.trim().toUpperCase()) ||
     null;
 
-  // Shipping fee stays 0 unless explicitly quoted; ONGKIRGRATIS notes subsidy when Kurir Lokal / Ekspedisi chosen
-  const estimatedShippingRp = 0;
-  const promoEval = calculatePromoDiscount(rawSubtotalPreview, estimatedShippingRp, appliedPromo);
+  const grossShippingPreview =
+    shippingMethod === 'Kurir Lokal (Pesan-Antar)'
+      ? Math.max(0, Math.round(Number(storeLocalDeliveryFee || 0)))
+      : 0;
+  const promoEval = calculatePromoDiscount(rawSubtotalPreview, grossShippingPreview, appliedPromo);
   const discountRp = promoEval.subtotalDiscountRp;
+  const estimatedShippingRp = Math.max(0, grossShippingPreview - promoEval.shippingDiscountRp);
   const netSubtotalPreview = Math.max(0, rawSubtotalPreview - discountRp);
 
   const commRules = gatewayStatus.commissionSettings || DEFAULT_COMMISSION_SETTINGS;
+  const gatewayBasePreview = netSubtotalPreview + estimatedShippingRp;
   const serviceFeePreview =
     commRules.gateway_fee_payer === 'buyer' &&
     (selectedMethod === 'xendit' || selectedMethod === 'midtrans') &&
-    netSubtotalPreview >= 1000
-      ? Math.round(netSubtotalPreview * 0.007)
+    gatewayBasePreview >= 1000
+      ? Math.round(gatewayBasePreview * 0.007)
       : 0;
   const totalPreview = netSubtotalPreview + estimatedShippingRp + serviceFeePreview;
 
@@ -602,7 +606,7 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
       return;
     }
     setAppliedPromoCode(found.code);
-    const evalCheck = calculatePromoDiscount(rawSubtotalPreview, estimatedShippingRp, found);
+    const evalCheck = calculatePromoDiscount(rawSubtotalPreview, grossShippingPreview, found);
     if (!evalCheck.eligible) {
       setPromoMessage({
         text: `Kode ${found.code} terpasang — ${evalCheck.reason || 'belum memenuhi minimal belanja.'}`,
@@ -728,7 +732,7 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
       failCheckout('Gateway Xendit belum aktif di server. Pilih metode lain sementara.');
       return;
     }
-    if (selectedMethod === 'xendit' && netSubtotalPreview < 1000) {
+    if (selectedMethod === 'xendit' && gatewayBasePreview < 1000) {
       failCheckout('Pembayaran Xendit membutuhkan minimal nominal Rp 1.000.');
       return;
     }
@@ -818,7 +822,7 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
           unitTier: leadItem.tingkat,
           unitPrice: safeOrderUnitPrice,
           quantity: safeOrderQuantity,
-          shippingFee: 0,
+          shippingFee: estimatedShippingRp,
           method: selectedMethod,
           buyerName: nameClean,
           buyerEmail: activeUser.email || user.email || '',
@@ -885,7 +889,10 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
       const rawServerSubtotal = Math.max(0, Math.round(Number(gwData.subtotal ?? expectedSubtotal)));
       const safeSubtotal =
         rawServerSubtotal === expectedSubtotal ? rawServerSubtotal : expectedSubtotal;
-      const safeShippingFee = Math.max(0, Math.round(Number(gwData.shippingFee ?? 0)));
+      const safeShippingFee = Math.max(
+        0,
+        Math.round(Number(gwData.shippingFee ?? estimatedShippingRp))
+      );
       const safeUniqueCode = Math.max(
         0,
         Math.min(999, Math.round(Number(gwData.uniqueCode ?? 0)))
@@ -963,8 +970,18 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
         return;
       }
 
-      // 2) Persist order to Firestore for buyer & seller history
-      await setDoc(doc(db, 'marketplace_orders', orderId), orderPayload);
+      // 2) Persist order to Firestore for buyer & seller history (retry once on stale ID token)
+      try {
+        await setDoc(doc(db, 'marketplace_orders', orderId), orderPayload);
+      } catch (firstErr: any) {
+        const errCode = String(firstErr?.code || firstErr?.message || '').toLowerCase();
+        if (errCode.includes('permission') || errCode.includes('unauthenticated') || errCode.includes('auth')) {
+          await activeUser.getIdToken(true);
+          await setDoc(doc(db, 'marketplace_orders', orderId), orderPayload);
+        } else {
+          throw firstErr;
+        }
+      }
 
       const fullOrder: MarketplaceOrder = { id: orderId, ...orderPayload };
       setActiveOrder(fullOrder);
@@ -1945,7 +1962,11 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
               {appliedPromo && promoEval.eligible && appliedPromo.type === 'shipping' && (
                 <div className="flex justify-between text-emerald-600 dark:text-emerald-400 font-semibold">
                   <span>Promo Ongkir ({appliedPromo.code})</span>
-                  <span className="tabular-nums">Subsidi s.d. {formatRupiah(appliedPromo.value)}</span>
+                  <span className="tabular-nums">
+                    {promoEval.shippingDiscountRp > 0
+                      ? `-${formatRupiah(promoEval.shippingDiscountRp)}`
+                      : `Subsidi s.d. ${formatRupiah(appliedPromo.value)}`}
+                  </span>
                 </div>
               )}
               <div className="flex justify-between text-[var(--text-muted)]">
@@ -1953,7 +1974,9 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
                 <span className="tabular-nums">
                   {isPickupShippingMethod(shippingMethod) || shippingMethod === 'Layanan Digital'
                     ? 'Gratis (Rp 0)'
-                    : 'Koordinasi penjual'}
+                    : grossShippingPreview > 0
+                      ? formatRupiah(estimatedShippingRp)
+                      : 'Koordinasi penjual'}
                 </span>
               </div>
               {serviceFeePreview > 0 && (

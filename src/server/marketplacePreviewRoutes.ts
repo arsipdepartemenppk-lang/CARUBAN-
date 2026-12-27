@@ -395,6 +395,12 @@ const BLOCKED_IFRAME_DOMAINS = [
   'linktr.ee',
   'wa.me',
   'wa.link',
+  'lynk.id',
+  'desty.page',
+  'bio.link',
+  'beacons.ai',
+  'campsite.bio',
+  'bento.me',
 ];
 
 function detectPlatformName(host: string): string {
@@ -407,6 +413,9 @@ function detectPlatformName(host: string): string {
   if (h.includes('blibli') || h === 'blib.li') return 'Blibli';
   if (h.includes('instagram')) return 'Instagram';
   if (h.includes('linktr.ee')) return 'Linktree';
+  if (h === 'lynk.id' || h === 'desty.page' || h === 'bio.link' || h === 'beacons.ai' || h === 'campsite.bio' || h === 'bento.me') {
+    return 'Link Bio Toko';
+  }
   if (h === 'wa.me' || h === 'wa.link') return 'WhatsApp Store';
   return 'Website Toko';
 }
@@ -501,9 +510,10 @@ export function extractFallbackFromStoreUrl(rawUrl: string): {
         const productMatch = last.match(/^(.+)-i\.\d+\.\d+$/i);
         if (productMatch?.[1]) {
           title = humanizeUrlSlug(productMatch[1]);
-        } else if (parts[0] === 'product' && parts[1]) {
-          storeName = '';
-        } else if (parts[0] === 'shop' && parts[1]) {
+          if (parts.length >= 2 && !/^(product|shop|search|mall|m|universal-link)$/i.test(parts[0])) {
+            storeName = humanizeUrlSlug(parts[0]);
+          }
+        } else if (parts[0] === 'product' || parts[0] === 'shop' || parts[0] === 'universal-link') {
           storeName = '';
         } else if (parts.length === 1 && !/^(search|flash_sale|m|mall|buyer|cart|user)$/i.test(parts[0])) {
           storeName = humanizeUrlSlug(parts[0]);
@@ -515,9 +525,12 @@ export function extractFallbackFromStoreUrl(rawUrl: string): {
           }
         }
       } else if (platformName === 'Tokopedia') {
-        if (parts[0] === 'p' && parts[1]) {
-          title = humanizeUrlSlug(parts[1]);
-        } else if (!/^(search|discovery|find|promo|cart|help|blog|rekomendasi)$/i.test(parts[0])) {
+        if ((parts[0] === 'p' || parts[0] === 'pdp' || parts[0] === 'view') && parts[1]) {
+          const slugCandidate = parts.find(
+            (seg, idx) => idx > 0 && !/^(product|pdp|view|id|shop)$/i.test(seg) && !/^\d+$/.test(seg)
+          );
+          if (slugCandidate) title = humanizeUrlSlug(slugCandidate);
+        } else if (!/^(search|discovery|find|promo|cart|help|blog|rekomendasi|product|pdp|view)$/i.test(parts[0])) {
           storeName = humanizeUrlSlug(parts[0]);
           if (parts[1] && !/^(product|etalase|review|info)$/i.test(parts[1])) {
             title = humanizeUrlSlug(parts[1]);
@@ -1242,12 +1255,14 @@ export function registerMarketplacePreviewRoutes(
       let bestExtracted: ReturnType<typeof extractStorePreviewFromHtml> | null = null;
       let bestHtml = '';
       let bestFinalUrl = normalized;
+      let bestResolvedSpecificUrl = '';
       let bestIframeAllowed = false;
       let lastErrorMsg = '';
       let lastStatus = 0;
 
       for (const targetFetchUrl of candidateFetchUrls) {
         if (bestExtracted) break;
+        const isOriginalTarget = targetFetchUrl === normalized;
         for (const ua of attemptAgents) {
           const isBrowserUa = ua.includes('Mozilla/');
           let fetchResult: { response: Response; finalUrl: string; clearTimer: () => void };
@@ -1274,7 +1289,12 @@ export function registerMarketplacePreviewRoutes(
           }
 
           const { response, finalUrl, clearTimer } = fetchResult;
-          bestFinalUrl = finalUrl;
+          if (isOriginalTarget && finalUrl) {
+            bestResolvedSpecificUrl = finalUrl;
+          }
+          if (isOriginalTarget || !bestResolvedSpecificUrl) {
+            bestFinalUrl = finalUrl;
+          }
           lastStatus = response.status;
           const contentType = String(response.headers.get('content-type') || '').toLowerCase();
 
@@ -1292,10 +1312,13 @@ export function registerMarketplacePreviewRoutes(
                 title: '',
                 description: '',
                 imageUrl: finalUrl,
+                galleryUrls: [finalUrl],
                 proxiedImageUrl: `/api/marketplace/image-proxy?url=${encodeURIComponent(finalUrl)}`,
                 iconUrl: defaultFavicon,
                 faviconUrl: defaultFavicon,
                 homepageLinks: [],
+                contactLinks: [],
+                deliveryOptions: [],
                 detectedProducts: [],
                 iframeAllowed: false,
                 isDirectImage: true,
@@ -1318,11 +1341,13 @@ export function registerMarketplacePreviewRoutes(
           if (!bestExtracted || (!bestExtracted.imageUrl && extracted.imageUrl) || (extracted.detectedProducts.length > bestExtracted.detectedProducts.length)) {
             bestExtracted = extracted;
             bestHtml = html;
+            bestFinalUrl = finalUrl;
             bestIframeAllowed = iframeOk;
           }
           if (extracted.imageUrl && extracted.detectedProducts.length > 0) {
             bestExtracted = extracted;
             bestHtml = html;
+            bestFinalUrl = finalUrl;
             bestIframeAllowed = iframeOk;
             break;
           }
@@ -1330,7 +1355,8 @@ export function registerMarketplacePreviewRoutes(
       }
 
       if (!bestExtracted) {
-        const fallback = extractFallbackFromStoreUrl(bestFinalUrl || normalized);
+        const resolvedFallbackUrl = bestResolvedSpecificUrl || bestFinalUrl || normalized;
+        const fallback = extractFallbackFromStoreUrl(resolvedFallbackUrl);
         const resolvedHost = fallback.host || host;
         const resolvedPlatform = fallback.platformName || platformName;
         const isKnownMarketplace = resolvedPlatform !== 'Website Toko';
@@ -1346,7 +1372,7 @@ export function registerMarketplacePreviewRoutes(
           upstreamStatus: lastStatus || undefined,
           warning,
           preview: {
-            sourceUrl: bestFinalUrl,
+            sourceUrl: resolvedFallbackUrl,
             siteName: fallback.storeName || resolvedHost,
             storeName: fallback.storeName || resolvedHost,
             host: resolvedHost,
@@ -1355,10 +1381,13 @@ export function registerMarketplacePreviewRoutes(
             title: fallback.title,
             description: fallback.description,
             imageUrl: '',
+            galleryUrls: [],
             proxiedImageUrl: '',
             iconUrl: defaultFavicon,
             faviconUrl: defaultFavicon,
             homepageLinks: [],
+            contactLinks: [],
+            deliveryOptions: [],
             detectedProducts: [],
             iframeAllowed: false,
             isDirectImage: false,

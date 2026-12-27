@@ -19,7 +19,7 @@ export type GatewayOrderStatus =
   | 'kedaluwarsa'
   | 'dibatalkan';
 
-export type FulfillmentStatus = 'menunggu' | 'diproses' | 'selesai';
+export type FulfillmentStatus = 'menunggu' | 'diproses' | 'siap_diambil' | 'selesai';
 export type UnitTier = 'PC' | 'PAC' | 'PK' | 'PR';
 export type GatewayFeePayer = 'buyer' | 'seller';
 export type OrderLedgerStatus = 'NONE' | 'HELD' | 'POSTED' | 'REVERSED';
@@ -171,21 +171,23 @@ interface PaymentRow {
 export function canTransitionFulfillmentStatus(
   paymentStatus: string,
   currentFulfillment: string | null | undefined,
-  nextFulfillment: 'diproses' | 'selesai'
+  nextFulfillment: 'diproses' | 'siap_diambil' | 'selesai'
 ): boolean {
   if (paymentStatus !== 'lunas') return false;
   const cur = currentFulfillment || 'menunggu';
   if (nextFulfillment === 'diproses') return cur === 'menunggu';
-  if (nextFulfillment === 'selesai') return cur === 'diproses';
+  if (nextFulfillment === 'siap_diambil') return cur === 'menunggu' || cur === 'diproses';
+  if (nextFulfillment === 'selesai') return cur === 'diproses' || cur === 'siap_diambil';
   return false;
 }
 
 export function computeEffectiveOrderStatus(
   paymentStatus: string,
   fulfillmentStatus?: string | null
-): GatewayOrderStatus | 'diproses' | 'selesai' {
+): GatewayOrderStatus | 'diproses' | 'siap_diambil' | 'selesai' {
   if (paymentStatus === 'lunas') {
     if (fulfillmentStatus === 'selesai') return 'selesai';
+    if (fulfillmentStatus === 'siap_diambil') return 'siap_diambil';
     if (fulfillmentStatus === 'diproses') return 'diproses';
   }
   return paymentStatus as GatewayOrderStatus;
@@ -1719,7 +1721,7 @@ export function registerMarketplacePaymentRoutes(
         external_id: externalId || null,
         snap_token: snapToken || null,
         payment_channel: methodRaw,
-        fulfillment_status: null,
+        fulfillment_status: 'menunggu',
         expires_at: resolvedExpiresAt,
         paid_at: null,
         created_at: nowIso,
@@ -2025,11 +2027,18 @@ export function registerMarketplacePaymentRoutes(
   app.post('/api/marketplace/payment/fulfill/:orderId', requireAuth, async (req, res) => {
     try {
       const orderId = sanitizeText(req.params.orderId, 80);
-      const nextFulfillment = sanitizeText(req.body?.status, 30) as 'diproses' | 'selesai';
+      const nextFulfillment = sanitizeText(req.body?.status, 30) as
+        | 'diproses'
+        | 'siap_diambil'
+        | 'selesai';
       if (!VALID_ID_RE.test(orderId)) {
         return res.status(400).json({ ok: false, error: 'Order ID tidak valid.' });
       }
-      if (nextFulfillment !== 'diproses' && nextFulfillment !== 'selesai') {
+      if (
+        nextFulfillment !== 'diproses' &&
+        nextFulfillment !== 'siap_diambil' &&
+        nextFulfillment !== 'selesai'
+      ) {
         return res.status(400).json({ ok: false, error: 'Status pemrosesan tidak valid.' });
       }
 
@@ -2059,9 +2068,12 @@ export function registerMarketplacePaymentRoutes(
         });
       }
 
-      // Allow buyer/admin to confirm 'selesai' directly from 'diproses' or 'lunas'
+      // Allow buyer/admin to confirm 'selesai' directly from 'diproses', 'siap_diambil', or 'lunas'
       const curFulfill = row.fulfillment_status || 'menunggu';
-      const canBuyerFinish = nextFulfillment === 'selesai' && isBuyer && (curFulfill === 'diproses' || curFulfill === 'menunggu');
+      const canBuyerFinish =
+        nextFulfillment === 'selesai' &&
+        isBuyer &&
+        (curFulfill === 'diproses' || curFulfill === 'siap_diambil' || curFulfill === 'menunggu');
       if (!canBuyerFinish && !canTransitionFulfillmentStatus(row.status, row.fulfillment_status, nextFulfillment)) {
         return res.status(409).json({
           ok: false,

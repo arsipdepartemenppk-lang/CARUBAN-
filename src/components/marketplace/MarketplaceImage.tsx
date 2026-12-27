@@ -45,6 +45,12 @@ const KNOWN_STORE_DOMAINS = [
   'shop.tiktok.com',
   'instagram.com',
   'linktr.ee',
+  'lynk.id',
+  'desty.page',
+  'bio.link',
+  'beacons.ai',
+  'campsite.bio',
+  'bento.me',
   'wa.me',
   'wa.link',
   'bit.ly',
@@ -86,6 +92,12 @@ export const KNOWN_BLOCKED_IFRAME_DOMAINS = [
   'facebook.com',
   'fb.com',
   'linktr.ee',
+  'lynk.id',
+  'desty.page',
+  'bio.link',
+  'beacons.ai',
+  'campsite.bio',
+  'bento.me',
   'wa.me',
   'wa.link',
 ];
@@ -314,6 +326,16 @@ export function detectStorePlatformLabel(host: string): string {
   if (h.includes('blibli') || h === 'blib.li') return 'Blibli';
   if (h.includes('instagram')) return 'Instagram';
   if (h.includes('linktr.ee')) return 'Linktree';
+  if (
+    h === 'lynk.id' ||
+    h === 'desty.page' ||
+    h === 'bio.link' ||
+    h === 'beacons.ai' ||
+    h === 'campsite.bio' ||
+    h === 'bento.me'
+  ) {
+    return 'Link Bio Toko';
+  }
   if (h === 'wa.me' || h === 'wa.link') return 'WhatsApp Store';
   return 'Website Toko';
 }

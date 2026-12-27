@@ -346,7 +346,7 @@ export interface MarketplaceOrder {
   expiresAt: string;
   paidAt?: string;
   paymentChannel?: string;
-  fulfillmentStatus?: 'menunggu' | 'diproses' | 'selesai';
+  fulfillmentStatus?: 'menunggu' | 'diproses' | 'siap_diambil' | 'selesai';
   gatewayVerified?: boolean;
   unit_tier?: MarketplaceTingkat;
   subtotal_amount_rp?: number;

@@ -108,6 +108,17 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
     setDeletingOrder(true);
     try {
       const orderDocId = deleteTarget.id || deleteTarget.orderId;
+      if (
+        !isAdmin &&
+        deleteTarget.paymentProvider === 'manual' &&
+        deleteTarget.status === 'menunggu_pembayaran' &&
+        isOrderExpired(deleteTarget)
+      ) {
+        await updateDoc(doc(db, 'marketplace_orders', orderDocId), {
+          status: 'kedaluwarsa',
+          updatedAt: new Date().toISOString(),
+        });
+      }
       await deleteDoc(doc(db, 'marketplace_orders', orderDocId));
       onOrderDeleted?.(deleteTarget.orderId);
       showToast(`Pesanan ${deleteTarget.orderId} berhasil dihapus.`, 'success');
@@ -215,7 +226,10 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
       const isPayLaterMethod =
         order.paymentMethod === 'cod' || order.paymentMethod === 'cash_on_pickup';
 
-      if (isAutomated && (nextStatus === 'diproses' || nextStatus === 'selesai')) {
+      if (
+        isAutomated &&
+        (nextStatus === 'diproses' || nextStatus === 'siap_diambil' || nextStatus === 'selesai')
+      ) {
         const res = await authFetch(
           `/api/marketplace/payment/fulfill/${encodeURIComponent(order.orderId)}`,
           {
@@ -301,7 +315,7 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
         !isAutomated &&
         (nextStatus === 'diproses' || nextStatus === 'siap_diambil') &&
         (order.status === 'lunas' || order.ledger_status === 'HELD') &&
-        order.fulfillmentStatus !== 'diproses' &&
+        order.fulfillmentStatus !== nextStatus &&
         order.fulfillmentStatus !== 'selesai'
       ) {
         const fRes = await authFetch(
@@ -309,7 +323,7 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
           {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ status: 'diproses' }),
+            body: JSON.stringify({ status: nextStatus }),
           }
         );
         if (fRes.status === 403) {
@@ -361,7 +375,11 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
         }
 
         if (effectiveLedgerStatus === 'HELD') {
-          if (order.fulfillmentStatus !== 'diproses' && (mode === 'seller' || isAdmin)) {
+          if (
+            order.fulfillmentStatus !== 'diproses' &&
+            order.fulfillmentStatus !== 'siap_diambil' &&
+            (mode === 'seller' || isAdmin)
+          ) {
             await authFetch(
               `/api/marketplace/payment/fulfill/${encodeURIComponent(order.orderId)}`,
               {
@@ -406,7 +424,7 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
       const patch: Partial<MarketplaceOrder> = {
         status: nextStatus,
         ...(nextStatus === 'diproses' || nextStatus === 'siap_diambil'
-          ? { fulfillmentStatus: 'diproses' }
+          ? { fulfillmentStatus: nextStatus }
           : nextStatus === 'selesai'
             ? { fulfillmentStatus: 'selesai' }
             : {}),
@@ -1029,9 +1047,9 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
                 )}
 
                 {(isAdmin ||
-                  order.status === 'selesai' ||
-                  order.status === 'kedaluwarsa' ||
-                  order.status === 'dibatalkan') && (
+                  displayStatus === 'selesai' ||
+                  displayStatus === 'kedaluwarsa' ||
+                  displayStatus === 'dibatalkan') && (
                   <button
                     type="button"
                     disabled={isBusy || deletingOrder}

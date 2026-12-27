@@ -169,10 +169,13 @@ describe('Xendit webhook & status verification', () => {
 });
 
 describe('marketplace fulfillment state machine', () => {
-  it('allows linear fulfillment only on paid (lunas) orders', () => {
+  it('allows linear fulfillment only on paid (lunas) orders including siap_diambil', () => {
     expect(canTransitionFulfillmentStatus('lunas', null, 'diproses')).toBe(true);
     expect(canTransitionFulfillmentStatus('lunas', 'menunggu', 'diproses')).toBe(true);
+    expect(canTransitionFulfillmentStatus('lunas', 'menunggu', 'siap_diambil')).toBe(true);
+    expect(canTransitionFulfillmentStatus('lunas', 'diproses', 'siap_diambil')).toBe(true);
     expect(canTransitionFulfillmentStatus('lunas', 'diproses', 'selesai')).toBe(true);
+    expect(canTransitionFulfillmentStatus('lunas', 'siap_diambil', 'selesai')).toBe(true);
     expect(canTransitionFulfillmentStatus('lunas', 'menunggu', 'selesai')).toBe(false);
     expect(canTransitionFulfillmentStatus('lunas', 'selesai', 'diproses')).toBe(false);
     expect(canTransitionFulfillmentStatus('menunggu_pembayaran', 'menunggu', 'diproses')).toBe(
@@ -185,6 +188,7 @@ describe('marketplace fulfillment state machine', () => {
     expect(computeEffectiveOrderStatus('lunas', null)).toBe('lunas');
     expect(computeEffectiveOrderStatus('lunas', 'menunggu')).toBe('lunas');
     expect(computeEffectiveOrderStatus('lunas', 'diproses')).toBe('diproses');
+    expect(computeEffectiveOrderStatus('lunas', 'siap_diambil')).toBe('siap_diambil');
     expect(computeEffectiveOrderStatus('lunas', 'selesai')).toBe('selesai');
     expect(computeEffectiveOrderStatus('menunggu_pembayaran', 'diproses')).toBe(
       'menunggu_pembayaran'
@@ -545,6 +549,55 @@ describe('buildValidatedMarketplaceOrderPayload & validateMarketplaceOrderPayloa
         paymentUrl: 'http://insecure.example/pay',
       } as Record<string, any>).ok
     ).toBe(false);
+    expect(
+      validateMarketplaceOrderPayload({
+        ...valid,
+        commission_percent_snapshot: 30,
+      } as Record<string, any>).ok
+    ).toBe(false);
+    expect(
+      validateMarketplaceOrderPayload({
+        ...valid,
+        itemTitle: '',
+      } as Record<string, any>).ok
+    ).toBe(false);
+  });
+
+  it('validates the exact Rice Bowl Syifaudin COD Rp 3.000 Ekstra Telur Ceplok scenario', () => {
+    const payload = buildValidatedMarketplaceOrderPayload({
+      orderId: 'CC-MKT-20261227-COD3000',
+      itemId: 'rice-bowl-syifaudin-telur',
+      itemTitle: 'Ekstra Telur Ceplok',
+      sellerUid: 'store-rice-bowl-syifaudin',
+      sellerName: 'Rice Bowl Syifaudin',
+      sellerPimpinan: 'Rice Bowl Syifaudin',
+      sellerWhatsapp: '083856547027',
+      storeId: 'rice-bowl-syifaudin',
+      storeName: 'Rice Bowl Syifaudin',
+      buyerUid: 'buyer-kader-123',
+      buyerName: 'Kader Uji',
+      buyerPhone: '081234567890',
+      shippingMethod: 'Ambil di Toko / Rumah Penjual',
+      unitPrice: 3_000,
+      quantity: 1,
+      subtotal: 3_000,
+      shippingFee: 0,
+      uniqueCode: 0,
+      gatewayFeeRp: 0,
+      paymentMethod: 'cod',
+      paymentProvider: 'manual',
+      expiresAt: '2026-12-28T05:31:00.000Z',
+      unitTier: 'PAC',
+      commissionPercentSnapshot: 2,
+      commissionAmountRp: 60,
+      sellerNetAmountRp: 2_940,
+      paymentChannel: 'cod',
+      ledgerStatus: 'NONE',
+    });
+
+    expect(payload.totalAmount).toBe(3_000);
+    expect(payload.shippingMethod).toBe('Ambil di Toko / Rumah Penjual');
+    expect(validateMarketplaceOrderPayload(payload as Record<string, any>)).toEqual({ ok: true });
   });
 });
 

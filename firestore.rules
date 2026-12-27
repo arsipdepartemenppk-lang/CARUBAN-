@@ -2333,13 +2333,22 @@ service cloud.firestore {
                            ) &&
                            request.resource.data.status == 'dibatalkan' &&
                            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt'])
+                         ) ||
+                         (
+                           (resource.data.buyerUid == request.auth.uid || resource.data.sellerUid == request.auth.uid) &&
+                           resource.data.status == 'menunggu_pembayaran' &&
+                           request.resource.data.status == 'kedaluwarsa' &&
+                           request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt'])
                          )
                        );
       allow delete: if isValidId(orderId) && isSignedIn() && (
         isAdmin() ||
         (
           (resource.data.buyerUid == request.auth.uid || resource.data.sellerUid == request.auth.uid) &&
-          resource.data.status in ['selesai', 'kedaluwarsa', 'dibatalkan']
+          (
+            resource.data.status in ['selesai', 'kedaluwarsa', 'dibatalkan'] ||
+            resource.data.paymentProvider in ['xendit', 'midtrans']
+          )
         )
       );
     }

@@ -883,7 +883,7 @@ export const MENU_GUIDES: MenuGuideItem[] = [
         heading: 'Jika Pilihan QRIS, E-Wallet, Rekening Bank, atau Tunai Belum Muncul / Gagal Checkout',
         points: [
           'Pastikan Admin atau Developer telah mengisi daftar Rekening Bank, akun E-Wallet, payload/nama merchant QRIS, dan mengaktifkan opsi COD/Tunai melalui tombol "Pengaturan Pembayaran" di header Marketplace.',
-          'Jika muncul pesan gagal atau kendala izin langsung di dalam modal Checkout, periksa kembali kelengkapan nama, nomor WhatsApp, koneksi internet, lalu muat ulang aplikasi (atau tutup dan buka ulang PWA) agar versi aplikasi terbaru aktif.',
+          'Jika memilih Kurir Lokal (Pesan-Antar), estimasi ongkir toko dan potongan kode promo ongkir (seperti ONGKIRGRATIS) otomatis dihitung sebelum tagihan dibuat. Jika sesi login sempat kedaluwarsa di WebView/PWA, sistem akan menyegarkan token otomatis; bila masih gagal, periksa kelengkapan data pembeli dan muat ulang aplikasi.',
         ],
       },
       {

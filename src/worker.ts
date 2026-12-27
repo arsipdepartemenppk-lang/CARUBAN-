@@ -493,21 +493,23 @@ function calculateCommissionSnapshot(input: {
 function canTransitionFulfillmentStatus(
   paymentStatus: string,
   currentFulfillment: string | null | undefined,
-  nextFulfillment: 'diproses' | 'selesai'
+  nextFulfillment: 'diproses' | 'siap_diambil' | 'selesai'
 ): boolean {
   if (paymentStatus !== 'lunas') return false;
   const cur = currentFulfillment || 'menunggu';
   if (nextFulfillment === 'diproses') return cur === 'menunggu';
-  if (nextFulfillment === 'selesai') return cur === 'diproses';
+  if (nextFulfillment === 'siap_diambil') return cur === 'menunggu' || cur === 'diproses';
+  if (nextFulfillment === 'selesai') return cur === 'diproses' || cur === 'siap_diambil';
   return false;
 }
 
 function computeEffectiveOrderStatus(
   paymentStatus: string,
   fulfillmentStatus?: string | null
-): GatewayOrderStatus | 'diproses' | 'selesai' {
+): GatewayOrderStatus | 'diproses' | 'siap_diambil' | 'selesai' {
   if (paymentStatus === 'lunas') {
     if (fulfillmentStatus === 'selesai') return 'selesai';
+    if (fulfillmentStatus === 'siap_diambil') return 'siap_diambil';
     if (fulfillmentStatus === 'diproses') return 'diproses';
   }
   return paymentStatus as GatewayOrderStatus;
@@ -1870,6 +1872,9 @@ function detectPlatformName(host: string): string {
   if (h.includes('blibli') || h === 'blib.li') return 'Blibli';
   if (h.includes('instagram')) return 'Instagram';
   if (h.includes('linktr.ee')) return 'Linktree';
+  if (h === 'lynk.id' || h === 'desty.page' || h === 'bio.link' || h === 'beacons.ai' || h === 'campsite.bio' || h === 'bento.me') {
+    return 'Link Bio Toko';
+  }
   if (h === 'wa.me' || h === 'wa.link') return 'WhatsApp Store';
   return 'Website Toko';
 }
@@ -1966,7 +1971,10 @@ function extractFallbackFromStoreUrl(rawUrl: string): {
         const productMatch = last.match(/^(.+)-i\.\d+\.\d+$/i);
         if (productMatch?.[1]) {
           title = humanizeUrlSlug(productMatch[1]);
-        } else if (parts[0] === 'product' || parts[0] === 'shop') {
+          if (parts.length >= 2 && !/^(product|shop|search|mall|m|universal-link)$/i.test(parts[0])) {
+            storeName = humanizeUrlSlug(parts[0]);
+          }
+        } else if (parts[0] === 'product' || parts[0] === 'shop' || parts[0] === 'universal-link') {
           storeName = '';
         } else if (parts.length === 1 && !/^(search|flash_sale|m|mall|buyer|cart|user)$/i.test(parts[0])) {
           storeName = humanizeUrlSlug(parts[0]);
@@ -1978,9 +1986,12 @@ function extractFallbackFromStoreUrl(rawUrl: string): {
           }
         }
       } else if (platformName === 'Tokopedia') {
-        if (parts[0] === 'p' && parts[1]) {
-          title = humanizeUrlSlug(parts[1]);
-        } else if (!/^(search|discovery|find|promo|cart|help|blog|rekomendasi)$/i.test(parts[0])) {
+        if ((parts[0] === 'p' || parts[0] === 'pdp' || parts[0] === 'view') && parts[1]) {
+          const slugCandidate = parts.find(
+            (seg, idx) => idx > 0 && !/^(product|pdp|view|id|shop)$/i.test(seg) && !/^\d+$/.test(seg)
+          );
+          if (slugCandidate) title = humanizeUrlSlug(slugCandidate);
+        } else if (!/^(search|discovery|find|promo|cart|help|blog|rekomendasi|product|pdp|view)$/i.test(parts[0])) {
           storeName = humanizeUrlSlug(parts[0]);
           if (parts[1] && !/^(product|etalase|review|info)$/i.test(parts[1])) {
             title = humanizeUrlSlug(parts[1]);
@@ -3469,12 +3480,14 @@ export default {
       let bestExtracted: ReturnType<typeof extractStorePreviewFromHtml> | null = null;
       let bestHtml = '';
       let bestFinalUrl = normalized;
+      let bestResolvedSpecificUrl = '';
       let bestIframeAllowed = false;
       let lastErrorMsg = '';
       let lastStatus = 0;
 
       for (const targetFetchUrl of candidateFetchUrls) {
         if (bestExtracted) break;
+        const isOriginalTarget = targetFetchUrl === normalized;
         for (const ua of attemptAgents) {
           const isBrowserUa = ua.includes('Mozilla/');
           try {
@@ -3491,7 +3504,12 @@ export default {
                   }
                 : undefined,
             });
-            bestFinalUrl = finalUrl;
+            if (isOriginalTarget && finalUrl) {
+              bestResolvedSpecificUrl = finalUrl;
+            }
+            if (isOriginalTarget || !bestResolvedSpecificUrl) {
+              bestFinalUrl = finalUrl;
+            }
             lastStatus = response.status;
             const ct = String(response.headers.get('content-type') || '').toLowerCase();
 
@@ -3544,11 +3562,13 @@ export default {
             ) {
               bestExtracted = extracted;
               bestHtml = html;
+              bestFinalUrl = finalUrl;
               bestIframeAllowed = iframeOk;
             }
             if (extracted.imageUrl && extracted.detectedProducts.length >= 2) {
               bestExtracted = extracted;
               bestHtml = html;
+              bestFinalUrl = finalUrl;
               bestIframeAllowed = iframeOk;
               break;
             }
@@ -3562,7 +3582,8 @@ export default {
       }
 
       if (!bestExtracted) {
-        const fallback = extractFallbackFromStoreUrl(bestFinalUrl || normalized);
+        const resolvedFallbackUrl = bestResolvedSpecificUrl || bestFinalUrl || normalized;
+        const fallback = extractFallbackFromStoreUrl(resolvedFallbackUrl);
         const resolvedHost = fallback.host || host;
         const resolvedPlatform = fallback.platformName || platformName;
         const isKnownMarketplace = resolvedPlatform !== 'Website Toko';
@@ -3581,7 +3602,7 @@ export default {
                 ? `Situs toko menolak akses otomatis (HTTP ${lastStatus}). Anda dapat mengisi detail produk secara manual di bawah.`
                 : lastErrorMsg || 'Tidak dapat mengakses situs toko.',
           preview: {
-            sourceUrl: bestFinalUrl,
+            sourceUrl: resolvedFallbackUrl,
             siteName: fallback.storeName || resolvedHost,
             storeName: fallback.storeName || resolvedHost,
             host: resolvedHost,
@@ -4767,11 +4788,18 @@ export default {
       }
       const orderId = sanitizeText(rawId, 80);
       const body = await readJsonBody(request);
-      const nextFulfillment = sanitizeText(body?.status, 30) as 'diproses' | 'selesai';
+      const nextFulfillment = sanitizeText(body?.status, 30) as
+        | 'diproses'
+        | 'siap_diambil'
+        | 'selesai';
       if (!VALID_ID_RE.test(orderId)) {
         return jsonResponse({ ok: false, error: 'Order ID tidak valid.' }, 400);
       }
-      if (nextFulfillment !== 'diproses' && nextFulfillment !== 'selesai') {
+      if (
+        nextFulfillment !== 'diproses' &&
+        nextFulfillment !== 'siap_diambil' &&
+        nextFulfillment !== 'selesai'
+      ) {
         return jsonResponse({ ok: false, error: 'Status pemrosesan tidak valid.' }, 400);
       }
 
@@ -4803,7 +4831,7 @@ export default {
         const canBuyerFinish =
           nextFulfillment === 'selesai' &&
           isBuyer &&
-          (curFulfill === 'diproses' || curFulfill === 'menunggu');
+          (curFulfill === 'diproses' || curFulfill === 'siap_diambil' || curFulfill === 'menunggu');
         if (!canBuyerFinish && !canTransitionFulfillmentStatus(row.status, row.fulfillment_status, nextFulfillment)) {
           return jsonResponse(
             { ok: false, error: `Perubahan status ke "${nextFulfillment}" tidak sesuai urutan.` },

@@ -701,7 +701,7 @@ export default function MarketplacePimpinan() {
     });
 
     let resolvedShipping: ShippingMethod | undefined;
-    if (shippingRaw.includes('kurir')) resolvedShipping = 'Kurir Lokal';
+    if (shippingRaw.includes('kurir')) resolvedShipping = 'Kurir Lokal (Pesan-Antar)';
     else if (shippingRaw.includes('ekspedisi')) resolvedShipping = 'Ekspedisi';
     else if (shippingRaw.includes('ambil') || shippingRaw.includes('sekretariat'))
       resolvedShipping = 'Ambil di Sekretariat';

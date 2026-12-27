@@ -304,6 +304,26 @@ describe('marketplace store preview helpers', () => {
       title: 'Peci Nasional Hitam',
     });
 
+    expect(
+      extractFallbackFromStoreUrl('https://shop-id.tokopedia.com/pdp/jas-ipnu-bordir-premium/1729998877')
+    ).toMatchObject({
+      platformName: 'Tokopedia',
+      title: 'Jas Ipnu Bordir Premium',
+      storeName: 'Tokopedia',
+    });
+
+    expect(
+      extractFallbackFromStoreUrl('https://shopee.co.id/universal-link/Rice-Bowl-Teriyaki-i.12345.67890')
+    ).toMatchObject({
+      platformName: 'Shopee',
+      title: 'Rice Bowl Teriyaki',
+      storeName: 'Shopee',
+    });
+
+    expect(detectStorePlatformLabel('lynk.id')).toBe('Link Bio Toko');
+    expect(detectStorePlatformLabel('desty.page')).toBe('Link Bio Toko');
+    expect(isLikelyIframeEmbeddable('https://lynk.id/tokopelajar')).toBe(false);
+
     // Shortener random code should not become bogus product title
     expect(extractFallbackFromStoreUrl('https://vt.tiktok.com/ZS2AbC99/').title).toBe('');
     expect(extractFallbackFromStoreUrl('https://s.shopee.co.id/3fK9xL2m').title).toBe('');
