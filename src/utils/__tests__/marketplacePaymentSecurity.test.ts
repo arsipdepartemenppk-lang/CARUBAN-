@@ -599,6 +599,49 @@ describe('buildValidatedMarketplaceOrderPayload & validateMarketplaceOrderPayloa
     expect(payload.shippingMethod).toBe('Ambil di Toko / Rumah Penjual');
     expect(validateMarketplaceOrderPayload(payload as Record<string, any>)).toEqual({ ok: true });
   });
+
+  it('validates the exact Rice Bowl Syifaudin Paket Makan & Manis Rp 29.000 Ambil di Sekretariat + E-Wallet scenario', () => {
+    const payload = buildValidatedMarketplaceOrderPayload({
+      orderId: 'CC-MKT-20261227-MANIS29',
+      itemId: 'rice-bowl-syifaudin-pkg-manis',
+      itemTitle: 'Paket Makan & Manis',
+      sellerUid: 'store-rice-bowl-syifaudin',
+      sellerName: 'Ahmad Syifaudin',
+      sellerPimpinan: 'Rice Bowl Syifaudin',
+      sellerWhatsapp: '083856547027',
+      storeId: 'rice-bowl-syifaudin',
+      storeName: 'Rice Bowl Syifaudin',
+      commissionOrigin: 'Pimpinan Komisariat (PK) IPNU IPPNU',
+      poBatchSlot: 'Batch Berikutnya / Koordinasi WA',
+      buyerUid: 'buyer-kader-123',
+      buyerName: 'Kader Uji',
+      buyerEmail: 'kader@example.com',
+      buyerPhone: '081234567890',
+      shippingMethod: 'Ambil di Sekretariat',
+      shippingAddress: '',
+      notes: '',
+      unitPrice: 29_000,
+      quantity: 1,
+      subtotal: 29_000,
+      shippingFee: 0,
+      uniqueCode: 345,
+      gatewayFeeRp: 0,
+      paymentMethod: 'ewallet',
+      paymentProvider: 'manual',
+      paymentUrl: '',
+      expiresAt: '2026-12-28T06:48:00.000Z',
+      unitTier: 'PC',
+      commissionPercentSnapshot: 0,
+      commissionAmountRp: 0,
+      sellerNetAmountRp: 29_000,
+      paymentChannel: 'ewallet',
+      ledgerStatus: 'NONE',
+    });
+
+    expect(payload.totalAmount).toBe(29_345);
+    expect(payload.poBatchSlot).toBe('Batch Berikutnya / Koordinasi WA');
+    expect(payload.shippingMethod).toBe('Ambil di Sekretariat');
+    expect(Object.keys(payload).length).toBeLessThanOrEqual(59);
+    expect(validateMarketplaceOrderPayload(payload as Record<string, any>)).toEqual({ ok: true });
+  });
 });
-
-

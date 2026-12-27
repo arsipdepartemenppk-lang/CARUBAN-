@@ -30,6 +30,7 @@ import {
   Copy,
   RefreshCw,
   Loader2,
+  History,
 } from 'lucide-react';
 import {
   collection,
@@ -54,7 +55,10 @@ import { MarketplaceCheckoutModal } from '../components/marketplace/MarketplaceC
 import { MarketplacePaymentSettingsModal } from '../components/marketplace/MarketplacePaymentSettingsModal';
 import { MarketplaceOrdersPanel } from '../components/marketplace/MarketplaceOrdersPanel';
 import { MarketplaceStoreFormModal } from '../components/marketplace/MarketplaceStoreFormModal';
+import { MarketplaceProductEditModal } from '../components/marketplace/MarketplaceProductEditModal';
 import { MarketplaceCashAndWalletPanel } from '../components/marketplace/MarketplaceCashAndWalletPanel';
+import { MarketplaceTransactionHistoryPanel } from '../components/marketplace/MarketplaceTransactionHistoryPanel';
+import { getProductFormCopy } from '../utils/marketplaceProductForm';
 import {
   MarketplaceImage,
   StorefrontHomepagePreview,
@@ -159,7 +163,7 @@ export default function MarketplacePimpinan() {
   const isAdmin = isAdminOrDeveloper(role);
   const isDeveloper = isDeveloperRole(role, user?.email);
   const canManagePaymentSettings = isAdmin || isDeveloper;
-  const canSell = Boolean(user) && isPROrAbove(role);
+  const canSell = Boolean(user) && (isPROrAbove(role) || isDeveloper);
 
   const [items, setItems] = useState<MarketplaceItem[]>([]);
   const [firestoreStores, setFirestoreStores] = useState<StoreDocument[]>([]);
@@ -185,6 +189,14 @@ export default function MarketplacePimpinan() {
 
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [editingItem, setEditingItem] = useState<MarketplaceItem | null>(null);
+  const [presetStoreForNewItem, setPresetStoreForNewItem] = useState<MarketplaceStoreGroup | null>(null);
+  const [initialStoreModeForCreate, setInitialStoreModeForCreate] = useState<
+    'link' | 'manual' | undefined
+  >(undefined);
+  const [quickEditTarget, setQuickEditTarget] = useState<{
+    item: MarketplaceItem;
+    storeGroup: MarketplaceStoreGroup | null;
+  } | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<MarketplaceItem | null>(null);
   const [deleteStoreTarget, setDeleteStoreTarget] = useState<MarketplaceStoreGroup | null>(null);
   const [isDeletingStore, setIsDeletingStore] = useState(false);
@@ -192,7 +204,7 @@ export default function MarketplacePimpinan() {
 
   // Payment Gateway & Orders State
   const [activeTab, setActiveTab] = useState<
-    'katalog' | 'pesanan_saya' | 'pesanan_masuk' | 'dompet_unit' | 'kas_aplikasi'
+    'katalog' | 'pesanan_saya' | 'pesanan_masuk' | 'riwayat_transaksi' | 'dompet_unit' | 'kas_aplikasi'
   >('katalog');
   const [paymentConfig, setPaymentConfig] = useState<MarketplacePaymentConfig | null>(null);
   const [gatewayStatus, setGatewayStatus] = useState<GatewayConfigStatus>({
@@ -340,14 +352,14 @@ export default function MarketplacePimpinan() {
     return () => unsub();
   }, [user]);
 
-  // Seller / Admin incoming orders listener
+  // Seller / Developer incoming orders listener (non-developer admin only sees own store orders)
   useEffect(() => {
-    if (!user || (!canSell && !isAdmin)) {
+    if (!user || (!canSell && !isDeveloper)) {
       setIncomingOrders([]);
       return;
     }
     setIncomingOrdersLoading(true);
-    const q = isAdmin
+    const q = isDeveloper
       ? query(collection(db, 'marketplace_orders'), limit(150))
       : query(
           collection(db, 'marketplace_orders'),
@@ -372,7 +384,7 @@ export default function MarketplacePimpinan() {
       }
     );
     return () => unsub();
-  }, [user, canSell, isAdmin]);
+  }, [user, canSell, isDeveloper]);
 
   const mergeWithLedger = useMemo(() => {
     return (orders: MarketplaceOrder[]) =>
@@ -629,6 +641,21 @@ export default function MarketplacePimpinan() {
   }, [activeStoreFilter, storeGroups]);
 
   const checkoutStoreGroup: MarketplaceStoreGroup | null = useMemo(() => {
+    if (activeInvoiceOrder) {
+      if (activeInvoiceOrder.storeId) {
+        const byId = storeGroups.find((g) => g.storeId === activeInvoiceOrder.storeId);
+        if (byId) return byId;
+      }
+      const orderStoreName = normalizeStoreNameSpelling(
+        activeInvoiceOrder.storeName || activeInvoiceOrder.sellerPimpinan || ''
+      ).toLowerCase();
+      if (orderStoreName) {
+        const byName = storeGroups.find(
+          (g) => normalizeStoreNameSpelling(g.profile.name).toLowerCase() === orderStoreName
+        );
+        if (byName) return byName;
+      }
+    }
     if (checkoutStoreSlug) {
       const bySlug = storeGroups.find((g) => g.slug === checkoutStoreSlug);
       if (bySlug) return bySlug;
@@ -645,7 +672,7 @@ export default function MarketplacePimpinan() {
     }
     const refName = normalizeStoreNameSpelling(refItem.storeName || refItem.pimpinanName).toLowerCase();
     return storeGroups.find((g) => g.profile.name.toLowerCase() === refName) || null;
-  }, [checkoutStoreSlug, checkoutCart, checkoutItem, storeGroups, activeStoreGroup]);
+  }, [activeInvoiceOrder, checkoutStoreSlug, checkoutCart, checkoutItem, storeGroups, activeStoreGroup]);
 
   // Arah 2: Two-way deep-link URL reader (?toko=syifaudin&item=kode_menu&qty=1&promo=POHEMAT&shipping=kurir)
   useEffect(() => {
@@ -920,6 +947,18 @@ export default function MarketplacePimpinan() {
     [mergedIncomingOrders]
   );
 
+  const myStoreGroups = useMemo(
+    () =>
+      user
+        ? storeGroups.filter(
+            (g) =>
+              g.profile.sellerUid === user.uid ||
+              g.items.some((it) => !it.isCatalogSeed && it.sellerUid === user.uid)
+          )
+        : [],
+    [storeGroups, user]
+  );
+
   const myItemsCount = useMemo(
     () => (user ? items.filter((i) => i.sellerUid === user.uid).length : 0),
     [items, user]
@@ -1033,7 +1072,14 @@ export default function MarketplacePimpinan() {
   const filteredStoreGroups = useMemo(() => {
     const term = searchTerm.trim().toLowerCase();
     return storeGroups.filter((group) => {
-      if (showMineOnly && user && group.profile.sellerUid !== user.uid) return false;
+      if (
+        showMineOnly &&
+        user &&
+        group.profile.sellerUid !== user.uid &&
+        !group.items.some((it) => !it.isCatalogSeed && it.sellerUid === user.uid)
+      ) {
+        return false;
+      }
       if (selectedCategory !== 'Semua' && group.profile.category !== selectedCategory) return false;
       if (selectedTingkat !== 'Semua' && group.profile.tingkat !== selectedTingkat) return false;
       if (selectedBanom !== 'Semua' && group.profile.banom !== selectedBanom) return false;
@@ -1121,14 +1167,28 @@ export default function MarketplacePimpinan() {
     };
   }, [items, storeGroups]);
 
-  const openCreateModal = () => {
+  const openCreateModal = (
+    presetStore?: MarketplaceStoreGroup | null,
+    initialMode?: 'link' | 'manual'
+  ) => {
     setEditingItem(null);
+    setPresetStoreForNewItem(presetStore || null);
+    setInitialStoreModeForCreate(initialMode);
     setIsFormOpen(true);
   };
 
   const openEditModal = (item: MarketplaceItem) => {
+    setPresetStoreForNewItem(null);
+    setInitialStoreModeForCreate(undefined);
     setEditingItem(item);
     setIsFormOpen(true);
+  };
+
+  const openQuickEditProduct = (
+    item: MarketplaceItem,
+    storeGroup: MarketplaceStoreGroup | null = null
+  ) => {
+    setQuickEditTarget({ item, storeGroup });
   };
 
   const openStoreGroup = (group: MarketplaceStoreGroup) => {
@@ -1163,6 +1223,11 @@ export default function MarketplacePimpinan() {
 
   const handleConfirmDelete = async () => {
     if (!deleteTarget) return;
+    if (deleteTarget.isCatalogSeed || deleteTarget.id.startsWith('seed-')) {
+      showToast('Item katalog bawaan tidak bisa dihapus satuan. Gunakan tombol Edit untuk mengubahnya.', 'info');
+      setDeleteTarget(null);
+      return;
+    }
     try {
       await deleteDoc(doc(db, 'marketplace_items', deleteTarget.id));
       showToast('Produk berhasil dihapus.', 'success');
@@ -1190,11 +1255,21 @@ export default function MarketplacePimpinan() {
 
   const canManageStore = (group: MarketplaceStoreGroup): boolean => {
     if (!user) return false;
-    if (isAdmin || isDeveloper) return true;
+    if (isDeveloper) return true;
     const existingDoc = findStoreDoc(group);
     if (existingDoc?.sellerUid && existingDoc.sellerUid === user.uid) return true;
     if (group.profile.sellerUid && group.profile.sellerUid === user.uid) return true;
     return group.items.some((it) => !it.isCatalogSeed && it.sellerUid === user.uid);
+  };
+
+  const canManageProduct = (
+    item: MarketplaceItem,
+    storeGroup?: MarketplaceStoreGroup | null
+  ): boolean => {
+    if (!user) return false;
+    if (isDeveloper) return true;
+    if (storeGroup && canManageStore(storeGroup)) return true;
+    return Boolean(!item.isCatalogSeed && item.sellerUid && item.sellerUid === user.uid);
   };
 
   const openEditStore = (group: MarketplaceStoreGroup) => {
@@ -1239,7 +1314,7 @@ export default function MarketplacePimpinan() {
   const handleRefreshStore = async (group: MarketplaceStoreGroup) => {
     if (!user) return;
     if (!canManageStore(group)) {
-      showToast('Hanya pemilik toko atau admin/developer yang dapat menyinkronkan toko.', 'error');
+      showToast('Hanya pemilik toko atau developer yang dapat menyinkronkan toko.', 'error');
       return;
     }
     const rawUrl = (group.profile.storeUrl || '').trim();
@@ -1285,6 +1360,9 @@ export default function MarketplacePimpinan() {
           codAreas: group.profile.codAreas || '',
           localDeliveryFee: group.profile.localDeliveryFee ?? 0,
           roadshowEnabled: group.profile.roadshowEnabled ?? false,
+          ...(existingDoc?.paymentConfig || group.profile.paymentConfig
+            ? { paymentConfig: existingDoc?.paymentConfig || group.profile.paymentConfig }
+            : {}),
           hidden: false,
           description: synced.description || group.profile.description || '',
         },
@@ -1440,10 +1518,21 @@ export default function MarketplacePimpinan() {
               <span className="hidden sm:inline">Pembayaran</span>
             </button>
           )}
+          {isDeveloper && (
+            <button
+              type="button"
+              onClick={() => openCreateModal(null, 'manual')}
+              className="h-10 px-3.5 rounded-xl border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 text-xs font-bold inline-flex items-center gap-2 cursor-pointer transition-colors"
+              title="Buat toko milik akun developer Anda sendiri"
+            >
+              <Store size={15} />
+              <span>Buat Toko Sendiri</span>
+            </button>
+          )}
           {canSell && (
             <button
               type="button"
-              onClick={openCreateModal}
+              onClick={() => openCreateModal()}
               className="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-2 cursor-pointer transition-colors"
             >
               <Plus size={16} />
@@ -1514,7 +1603,7 @@ export default function MarketplacePimpinan() {
               </span>
             )}
           </button>
-          {(canSell || isAdmin) && (
+          {(canSell || isDeveloper) && (
             <button
               type="button"
               onClick={() => setActiveTab('pesanan_masuk')}
@@ -1541,7 +1630,20 @@ export default function MarketplacePimpinan() {
               )}
             </button>
           )}
-          {(canSell || isAdmin) && (
+          <button
+            type="button"
+            onClick={() => setActiveTab('riwayat_transaksi')}
+            className={cn(
+              'h-9 px-3.5 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors',
+              activeTab === 'riwayat_transaksi'
+                ? 'bg-emerald-600 text-white'
+                : 'text-[var(--text-muted)] hover:text-[var(--text-main)]'
+            )}
+          >
+            <History size={14} />
+            <span>Riwayat Transaksi</span>
+          </button>
+          {(canSell || isDeveloper) && (
             <button
               type="button"
               onClick={() => setActiveTab('dompet_unit')}
@@ -1579,22 +1681,32 @@ export default function MarketplacePimpinan() {
           mode="buyer"
           orders={mergedMyOrders}
           loading={myOrdersLoading}
-          isAdmin={isAdmin}
+          isAdmin={isDeveloper}
           onOpenInvoice={openInvoiceForOrder}
           onOrderUpdated={patchLocalOrder}
           onOrderDeleted={removeLocalOrder}
         />
-      ) : activeTab === 'pesanan_masuk' && (canSell || isAdmin) ? (
+      ) : activeTab === 'pesanan_masuk' && (canSell || isDeveloper) ? (
         <MarketplaceOrdersPanel
           mode="seller"
           orders={mergedIncomingOrders}
           loading={incomingOrdersLoading}
-          isAdmin={isAdmin}
+          isAdmin={isDeveloper}
           onOpenInvoice={openInvoiceForOrder}
           onOrderUpdated={patchLocalOrder}
           onOrderDeleted={removeLocalOrder}
         />
-      ) : activeTab === 'dompet_unit' && (canSell || isAdmin) ? (
+      ) : activeTab === 'riwayat_transaksi' && user ? (
+        <MarketplaceTransactionHistoryPanel
+          myOrders={mergedMyOrders}
+          incomingOrders={mergedIncomingOrders}
+          loading={myOrdersLoading || incomingOrdersLoading}
+          currentUid={user.uid}
+          canSell={canSell}
+          isAdmin={isDeveloper}
+          onOpenInvoice={openInvoiceForOrder}
+        />
+      ) : activeTab === 'dompet_unit' && (canSell || isDeveloper) ? (
         <MarketplaceCashAndWalletPanel
           mode="unit"
           commissionPercent={gatewayStatus.commissionSettings?.commission_percent ?? 2}
@@ -1680,7 +1792,7 @@ export default function MarketplacePimpinan() {
                 <option value="tertinggi">Termahal</option>
               </select>
 
-              {canSell && myItemsCount > 0 && (
+              {canSell && (myStoreGroups.length > 0 || myItemsCount > 0) && (
                 <button
                   type="button"
                   onClick={() => {
@@ -1695,7 +1807,7 @@ export default function MarketplacePimpinan() {
                   )}
                 >
                   <Store size={13} />
-                  <span>Toko Saya ({myItemsCount})</span>
+                  <span>Toko Saya ({myStoreGroups.length || myItemsCount})</span>
                 </button>
               )}
 
@@ -1846,6 +1958,14 @@ export default function MarketplacePimpinan() {
                                   <span>Refresh Web</span>
                                 </button>
                               )}
+                              <button
+                                type="button"
+                                onClick={() => openCreateModal(activeStoreGroup)}
+                                className="h-9 px-3 rounded-xl border border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs font-bold inline-flex items-center gap-1.5 hover:bg-emerald-500/20 cursor-pointer"
+                              >
+                                <Plus size={13} />
+                                <span>Tambah Produk</span>
+                              </button>
                               <button
                                 type="button"
                                 onClick={() => openEditStore(activeStoreGroup)}
@@ -2004,8 +2124,8 @@ export default function MarketplacePimpinan() {
                   {filteredStoreItems.map((item) => {
                     const mc = inferMenuCategory(item);
                     const isPromoCard = mc === 'Promo';
-                    const isSeed = Boolean(item.isCatalogSeed);
-                    const canManage = !isSeed && (isAdmin || (user && item.sellerUid === user.uid));
+                    const isSeed = Boolean(item.isCatalogSeed || item.id.startsWith('seed-'));
+                    const canManage = canManageProduct(item, activeStoreGroup);
                     const storeCart = storeCartBySlug[activeStoreGroup.slug] || [];
                     const inCartQty = storeCart
                       .filter((e) => e.item.id === item.id)
@@ -2066,9 +2186,15 @@ export default function MarketplacePimpinan() {
                             {!isPromoCard && renderStatusBadge(item.status)}
                           </div>
 
+                          {item.productSubCategory && (
+                            <span className="inline-flex w-fit px-2 py-0.5 rounded-md bg-[var(--bg-app)] border border-[var(--border-main)] text-[10px] font-bold text-[var(--text-muted)]">
+                              {item.productSubCategory}
+                            </span>
+                          )}
+
                           {item.itemsText && (
                             <p className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
-                              Isi: {item.itemsText}
+                              {getProductFormCopy(activeStoreGroup.profile.category || item.category).extraInfoCardPrefix}: {item.itemsText}
                             </p>
                           )}
 
@@ -2150,20 +2276,25 @@ export default function MarketplacePimpinan() {
                               <>
                                 <button
                                   type="button"
-                                  onClick={() => openEditModal(item)}
-                                  title="Edit produk"
-                                  className="h-8 w-8 rounded-lg border border-[var(--border-main)] bg-[var(--bg-app)] text-[var(--text-muted)] hover:text-[var(--text-main)] inline-flex items-center justify-center cursor-pointer"
+                                  onClick={() => openQuickEditProduct(item, activeStoreGroup)}
+                                  title="Ubah produk ini"
+                                  aria-label={`Ubah produk ${item.title}`}
+                                  className="h-8 px-2.5 rounded-lg border border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300 hover:bg-amber-500/20 text-[11px] font-bold inline-flex items-center justify-center gap-1 cursor-pointer shrink-0"
                                 >
-                                  <Edit2 size={13} />
+                                  <Edit2 size={12} />
+                                  <span className="hidden sm:inline">Edit</span>
                                 </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setDeleteTarget(item)}
-                                  title="Hapus produk"
-                                  className="h-8 w-8 rounded-lg border border-rose-500/20 bg-rose-500/10 text-rose-500 hover:bg-rose-500/20 inline-flex items-center justify-center cursor-pointer"
-                                >
-                                  <Trash2 size={13} />
-                                </button>
+                                {!isSeed && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setDeleteTarget(item)}
+                                    title="Hapus produk"
+                                    aria-label={`Hapus produk ${item.title}`}
+                                    className="h-8 w-8 rounded-lg border border-rose-500/20 bg-rose-500/10 text-rose-500 hover:bg-rose-500/20 inline-flex items-center justify-center cursor-pointer shrink-0"
+                                  >
+                                    <Trash2 size={13} />
+                                  </button>
+                                )}
                               </>
                             )}
                           </div>
@@ -2447,7 +2578,7 @@ export default function MarketplacePimpinan() {
                 {canSell && (
                   <button
                     type="button"
-                    onClick={openCreateModal}
+                    onClick={() => openCreateModal()}
                     className="h-9 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
                   >
                     <Plus size={14} /> Tambah Toko / Produk
@@ -2462,7 +2593,7 @@ export default function MarketplacePimpinan() {
               </h2>
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
                 {filteredItems.map((item) => {
-                  const canManage = isAdmin || (user && item.sellerUid === user.uid);
+                  const canManage = canManageProduct(item);
                   const itemStoreUrl =
                     normalizeStoreInputUrl(item.storeUrl) ||
                     (item.imageUrl && looksLikeWebpageUrl(item.imageUrl)
@@ -2593,8 +2724,8 @@ export default function MarketplacePimpinan() {
                             <>
                               <button
                                 type="button"
-                                onClick={() => openEditModal(item)}
-                                title="Edit produk"
+                                onClick={() => openQuickEditProduct(item)}
+                                title="Ubah produk ini"
                                 className="h-8 w-8 rounded-lg border border-[var(--border-main)] bg-[var(--bg-app)] text-[var(--text-muted)] hover:text-[var(--text-main)] inline-flex items-center justify-center cursor-pointer"
                               >
                                 <Edit2 size={13} />
@@ -2623,9 +2754,9 @@ export default function MarketplacePimpinan() {
       {/* Detail Modal */}
       {activeDetail &&
         (() => {
-          const canManageDetail =
-            !activeDetail.isCatalogSeed &&
-            (isAdmin || (user && activeDetail.sellerUid === user.uid));
+          const isDetailSeed = Boolean(
+            activeDetail.isCatalogSeed || activeDetail.id.startsWith('seed-')
+          );
           const detailStoreDisplayName =
             normalizeStoreNameSpelling(activeDetail.storeName) || activeDetail.pimpinanName;
           const galleryList = getItemGallery(activeDetail);
@@ -2655,6 +2786,7 @@ export default function MarketplacePimpinan() {
               : null) ||
             storeGroups.find((g) => g.profile.name.toLowerCase() === storeKey) ||
             null;
+          const canManageDetail = canManageProduct(activeDetail, detailStoreGroup);
           const allOtherStoreItems = detailStoreGroup
             ? detailStoreGroup.purchasableItems.filter((i) => i.id !== activeDetail.id)
             : items.filter(
@@ -2686,20 +2818,22 @@ export default function MarketplacePimpinan() {
                         <>
                           <button
                             type="button"
-                            onClick={() => openEditModal(activeDetail)}
-                            aria-label="Edit produk"
+                            onClick={() => openQuickEditProduct(activeDetail, detailStoreGroup)}
+                            aria-label="Ubah produk"
                             className="p-1.5 rounded-lg hover:bg-[var(--bg-card)] text-[var(--text-muted)] hover:text-[var(--text-main)] cursor-pointer"
                           >
                             <Edit2 size={14} />
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => setDeleteTarget(activeDetail)}
-                            aria-label="Hapus produk"
-                            className="p-1.5 rounded-lg hover:bg-rose-500/15 text-rose-500 cursor-pointer"
-                          >
-                            <Trash2 size={14} />
-                          </button>
+                          {!isDetailSeed && (
+                            <button
+                              type="button"
+                              onClick={() => setDeleteTarget(activeDetail)}
+                              aria-label="Hapus produk"
+                              className="p-1.5 rounded-lg hover:bg-rose-500/15 text-rose-500 cursor-pointer"
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          )}
                         </>
                       )}
                       <button
@@ -2728,20 +2862,22 @@ export default function MarketplacePimpinan() {
                           <>
                             <button
                               type="button"
-                              onClick={() => openEditModal(activeDetail)}
-                              aria-label="Edit produk"
+                              onClick={() => openQuickEditProduct(activeDetail, detailStoreGroup)}
+                              aria-label="Ubah produk"
                               className="p-2 rounded-full bg-black/60 text-white hover:bg-black/80 cursor-pointer"
                             >
                               <Edit2 size={14} />
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => setDeleteTarget(activeDetail)}
-                              aria-label="Hapus produk"
-                              className="p-2 rounded-full bg-black/60 text-rose-300 hover:bg-rose-600 hover:text-white cursor-pointer"
-                            >
-                              <Trash2 size={14} />
-                            </button>
+                            {!isDetailSeed && (
+                              <button
+                                type="button"
+                                onClick={() => setDeleteTarget(activeDetail)}
+                                aria-label="Hapus produk"
+                                className="p-2 rounded-full bg-black/60 text-rose-300 hover:bg-rose-600 hover:text-white cursor-pointer"
+                              >
+                                <Trash2 size={14} />
+                              </button>
+                            )}
                           </>
                         )}
                         <button
@@ -3038,15 +3174,34 @@ export default function MarketplacePimpinan() {
         onClose={() => {
           setIsFormOpen(false);
           setEditingItem(null);
+          setPresetStoreForNewItem(null);
+          setInitialStoreModeForCreate(undefined);
         }}
         onSaved={() => {
           void reloadStores();
         }}
         editingItem={editingItem}
+        presetStore={presetStoreForNewItem}
+        initialStoreMode={initialStoreModeForCreate}
+        isDeveloper={isDeveloper}
         user={user}
         userData={userData}
         role={role}
         canSell={canSell}
+      />
+
+      {/* Focused Per-Product Quick Edit Modal */}
+      <MarketplaceProductEditModal
+        isOpen={Boolean(quickEditTarget)}
+        item={quickEditTarget?.item || null}
+        storeGroup={quickEditTarget?.storeGroup || null}
+        onClose={() => setQuickEditTarget(null)}
+        onSaved={(updated) => {
+          if (quickEditTarget && selectedDetail?.id === quickEditTarget.item.id) {
+            setSelectedDetail((prev) => (prev ? { ...prev, ...updated } : prev));
+          }
+          void reloadStores();
+        }}
       />
 
       {/* Delete Confirmation Modal */}
@@ -3155,6 +3310,7 @@ export default function MarketplacePimpinan() {
         storeCodAreas={checkoutStoreGroup?.profile.codAreas}
         storeLocalDeliveryFee={checkoutStoreGroup?.profile.localDeliveryFee}
         storeRoadshowEnabled={checkoutStoreGroup?.profile.roadshowEnabled}
+        storePaymentConfig={checkoutStoreGroup?.profile.paymentConfig}
         existingOrder={activeInvoiceOrder}
         user={user}
         userData={userData}

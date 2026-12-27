@@ -1,9 +1,8 @@
 import * as pdfjsLib from 'pdfjs-dist';
-import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { extractPdfText } from './skParser';
 
 if (typeof window !== 'undefined' && pdfjsLib.GlobalWorkerOptions) {
-  pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+  pdfjsLib.GlobalWorkerOptions.workerSrc = '/pdf.worker.min.mjs';
 }
 
 export type DetectedBinaryFileType = 'pdf' | 'jpeg' | 'png' | 'webp' | 'zip_or_office' | 'html_or_text' | 'unknown';

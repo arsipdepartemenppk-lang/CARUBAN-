@@ -30,6 +30,7 @@ import {
   Printer,
 } from 'lucide-react';
 import QRCode from 'react-qr-code';
+import imageCompression from 'browser-image-compression';
 import { doc, setDoc, updateDoc } from 'firebase/firestore';
 import { db, auth } from '../../firebase';
 import { authFetch } from '../../utils/authFetch';
@@ -38,6 +39,16 @@ import {
   buildValidatedMarketplaceOrderPayload,
   validateMarketplaceOrderPayload,
 } from '../../utils/marketplaceOrderPayload';
+import { summarizeGatewayReadiness } from '../../utils/marketplaceOrderSync';
+import { reserveMarketplaceStock } from '../../utils/marketplaceStock';
+import {
+  getProofTypeLabel,
+  getSafeProofUrl,
+  isSafeProofUrl,
+  validateProofImageFile,
+  type ProofAnalysisResult,
+} from '../../utils/marketplaceProof';
+import { resolveEffectivePaymentConfig } from '../../utils/storePaymentConfig';
 import { uploadMedia } from '../../utils/uploadUtils';
 import { useToast } from '../Toast';
 import { cn } from '../../lib/utils';
@@ -78,6 +89,7 @@ import {
   type OrderSystemType,
   type PaymentMethodId,
   type ShippingMethod,
+  type StorePaymentConfig,
 } from '../../types/marketplacePayment';
 
 interface MarketplaceCheckoutModalProps {
@@ -105,6 +117,7 @@ interface MarketplaceCheckoutModalProps {
   storeCodAreas?: string;
   storeLocalDeliveryFee?: number;
   storeRoadshowEnabled?: boolean;
+  storePaymentConfig?: StorePaymentConfig | null;
   existingOrder?: MarketplaceOrder | null;
   user: { uid: string; email?: string | null; displayName?: string | null } | null;
   userData: Record<string, any> | null;
@@ -140,6 +153,7 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
   storeCodAreas,
   storeLocalDeliveryFee,
   storeRoadshowEnabled,
+  storePaymentConfig,
   existingOrder,
   user,
   userData,
@@ -186,7 +200,23 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
   const [paymentRef, setPaymentRef] = useState('');
   const [proofUrl, setProofUrl] = useState('');
   const [proofNote, setProofNote] = useState('');
+  const [proofCheckState, setProofCheckState] = useState<
+    'idle' | 'checking' | 'verified' | 'mismatch' | 'rejected' | 'manual'
+  >('idle');
+  const [proofCheckMessage, setProofCheckMessage] = useState('');
+  const [proofPreviewFailed, setProofPreviewFailed] = useState(false);
+  const [proofLightboxUrl, setProofLightboxUrl] = useState<string | null>(null);
   const [remainingText, setRemainingText] = useState('');
+
+  const effectivePayment = useMemo(
+    () =>
+      resolveEffectivePaymentConfig(
+        storePaymentConfig,
+        paymentConfig,
+        activeOrder?.storeName || storeDisplayName
+      ),
+    [storePaymentConfig, paymentConfig, activeOrder?.storeName, storeDisplayName]
+  );
 
   const availableMethods = useMemo(() => {
     const list: {
@@ -227,30 +257,43 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
     list.push({
       id: 'qris',
       title: 'QRIS',
-      desc: paymentConfig?.qrisPayload
-        ? 'Scan instan via DANA, GoPay, OVO, ShopeePay, atau Mobile Banking'
-        : 'Kode pembayaran QRIS pimpinan (konfirmasi bersama penjual)',
+      desc: effectivePayment.hasQris
+        ? `${effectivePayment.source === 'store' ? 'QRIS toko: ' : ''}${effectivePayment.qrisMerchantName}`
+        : effectivePayment.source === 'store'
+          ? 'Toko belum menambahkan QRIS sendiri (hubungi WA penjual)'
+          : 'Kode pembayaran QRIS pimpinan (konfirmasi bersama penjual)',
       icon: QrCode,
+      ...(effectivePayment.source === 'store' && effectivePayment.hasQris
+        ? { badge: 'QRIS Toko' }
+        : {}),
     });
 
     list.push({
       id: 'bank_transfer',
       title: 'Transfer Bank',
-      desc:
-        paymentConfig && paymentConfig.bankAccounts.length > 0
-          ? paymentConfig.bankAccounts.map((b) => b.bank).join(' · ')
+      desc: effectivePayment.hasBank
+        ? effectivePayment.bankAccounts.map((b) => b.bank).join(' · ')
+        : effectivePayment.source === 'store'
+          ? 'Toko belum menambahkan rekening bank sendiri'
           : 'Transfer dengan kode unik untuk verifikasi cepat',
       icon: Building2,
+      ...(effectivePayment.source === 'store' && effectivePayment.hasBank
+        ? { badge: 'Rek. Toko' }
+        : {}),
     });
 
     list.push({
       id: 'ewallet',
       title: 'E-Wallet',
-      desc:
-        paymentConfig && paymentConfig.eWallets.length > 0
-          ? paymentConfig.eWallets.map((w) => w.provider).join(' · ')
+      desc: effectivePayment.hasEWallet
+        ? effectivePayment.eWallets.map((w) => w.provider).join(' · ')
+        : effectivePayment.source === 'store'
+          ? 'Toko belum menambahkan akun e-wallet sendiri'
           : 'DANA, GoPay, OVO, atau ShopeePay',
       icon: Wallet,
+      ...(effectivePayment.source === 'store' && effectivePayment.hasEWallet
+        ? { badge: 'E-Wallet Toko' }
+        : {}),
     });
 
     if (isPickupShippingMethod(shippingMethod)) {
@@ -266,7 +309,7 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
       });
     }
 
-    const codAllowedByStore = storeSupportsCod !== false && paymentConfig?.codEnabled !== false;
+    const codAllowedByStore = storeSupportsCod !== false && effectivePayment.codEnabled;
     const codMax = Number(storeCodMaxAmount || 0);
     const estCartSubtotal = cart.reduce(
       (sum, entry) =>
@@ -292,7 +335,7 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
     }
 
     return list;
-  }, [gatewayStatus, paymentConfig, shippingMethod, storeSupportsCod, storeCodMaxAmount, storeCodAreas, cart]);
+  }, [gatewayStatus, effectivePayment, shippingMethod, storeSupportsCod, storeCodMaxAmount, storeCodAreas, cart]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -301,6 +344,10 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
     setPromoMessage(null);
     setShowAddMenuDrawer(false);
     setIsLpjReceiptOpen(false);
+    setProofCheckState('idle');
+    setProofCheckMessage('');
+    setProofPreviewFailed(false);
+    setProofLightboxUrl(null);
     if (existingOrder) {
       setActiveOrder(existingOrder);
       setPaymentRef(existingOrder.paymentRef || '');
@@ -899,7 +946,7 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
       );
       const safeGatewayFee = Math.max(0, Math.round(Number(gwData.gateway_fee_rp ?? 0)));
 
-      const orderPayload = buildValidatedMarketplaceOrderPayload({
+      const orderInput = {
         orderId,
         itemId: safeItemId,
         itemTitle: safeItemTitle,
@@ -946,10 +993,11 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
         uniqueCode: safeUniqueCode,
         gatewayFeeRp: safeGatewayFee,
         paymentMethod: selectedMethod,
-        paymentProvider:
+        paymentProvider: (
           gwData.provider === 'xendit' || gwData.provider === 'midtrans'
             ? gwData.provider
-            : 'manual',
+            : 'manual'
+        ) as 'xendit' | 'midtrans' | 'manual',
         paymentUrl: verifiedPaymentUrl,
         expiresAt: gwData.expiresAt || new Date(Date.now() + 86400000).toISOString(),
         unitTier: gwData.unit_tier || leadItem.tingkat || 'PAC',
@@ -959,7 +1007,9 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
         paymentChannel: String(gwData.payment_channel || selectedMethod),
         paymentRefId: gwData.payment_ref_id ? String(gwData.payment_ref_id) : undefined,
         ledgerStatus: gwData.ledger_status || 'NONE',
-      });
+      };
+
+      const orderPayload = buildValidatedMarketplaceOrderPayload(orderInput);
 
       const validation = validateMarketplaceOrderPayload(orderPayload as Record<string, any>);
       if ('reason' in validation) {
@@ -971,26 +1021,58 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
       }
 
       // 2) Persist order to Firestore for buyer & seller history (retry once on stale ID token)
+      let persistedPayload = orderPayload;
       try {
         await setDoc(doc(db, 'marketplace_orders', orderId), orderPayload);
       } catch (firstErr: any) {
         const errCode = String(firstErr?.code || firstErr?.message || '').toLowerCase();
         if (errCode.includes('permission') || errCode.includes('unauthenticated') || errCode.includes('auth')) {
-          await activeUser.getIdToken(true);
-          await setDoc(doc(db, 'marketplace_orders', orderId), orderPayload);
+          const refreshedUser = auth.currentUser || activeUser;
+          await refreshedUser.getIdToken(true);
+          const retryPayload =
+            refreshedUser.uid === orderPayload.buyerUid
+              ? orderPayload
+              : buildValidatedMarketplaceOrderPayload({
+                  ...orderInput,
+                  buyerUid: refreshedUser.uid,
+                  buyerEmail: refreshedUser.email || orderInput.buyerEmail,
+                });
+          persistedPayload = retryPayload;
+          await setDoc(doc(db, 'marketplace_orders', orderId), retryPayload);
         } else {
           throw firstErr;
         }
       }
 
-      const fullOrder: MarketplaceOrder = { id: orderId, ...orderPayload };
+      // 3) Atomically reserve stock for stock-tracked items (no-op for seed/unlimited items)
+      const stockRes = await reserveMarketplaceStock(cart);
+      if ('error' in stockRes) {
+        await authFetch(`/api/marketplace/payment/cancel/${encodeURIComponent(orderId)}`, {
+          method: 'POST',
+        }).catch(() => {});
+        await updateDoc(doc(db, 'marketplace_orders', orderId), {
+          status: 'dibatalkan',
+          updatedAt: new Date().toISOString(),
+        }).catch(() => {});
+        failCheckout(stockRes.error);
+        return;
+      }
+
+      const fullOrder: MarketplaceOrder = { id: orderId, ...persistedPayload };
       setActiveOrder(fullOrder);
       setCheckoutError(null);
       setStep('invoice');
       onCartChanged?.([]);
       onOrderCreated?.(fullOrder);
       showToast('Pesanan berhasil dibuat. Silakan selesaikan pembayaran.', 'success');
-    } catch (error) {
+    } catch (error: any) {
+      console.warn('[marketplace-checkout] Firestore order creation rejected:', {
+        orderId,
+        errorCode: error?.code || 'unknown',
+        shippingMethod,
+        paymentMethod: selectedMethod,
+        uidMatch: Boolean(auth.currentUser?.uid && auth.currentUser.uid === activeUser.uid),
+      });
       if (gwDraftCreated) {
         authFetch(`/api/marketplace/payment/cancel/${encodeURIComponent(orderId)}`, {
           method: 'POST',
@@ -1003,7 +1085,9 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
         try {
           const parsed = JSON.parse(formatted.message);
           const errStr = String(parsed.error || '').toLowerCase();
-          if (errStr.includes('unauthenticated') || !auth.currentUser) {
+          if (errStr.includes('quota')) {
+            msg = 'Kuota harian basis data sedang penuh. Silakan coba lagi nanti atau hubungi admin.';
+          } else if (errStr.includes('unauthenticated') || !auth.currentUser) {
             msg = 'Sesi login Anda berakhir. Silakan muat ulang / login kembali lalu ulangi checkout.';
           } else if (errStr.includes('permission')) {
             msg =
@@ -1125,13 +1209,142 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file || !user) return;
+
+    const fileCheck = validateProofImageFile(file);
+    if ('error' in fileCheck) {
+      setProofCheckState('rejected');
+      setProofCheckMessage(fileCheck.error);
+      showToast(fileCheck.error, 'error');
+      return;
+    }
+
     setIsUploadingProof(true);
+    setProofPreviewFailed(false);
+    setProofCheckState('checking');
+    setProofCheckMessage('Memeriksa keaslian foto bukti pembayaran...');
     try {
-      const uploaded = await uploadMedia(file, 'marketplace', user.uid);
+      // Compress large photos (and normalize HEIC/PNG/WebP screenshots) so AI analysis
+      // receives a crisp, fast JPEG well within server payload limits.
+      let fileForAnalysis: File = file;
+      const mimeLower = String(file.type || '').toLowerCase();
+      const needsCompression =
+        file.size > 1.2 * 1024 * 1024 ||
+        mimeLower === 'image/heic' ||
+        mimeLower === 'image/heif' ||
+        !['image/jpeg', 'image/png', 'image/webp'].includes(mimeLower);
+      if (needsCompression) {
+        try {
+          const compressed = await imageCompression(file, {
+            maxSizeMB: 1.0,
+            maxWidthOrHeight: 1600,
+            useWebWorker: true,
+            fileType: 'image/jpeg',
+          });
+          fileForAnalysis = new File(
+            [compressed],
+            file.name.replace(/\.[^.]+$/, '') + '.jpg',
+            { type: 'image/jpeg' }
+          );
+        } catch {
+          // If client compression fails, continue with the original file
+          fileForAnalysis = file;
+        }
+      }
+
+      // Read image as data URL for server-side AI verification
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('Gagal membaca file foto.'));
+        reader.readAsDataURL(fileForAnalysis);
+      });
+
+      const expectedAmount = Number(activeOrder?.totalAmount || 0);
+      const analyzeRes = await authFetch('/api/marketplace/payment/analyze-proof', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          imageBase64: dataUrl,
+          mimeType: fileForAnalysis.type || 'image/jpeg',
+          expectedAmountRp: expectedAmount,
+          orderId: activeOrder?.orderId || '',
+        }),
+      });
+      const analyzeData = await analyzeRes.json().catch(() => ({}));
+
+      if (analyzeRes.ok && analyzeData?.ok && analyzeData.analysis) {
+        const analysis = analyzeData.analysis as ProofAnalysisResult;
+        if (!analysis.isPaymentProof || analysis.detectedType === 'not_payment_proof') {
+          const reason =
+            analysis.reason ||
+            'Gambar tidak terdeteksi sebagai bukti transfer, QRIS, atau e-wallet yang sah.';
+          setProofUrl('');
+          setProofCheckState('rejected');
+          setProofCheckMessage(`Foto ditolak: ${reason}`);
+          showToast(
+            `Foto ditolak karena bukan bukti pembayaran (${reason}). Unggah tangkapan layar struk pembayaran resmi.`,
+            'error'
+          );
+          return;
+        }
+
+        // Valid payment proof -> upload and store
+        const uploaded = await uploadMedia(fileForAnalysis, 'marketplace', user.uid);
+        setProofUrl(uploaded);
+
+        if (analysis.detectedRef && !paymentRef.trim()) {
+          setPaymentRef(analysis.detectedRef.slice(0, 160));
+        }
+
+        const typeLabel = getProofTypeLabel(analysis.detectedType);
+        if (analysis.amountMismatch && analysis.detectedAmountRp) {
+          setProofCheckState('mismatch');
+          setProofCheckMessage(
+            `${typeLabel} terdeteksi, tetapi nominal di foto (${formatRupiah(analysis.detectedAmountRp)}) berbeda dari tagihan (${formatRupiah(expectedAmount)}). Pastikan sudah sesuai.`
+          );
+          showToast(
+            `Nominal pada bukti (${formatRupiah(analysis.detectedAmountRp)}) berbeda dari tagihan (${formatRupiah(expectedAmount)}).`,
+            'error'
+          );
+        } else {
+          setProofCheckState('verified');
+          setProofCheckMessage(
+            analysis.detectedAmountRp
+              ? `${typeLabel} terverifikasi · Nominal ${formatRupiah(analysis.detectedAmountRp)}`
+              : `${typeLabel} terverifikasi sebagai bukti pembayaran.`
+          );
+          showToast(`Bukti pembayaran (${typeLabel}) berhasil diverifikasi & diunggah.`, 'success');
+        }
+        return;
+      }
+
+      // Reject outright on client/validation/auth errors instead of uploading invalid files
+      if (analyzeRes.status >= 400 && analyzeRes.status < 500) {
+        const errMsg =
+          analyzeData?.error ||
+          'Foto tidak dapat diverifikasi (format, ukuran, atau sesi login tidak valid).';
+        setProofUrl('');
+        setProofCheckState('rejected');
+        setProofCheckMessage(errMsg);
+        showToast(errMsg, 'error');
+        return;
+      }
+
+      // If AI verification is unavailable (e.g., missing key 503 or transient 5xx), still allow upload
+      // but clearly flag it as manual check required for buyer & seller.
+      const uploaded = await uploadMedia(fileForAnalysis, 'marketplace', user.uid);
       setProofUrl(uploaded);
-      showToast('Foto bukti transfer berhasil diunggah.', 'success');
+      setProofCheckState('manual');
+      setProofCheckMessage(
+        analyzeData?.message ||
+          'Pemeriksaan foto otomatis sedang tidak aktif. Penjual akan memverifikasi foto secara manual.'
+      );
+      showToast('Foto diunggah. Pemeriksaan otomatis tidak aktif, penjual akan cek manual.', 'info');
     } catch (err: any) {
-      showToast(err?.message || 'Gagal mengunggah bukti transfer.', 'error');
+      setProofCheckState('rejected');
+      const msg = err?.message || 'Gagal mengunggah bukti transfer.';
+      setProofCheckMessage(msg);
+      showToast(msg, 'error');
     } finally {
       setIsUploadingProof(false);
     }
@@ -1154,14 +1367,15 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
 
     const trimmedRef = paymentRef.trim();
     const trimmedProof = proofUrl.trim();
-    const cleanProofUrl =
-      isStrictHttpsUrl(trimmedProof) ||
-      trimmedProof.startsWith('/uploads/') ||
-      trimmedProof.startsWith('/api/media/')
-        ? trimmedProof.slice(0, 1000)
-        : '';
+    const cleanProofUrl = isSafeProofUrl(trimmedProof) ? trimmedProof.slice(0, 1000) : '';
     if (trimmedProof && !cleanProofUrl) {
-      const msg = 'URL bukti transfer harus diawali https:// atau hasil unggah foto.';
+      const msg = 'Link bukti transfer harus diawali https:// atau hasil unggah foto yang valid.';
+      setCheckoutError(msg);
+      showToast(msg, 'error');
+      return;
+    }
+    if (proofCheckState === 'rejected') {
+      const msg = 'Bukti foto sebelumnya ditolak karena bukan bukti pembayaran resmi. Silakan unggah struk yang valid.';
       setCheckoutError(msg);
       showToast(msg, 'error');
       return;
@@ -1301,6 +1515,22 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
         {/* Body */}
         {step === 'checkout' && cart.length > 0 && leadItem ? (
           <form onSubmit={handleCreateOrder} className="p-5 overflow-y-auto space-y-5 text-xs">
+            {/* Compact Checkout Progress Indicator */}
+            <div className="grid grid-cols-3 gap-1.5 text-[10px] font-bold">
+              <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-700 dark:text-emerald-300">
+                <span className="w-4 h-4 rounded-full bg-emerald-600 text-white text-[9px] flex items-center justify-center shrink-0">1</span>
+                <span className="truncate">Data &amp; Kirim</span>
+              </div>
+              <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-700 dark:text-emerald-300">
+                <span className="w-4 h-4 rounded-full bg-emerald-600 text-white text-[9px] flex items-center justify-center shrink-0">2</span>
+                <span className="truncate">Pembayaran</span>
+              </div>
+              <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-[var(--text-muted)]">
+                <span className="w-4 h-4 rounded-full bg-[var(--border-main)] text-[var(--text-muted)] text-[9px] flex items-center justify-center shrink-0">3</span>
+                <span className="truncate">Tagihan</span>
+              </div>
+            </div>
+
             {/* Store Identity Strip (1 order per store) + Two-Way Action (Arah 1) */}
             <div className="p-3 rounded-2xl bg-[var(--bg-app)] border border-[var(--border-main)] space-y-2.5">
               <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2.5 pb-2.5 border-b border-[var(--border-main)]">
@@ -1860,19 +2090,36 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
             </div>
 
             {/* Payment Method Picker */}
+            {(() => {
+              const gwReadiness = summarizeGatewayReadiness(gatewayStatus);
+              return (
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <label className="font-bold text-[var(--text-muted)]">Metode Pembayaran</label>
+                    <span
+                      className={cn(
+                        'text-[10px] font-bold',
+                        gwReadiness.tone === 'live'
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : 'text-amber-600 dark:text-amber-400'
+                      )}
+                    >
+                      {gwReadiness.tone === 'live'
+                        ? gwReadiness.activeAutoProviderLabel
+                        : gwReadiness.tone === 'sandbox'
+                          ? `${gwReadiness.activeAutoProviderLabel}`
+                          : 'Mode manual & bayar di tempat'}
+                    </span>
+                  </div>
+                  {gwReadiness.tone !== 'live' && (
+                    <p className="text-[10px] text-amber-700 dark:text-amber-300 bg-amber-500/10 border border-amber-500/20 rounded-xl px-2.5 py-1.5 leading-relaxed">
+                      {gwReadiness.noticeText}
+                    </p>
+                  )}
+                </div>
+              );
+            })()}
             <div className="space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <label className="font-bold text-[var(--text-muted)]">Metode Pembayaran</label>
-                {gatewayStatus.providers.xendit.configured ? (
-                  <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400">
-                    Xendit aktif (sementara)
-                  </span>
-                ) : (
-                  <span className="text-[10px] font-semibold text-amber-600 dark:text-amber-400">
-                    Xendit belum dikonfigurasi di server
-                  </span>
-                )}
-              </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 {availableMethods.map((m) => {
                   const Icon = m.icon;
@@ -2264,34 +2511,80 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
               </div>
             )}
 
+            {/* Payment source badge for manual transfer / QRIS / e-wallet */}
+            {!activeOrder.paymentUrl &&
+              (activeOrder.paymentMethod === 'qris' ||
+                activeOrder.paymentMethod === 'bank_transfer' ||
+                activeOrder.paymentMethod === 'ewallet') && (
+                <div
+                  className={cn(
+                    'px-3 py-1.5 rounded-xl border text-[11px] font-bold flex items-center gap-1.5',
+                    effectivePayment.source === 'store'
+                      ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-700 dark:text-emerald-300'
+                      : 'bg-sky-500/10 border-sky-500/25 text-sky-700 dark:text-sky-300'
+                  )}
+                >
+                  <ShieldCheck size={13} className="shrink-0" />
+                  <span className="truncate">{effectivePayment.label}</span>
+                </div>
+              )}
+
             {/* QRIS View */}
             {activeOrder.paymentMethod === 'qris' && !activeOrder.paymentUrl && (
               <div className="p-4 rounded-2xl bg-[var(--bg-app)] border border-[var(--border-main)] text-center space-y-3">
-                {paymentConfig?.qrisPayload ? (
+                {effectivePayment.hasQris ? (
                   <>
-                    <div className="bg-white p-3.5 rounded-2xl inline-block mx-auto border border-zinc-200 shadow-sm">
-                      <QRCode value={paymentConfig.qrisPayload} size={168} level="M" />
-                    </div>
+                    {effectivePayment.qrisImageUrl ? (
+                      <button
+                        type="button"
+                        onClick={() => setProofLightboxUrl(effectivePayment.qrisImageUrl)}
+                        className="bg-white p-2 rounded-2xl inline-block mx-auto border border-zinc-200 shadow-sm cursor-pointer hover:opacity-95"
+                        title="Klik untuk memperbesar QRIS"
+                      >
+                        <img
+                          src={effectivePayment.qrisImageUrl}
+                          alt={`QRIS ${effectivePayment.qrisMerchantName}`}
+                          className="w-48 h-48 object-contain rounded-xl"
+                        />
+                      </button>
+                    ) : effectivePayment.qrisPayload ? (
+                      <div className="bg-white p-3.5 rounded-2xl inline-block mx-auto border border-zinc-200 shadow-sm">
+                        <QRCode value={effectivePayment.qrisPayload} size={168} level="M" />
+                      </div>
+                    ) : null}
                     <div>
-                      <p className="font-black text-sm">{paymentConfig.qrisMerchantName || 'QRIS Marketplace Pimpinan'}</p>
+                      <p className="font-black text-sm">{effectivePayment.qrisMerchantName}</p>
                       <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
                         Scan menggunakan DANA, GoPay, OVO, ShopeePay, atau Mobile Banking
                       </p>
                     </div>
-                    {isSafeHttpUrl(paymentConfig.qrisPayload) && (
-                      <a
-                        href={paymentConfig.qrisPayload}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-lg bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 font-bold"
-                      >
-                        <ExternalLink size={13} /> Buka Tautan QRIS
-                      </a>
-                    )}
+                    <div className="flex flex-wrap items-center justify-center gap-2">
+                      {effectivePayment.qrisImageUrl && (
+                        <button
+                          type="button"
+                          onClick={() => setProofLightboxUrl(effectivePayment.qrisImageUrl)}
+                          className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-lg bg-emerald-600 text-white font-bold cursor-pointer"
+                        >
+                          <ExternalLink size={13} /> Perbesar QRIS
+                        </button>
+                      )}
+                      {isSafeHttpUrl(effectivePayment.qrisPayload) && (
+                        <a
+                          href={effectivePayment.qrisPayload}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-lg bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 font-bold"
+                        >
+                          <ExternalLink size={13} /> Buka Tautan QRIS
+                        </a>
+                      )}
+                    </div>
                   </>
                 ) : (
                   <p className="text-[var(--text-muted)] py-2">
-                    QRIS resmi pimpinan belum diatur Admin. Silakan hubungi penjual melalui WhatsApp di bawah untuk menerima kode QRIS pembayaran.
+                    {effectivePayment.source === 'store'
+                      ? 'Toko ini belum menambahkan QRIS sendiri. Silakan pilih metode pembayaran toko lainnya atau hubungi penjual lewat WhatsApp.'
+                      : 'QRIS resmi pimpinan belum diatur Admin. Silakan hubungi penjual melalui WhatsApp di bawah untuk menerima kode QRIS pembayaran.'}
                   </p>
                 )}
               </div>
@@ -2300,9 +2593,13 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
             {/* Bank Accounts */}
             {activeOrder.paymentMethod === 'bank_transfer' && !activeOrder.paymentUrl && (
               <div className="space-y-2">
-                <p className="font-bold text-[var(--text-muted)]">Rekening Tujuan Transfer</p>
-                {paymentConfig && paymentConfig.bankAccounts.length > 0 ? (
-                  paymentConfig.bankAccounts.map((acc, idx) => (
+                <p className="font-bold text-[var(--text-muted)]">
+                  {effectivePayment.source === 'store'
+                    ? 'Rekening Bank Tujuan Toko'
+                    : 'Rekening Tujuan Transfer'}
+                </p>
+                {effectivePayment.hasBank ? (
+                  effectivePayment.bankAccounts.map((acc, idx) => (
                     <div
                       key={`${acc.bank}-${idx}`}
                       className="p-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] flex items-center justify-between gap-2"
@@ -2324,7 +2621,9 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
                   ))
                 ) : (
                   <p className="p-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-[var(--text-muted)]">
-                    Daftar rekening resmi belum diatur Admin. Hubungi penjual melalui WhatsApp untuk menerima nomor rekening tujuan.
+                    {effectivePayment.source === 'store'
+                      ? 'Toko ini belum menambahkan rekening bank sendiri. Gunakan metode QRIS/E-Wallet toko atau hubungi penjual lewat WhatsApp.'
+                      : 'Daftar rekening resmi belum diatur Admin. Hubungi penjual melalui WhatsApp untuk menerima nomor rekening tujuan.'}
                   </p>
                 )}
               </div>
@@ -2333,9 +2632,13 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
             {/* E-Wallets */}
             {activeOrder.paymentMethod === 'ewallet' && !activeOrder.paymentUrl && (
               <div className="space-y-2">
-                <p className="font-bold text-[var(--text-muted)]">Akun E-Wallet Tujuan</p>
-                {paymentConfig && paymentConfig.eWallets.length > 0 ? (
-                  paymentConfig.eWallets.map((w, idx) => (
+                <p className="font-bold text-[var(--text-muted)]">
+                  {effectivePayment.source === 'store'
+                    ? 'Akun E-Wallet Tujuan Toko'
+                    : 'Akun E-Wallet Tujuan'}
+                </p>
+                {effectivePayment.hasEWallet ? (
+                  effectivePayment.eWallets.map((w, idx) => (
                     <div
                       key={`${w.provider}-${idx}`}
                       className="p-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] flex items-center justify-between gap-2"
@@ -2357,7 +2660,9 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
                   ))
                 ) : (
                   <p className="p-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-[var(--text-muted)]">
-                    Akun E-Wallet resmi belum diatur Admin. Hubungi penjual melalui WhatsApp untuk menerima nomor tujuan.
+                    {effectivePayment.source === 'store'
+                      ? 'Toko ini belum menambahkan akun e-wallet sendiri. Gunakan metode QRIS/Transfer Bank toko atau hubungi penjual lewat WhatsApp.'
+                      : 'Akun E-Wallet resmi belum diatur Admin. Hubungi penjual melalui WhatsApp untuk menerima nomor tujuan.'}
                   </p>
                 )}
               </div>
@@ -2378,13 +2683,120 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
               </div>
             )}
 
-            {paymentConfig?.instructions &&
+            {effectivePayment.instructions &&
               activeOrder.paymentMethod !== 'cod' &&
               activeOrder.paymentMethod !== 'cash_on_pickup' && (
               <p className="text-[11px] text-[var(--text-muted)] bg-[var(--bg-app)] border border-[var(--border-main)] rounded-xl p-3 leading-relaxed">
-                {paymentConfig.instructions}
+                {effectivePayment.instructions}
               </p>
             )}
+
+            {/* Submitted Payment Proof & Payment Link (visible to BOTH Seller & Buyer!) */}
+            {(() => {
+              const safeOrderProof = getSafeProofUrl(activeOrder.proofUrl);
+              const safeGatewayUrl = isStrictHttpsUrl(activeOrder.paymentUrl)
+                ? String(activeOrder.paymentUrl)
+                : '';
+              if (
+                !activeOrder.paymentRef &&
+                !activeOrder.proofNote &&
+                !safeOrderProof &&
+                !safeGatewayUrl
+              ) {
+                return null;
+              }
+              return (
+                <div className="p-4 rounded-2xl bg-sky-500/5 border border-sky-500/25 space-y-2.5">
+                  <p className="font-black text-xs flex items-center gap-1.5 text-sky-700 dark:text-sky-300">
+                    <ShieldCheck size={15} />
+                    <span>Bukti Pembayaran &amp; Tautan</span>
+                  </p>
+                  {activeOrder.paymentRef && (
+                    <p className="text-[11px]">
+                      No. Referensi: <strong className="font-mono">{activeOrder.paymentRef}</strong>
+                    </p>
+                  )}
+                  {activeOrder.proofNote && (
+                    <p className="text-[11px] text-[var(--text-muted)]">
+                      Catatan Pembeli: {activeOrder.proofNote}
+                    </p>
+                  )}
+                  {safeOrderProof && (
+                    <div className="space-y-2">
+                      {!proofPreviewFailed ? (
+                        <button
+                          type="button"
+                          onClick={() => setProofLightboxUrl(safeOrderProof)}
+                          className="block w-full max-w-xs rounded-xl overflow-hidden border border-[var(--border-main)] bg-[var(--bg-card)] cursor-pointer hover:opacity-95 transition-opacity"
+                          title="Klik untuk memperbesar bukti pembayaran"
+                        >
+                          <img
+                            src={safeOrderProof}
+                            alt="Bukti pembayaran"
+                            onError={() => setProofPreviewFailed(true)}
+                            className="w-full max-h-64 object-contain bg-black/5"
+                          />
+                        </button>
+                      ) : (
+                        <p className="text-[11px] text-amber-600 dark:text-amber-400 bg-amber-500/10 border border-amber-500/20 rounded-xl px-3 py-2">
+                          Gambar bukti pembayaran belum bisa ditampilkan langsung. Silakan buka tautan di bawah atau minta pembeli mengirim ulang via WhatsApp.
+                        </p>
+                      )}
+                      <div className="flex flex-wrap gap-2">
+                        {!proofPreviewFailed && (
+                          <button
+                            type="button"
+                            onClick={() => setProofLightboxUrl(safeOrderProof)}
+                            className="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold inline-flex items-center gap-1.5 text-[11px] cursor-pointer"
+                          >
+                            <ExternalLink size={12} />
+                            <span>Perbesar Foto Bukti</span>
+                          </button>
+                        )}
+                        <a
+                          href={safeOrderProof}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="h-8 px-3 rounded-lg bg-[var(--bg-card)] border border-[var(--border-main)] hover:border-emerald-500/40 font-bold inline-flex items-center gap-1.5 text-[11px]"
+                        >
+                          <ExternalLink size={12} />
+                          <span>Buka Link Bukti</span>
+                        </a>
+                        <button
+                          type="button"
+                          onClick={() => handleCopy('proof-url', safeOrderProof, 'Link bukti pembayaran')}
+                          className="h-8 px-3 rounded-lg bg-[var(--bg-card)] border border-[var(--border-main)] font-bold inline-flex items-center gap-1.5 text-[11px] cursor-pointer"
+                        >
+                          {copiedKey === 'proof-url' ? <Check size={12} className="text-emerald-500" /> : <Copy size={12} />}
+                          <span>Salin Link</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                  {safeGatewayUrl && (
+                    <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-sky-500/20">
+                      <a
+                        href={safeGatewayUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="h-8 px-3 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-bold inline-flex items-center gap-1.5 text-[11px]"
+                      >
+                        <ExternalLink size={12} />
+                        <span>Buka Link Pembayaran</span>
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() => handleCopy('gateway-url', safeGatewayUrl, 'Link pembayaran')}
+                        className="h-8 px-3 rounded-lg bg-[var(--bg-card)] border border-[var(--border-main)] font-bold inline-flex items-center gap-1.5 text-[11px] cursor-pointer"
+                      >
+                        {copiedKey === 'gateway-url' ? <Check size={12} className="text-emerald-500" /> : <Copy size={12} />}
+                        <span>Salin Link Bayar</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
 
             {/* Manual Payment Confirmation Form (STRICT: only for non-gateway, non-COD/cash-on-pickup, non-expired orders) */}
             {user &&
@@ -2403,7 +2815,7 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
                     Konfirmasi Sudah Membayar (Manual)
                   </p>
                   <p className="text-[11px] text-[var(--text-muted)]">
-                    Wajib isi <strong>No. Referensi (min. 4 karakter)</strong> atau unggah <strong>foto bukti transfer</strong> agar penjual dapat memverifikasi.
+                    Wajib unggah <strong>foto struk transfer/QRIS/e-wallet asli</strong> (foto acak akan ditolak otomatis) atau isi <strong>No. Referensi (min. 4 karakter)</strong>.
                   </p>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     <input
@@ -2417,16 +2829,23 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
                       <input
                         type="text"
                         value={proofUrl}
-                        onChange={(e) => setProofUrl(e.target.value)}
+                        onChange={(e) => {
+                          setProofUrl(e.target.value);
+                          setProofPreviewFailed(false);
+                          if (!e.target.value.trim()) {
+                            setProofCheckState('idle');
+                            setProofCheckMessage('');
+                          }
+                        }}
                         placeholder="Link https:// atau upload foto"
                         className="flex-1 min-w-0 h-9 px-3 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-main)]"
                       />
                       <label className="h-9 px-2.5 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] hover:border-emerald-500/40 font-bold inline-flex items-center gap-1 shrink-0 cursor-pointer">
                         {isUploadingProof ? <Loader2 size={12} className="animate-spin" /> : <Upload size={12} className="text-emerald-500" />}
-                        <span>Upload</span>
+                        <span>{isUploadingProof ? 'Cek...' : 'Upload'}</span>
                         <input
                           type="file"
-                          accept="image/*"
+                          accept="image/jpeg,image/png,image/webp,image/heic,image/heif"
                           disabled={isUploadingProof}
                           onChange={handleUploadProofPhoto}
                           className="hidden"
@@ -2434,6 +2853,60 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
                       </label>
                     </div>
                   </div>
+                  {proofCheckMessage && (
+                    <div
+                      className={cn(
+                        'rounded-xl px-3 py-2 text-[11px] font-semibold border flex items-start gap-2',
+                        proofCheckState === 'verified'
+                          ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-300'
+                          : proofCheckState === 'checking'
+                            ? 'bg-sky-500/10 border-sky-500/30 text-sky-700 dark:text-sky-300'
+                            : proofCheckState === 'rejected'
+                              ? 'bg-rose-500/10 border-rose-500/30 text-rose-700 dark:text-rose-300'
+                              : 'bg-amber-500/10 border-amber-500/30 text-amber-700 dark:text-amber-300'
+                      )}
+                    >
+                      {proofCheckState === 'checking' ? (
+                        <Loader2 size={13} className="animate-spin shrink-0 mt-0.5" />
+                      ) : proofCheckState === 'verified' ? (
+                        <CheckCircle2 size={13} className="shrink-0 mt-0.5" />
+                      ) : (
+                        <AlertCircle size={13} className="shrink-0 mt-0.5" />
+                      )}
+                      <span>{proofCheckMessage}</span>
+                    </div>
+                  )}
+                  {isSafeProofUrl(proofUrl) && !proofPreviewFailed && (
+                    <div className="flex items-center gap-3 p-2 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)]">
+                      <button
+                        type="button"
+                        onClick={() => setProofLightboxUrl(getSafeProofUrl(proofUrl))}
+                        className="w-16 h-16 rounded-lg overflow-hidden border border-[var(--border-main)] shrink-0 cursor-pointer"
+                      >
+                        <img
+                          src={getSafeProofUrl(proofUrl)}
+                          alt="Pratinjau bukti transfer"
+                          onError={() => setProofPreviewFailed(true)}
+                          className="w-full h-full object-cover"
+                        />
+                      </button>
+                      <div className="flex-1 min-w-0">
+                        <p className="text-[11px] font-bold truncate">Pratinjau Bukti Terunggah</p>
+                        <p className="text-[10px] text-[var(--text-muted)] truncate">{proofUrl}</p>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setProofUrl('');
+                            setProofCheckState('idle');
+                            setProofCheckMessage('');
+                          }}
+                          className="mt-1 text-[10px] font-bold text-rose-600 dark:text-rose-400 cursor-pointer hover:underline"
+                        >
+                          Hapus &amp; ganti foto
+                        </button>
+                      </div>
+                    </div>
+                  )}
                   <input
                     type="text"
                     value={proofNote}
@@ -2444,7 +2917,7 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
                   <div className="flex flex-wrap gap-2 pt-1">
                     <button
                       type="submit"
-                      disabled={isConfirming || isUploadingProof}
+                      disabled={isConfirming || isUploadingProof || proofCheckState === 'rejected'}
                       className="h-9 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
                     >
                       {isConfirming ? <Loader2 size={13} className="animate-spin" /> : <Send size={13} />}
@@ -2495,6 +2968,47 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
         storeName={activeOrder?.storeName || activeOrder?.sellerPimpinan || resolvedStoreName}
         commissionOrigin={activeOrder?.commissionOrigin || resolvedCommissionOrigin}
       />
+
+      {proofLightboxUrl && (
+        <div
+          className="fixed inset-0 z-[160] bg-black/85 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setProofLightboxUrl(null)}
+        >
+          <div
+            className="relative max-w-2xl w-full bg-[var(--bg-card)] border border-[var(--border-main)] rounded-2xl overflow-hidden shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between px-4 py-2.5 border-b border-[var(--border-main)]">
+              <p className="text-xs font-black">Bukti Pembayaran</p>
+              <div className="flex items-center gap-2">
+                <a
+                  href={proofLightboxUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 inline-flex items-center gap-1"
+                >
+                  <ExternalLink size={12} /> Buka Tab Baru
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setProofLightboxUrl(null)}
+                  className="p-1 rounded-lg hover:bg-[var(--bg-app)] cursor-pointer"
+                  aria-label="Tutup pratinjau bukti"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+            </div>
+            <div className="p-3 bg-black/90 flex items-center justify-center max-h-[78vh] overflow-auto">
+              <img
+                src={proofLightboxUrl}
+                alt="Bukti pembayaran diperbesar"
+                className="max-w-full max-h-[72vh] object-contain rounded-lg"
+              />
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

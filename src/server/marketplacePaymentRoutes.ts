@@ -1786,7 +1786,7 @@ export function registerMarketplacePaymentRoutes(
       const user = req.authUser!;
       const isBuyer = row.buyer_uid === user.uid;
       const isSeller = Boolean(row.seller_uid && row.seller_uid === user.uid);
-      if (!isBuyer && !isSeller && !isCallerAdmin(user)) {
+      if (!isBuyer && !isSeller && !isCallerDeveloper(user)) {
         return res
           .status(403)
           .json({ ok: false, error: 'Anda tidak berwenang melihat transaksi ini.' });
@@ -1828,7 +1828,7 @@ export function registerMarketplacePaymentRoutes(
       const user = req.authUser!;
       const isBuyer = row.buyer_uid === user.uid;
       const isSeller = Boolean(row.seller_uid && row.seller_uid === user.uid);
-      if (!isBuyer && !isSeller && !isCallerAdmin(user)) {
+      if (!isBuyer && !isSeller && !isCallerDeveloper(user)) {
         return res
           .status(403)
           .json({ ok: false, error: 'Anda tidak berwenang membatalkan transaksi ini.' });
@@ -1972,7 +1972,7 @@ export function registerMarketplacePaymentRoutes(
       });
 
       const env = getGatewayEnv();
-      const callerIsAdmin = isCallerAdmin(user);
+      const callerIsAdmin = isCallerDeveloper(user);
       const refreshGateway = Boolean(req.body?.refreshGateway);
       let gatewayChecksRemaining = refreshGateway ? 5 : 0;
 
@@ -2052,8 +2052,8 @@ export function registerMarketplacePaymentRoutes(
       const isSeller = Boolean(row.seller_uid && row.seller_uid === user.uid);
       const allowActor =
         nextFulfillment === 'selesai'
-          ? isBuyer || isSeller || isCallerAdmin(user)
-          : isSeller || isCallerAdmin(user);
+          ? isBuyer || isSeller || isCallerDeveloper(user)
+          : isSeller || isCallerDeveloper(user);
       if (!allowActor) {
         return res.status(403).json({
           ok: false,
@@ -2174,7 +2174,7 @@ export function registerMarketplacePaymentRoutes(
   app.post('/api/marketplace/payment/verify-manual/:orderId', requireAuth, async (req, res) => {
     try {
       const user = req.authUser!;
-      const callerIsAdmin = isCallerAdmin(user);
+      const callerIsAdmin = isCallerDeveloper(user);
       const orderId = sanitizeText(req.params.orderId, 80);
       if (!VALID_ID_RE.test(orderId)) {
         return res.status(400).json({ ok: false, error: 'Order ID tidak valid.' });
@@ -2192,7 +2192,7 @@ export function registerMarketplacePaymentRoutes(
           return res.status(403).json({
             ok: false,
             error:
-              'Hanya penjual terkait, Admin, atau Developer yang berwenang memverifikasi pembayaran manual.',
+              'Hanya penjual terkait atau Developer yang berwenang memverifikasi pembayaran manual.',
           });
         }
       } else {
@@ -2212,7 +2212,7 @@ export function registerMarketplacePaymentRoutes(
           return res.status(403).json({
             ok: false,
             error:
-              'Hanya penjual terkait, Admin, atau Developer yang berwenang memverifikasi pembayaran manual.',
+              'Hanya penjual terkait atau Developer yang berwenang memverifikasi pembayaran manual.',
           });
         }
         const shippingFee = parseStrictNonNegativeInt(body.shippingFee ?? 0) ?? 0;

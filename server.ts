@@ -305,6 +305,7 @@ async function startServer() {
       credentials: true,
     })(req, res, next);
   });
+  app.use('/api/marketplace/payment/analyze-proof', express.json({ limit: '10mb' }));
   app.use(express.json({ limit: '2mb' }));
 
   // --- WAF Persistence with SQLite ---
@@ -2910,6 +2911,161 @@ Aturan:
   registerMarketplacePaymentRoutes(app, requireAuth, db);
   registerBiometricAuthRoutes(app, requireAuth, db, () => firebaseApp);
   registerMarketplacePreviewRoutes(app, requireAuth);
+
+  // Server-side AI payment proof image verification (rejects random non-receipt photos)
+  app.post('/api/marketplace/payment/analyze-proof', requireAuth, async (req, res) => {
+    try {
+      const rawDataUrl = String(req.body?.imageBase64 || '').trim();
+      const rawMime = String(req.body?.mimeType || '').toLowerCase().trim();
+      const expectedAmountRp = Math.max(0, Math.round(Number(req.body?.expectedAmountRp) || 0));
+
+      if (!rawDataUrl) {
+        return res.status(400).json({ ok: false, error: 'Data gambar bukti pembayaran wajib disertakan.' });
+      }
+
+      const dataUrlMatch = rawDataUrl.match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,(.+)$/);
+      const detectedMime = dataUrlMatch ? dataUrlMatch[1].toLowerCase() : rawMime;
+      const base64Data = dataUrlMatch ? dataUrlMatch[2] : rawDataUrl;
+
+      const safeMime =
+        detectedMime === 'image/jpg' || detectedMime === 'image/pjpeg'
+          ? 'image/jpeg'
+          : detectedMime === 'image/x-png'
+            ? 'image/png'
+            : detectedMime;
+
+      if (!['image/jpeg', 'image/png', 'image/webp'].includes(safeMime)) {
+        return res.status(400).json({
+          ok: false,
+          error: 'Format gambar harus JPG, PNG, atau WEBP agar dapat diverifikasi.',
+        });
+      }
+
+      // Base64 length cap (~5 MB binary max)
+      if (base64Data.length < 1000 || base64Data.length > 7_000_000) {
+        return res.status(400).json({
+          ok: false,
+          error: 'Ukuran gambar bukti pembayaran tidak valid (maksimal ~5 MB).',
+        });
+      }
+
+      const client = getAIClient();
+      const prompt = [
+        'Periksa apakah gambar ini BENAR-BENAR bukti pembayaran resmi yang valid di Indonesia:',
+        '- Tangkapan layar transfer m-banking / internet banking (BCA, BRI, BNI, Mandiri, BSI, Jago, SeaBank, dll.)',
+        '- Struk pembayaran QRIS berhasil',
+        '- Tangkapan layar transfer e-wallet berhasil (DANA, OVO, GoPay, ShopeePay, LinkAja)',
+        '- Struk ATM / EDC / kuitansi pembayaran resmi',
+        '',
+        'TOLAK (isPaymentProof: false) jika gambar berupa:',
+        '- Foto acak, selfie, wajah, orang, makanan, barang, pemandangan, hewan, meme, stiker',
+        '- Tangkapan layar obrolan/chat WhatsApp tanpa struk resmi',
+        '- Gambar kosong, buram total, gelap, atau tidak terbaca sama sekali',
+        '- Gambar halaman produk/keranjang/invoice yang BELUM dibayar (menunggu pembayaran)',
+        expectedAmountRp > 0
+          ? `\nNominal tagihan yang diharapkan: Rp ${expectedAmountRp.toLocaleString('id-ID')}. Ekstrak nominal transfer (angka bulat Rupiah) bila terlihat jelas.`
+          : '',
+        'Tulis alasan singkat dan jelas dalam Bahasa Indonesia.',
+      ].join('\n');
+
+      const interaction = await client.interactions.create({
+        model: 'gemini-helium',
+        input: [
+          {
+            type: 'image',
+            mime_type: safeMime,
+            data: base64Data,
+          },
+          {
+            type: 'text',
+            text: prompt,
+          },
+        ],
+        system_instruction:
+          'Anda adalah pemeriksa keaslian bukti transfer Marketplace organisasi. Bersikap ketat: tolak semua gambar yang bukan bukti transaksi pembayaran berhasil. Kembalikan hanya JSON sesuai skema.',
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              isPaymentProof: { type: 'boolean' },
+              detectedType: {
+                type: 'string',
+                enum: ['bank_transfer', 'qris', 'ewallet', 'cash_receipt', 'not_payment_proof'],
+              },
+              detectedAmountRp: { type: ['number', 'null'] },
+              detectedRef: { type: 'string' },
+              confidence: { type: 'string', enum: ['high', 'medium', 'low'] },
+              reason: { type: 'string' },
+            },
+            required: ['isPaymentProof', 'detectedType', 'detectedRef', 'confidence', 'reason'],
+          },
+        },
+        generation_config: {
+          thinking_level: 'low',
+        },
+        store: false,
+      });
+
+      const rawText = String(interaction.output_text || '').trim();
+      let parsed: any = null;
+      try {
+        parsed = JSON.parse(rawText);
+      } catch {
+        const jsonMatch = rawText.match(/\{[\s\S]*\}/);
+        if (jsonMatch) {
+          parsed = JSON.parse(jsonMatch[0]);
+        }
+      }
+
+      if (!parsed || typeof parsed.isPaymentProof !== 'boolean') {
+        return res.status(502).json({
+          ok: false,
+          skipped: true,
+          error: 'Hasil verifikasi otomatis tidak terbaca. Silakan coba unggah ulang foto yang lebih jelas.',
+        });
+      }
+
+      const detectedAmountRp =
+        typeof parsed.detectedAmountRp === 'number' && Number.isFinite(parsed.detectedAmountRp) && parsed.detectedAmountRp > 0
+          ? Math.round(parsed.detectedAmountRp)
+          : null;
+      const amountMismatch =
+        parsed.isPaymentProof &&
+        detectedAmountRp !== null &&
+        expectedAmountRp > 0 &&
+        Math.abs(detectedAmountRp - expectedAmountRp) > 0;
+
+      return res.json({
+        ok: true,
+        analysis: {
+          isPaymentProof: Boolean(parsed.isPaymentProof),
+          detectedType: ['bank_transfer', 'qris', 'ewallet', 'cash_receipt', 'not_payment_proof'].includes(parsed.detectedType)
+            ? parsed.detectedType
+            : parsed.isPaymentProof
+              ? 'bank_transfer'
+              : 'not_payment_proof',
+          detectedAmountRp,
+          detectedRef: String(parsed.detectedRef || '').trim().slice(0, 120),
+          confidence: ['high', 'medium', 'low'].includes(parsed.confidence) ? parsed.confidence : 'medium',
+          reason: String(parsed.reason || '').trim().slice(0, 300),
+          amountMismatch,
+        },
+      });
+    } catch (error: any) {
+      if (error?.code === 'MISSING_GEMINI_API_KEY') {
+        return res.status(503).json({
+          ok: false,
+          skipped: true,
+          code: 'MISSING_GEMINI_API_KEY',
+          message: 'Pemeriksaan foto otomatis belum aktif. Penjual wajib memverifikasi bukti transfer secara manual.',
+        });
+      }
+      console.error('Payment proof analysis error:', error?.message || error);
+      return sendGeminiErrorResponse(res, error, 'Gagal memeriksa foto bukti pembayaran secara otomatis.');
+    }
+  });
 
   app.use('/api/*', (req, res) => {
     res.status(404).json({ error: `API route not found: ${req.originalUrl}` });

@@ -9,6 +9,7 @@ import {
 import { auth, db } from '../firebase';
 import { authFetch } from '../utils/authFetch';
 import { handleFirestoreError, OperationType } from '../utils/firebaseUtils';
+import { sanitizeStorePaymentConfig } from '../utils/storePaymentConfig';
 import {
   inferMenuCategory,
   normalizeStoreNameSpelling,
@@ -230,6 +231,14 @@ export async function saveUnifiedStoreToFirestore(input: {
     codAreas: String(input.store.codAreas || '').slice(0, 300),
     localDeliveryFee: clampedLocalFee,
     roadshowEnabled: Boolean(input.store.roadshowEnabled ?? false),
+    ...(input.store.paymentConfig !== undefined
+      ? {
+          paymentConfig: sanitizeStorePaymentConfig({
+            ...input.store.paymentConfig,
+            updatedAt: nowIso,
+          }),
+        }
+      : {}),
     hidden: Boolean(input.store.hidden ?? false),
     description: String(input.store.description || '').slice(0, 800),
     ...(input.preserveCreatedAt ? {} : { createdAt: nowIso }),

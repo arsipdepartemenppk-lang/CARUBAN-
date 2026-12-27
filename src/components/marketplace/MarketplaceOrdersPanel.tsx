@@ -15,11 +15,17 @@ import {
   X,
   Save,
   Printer,
+  Copy,
+  Check,
+  Image as ImageIcon,
 } from 'lucide-react';
 import { deleteDoc, doc, updateDoc } from 'firebase/firestore';
 import { db, auth } from '../../firebase';
 import { authFetch } from '../../utils/authFetch';
 import { handleFirestoreError, OperationType } from '../../utils/firebaseUtils';
+import { canTransitionOrderStatus } from '../../utils/marketplaceOrderSync';
+import { getSafeProofUrl } from '../../utils/marketplaceProof';
+import { releaseMarketplaceStockForOrder } from '../../utils/marketplaceStock';
 import { useToast } from '../Toast';
 import { cn } from '../../lib/utils';
 import { StoreLogoAvatar } from './StoreLogoAvatar';
@@ -76,6 +82,20 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
   const [deleteTarget, setDeleteTarget] = useState<MarketplaceOrder | null>(null);
   const [deletingOrder, setDeletingOrder] = useState(false);
   const [lpjOrder, setLpjOrder] = useState<MarketplaceOrder | null>(null);
+  const [lightboxProofUrl, setLightboxProofUrl] = useState<string | null>(null);
+  const [brokenProofIds, setBrokenProofIds] = useState<Record<string, boolean>>({});
+  const [copiedLinkKey, setCopiedLinkKey] = useState<string | null>(null);
+
+  const handleCopyOrderLink = async (key: string, value: string, label: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedLinkKey(key);
+      showToast(`${label} berhasil disalin.`, 'success');
+      window.setTimeout(() => setCopiedLinkKey(null), 2000);
+    } catch {
+      showToast(`Gagal menyalin ${label}.`, 'error');
+    }
+  };
 
   const openEditModal = (order: MarketplaceOrder) => {
     setEditingOrder(order);
@@ -89,10 +109,12 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
   };
 
   useEffect(() => {
-    if (!editingOrder && !deleteTarget) return;
+    if (!editingOrder && !deleteTarget && !lightboxProofUrl) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (deleteTarget && !deletingOrder) {
+        if (lightboxProofUrl) {
+          setLightboxProofUrl(null);
+        } else if (deleteTarget && !deletingOrder) {
           setDeleteTarget(null);
         } else if (editingOrder && !savingEdit) {
           setEditingOrder(null);
@@ -101,7 +123,7 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [editingOrder, savingEdit, deleteTarget, deletingOrder]);
+  }, [editingOrder, savingEdit, deleteTarget, deletingOrder, lightboxProofUrl]);
 
   const handleConfirmDeleteOrder = async () => {
     if (!deleteTarget || deletingOrder) return;
@@ -218,6 +240,14 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
 
   const handleUpdateStatus = async (order: MarketplaceOrder, nextStatus: MarketplaceOrderStatus) => {
     if (busyId) return;
+    const actorRole = isAdmin ? 'admin' : mode === 'seller' ? 'seller' : 'buyer';
+    if (!canTransitionOrderStatus(order, nextStatus, actorRole)) {
+      showToast(
+        `Perubahan status dari "${ORDER_STATUS_META[order.status].label}" ke "${ORDER_STATUS_META[nextStatus].label}" tidak diizinkan.`,
+        'error'
+      );
+      return;
+    }
     setBusyId(order.orderId);
     const orderDocId = order.id || order.orderId;
     try {
@@ -420,6 +450,12 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
         }
       }
 
+      if (nextStatus === 'dibatalkan' || nextStatus === 'kedaluwarsa') {
+        await authFetch(`/api/marketplace/payment/cancel/${encodeURIComponent(order.orderId)}`, {
+          method: 'POST',
+        }).catch(() => {});
+      }
+
       const nowIso = new Date().toISOString();
       const patch: Partial<MarketplaceOrder> = {
         status: nextStatus,
@@ -437,8 +473,22 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
         ...(nextStatus === 'lunas' ? { paidAt: nowIso } : {}),
       };
       await updateDoc(doc(db, 'marketplace_orders', orderDocId), fsPatch);
+
+      let stockRestored = false;
+      if (
+        (nextStatus === 'dibatalkan' || nextStatus === 'kedaluwarsa') &&
+        (isAdmin || mode === 'seller')
+      ) {
+        stockRestored = await releaseMarketplaceStockForOrder(order);
+      }
+
       onOrderUpdated(order.orderId, patch);
-      showToast(`Status pesanan diperbarui ke "${ORDER_STATUS_META[nextStatus].label}".`, 'success');
+      showToast(
+        stockRestored
+          ? `Status pesanan diperbarui ke "${ORDER_STATUS_META[nextStatus].label}" & stok dikembalikan.`
+          : `Status pesanan diperbarui ke "${ORDER_STATUS_META[nextStatus].label}".`,
+        'success'
+      );
     } catch (error) {
       try {
         handleFirestoreError(
@@ -844,30 +894,121 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
                     <p className="text-[11px] text-[var(--text-muted)]">{order.buyerPhone}</p>
                   </>
                 )}
-                {(order.paymentRef ||
-                  order.proofNote ||
-                  isSafeHttpUrl(order.proofUrl) ||
-                  (order.proofUrl &&
-                    (order.proofUrl.startsWith('/api/media/') ||
-                      order.proofUrl.startsWith('/uploads/')))) && (
-                  <div className="pt-1.5 mt-1.5 border-t border-[var(--border-main)] text-[11px] space-y-0.5">
-                    {order.paymentRef && <p>Ref: <strong>{order.paymentRef}</strong></p>}
-                    {order.proofNote && <p className="text-[var(--text-muted)]">{order.proofNote}</p>}
-                    {(isSafeHttpUrl(order.proofUrl) ||
-                      (order.proofUrl &&
-                        (order.proofUrl.startsWith('/api/media/') ||
-                          order.proofUrl.startsWith('/uploads/')))) && (
-                      <a
-                        href={order.proofUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400 font-bold"
-                      >
-                        <ExternalLink size={11} /> Lihat Bukti Bayar
-                      </a>
-                    )}
-                  </div>
-                )}
+                {(() => {
+                  const safeProof = getSafeProofUrl(order.proofUrl);
+                  const safePayUrl = isSafeHttpUrl(order.paymentUrl) ? String(order.paymentUrl) : '';
+                  if (!order.paymentRef && !order.proofNote && !safeProof && !safePayUrl) {
+                    return null;
+                  }
+                  const proofBroken = Boolean(brokenProofIds[order.orderId]);
+                  return (
+                    <div className="pt-2 mt-2 border-t border-[var(--border-main)] text-[11px] space-y-1.5">
+                      <p className="text-[10px] font-bold uppercase text-sky-600 dark:text-sky-400">
+                        Bukti &amp; Tautan Pembayaran
+                      </p>
+                      {order.paymentRef && (
+                        <p className="break-all">
+                          Ref: <strong className="font-mono">{order.paymentRef}</strong>
+                        </p>
+                      )}
+                      {order.proofNote && (
+                        <p className="text-[var(--text-muted)] break-words">{order.proofNote}</p>
+                      )}
+                      {safeProof && (
+                        <div className="space-y-1.5">
+                          {!proofBroken ? (
+                            <button
+                              type="button"
+                              onClick={() => setLightboxProofUrl(safeProof)}
+                              className="block rounded-xl overflow-hidden border border-[var(--border-main)] bg-[var(--bg-card)] cursor-pointer hover:opacity-95 max-w-[200px]"
+                              title="Klik untuk memperbesar foto bukti pembayaran"
+                            >
+                              <img
+                                src={safeProof}
+                                alt={`Bukti pembayaran ${order.orderId}`}
+                                onError={() =>
+                                  setBrokenProofIds((prev) => ({ ...prev, [order.orderId]: true }))
+                                }
+                                className="w-full max-h-36 object-cover"
+                              />
+                            </button>
+                          ) : (
+                            <p className="text-[10px] text-amber-600 dark:text-amber-400">
+                              Foto belum bisa dimuat di pratinjau — gunakan tombol Buka Link di bawah.
+                            </p>
+                          )}
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {!proofBroken && (
+                              <button
+                                type="button"
+                                onClick={() => setLightboxProofUrl(safeProof)}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-600 text-white font-bold text-[10px] cursor-pointer"
+                              >
+                                <ImageIcon size={11} /> Lihat Foto
+                              </button>
+                            )}
+                            <a
+                              href={safeProof}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[var(--bg-card)] border border-[var(--border-main)] text-emerald-600 dark:text-emerald-400 font-bold text-[10px]"
+                            >
+                              <ExternalLink size={11} /> Buka Link Bukti
+                            </a>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleCopyOrderLink(
+                                  `proof-${order.orderId}`,
+                                  safeProof,
+                                  'Link bukti pembayaran'
+                                )
+                              }
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[var(--bg-card)] border border-[var(--border-main)] font-bold text-[10px] cursor-pointer"
+                            >
+                              {copiedLinkKey === `proof-${order.orderId}` ? (
+                                <Check size={11} className="text-emerald-500" />
+                              ) : (
+                                <Copy size={11} />
+                              )}
+                              Salin
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                      {safePayUrl && (
+                        <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                          <a
+                            href={safePayUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-sky-600 text-white font-bold text-[10px]"
+                          >
+                            <ExternalLink size={11} /> Link Pembayaran
+                          </a>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleCopyOrderLink(
+                                `pay-${order.orderId}`,
+                                safePayUrl,
+                                'Link pembayaran'
+                              )
+                            }
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[var(--bg-card)] border border-[var(--border-main)] font-bold text-[10px] cursor-pointer"
+                          >
+                            {copiedLinkKey === `pay-${order.orderId}` ? (
+                              <Check size={11} className="text-emerald-500" />
+                            ) : (
+                              <Copy size={11} />
+                            )}
+                            Salin
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
             </div>
 
@@ -1286,6 +1427,47 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
         storeName={lpjOrder?.storeName || lpjOrder?.sellerPimpinan}
         commissionOrigin={lpjOrder?.commissionOrigin}
       />
+
+      {lightboxProofUrl && (
+        <div
+          className="fixed inset-0 z-[1100] bg-black/85 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setLightboxProofUrl(null)}
+        >
+          <div
+            className="relative max-w-2xl w-full bg-[var(--bg-card)] border border-[var(--border-main)] rounded-2xl overflow-hidden shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between px-4 py-2.5 border-b border-[var(--border-main)]">
+              <p className="text-xs font-black text-[var(--text-main)]">Bukti Pembayaran</p>
+              <div className="flex items-center gap-2">
+                <a
+                  href={lightboxProofUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 inline-flex items-center gap-1"
+                >
+                  <ExternalLink size={12} /> Buka Tab Baru
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setLightboxProofUrl(null)}
+                  className="p-1 rounded-lg hover:bg-[var(--bg-app)] cursor-pointer text-[var(--text-muted)] hover:text-[var(--text-main)]"
+                  aria-label="Tutup pratinjau bukti"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+            </div>
+            <div className="p-3 bg-black/90 flex items-center justify-center max-h-[78vh] overflow-auto">
+              <img
+                src={lightboxProofUrl}
+                alt="Bukti pembayaran diperbesar"
+                className="max-w-full max-h-[72vh] object-contain rounded-lg"
+              />
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

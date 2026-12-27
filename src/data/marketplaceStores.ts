@@ -6,6 +6,7 @@ import {
   type MarketplaceMenuCategory,
   type MarketplaceStorePromo,
   type MarketplaceTingkat,
+  type StorePaymentConfig,
 } from '../types/marketplacePayment';
 
 export interface MarketplaceStoreProfile {
@@ -34,6 +35,7 @@ export interface MarketplaceStoreProfile {
   codAreas?: string;
   localDeliveryFee?: number;
   roadshowEnabled?: boolean;
+  paymentConfig?: StorePaymentConfig;
   prepTime?: string;
   description: string;
   lastSyncedAt?: string;
@@ -90,6 +92,7 @@ export interface MarketplaceStoreGroup {
     codAreas?: string;
     localDeliveryFee?: number;
     roadshowEnabled?: boolean;
+    paymentConfig?: StorePaymentConfig;
     prepTime?: string;
     description: string;
     coverImageUrl?: string;
@@ -595,6 +598,7 @@ export function buildMarketplaceStoreGroups(
     codAreas?: string;
     localDeliveryFee?: number;
     roadshowEnabled?: boolean;
+    paymentConfig?: StorePaymentConfig;
     hidden?: boolean;
     description?: string;
   }> = []
@@ -609,6 +613,24 @@ export function buildMarketplaceStoreGroups(
   >();
   const hiddenOfficialSlugs = new Set<string>();
   const hiddenStoreIds = new Set<string>();
+
+  const normalizeStoreUrlKey = (rawUrl?: string): string => {
+    const s = String(rawUrl || '').trim();
+    if (!s) return '';
+    try {
+      const parsed = new URL(s);
+      const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
+      const path = parsed.pathname.replace(/\/+$/, '').toLowerCase();
+      return path ? `${host}${path}` : host;
+    } catch {
+      return '';
+    }
+  };
+
+  const storeKeyById = new Map<string, string>();
+  const storeKeyBySellerAndName = new Map<string, string>();
+  const storeKeyBySellerAndSlug = new Map<string, string>();
+  const storeKeyBySellerAndUrl = new Map<string, string>();
 
   // 0) Seed groups from unified Firestore stores/{storeId} documents
   for (const storeDoc of firestoreStores) {
@@ -633,6 +655,25 @@ export function buildMarketplaceStoreGroups(
       fsStore: { ...storeDoc, name: correctedName },
       fsItems: [],
     });
+
+    if (!officialDef) {
+      storeKeyById.set(storeDoc.id, key);
+      const seller = String(storeDoc.sellerUid || '').trim();
+      if (seller) {
+        const nameTok = normalizeSlugToken(correctedName);
+        const slugTok = normalizeSlugToken(storeDoc.slug || storeDoc.id);
+        const urlTok = normalizeStoreUrlKey(storeDoc.websiteUrl);
+        if (nameTok && !storeKeyBySellerAndName.has(`${seller}::${nameTok}`)) {
+          storeKeyBySellerAndName.set(`${seller}::${nameTok}`, key);
+        }
+        if (slugTok && !storeKeyBySellerAndSlug.has(`${seller}::${slugTok}`)) {
+          storeKeyBySellerAndSlug.set(`${seller}::${slugTok}`, key);
+        }
+        if (urlTok && !storeKeyBySellerAndUrl.has(`${seller}::${urlTok}`)) {
+          storeKeyBySellerAndUrl.set(`${seller}::${urlTok}`, key);
+        }
+      }
+    }
   }
 
   // 1) Bucket Firestore items into their store group (merging aliases like "Rise bowl Syifaudin" with "syifaudin")
@@ -647,16 +688,35 @@ export function buildMarketplaceStoreGroups(
     const correctedStoreName = officialDef
       ? officialDef.profile.name
       : normalizeStoreNameSpelling(raw.storeName || raw.pimpinanName);
-    const key = officialDef
-      ? `official:${officialDef.profile.slug}`
-      : raw.storeId && groupsByKey.has(`store:${raw.storeId}`)
-        ? `store:${raw.storeId}`
-        : `${raw.sellerUid || 'anon'}::${normalizeSlugToken(correctedStoreName)}`;
+    const seller = String(raw.sellerUid || '').trim();
+    const nameTok = normalizeSlugToken(correctedStoreName);
+    const slugTok = normalizeSlugToken(raw.storeSlug || raw.storeId);
+    const urlTok = normalizeStoreUrlKey(raw.storeUrl);
 
+    let key = `${raw.sellerUid || 'anon'}::${nameTok}`;
+    if (officialDef) {
+      key = `official:${officialDef.profile.slug}`;
+    } else if (raw.storeId && storeKeyById.has(raw.storeId)) {
+      key = storeKeyById.get(raw.storeId)!;
+    } else if (seller && nameTok && storeKeyBySellerAndName.has(`${seller}::${nameTok}`)) {
+      key = storeKeyBySellerAndName.get(`${seller}::${nameTok}`)!;
+    } else if (seller && slugTok && storeKeyBySellerAndSlug.has(`${seller}::${slugTok}`)) {
+      key = storeKeyBySellerAndSlug.get(`${seller}::${slugTok}`)!;
+    } else if (seller && urlTok && storeKeyBySellerAndUrl.has(`${seller}::${urlTok}`)) {
+      key = storeKeyBySellerAndUrl.get(`${seller}::${urlTok}`)!;
+    }
+
+    const parentStore = groupsByKey.get(key)?.fsStore;
+    const resolvedStoreName = officialDef
+      ? officialDef.profile.name
+      : parentStore?.name || correctedStoreName;
     const normalizedItem: MarketplaceItem = {
       ...raw,
-      storeName: correctedStoreName,
-      storeSlug: officialDef?.profile.slug || normalizeSlugToken(correctedStoreName),
+      storeName: resolvedStoreName,
+      storeSlug:
+        officialDef?.profile.slug ||
+        parentStore?.slug ||
+        normalizeSlugToken(resolvedStoreName),
       menuCategory: inferMenuCategory(raw),
       ...(officialDef
         ? {
@@ -747,17 +807,19 @@ export function buildMarketplaceStoreGroups(
             storeBannerUrl: bannerUrl || matchedFs.storeBannerUrl,
             commissionOrigin,
             orderSystem,
-            code: seed.code,
+            code: matchedFs.code || seed.code,
             storeSlug: officialDef.profile.slug,
             storeName: officialDef.profile.name,
-            menuCategory: seed.menuCategory,
+            menuCategory: matchedFs.menuCategory || seed.menuCategory,
+            productSubCategory: matchedFs.productSubCategory,
             price: Number.isFinite(matchedFs.price) && matchedFs.price > 0 ? matchedFs.price : seed.price,
             normalPrice: seed.normalPrice,
-            itemsText: seed.itemsText,
+            itemsText: matchedFs.itemsText !== undefined ? matchedFs.itemsText : seed.itemsText,
             promoCode: seed.promoCode,
-            promoBadge: matchedFs.promoBadge || seed.promoBadge,
+            promoBadge: matchedFs.promoBadge !== undefined ? matchedFs.promoBadge : seed.promoBadge,
             unit: matchedFs.unit || seed.unit,
-            description: matchedFs.description || seed.description,
+            description: matchedFs.description !== undefined ? matchedFs.description : seed.description,
+            imageUrl: matchedFs.imageUrl !== undefined ? matchedFs.imageUrl : seed.imageUrl,
             storeAddress: fsStore?.address || officialDef.profile.address,
             storeHours: fsStore?.openHours || officialDef.profile.hours,
             storeUrl: fsStore?.websiteUrl || officialDef.profile.storeUrl,
@@ -875,6 +937,7 @@ export function buildMarketplaceStoreGroups(
             typeof fsStore?.roadshowEnabled === 'boolean'
               ? fsStore.roadshowEnabled
               : officialDef.profile.roadshowEnabled ?? false,
+          paymentConfig: fsStore?.paymentConfig ?? officialDef.profile.paymentConfig,
           prepTime: officialDef.profile.prepTime,
           description: fsStore?.description || officialDef.profile.description,
           coverImageUrl: coverFromFs,
@@ -973,6 +1036,7 @@ export function buildMarketplaceStoreGroups(
             typeof fsStore?.localDeliveryFee === 'number' ? fsStore.localDeliveryFee : 0,
           roadshowEnabled:
             typeof fsStore?.roadshowEnabled === 'boolean' ? fsStore.roadshowEnabled : false,
+          paymentConfig: fsStore?.paymentConfig,
           prepTime: sample?.prepTime,
           description: fsStore?.description || sample?.description || '',
           coverImageUrl: bannerUrl || sample?.imageUrl || '',

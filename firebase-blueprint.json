@@ -778,6 +778,10 @@
         "deliveryOptions": { "type": "array", "items": { "type": "string" } },
         "variants": { "type": "array", "items": { "type": "object" } },
         "promoBadge": { "type": "string", "maxLength": 40 },
+        "code": { "type": "string", "maxLength": 40 },
+        "menuCategory": { "type": "string", "enum": ["Satuan", "Paket", "Promo"] },
+        "productSubCategory": { "type": "string", "maxLength": 60 },
+        "itemsText": { "type": "string", "maxLength": 300 },
         "sellerUid": { "type": "string", "maxLength": 160 },
         "sellerName": { "type": "string", "maxLength": 140 },
         "pimpinanName": { "type": "string", "maxLength": 180 },
@@ -899,6 +903,18 @@
         "codAreas": { "type": "string", "maxLength": 300 },
         "localDeliveryFee": { "type": "integer" },
         "roadshowEnabled": { "type": "boolean" },
+        "paymentConfig": {
+          "type": "object",
+          "properties": {
+            "qrisMerchantName": { "type": "string", "maxLength": 120 },
+            "qrisPayload": { "type": "string", "maxLength": 1500 },
+            "qrisImageUrl": { "type": "string", "maxLength": 1000 },
+            "bankAccounts": { "type": "array", "maxItems": 10 },
+            "eWallets": { "type": "array", "maxItems": 10 },
+            "instructions": { "type": "string", "maxLength": 1500 },
+            "updatedAt": { "type": "string", "format": "date-time" }
+          }
+        },
         "hidden": { "type": "boolean" },
         "description": { "type": "string", "maxLength": 800 },
         "createdAt": { "type": "string", "format": "date-time" },

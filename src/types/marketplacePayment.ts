@@ -70,6 +70,7 @@ export interface StoreDocument {
   codAreas?: string;
   localDeliveryFee?: number;
   roadshowEnabled?: boolean;
+  paymentConfig?: StorePaymentConfig;
   hidden?: boolean;
   description?: string;
   createdAt?: string;
@@ -117,6 +118,7 @@ export interface MarketplaceItem {
   code?: string;
   storeSlug?: string;
   menuCategory?: MarketplaceMenuCategory;
+  productSubCategory?: string;
   normalPrice?: number;
   itemsText?: string;
   promoCode?: string;
@@ -199,6 +201,16 @@ export interface EWalletEntry {
   provider: string;
   number: string;
   accountName: string;
+}
+
+export interface StorePaymentConfig {
+  qrisMerchantName?: string;
+  qrisPayload?: string;
+  qrisImageUrl?: string;
+  bankAccounts: BankAccountEntry[];
+  eWallets: EWalletEntry[];
+  instructions?: string;
+  updatedAt?: string;
 }
 
 export interface MarketplacePaymentConfig {

@@ -1,5 +1,6 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
+import crypto from 'crypto';
 import { execFile } from 'child_process';
 import fs from 'fs';
 import { createRequire } from 'module';
@@ -150,9 +151,25 @@ function getCjsNamedExports(specifier: string): string[] {
   }
 }
 
+function getVendorCacheKey(): string {
+  const hash = crypto.createHash('sha256');
+  hash.update(JSON.stringify(ESBUILD_VENDOR_ENTRIES));
+  hash.update(JSON.stringify(CJS_NAMED_WRAPPER_SPECS));
+  const lockPath = path.resolve(__dirname, 'package-lock.json');
+  if (fs.existsSync(lockPath)) {
+    hash.update(fs.readFileSync(lockPath));
+  } else {
+    const pkgPath = path.resolve(__dirname, 'package.json');
+    if (fs.existsSync(pkgPath)) {
+      hash.update(fs.readFileSync(pkgPath));
+    }
+  }
+  return hash.digest('hex').slice(0, 16);
+}
+
 function createEsbuildVendorPlugin(): Plugin {
   const specifierToUrl = new Map<string, string>();
-  let tempOutDir: string | null = null;
+  let cacheDir: string | null = null;
   let outputFileNames: string[] = [];
 
   return {
@@ -162,15 +179,20 @@ function createEsbuildVendorPlugin(): Plugin {
     async buildStart() {
       specifierToUrl.clear();
       outputFileNames = [];
-      if (tempOutDir) {
-        fs.rmSync(tempOutDir, { recursive: true, force: true });
-      }
-      tempOutDir = fs.mkdtempSync(path.join(os.tmpdir(), 'caruban-vendor-'));
 
-      const shimExports: Record<string, string[]> = {};
-      for (const spec of CJS_NAMED_WRAPPER_SPECS) {
-        shimExports[spec] = getCjsNamedExports(spec);
-      }
+      const cacheRoot = path.resolve(__dirname, 'node_modules/.cache');
+      fs.mkdirSync(cacheRoot, { recursive: true });
+      const targetCacheDir = path.join(cacheRoot, `caruban-vendor-${getVendorCacheKey()}`);
+      const readyMarker = path.join(targetCacheDir, '.ready');
+      cacheDir = targetCacheDir;
+
+      if (!fs.existsSync(readyMarker)) {
+        const tempOutDir = fs.mkdtempSync(path.join(os.tmpdir(), 'caruban-vendor-'));
+        try {
+          const shimExports: Record<string, string[]> = {};
+          for (const spec of CJS_NAMED_WRAPPER_SPECS) {
+            shimExports[spec] = getCjsNamedExports(spec);
+          }
 
       const runnerScript = `
 import * as esbuild from 'esbuild';
@@ -235,15 +257,28 @@ await esbuild.build({
 });
 `;
 
-      // Run esbuild in an isolated short-lived subprocess so its ~330MB service exits before Rollup runs
-      await execFileAsync(process.execPath, ['--input-type=module', '-e', runnerScript], {
-        cwd: __dirname,
-        env: { ...process.env, NODE_OPTIONS: '' },
-        maxBuffer: 10 * 1024 * 1024,
-      });
+          // Run esbuild in an isolated short-lived subprocess so its ~330MB service exits before Rollup runs
+          await execFileAsync(process.execPath, ['--input-type=module', '-e', runnerScript], {
+            cwd: __dirname,
+            env: { ...process.env, NODE_OPTIONS: '' },
+            maxBuffer: 10 * 1024 * 1024,
+          });
+
+          fs.rmSync(targetCacheDir, { recursive: true, force: true });
+          fs.mkdirSync(targetCacheDir, { recursive: true });
+          for (const file of fs.readdirSync(tempOutDir)) {
+            if (file.endsWith('.js')) {
+              fs.copyFileSync(path.join(tempOutDir, file), path.join(targetCacheDir, file));
+            }
+          }
+          fs.writeFileSync(readyMarker, new Date().toISOString());
+        } finally {
+          fs.rmSync(tempOutDir, { recursive: true, force: true });
+        }
+      }
 
       const sortedKeys = Object.keys(ESBUILD_VENDOR_ENTRIES).sort((a, b) => b.length - a.length);
-      const files = fs.readdirSync(tempOutDir).filter((f) => f.endsWith('.js'));
+      const files = fs.readdirSync(targetCacheDir).filter((f) => f.endsWith('.js'));
       outputFileNames = files;
 
       const entryNameToUrl = new Map<string, string>();
@@ -271,9 +306,9 @@ await esbuild.build({
       return null;
     },
     generateBundle() {
-      if (!tempOutDir) return;
+      if (!cacheDir) return;
       for (const baseName of outputFileNames) {
-        const filePath = path.join(tempOutDir, baseName);
+        const filePath = path.join(cacheDir, baseName);
         if (fs.existsSync(filePath)) {
           this.emitFile({
             type: 'asset',
@@ -283,10 +318,56 @@ await esbuild.build({
         }
       }
     },
-    closeBundle() {
-      if (tempOutDir) {
-        fs.rmSync(tempOutDir, { recursive: true, force: true });
-        tempOutDir = null;
+  };
+}
+
+function collectReferencedAiStudioAssets(): Set<string> {
+  const referenced = new Set<string>();
+  const scanDirs = [path.resolve(__dirname, 'src')];
+  const scanFiles = [path.resolve(__dirname, 'index.html'), path.resolve(__dirname, 'server.ts')];
+
+  const walk = (dir: string) => {
+    if (!fs.existsSync(dir)) return;
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const fullPath = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(fullPath);
+      } else if (/\.(ts|tsx|js|jsx|html|css|json)$/i.test(entry.name)) {
+        scanFiles.push(fullPath);
+      }
+    }
+  };
+  for (const dir of scanDirs) walk(dir);
+
+  const refRe = /\/assets\/aistudio\/([A-Za-z0-9._-]+)/g;
+  for (const filePath of scanFiles) {
+    if (!fs.existsSync(filePath)) continue;
+    const text = fs.readFileSync(filePath, 'utf8');
+    let match: RegExpExecArray | null;
+    while ((match = refRe.exec(text)) !== null) {
+      if (match[1]) referenced.add(match[1]);
+    }
+  }
+  return referenced;
+}
+
+function createPruneUnusedAiStudioAssetsPlugin(): Plugin {
+  return {
+    name: 'prune-unused-aistudio-assets',
+    apply: 'build',
+    writeBundle(outputOptions) {
+      const outDir = outputOptions.dir || path.resolve(__dirname, 'dist');
+      const distAiStudioDir = path.join(outDir, 'assets', 'aistudio');
+      if (!fs.existsSync(distAiStudioDir)) return;
+
+      const referenced = collectReferencedAiStudioAssets();
+      for (const entry of fs.readdirSync(distAiStudioDir)) {
+        if (!referenced.has(entry)) {
+          fs.rmSync(path.join(distAiStudioDir, entry), { recursive: true, force: true });
+        }
+      }
+      if (fs.readdirSync(distAiStudioDir).length === 0) {
+        fs.rmdirSync(distAiStudioDir);
       }
     },
   };
@@ -376,7 +457,7 @@ export default defineConfig(({ command, mode }) => {
       chunkSizeWarningLimit: 3000,
       rollupOptions: {
         cache: false,
-        maxParallelFileOps: 4,
+        maxParallelFileOps: 12,
         output: {
           manualChunks(id) {
             if (!id.includes('node_modules')) return undefined;
@@ -393,6 +474,7 @@ export default defineConfig(({ command, mode }) => {
       tailwindcss(),
       createLucideDirectImportsPlugin(),
       createEsbuildVendorPlugin(),
+      createPruneUnusedAiStudioAssetsPlugin(),
       VitePWA({
         strategies: 'injectManifest',
         srcDir: 'src',

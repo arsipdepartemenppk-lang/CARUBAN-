@@ -32,8 +32,11 @@ import {
   primeStorePreviewCache,
 } from './MarketplaceImage';
 import { StoreLogoAvatar } from './StoreLogoAvatar';
+import { StorePaymentConfigSection } from './StorePaymentConfigSection';
 import { saveUnifiedStoreToFirestore, slugifyStoreId } from '../../services/marketplaceStoreSync';
-import { inferMenuCategory, normalizeStoreNameSpelling } from '../../data/marketplaceStores';
+import { inferMenuCategory, normalizeStoreNameSpelling, type MarketplaceStoreGroup } from '../../data/marketplaceStores';
+import { sanitizeStorePaymentConfig } from '../../utils/storePaymentConfig';
+import { isDeveloperRole } from '../../utils/rbac';
 import {
   MANUAL_DELIVERY_OPTIONS,
   formatRupiah,
@@ -48,6 +51,7 @@ import {
   type MarketplaceTingkat,
   type StoreDocument,
   type StoreMode,
+  type StorePaymentConfig,
 } from '../../types/marketplacePayment';
 
 const CATEGORIES: MarketplaceCategory[] = [
@@ -122,6 +126,7 @@ interface FormState {
   codAreas: string;
   localDeliveryFee: string;
   roadshowEnabled: boolean;
+  paymentConfig: StorePaymentConfig;
   variants: VariantDraft[];
   promoBadge: string;
   sellerName: string;
@@ -163,6 +168,14 @@ const createEmptyForm = (): FormState => ({
   codAreas: '',
   localDeliveryFee: '0',
   roadshowEnabled: false,
+  paymentConfig: {
+    qrisMerchantName: '',
+    qrisPayload: '',
+    qrisImageUrl: '',
+    bankAccounts: [],
+    eWallets: [],
+    instructions: '',
+  },
   variants: [],
   promoBadge: '',
   sellerName: '',
@@ -177,7 +190,10 @@ interface MarketplaceStoreFormModalProps {
   onClose: () => void;
   onSaved?: () => void;
   editingItem: MarketplaceItem | null;
-  user: { uid: string; displayName?: string | null } | null;
+  presetStore?: MarketplaceStoreGroup | null;
+  initialStoreMode?: StoreMode;
+  isDeveloper?: boolean;
+  user: { uid: string; email?: string | null; displayName?: string | null } | null;
   userData: Record<string, any> | null;
   role: string | null | undefined;
   canSell: boolean;
@@ -188,11 +204,15 @@ export const MarketplaceStoreFormModal: React.FC<MarketplaceStoreFormModalProps>
   onClose,
   onSaved,
   editingItem,
+  presetStore = null,
+  initialStoreMode,
+  isDeveloper: isDeveloperProp,
   user,
   userData,
   role,
   canSell,
 }) => {
+  const isDev = Boolean(isDeveloperProp ?? isDeveloperRole(role, user?.email));
   const { showToast } = useToast();
   const isFetchingRef = useRef(false);
   const editingItemRef = useRef<MarketplaceItem | null>(editingItem);
@@ -286,6 +306,14 @@ export const MarketplaceStoreFormModal: React.FC<MarketplaceStoreFormModalProps>
         roadshowEnabled: Boolean(
           currentItem.deliveryOptions?.includes('Titip Drop Roadshow')
         ),
+        paymentConfig: {
+          qrisMerchantName: '',
+          qrisPayload: '',
+          qrisImageUrl: '',
+          bankAccounts: [],
+          eWallets: [],
+          instructions: '',
+        },
         variants: Array.isArray(currentItem.variants)
           ? currentItem.variants.map((v) => ({
               name: v.name || '',
@@ -354,6 +382,9 @@ export const MarketplaceStoreFormModal: React.FC<MarketplaceStoreFormModalProps>
                     ? String(Math.max(0, Math.round(Number(sd.localDeliveryFee))))
                     : prev.localDeliveryFee,
                 roadshowEnabled: roadshow,
+                paymentConfig: sd.paymentConfig
+                  ? sanitizeStorePaymentConfig(sd.paymentConfig)
+                  : prev.paymentConfig,
               };
             });
           })
@@ -378,21 +409,63 @@ export const MarketplaceStoreFormModal: React.FC<MarketplaceStoreFormModalProps>
           ? currentUserData.banom
           : 'Bersama';
 
-      setForm({
-        ...createEmptyForm(),
-        sellerName: currentUserData?.displayName || user?.displayName || '',
-        pimpinanName: currentUserData?.asalPimpinan || '',
-        tingkat: defaultTingkat,
-        banom: defaultBanom,
-        whatsapp: currentUserData?.phoneNumber || currentUserData?.noHp || '',
-      });
+      if (presetStore) {
+        hydratedStoreIdRef.current = presetStore.storeId || presetStore.slug || null;
+        hydratedStoreSellerUidRef.current = presetStore.profile.sellerUid || null;
+        hydratedStoreExistsRef.current = Boolean(presetStore.hasFirestoreRecord);
+        const p = presetStore.profile;
+        setForm({
+          ...createEmptyForm(),
+          storeMode: p.storeUrl ? 'link' : 'manual',
+          category: p.category || 'Lainnya',
+          storeUrl: p.storeUrl || '',
+          storeName: p.name || '',
+          logoUrl: p.logoUrl || '',
+          logoSource: p.logoUrl ? 'saved' : '',
+          bannerUrl: p.bannerUrl || '',
+          commissionOrigin: p.commissionOrigin || p.pimpinanName || '',
+          orderSystem: p.orderSystem || 'Ready',
+          storeAddress: p.address || p.location || '',
+          storeHours: p.hours || '',
+          deliveryOptions:
+            Array.isArray(p.deliveryOptions) && p.deliveryOptions.length > 0
+              ? p.deliveryOptions
+              : ['Ambil di Sekretariat', 'Ambil di Toko / Rumah Penjual', 'Kurir Lokal (Pesan-Antar)'],
+          supportsCod: p.supportsCod ?? true,
+          codMaxAmount: String(Math.max(0, Math.round(Number(p.codMaxAmount ?? 100000)))),
+          codAreas: p.codAreas || '',
+          localDeliveryFee: String(Math.max(0, Math.round(Number(p.localDeliveryFee ?? 0)))),
+          roadshowEnabled: Boolean(p.roadshowEnabled),
+          paymentConfig: p.paymentConfig
+            ? sanitizeStorePaymentConfig(p.paymentConfig)
+            : createEmptyForm().paymentConfig,
+          sellerName: p.sellerName || currentUserData?.displayName || user?.displayName || '',
+          pimpinanName: p.pimpinanName || p.commissionOrigin || currentUserData?.asalPimpinan || '',
+          tingkat: p.tingkat || defaultTingkat,
+          banom: p.banom || defaultBanom,
+          whatsapp: p.whatsapp || currentUserData?.phoneNumber || currentUserData?.noHp || '',
+        });
+      } else {
+        const defaultPimpinan =
+          currentUserData?.asalPimpinan || (isDev ? 'Unit Usaha Developer' : '');
+        setForm({
+          ...createEmptyForm(),
+          storeMode: initialStoreMode || 'link',
+          sellerName: currentUserData?.displayName || user?.displayName || '',
+          pimpinanName: defaultPimpinan,
+          commissionOrigin: defaultPimpinan,
+          tingkat: defaultTingkat,
+          banom: defaultBanom,
+          whatsapp: currentUserData?.phoneNumber || currentUserData?.noHp || '',
+        });
+      }
       setIsHydratingStore(false);
     }
 
     return () => {
       cancelled = true;
     };
-  }, [isOpen, editingItemId, currentUid, role]);
+  }, [isOpen, editingItemId, presetStore?.storeId, initialStoreMode, isDev, currentUid, role]);
 
   if (!isOpen) return null;
 
@@ -1084,6 +1157,7 @@ export const MarketplaceStoreFormModal: React.FC<MarketplaceStoreFormModalProps>
               localDeliveryFee: safeLocalFee,
               roadshowEnabled:
                 form.roadshowEnabled || form.deliveryOptions.includes('Titip Drop Roadshow'),
+              paymentConfig: sanitizeStorePaymentConfig(form.paymentConfig),
               description: form.description.trim(),
             },
             items: targets.map((prod, idx) => {
@@ -1217,21 +1291,55 @@ export const MarketplaceStoreFormModal: React.FC<MarketplaceStoreFormModalProps>
 
     setIsSaving(true);
     try {
-      const isEdit = Boolean(editingItem);
-      const payload = buildSanitizedPayload(undefined, isEdit);
+      const isSeedItem = Boolean(
+        editingItem && (editingItem.isCatalogSeed || editingItem.id.startsWith('seed-'))
+      );
+      const isStoreOnlyPlaceholder = Boolean(
+        isSeedItem &&
+          editingItem &&
+          !editingItem.code &&
+          editingItem.price === 0 &&
+          editingItem.title === editingItem.storeName
+      );
+      const isRealUpdate = Boolean(editingItem && !isSeedItem);
+      const payload = buildSanitizedPayload(undefined, isRealUpdate);
 
-      if (editingItem && !editingItem.isCatalogSeed && !editingItem.id.startsWith('seed-')) {
+      if (isRealUpdate && editingItem) {
         await updateDoc(doc(db, 'marketplace_items', editingItem.id), payload);
-      } else if (!editingItem) {
-        await addDoc(collection(db, 'marketplace_items'), payload);
+      } else if (!editingItem || (isSeedItem && !isStoreOnlyPlaceholder)) {
+        const nextSellerUid =
+          !payload.sellerUid ||
+          String(payload.sellerUid).startsWith('official-') ||
+          String(payload.sellerUid).startsWith('store-')
+            ? user.uid
+            : payload.sellerUid;
+        await addDoc(collection(db, 'marketplace_items'), {
+          ...payload,
+          sellerUid: nextSellerUid,
+          createdAt: new Date().toISOString(),
+        });
       }
 
       // Sync unified store induk record (stores/{storeId}) with separate logoUrl & item
       let storeSyncErrorMsg = '';
       try {
         const cleanStoreName = normalizeStoreNameSpelling(form.storeName.trim() || pimpinanName);
-        const storeId =
+        const baseStoreId =
           hydratedStoreIdRef.current || editingItem?.storeId || slugifyStoreId(cleanStoreName);
+        let storeId = baseStoreId;
+        if (!hydratedStoreIdRef.current && !editingItem && !presetStore && baseStoreId) {
+          try {
+            const existingSnap = await getDoc(doc(db, 'stores', baseStoreId));
+            if (existingSnap.exists()) {
+              const existingSellerUid = String((existingSnap.data() as any)?.sellerUid || '');
+              if (existingSellerUid && existingSellerUid !== user.uid) {
+                storeId = `${baseStoreId}-${user.uid.slice(0, 6).toLowerCase()}`.slice(0, 80);
+              }
+            }
+          } catch {
+            // Fall back to baseStoreId if read check fails
+          }
+        }
         const mc = inferMenuCategory({
           title,
           description: form.description,
@@ -1275,6 +1383,7 @@ export const MarketplaceStoreFormModal: React.FC<MarketplaceStoreFormModalProps>
             localDeliveryFee: safeLocalFee,
             roadshowEnabled:
               form.roadshowEnabled || form.deliveryOptions.includes('Titip Drop Roadshow'),
+            paymentConfig: sanitizeStorePaymentConfig(form.paymentConfig),
             description: form.description.trim(),
           },
           items: [
@@ -1982,6 +2091,12 @@ export const MarketplaceStoreFormModal: React.FC<MarketplaceStoreFormModalProps>
                 </div>
               </div>
             </div>
+
+            <StorePaymentConfigSection
+              value={form.paymentConfig}
+              onChange={(next) => setForm((prev) => ({ ...prev, paymentConfig: next }))}
+              userUid={user?.uid}
+            />
           </div>
 
           {/* Product Details */}

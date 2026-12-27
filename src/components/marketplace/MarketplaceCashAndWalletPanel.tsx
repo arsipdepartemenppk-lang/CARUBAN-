@@ -13,6 +13,8 @@ import {
   ShieldCheck,
   Send,
 } from 'lucide-react';
+import { collection, doc, getDocs, limit, query, setDoc, updateDoc, where } from 'firebase/firestore';
+import { auth, db } from '../../firebase';
 import { authFetch } from '../../utils/authFetch';
 import { useToast } from '../Toast';
 import { cn } from '../../lib/utils';
@@ -84,8 +86,31 @@ export const MarketplaceCashAndWalletPanel: React.FC<MarketplaceCashAndWalletPan
         } else if (ledgerData?.error) {
           showToast(ledgerData.error, 'error');
         }
-        if (payoutRes.ok && payoutData?.ok) {
-          setAllPayouts(Array.isArray(payoutData.payouts) ? payoutData.payouts : []);
+        if (payoutRes.ok && payoutData?.ok && Array.isArray(payoutData.payouts) && payoutData.payouts.length > 0) {
+          setAllPayouts(payoutData.payouts);
+        } else {
+          // Fallback to persistent Firestore payout requests if server storage restarted
+          try {
+            const snap = await getDocs(query(collection(db, 'marketplace_payout_requests'), limit(100)));
+            const fsPayouts: SellerPayout[] = snap.docs.map((d) => {
+              const x = d.data() as Record<string, any>;
+              const rawStatus = String(x.status || 'PENDING');
+              return {
+                id: String(x.payoutId || d.id),
+                unit_id: String(x.sellerUid || ''),
+                amount_rp: Number(x.amountRp || 0),
+                bank_name: String(x.bankName || ''),
+                account_number: String(x.accountNumber || ''),
+                account_holder: String(x.accountHolder || ''),
+                status: (rawStatus === 'PENDING' ? 'REQUESTED' : rawStatus) as SellerPayout['status'],
+                transfer_proof_url: x.proofUrl ? String(x.proofUrl) : null,
+                created_at: String(x.createdAt || ''),
+              };
+            });
+            setAllPayouts(fsPayouts);
+          } catch {
+            if (Array.isArray(payoutData?.payouts)) setAllPayouts(payoutData.payouts);
+          }
         }
       } else {
         const walletRes = await authFetch('/api/marketplace/wallet');
@@ -93,7 +118,38 @@ export const MarketplaceCashAndWalletPanel: React.FC<MarketplaceCashAndWalletPan
         if (walletRes.ok && walletData?.ok) {
           setWallet(walletData.wallet || null);
           setMutations(Array.isArray(walletData.mutations) ? walletData.mutations : []);
-          setUnitPayouts(Array.isArray(walletData.payouts) ? walletData.payouts : []);
+          const srvPayouts = Array.isArray(walletData.payouts) ? walletData.payouts : [];
+          if (srvPayouts.length > 0) {
+            setUnitPayouts(srvPayouts);
+          } else if (auth.currentUser?.uid) {
+            try {
+              const snap = await getDocs(
+                query(
+                  collection(db, 'marketplace_payout_requests'),
+                  where('sellerUid', '==', auth.currentUser.uid),
+                  limit(50)
+                )
+              );
+              const fsPayouts: SellerPayout[] = snap.docs.map((d) => {
+                const x = d.data() as Record<string, any>;
+                const rawStatus = String(x.status || 'PENDING');
+                return {
+                  id: String(x.payoutId || d.id),
+                  unit_id: String(x.sellerUid || ''),
+                  amount_rp: Number(x.amountRp || 0),
+                  bank_name: String(x.bankName || ''),
+                  account_number: String(x.accountNumber || ''),
+                  account_holder: String(x.accountHolder || ''),
+                  status: (rawStatus === 'PENDING' ? 'REQUESTED' : rawStatus) as SellerPayout['status'],
+                  transfer_proof_url: x.proofUrl ? String(x.proofUrl) : null,
+                  created_at: String(x.createdAt || ''),
+                };
+              });
+              setUnitPayouts(fsPayouts);
+            } catch {
+              setUnitPayouts([]);
+            }
+          }
         } else if (walletData?.error) {
           showToast(walletData.error, 'error');
         }
@@ -177,6 +233,15 @@ export const MarketplaceCashAndWalletPanel: React.FC<MarketplaceCashAndWalletPan
         showToast(data?.error || 'Gagal memproses pengajuan penarikan.', 'error');
         return;
       }
+      try {
+        await updateDoc(doc(db, 'marketplace_payout_requests', payoutId), {
+          status,
+          ...(rawProof && isStrictHttpsUrl(rawProof) ? { proofUrl: rawProof.slice(0, 1000) } : {}),
+          updatedAt: new Date().toISOString(),
+        });
+      } catch {
+        // Non-blocking sync if record originated only in server ledger
+      }
       showToast(
         status === 'PAID'
           ? 'Penarikan ditandai CAIR & saldo unit diperbarui.'
@@ -217,6 +282,26 @@ export const MarketplaceCashAndWalletPanel: React.FC<MarketplaceCashAndWalletPan
       if (!res.ok || !data?.ok) {
         showToast(data?.error || 'Gagal mengajukan tarik saldo.', 'error');
         return;
+      }
+      const payoutId = String(data?.payout?.id || `PAY-${Date.now()}`).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 120);
+      if (auth.currentUser?.uid && payoutId) {
+        const nowIso = new Date().toISOString();
+        try {
+          await setDoc(doc(db, 'marketplace_payout_requests', payoutId), {
+            payoutId,
+            sellerUid: auth.currentUser.uid,
+            ...(auth.currentUser.displayName ? { sellerName: auth.currentUser.displayName.slice(0, 140) } : {}),
+            amountRp,
+            bankName: bankName.trim().slice(0, 80),
+            accountNumber: accountNumber.trim().slice(0, 60),
+            accountHolder: accountHolder.trim().slice(0, 140),
+            status: 'PENDING',
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          });
+        } catch {
+          // Server payout record is already created; keep UX flowing
+        }
       }
       setAmountInput('');
       setAccountNumber('');

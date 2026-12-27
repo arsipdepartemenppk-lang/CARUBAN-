@@ -515,27 +515,8 @@ service cloud.firestore {
              (!('statusAktif' in data) || data.statusAktif in ['Aktif', 'Masa Tenggang', 'Perlu Revitalisasi']) &&
              (!('statusArsipTerakhir' in data) || data.statusArsipTerakhir in ['SK Lengkap', 'Arsip Susunan Pengurus']) &&
              (!('jenisLembaga' in data) || data.jenisLembaga == null || data.jenisLembaga == '' || data.jenisLembaga in ['Sekolah', 'Madrasah', 'Pondok Pesantren', 'Perguruan Tinggi']) &&
-             (!('pkId' in data) || data.pkId == null || (data.pkId is string && data.pkId.size() <= 160)) &&
-             (!('kecamatan' in data) || data.kecamatan == null || (data.kecamatan is string && data.kecamatan.size() <= 120)) &&
-             (!('pacInduk' in data) || data.pacInduk == null || (data.pacInduk is string && data.pacInduk.size() <= 160)) &&
-             (!('koorzon' in data) || data.koorzon == null || (data.koorzon is string && data.koorzon.size() <= 120)) &&
-             (!('periodeTerakhir' in data) || data.periodeTerakhir == null || (data.periodeTerakhir is string && data.periodeTerakhir.size() <= 40)) &&
-             (!('nomorSpTerakhir' in data) || data.nomorSpTerakhir == null || (data.nomorSpTerakhir is string && data.nomorSpTerakhir.size() <= 160)) &&
-             (!('tanggalMulaiTerakhir' in data) || data.tanggalMulaiTerakhir == null || (data.tanggalMulaiTerakhir is string && data.tanggalMulaiTerakhir.size() <= 40)) &&
-             (!('tanggalBerakhirTerakhir' in data) || data.tanggalBerakhirTerakhir == null || (data.tanggalBerakhirTerakhir is string && data.tanggalBerakhirTerakhir.size() <= 40)) &&
-             (!('status_sk' in data) || data.status_sk == null || (data.status_sk is string && data.status_sk.size() <= 40)) &&
-             (!('alamat' in data) || data.alamat == null || (data.alamat is string && data.alamat.size() <= 500)) &&
-             (!('namaKetua' in data) || data.namaKetua == null || (data.namaKetua is string && data.namaKetua.size() <= 200)) &&
-             (!('namaSekretaris' in data) || data.namaSekretaris == null || (data.namaSekretaris is string && data.namaSekretaris.size() <= 200)) &&
-             (!('namaPembina' in data) || data.namaPembina == null || (data.namaPembina is string && data.namaPembina.size() <= 500)) &&
-             (!('namaPK' in data) || data.namaPK == null || (data.namaPK is string && data.namaPK.size() <= 200)) &&
-             (!('idPK' in data) || data.idPK == null || (data.idPK is string && data.idPK.size() <= 160)) &&
-             (!('status' in data) || data.status == null || (data.status is string && data.status.size() <= 40)) &&
              (!('struktur' in data) || data.struktur == null || isValidMasterPkStrukturMap(data.struktur)) &&
              (!('strukturKepengurusan' in data) || data.strukturKepengurusan == null || (data.strukturKepengurusan is list && data.strukturKepengurusan.size() <= 150)) &&
-             (!('noHp' in data) || data.noHp == null || (data.noHp is string && data.noHp.size() <= 60)) &&
-             (!('emailKomisariat' in data) || data.emailKomisariat == null || (data.emailKomisariat is string && data.emailKomisariat.size() <= 200)) &&
-             (!('tanggalBerdiri' in data) || data.tanggalBerdiri == null || (data.tanggalBerdiri is string && data.tanggalBerdiri.size() <= 40)) &&
              (!('jumlahAnggota' in data) || data.jumlahAnggota == null || (data.jumlahAnggota is number && data.jumlahAnggota >= 0)) &&
              (!('jumlahKunjungan' in data) || data.jumlahKunjungan == null || (data.jumlahKunjungan is number && data.jumlahKunjungan >= 0)) &&
              (!('statusVisitasi' in data) || data.statusVisitasi == null || data.statusVisitasi in ['Visitasi', 'Unvisited']) &&
@@ -546,22 +527,11 @@ service cloud.firestore {
              (!('coreGrade' in data) || data.coreGrade == null || data.coreGrade in ['A', 'B', 'C', 'D']) &&
              (!('lat' in data) || data.lat == null || (data.lat is number && data.lat >= -90 && data.lat <= 90)) &&
              (!('lng' in data) || data.lng == null || (data.lng is number && data.lng >= -180 && data.lng <= 180)) &&
-             (!('logoUrl' in data) || data.logoUrl == null || (data.logoUrl is string && data.logoUrl.size() <= 1000)) &&
-             (!('workspace_id' in data) || data.workspace_id == null || (data.workspace_id is string && data.workspace_id.size() <= 160)) &&
-             (!('driveFileId' in data) || data.driveFileId == null || (data.driveFileId is string && data.driveFileId.size() <= 160)) &&
-             (!('driveFileName' in data) || data.driveFileName == null || (data.driveFileName is string && data.driveFileName.size() <= 260)) &&
-             (!('driveFileUrl' in data) || data.driveFileUrl == null || (data.driveFileUrl is string && data.driveFileUrl.size() <= 1000)) &&
-             (!('fileSpUrl' in data) || data.fileSpUrl == null || (data.fileSpUrl is string && data.fileSpUrl.size() <= 1000)) &&
-             (!('fileLampiranUrl' in data) || data.fileLampiranUrl == null || (data.fileLampiranUrl is string && data.fileLampiranUrl.size() <= 1000)) &&
              (!('periodesCount' in data) || data.periodesCount == null || (data.periodesCount is number && data.periodesCount >= 0 && data.periodesCount <= 200)) &&
-             (!('nomor_sk' in data) || data.nomor_sk == null || (data.nomor_sk is string && data.nomor_sk.size() <= 160)) &&
-             (!('tgl_mulai_sk' in data) || data.tgl_mulai_sk == null || (data.tgl_mulai_sk is string && data.tgl_mulai_sk.size() <= 40)) &&
-             (!('tgl_berakhir_sk' in data) || data.tgl_berakhir_sk == null || (data.tgl_berakhir_sk is string && data.tgl_berakhir_sk.size() <= 40)) &&
-             (!('masaKhidmat' in data) || data.masaKhidmat == null || (data.masaKhidmat is string && data.masaKhidmat.size() <= 40)) &&
              (!('lastSyncedAt' in data) || data.lastSyncedAt == null || data.lastSyncedAt is timestamp || (data.lastSyncedAt is string && data.lastSyncedAt.size() <= 64)) &&
              (!('createdAt' in data) || data.createdAt == null || data.createdAt is timestamp || (data.createdAt is string && data.createdAt.size() <= 64)) &&
-             (!('createdBy' in data) || data.createdBy == null || (data.createdBy is string && data.createdBy.size() <= 160)) &&
              (!('updatedAt' in data) || data.updatedAt == null || data.updatedAt is timestamp || (data.updatedAt is string && data.updatedAt.size() <= 64)) &&
+             (!('createdBy' in data) || data.createdBy == null || (data.createdBy is string && data.createdBy.size() <= 160)) &&
              (!('updatedBy' in data) || data.updatedBy == null || (data.updatedBy is string && data.updatedBy.size() <= 160));
     }
 
@@ -622,27 +592,8 @@ service cloud.firestore {
              (!('statusAktif' in changed) || data.statusAktif in ['Aktif', 'Masa Tenggang', 'Perlu Revitalisasi']) &&
              (!('statusArsipTerakhir' in changed) || data.statusArsipTerakhir in ['SK Lengkap', 'Arsip Susunan Pengurus']) &&
              (!('jenisLembaga' in changed) || data.jenisLembaga == null || data.jenisLembaga == '' || data.jenisLembaga in ['Sekolah', 'Madrasah', 'Pondok Pesantren', 'Perguruan Tinggi']) &&
-             (!('pkId' in changed) || data.pkId == null || (data.pkId is string && data.pkId.size() <= 160)) &&
-             (!('kecamatan' in changed) || data.kecamatan == null || (data.kecamatan is string && data.kecamatan.size() <= 120)) &&
-             (!('pacInduk' in changed) || data.pacInduk == null || (data.pacInduk is string && data.pacInduk.size() <= 160)) &&
-             (!('koorzon' in changed) || data.koorzon == null || (data.koorzon is string && data.koorzon.size() <= 120)) &&
-             (!('periodeTerakhir' in changed) || data.periodeTerakhir == null || (data.periodeTerakhir is string && data.periodeTerakhir.size() <= 40)) &&
-             (!('nomorSpTerakhir' in changed) || data.nomorSpTerakhir == null || (data.nomorSpTerakhir is string && data.nomorSpTerakhir.size() <= 160)) &&
-             (!('tanggalMulaiTerakhir' in changed) || data.tanggalMulaiTerakhir == null || (data.tanggalMulaiTerakhir is string && data.tanggalMulaiTerakhir.size() <= 40)) &&
-             (!('tanggalBerakhirTerakhir' in changed) || data.tanggalBerakhirTerakhir == null || (data.tanggalBerakhirTerakhir is string && data.tanggalBerakhirTerakhir.size() <= 40)) &&
-             (!('status_sk' in changed) || data.status_sk == null || (data.status_sk is string && data.status_sk.size() <= 40)) &&
-             (!('alamat' in changed) || data.alamat == null || (data.alamat is string && data.alamat.size() <= 500)) &&
-             (!('namaKetua' in changed) || data.namaKetua == null || (data.namaKetua is string && data.namaKetua.size() <= 200)) &&
-             (!('namaSekretaris' in changed) || data.namaSekretaris == null || (data.namaSekretaris is string && data.namaSekretaris.size() <= 200)) &&
-             (!('namaPembina' in changed) || data.namaPembina == null || (data.namaPembina is string && data.namaPembina.size() <= 500)) &&
-             (!('namaPK' in changed) || data.namaPK == null || (data.namaPK is string && data.namaPK.size() <= 200)) &&
-             (!('idPK' in changed) || data.idPK == null || (data.idPK is string && data.idPK.size() <= 160)) &&
-             (!('status' in changed) || data.status == null || (data.status is string && data.status.size() <= 40)) &&
              (!('struktur' in changed) || data.struktur == null || isValidMasterPkStrukturMap(data.struktur)) &&
              (!('strukturKepengurusan' in changed) || data.strukturKepengurusan == null || (data.strukturKepengurusan is list && data.strukturKepengurusan.size() <= 150)) &&
-             (!('noHp' in changed) || data.noHp == null || (data.noHp is string && data.noHp.size() <= 60)) &&
-             (!('emailKomisariat' in changed) || data.emailKomisariat == null || (data.emailKomisariat is string && data.emailKomisariat.size() <= 200)) &&
-             (!('tanggalBerdiri' in changed) || data.tanggalBerdiri == null || (data.tanggalBerdiri is string && data.tanggalBerdiri.size() <= 40)) &&
              (!('jumlahAnggota' in changed) || data.jumlahAnggota == null || (data.jumlahAnggota is number && data.jumlahAnggota >= 0)) &&
              (!('jumlahKunjungan' in changed) || data.jumlahKunjungan == null || (data.jumlahKunjungan is number && data.jumlahKunjungan >= 0)) &&
              (!('statusVisitasi' in changed) || data.statusVisitasi == null || data.statusVisitasi in ['Visitasi', 'Unvisited']) &&
@@ -653,21 +604,8 @@ service cloud.firestore {
              (!('coreGrade' in changed) || data.coreGrade == null || data.coreGrade in ['A', 'B', 'C', 'D']) &&
              (!('lat' in changed) || data.lat == null || (data.lat is number && data.lat >= -90 && data.lat <= 90)) &&
              (!('lng' in changed) || data.lng == null || (data.lng is number && data.lng >= -180 && data.lng <= 180)) &&
-             (!('logoUrl' in changed) || data.logoUrl == null || (data.logoUrl is string && data.logoUrl.size() <= 1000)) &&
-             (!('workspace_id' in changed) || data.workspace_id == null || (data.workspace_id is string && data.workspace_id.size() <= 160)) &&
-             (!('driveFileId' in changed) || data.driveFileId == null || (data.driveFileId is string && data.driveFileId.size() <= 160)) &&
-             (!('driveFileName' in changed) || data.driveFileName == null || (data.driveFileName is string && data.driveFileName.size() <= 260)) &&
-             (!('driveFileUrl' in changed) || data.driveFileUrl == null || (data.driveFileUrl is string && data.driveFileUrl.size() <= 1000)) &&
-             (!('fileSpUrl' in changed) || data.fileSpUrl == null || (data.fileSpUrl is string && data.fileSpUrl.size() <= 1000)) &&
-             (!('fileLampiranUrl' in changed) || data.fileLampiranUrl == null || (data.fileLampiranUrl is string && data.fileLampiranUrl.size() <= 1000)) &&
              (!('periodesCount' in changed) || data.periodesCount == null || (data.periodesCount is number && data.periodesCount >= 0 && data.periodesCount <= 200)) &&
-             (!('nomor_sk' in changed) || data.nomor_sk == null || (data.nomor_sk is string && data.nomor_sk.size() <= 160)) &&
-             (!('tgl_mulai_sk' in changed) || data.tgl_mulai_sk == null || (data.tgl_mulai_sk is string && data.tgl_mulai_sk.size() <= 40)) &&
-             (!('tgl_berakhir_sk' in changed) || data.tgl_berakhir_sk == null || (data.tgl_berakhir_sk is string && data.tgl_berakhir_sk.size() <= 40)) &&
-             (!('masaKhidmat' in changed) || data.masaKhidmat == null || (data.masaKhidmat is string && data.masaKhidmat.size() <= 40)) &&
              (!('lastSyncedAt' in changed) || data.lastSyncedAt == null || data.lastSyncedAt is timestamp || (data.lastSyncedAt is string && data.lastSyncedAt.size() <= 64)) &&
-             (!('createdAt' in changed) || data.createdAt == null || data.createdAt is timestamp || (data.createdAt is string && data.createdAt.size() <= 64)) &&
-             (!('createdBy' in changed) || data.createdBy == null || (data.createdBy is string && data.createdBy.size() <= 160)) &&
              (!('updatedAt' in changed) || data.updatedAt == null || data.updatedAt is timestamp || (data.updatedAt is string && data.updatedAt.size() <= 64)) &&
              (!('updatedBy' in changed) || data.updatedBy == null || (data.updatedBy is string && data.updatedBy.size() <= 160));
     }
@@ -2058,6 +1996,7 @@ service cloud.firestore {
                'description', 'imageUrl', 'galleryUrls', 'storeUrl',
                'storeMode', 'storeName', 'storeAddress', 'storeHours',
                'prepTime', 'deliveryOptions', 'variants', 'promoBadge',
+               'code', 'menuCategory', 'productSubCategory', 'itemsText',
                'sellerUid', 'sellerName', 'pimpinanName', 'tingkat', 'banom',
                'whatsapp', 'createdAt', 'updatedAt'
              ]) &&
@@ -2095,6 +2034,10 @@ service cloud.firestore {
                (data.variants.size() == 0 || data.variants[0] is map)
              )) &&
              (!('promoBadge' in data) || (data.promoBadge is string && data.promoBadge.size() <= 40)) &&
+             (!('code' in data) || (data.code is string && data.code.size() <= 40)) &&
+             (!('menuCategory' in data) || data.menuCategory in ['Satuan', 'Paket', 'Promo']) &&
+             (!('productSubCategory' in data) || (data.productSubCategory is string && data.productSubCategory.size() <= 60)) &&
+             (!('itemsText' in data) || (data.itemsText is string && data.itemsText.size() <= 300)) &&
              data.sellerUid is string && data.sellerUid.size() > 0 && data.sellerUid.size() <= 160 &&
              data.sellerName is string && data.sellerName.size() > 0 && data.sellerName.size() <= 140 &&
              data.pimpinanName is string && data.pimpinanName.size() > 0 && data.pimpinanName.size() <= 180 &&
@@ -2103,7 +2046,7 @@ service cloud.firestore {
              data.whatsapp is string && data.whatsapp.size() >= 6 && data.whatsapp.size() <= 30 &&
              data.createdAt is string && data.createdAt.size() <= 64 &&
              data.updatedAt is string && data.updatedAt.size() <= 64 &&
-             data.size() <= 29;
+             data.size() <= 33;
     }
 
     match /marketplace_items/{itemId} {
@@ -2112,19 +2055,39 @@ service cloud.firestore {
       allow create: if isValidId(itemId) &&
                        isValidMarketplaceItem(request.resource.data) &&
                        (
-                         isAdmin() ||
+                         isDeveloper() ||
                          (isPR() && request.resource.data.sellerUid == request.auth.uid)
                        );
-      allow update: if isValidId(itemId) &&
-                       isValidMarketplaceItem(request.resource.data) &&
-                       request.resource.data.sellerUid == resource.data.sellerUid &&
-                       request.resource.data.createdAt == resource.data.createdAt &&
+      allow update: if isValidId(itemId) && (
                        (
-                         isAdmin() ||
-                         (isSignedIn() && resource.data.sellerUid == request.auth.uid)
-                       );
+                         isValidMarketplaceItem(request.resource.data) &&
+                         request.resource.data.sellerUid == resource.data.sellerUid &&
+                         request.resource.data.createdAt == resource.data.createdAt &&
+                         (
+                           isDeveloper() ||
+                           (isSignedIn() && resource.data.sellerUid == request.auth.uid)
+                         )
+                       ) ||
+                       (
+                         isSignedIn() &&
+                         'stock' in resource.data &&
+                         resource.data.stock is number &&
+                         resource.data.stock > 0 &&
+                         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['stock', 'status', 'updatedAt']) &&
+                         request.resource.data.stock is int &&
+                         request.resource.data.stock >= 0 &&
+                         request.resource.data.stock < resource.data.stock &&
+                         (resource.data.stock - request.resource.data.stock) <= 1000 &&
+                         (
+                           (request.resource.data.stock == 0 && request.resource.data.status == 'Habis') ||
+                           (request.resource.data.stock > 0 && request.resource.data.status == resource.data.status)
+                         ) &&
+                         request.resource.data.updatedAt is string &&
+                         request.resource.data.updatedAt.size() <= 64
+                       )
+                     );
       allow delete: if isValidId(itemId) && (
-        isAdmin() ||
+        isDeveloper() ||
         (isSignedIn() && resource.data.sellerUid == request.auth.uid)
       );
     }
@@ -2184,92 +2147,85 @@ service cloud.firestore {
                'storeId', 'storeName', 'storeLogoUrl', 'commissionOrigin',
                'poBatchSlot', 'promoCode', 'discountAmountRp'
              ]) &&
-             data.orderId is string && isValidId(data.orderId) &&
              data.itemId is string && data.itemId.size() > 0 && data.itemId.size() <= 160 &&
              data.itemTitle is string && data.itemTitle.size() > 0 && data.itemTitle.size() <= 160 &&
-             (!('itemImageUrl' in data) || (data.itemImageUrl is string && data.itemImageUrl.size() <= 1000)) &&
-             (!('variantName' in data) || (data.variantName is string && data.variantName.size() <= 80)) &&
              data.sellerUid is string && data.sellerUid.size() > 0 && data.sellerUid.size() <= 160 &&
              data.sellerName is string && data.sellerName.size() > 0 && data.sellerName.size() <= 140 &&
              data.sellerPimpinan is string && data.sellerPimpinan.size() > 0 && data.sellerPimpinan.size() <= 180 &&
              data.sellerWhatsapp is string && data.sellerWhatsapp.size() >= 6 && data.sellerWhatsapp.size() <= 30 &&
-             data.buyerUid is string && data.buyerUid.size() > 0 && data.buyerUid.size() <= 160 &&
              data.buyerName is string && data.buyerName.size() > 0 && data.buyerName.size() <= 140 &&
-             (!('buyerEmail' in data) || (data.buyerEmail is string && data.buyerEmail.size() <= 160)) &&
              data.buyerPhone is string && data.buyerPhone.size() >= 6 && data.buyerPhone.size() <= 30 &&
              data.shippingMethod in ['Ambil di Sekretariat', 'Ambil di Toko / Rumah Penjual', 'Kurir Lokal (Pesan-Antar)', 'Kurir Lokal', 'Kurir Instan / Ojek Online', 'Ekspedisi', 'Titip Drop Roadshow', 'Layanan Digital'] &&
-             (!('shippingAddress' in data) || (data.shippingAddress is string && data.shippingAddress.size() <= 500)) &&
-             (!('locationLandmark' in data) || (data.locationLandmark is string && data.locationLandmark.size() <= 400)) &&
-             (!('courierNote' in data) || (data.courierNote is string && data.courierNote.size() <= 400)) &&
-             (!('deliveryScheduleType' in data) || (data.deliveryScheduleType in ['now', 'po_schedule'])) &&
-             (!('deliveryDate' in data) || (data.deliveryDate is string && data.deliveryDate.size() <= 40)) &&
-             (!('deliveryTimeSlot' in data) || (data.deliveryTimeSlot is string && data.deliveryTimeSlot.size() <= 80)) &&
-             (!('notes' in data) || (data.notes is string && data.notes.size() <= 600)) &&
-             (!('storeId' in data) || (data.storeId is string && data.storeId.size() <= 80)) &&
-             (!('storeName' in data) || (data.storeName is string && data.storeName.size() <= 140)) &&
-             (!('storeLogoUrl' in data) || (data.storeLogoUrl is string && data.storeLogoUrl.size() <= 120000)) &&
-             (!('commissionOrigin' in data) || (data.commissionOrigin is string && data.commissionOrigin.size() <= 180)) &&
-             (!('poBatchSlot' in data) || (data.poBatchSlot is string && data.poBatchSlot.size() <= 120)) &&
-             (!('promoCode' in data) || (data.promoCode is string && data.promoCode.size() <= 40)) &&
-             (!('discountAmountRp' in data) || (data.discountAmountRp is number && data.discountAmountRp >= 0 && data.discountAmountRp <= data.subtotal)) &&
+             data.paymentMethod in ['midtrans', 'xendit', 'qris', 'bank_transfer', 'ewallet', 'cod', 'cash_on_pickup'] &&
+             data.paymentProvider in ['midtrans', 'xendit', 'manual'] &&
              data.unitPrice is number && data.unitPrice >= 0 && data.unitPrice <= 1000000000 &&
              data.quantity is int && data.quantity >= 1 && data.quantity <= 1000 &&
-             data.subtotal is number && data.subtotal == data.unitPrice * data.quantity &&
+             data.subtotal == data.unitPrice * data.quantity &&
              data.shippingFee is number && data.shippingFee >= 0 && data.shippingFee <= 50000000 &&
              data.uniqueCode is int && data.uniqueCode >= 0 && data.uniqueCode <= 999 &&
-             (!('gateway_fee_rp' in data) || (data.gateway_fee_rp is number && data.gateway_fee_rp >= 0 && data.gateway_fee_rp <= 50000000)) &&
              data.totalAmount is number && data.totalAmount >= 0 && data.totalAmount <= 2000000000 &&
-             (
-               (!('discountAmountRp' in data) && !('gateway_fee_rp' in data) && data.totalAmount == data.subtotal + data.shippingFee + data.uniqueCode) ||
-               (!('discountAmountRp' in data) && ('gateway_fee_rp' in data) && data.totalAmount == data.subtotal + data.shippingFee + data.uniqueCode + data.gateway_fee_rp) ||
-               (('discountAmountRp' in data) && !('gateway_fee_rp' in data) && data.totalAmount == data.subtotal - data.discountAmountRp + data.shippingFee + data.uniqueCode) ||
-               (('discountAmountRp' in data) && ('gateway_fee_rp' in data) && data.totalAmount == data.subtotal - data.discountAmountRp + data.shippingFee + data.uniqueCode + data.gateway_fee_rp)
-             ) &&
-             (!('unit_tier' in data) || (data.unit_tier in ['PC', 'PAC', 'PK', 'PR'])) &&
-             (!('subtotal_amount_rp' in data) || (data.subtotal_amount_rp is number && data.subtotal_amount_rp >= 0)) &&
-             (!('shipping_amount_rp' in data) || (data.shipping_amount_rp is number && data.shipping_amount_rp >= 0)) &&
-             (!('gross_amount_rp' in data) || (data.gross_amount_rp is number && data.gross_amount_rp >= 0)) &&
+             data.totalAmount == data.subtotal - data.get('discountAmountRp', 0) + data.shippingFee + data.uniqueCode + data.get('gateway_fee_rp', 0) &&
+             (!('discountAmountRp' in data) || (data.discountAmountRp is number && data.discountAmountRp >= 0 && data.discountAmountRp <= data.subtotal)) &&
+             (!('gateway_fee_rp' in data) || (data.gateway_fee_rp is number && data.gateway_fee_rp >= 0 && data.gateway_fee_rp <= 50000000)) &&
              (!('commission_percent_snapshot' in data) || (data.commission_percent_snapshot is number && data.commission_percent_snapshot >= 0 && data.commission_percent_snapshot <= 25)) &&
              (!('commission_amount_rp' in data) || (data.commission_amount_rp is number && data.commission_amount_rp >= 0 && data.commission_amount_rp <= data.subtotal)) &&
              (!('seller_net_amount_rp' in data) || (data.seller_net_amount_rp is number && data.seller_net_amount_rp >= 0 && data.seller_net_amount_rp <= data.subtotal)) &&
-             (!('payment_channel' in data) || (data.payment_channel is string && data.payment_channel.size() <= 80)) &&
-             (!('payment_ref_id' in data) || (data.payment_ref_id is string && data.payment_ref_id.size() <= 160)) &&
-             (!('ledger_status' in data) || (data.ledger_status in ['NONE', 'HELD', 'POSTED', 'REVERSED'])) &&
-             data.paymentMethod in ['midtrans', 'xendit', 'qris', 'bank_transfer', 'ewallet', 'cod', 'cash_on_pickup'] &&
-             data.paymentProvider in ['midtrans', 'xendit', 'manual'] &&
              (!('paymentUrl' in data) || (data.paymentUrl is string && data.paymentUrl.size() <= 1000 && (data.paymentUrl == '' || data.paymentUrl.matches('^https://.*')))) &&
+             (!('storeLogoUrl' in data) || (data.storeLogoUrl is string && data.storeLogoUrl.size() <= 120000)) &&
+             (!('deliveryScheduleType' in data) || data.deliveryScheduleType in ['now', 'po_schedule']) &&
+             (!('unit_tier' in data) || data.unit_tier in ['PC', 'PAC', 'PK', 'PR']) &&
+             (!('ledger_status' in data) || data.ledger_status in ['NONE', 'HELD', 'POSTED', 'REVERSED']) &&
+             data.expiresAt is string && data.expiresAt.size() <= 64 &&
+             data.createdAt is string && data.createdAt.size() <= 64 &&
+             data.updatedAt is string && data.updatedAt.size() <= 64;
+    }
+
+    function isValidMarketplaceOrderMutableFields(data) {
+      return data.buyerName is string && data.buyerName.size() > 0 && data.buyerName.size() <= 140 &&
+             data.buyerPhone is string && data.buyerPhone.size() >= 6 && data.buyerPhone.size() <= 30 &&
+             data.shippingMethod in ['Ambil di Sekretariat', 'Ambil di Toko / Rumah Penjual', 'Kurir Lokal (Pesan-Antar)', 'Kurir Lokal', 'Kurir Instan / Ojek Online', 'Ekspedisi', 'Titip Drop Roadshow', 'Layanan Digital'] &&
              data.status in ['menunggu_pembayaran', 'menunggu_verifikasi', 'lunas', 'diproses', 'siap_diambil', 'selesai', 'kedaluwarsa', 'dibatalkan'] &&
+             (!('deliveryScheduleType' in data) || data.deliveryScheduleType in ['now', 'po_schedule']) &&
+             (!('ledger_status' in data) || data.ledger_status in ['NONE', 'HELD', 'POSTED', 'REVERSED']) &&
+             (!('poBatchSlot' in data) || (data.poBatchSlot is string && data.poBatchSlot.size() <= 120)) &&
+             (!('shippingAddress' in data) || (data.shippingAddress is string && data.shippingAddress.size() <= 500)) &&
+             (!('locationLandmark' in data) || (data.locationLandmark is string && data.locationLandmark.size() <= 400)) &&
+             (!('courierNote' in data) || (data.courierNote is string && data.courierNote.size() <= 400)) &&
+             (!('deliveryDate' in data) || (data.deliveryDate is string && data.deliveryDate.size() <= 40)) &&
+             (!('deliveryTimeSlot' in data) || (data.deliveryTimeSlot is string && data.deliveryTimeSlot.size() <= 80)) &&
+             (!('notes' in data) || (data.notes is string && data.notes.size() <= 600)) &&
              (!('paymentRef' in data) || (data.paymentRef is string && data.paymentRef.size() <= 160)) &&
              (!('proofUrl' in data) || (data.proofUrl is string && data.proofUrl.size() <= 1000)) &&
              (!('proofNote' in data) || (data.proofNote is string && data.proofNote.size() <= 500)) &&
              (!('sellerNote' in data) || (data.sellerNote is string && data.sellerNote.size() <= 500)) &&
-             data.expiresAt is string && data.expiresAt.size() <= 64 &&
              (!('paidAt' in data) || (data.paidAt is string && data.paidAt.size() <= 64)) &&
-             data.createdAt is string && data.createdAt.size() <= 64 &&
-             data.updatedAt is string && data.updatedAt.size() <= 64 &&
-             data.size() <= 59;
+             data.updatedAt is string && data.updatedAt.size() <= 64;
     }
 
     match /marketplace_orders/{orderId} {
       allow get: if isValidId(orderId) && isSignedIn() && (
-        isAdmin() ||
+        isDeveloper() ||
         resource.data.buyerUid == request.auth.uid ||
         resource.data.sellerUid == request.auth.uid
       );
       allow list: if isSignedIn() && (
-        isAdmin() ||
+        isDeveloper() ||
         resource.data.buyerUid == request.auth.uid ||
         resource.data.sellerUid == request.auth.uid
       );
       allow create: if isValidId(orderId) &&
                        isSignedIn() &&
-                       isValidMarketplaceOrder(request.resource.data) &&
                        request.resource.data.orderId == orderId &&
                        request.resource.data.buyerUid == request.auth.uid &&
-                       request.resource.data.status == 'menunggu_pembayaran';
+                       request.resource.data.status == 'menunggu_pembayaran' &&
+                       !('paymentRef' in request.resource.data) &&
+                       !('proofUrl' in request.resource.data) &&
+                       !('proofNote' in request.resource.data) &&
+                       !('sellerNote' in request.resource.data) &&
+                       !('paidAt' in request.resource.data) &&
+                       isValidMarketplaceOrder(request.resource.data);
       allow update: if isValidId(orderId) &&
                        isSignedIn() &&
-                       isValidMarketplaceOrder(request.resource.data) &&
                        request.resource.data.orderId == resource.data.orderId &&
                        request.resource.data.itemId == resource.data.itemId &&
                        request.resource.data.buyerUid == resource.data.buyerUid &&
@@ -2284,8 +2240,9 @@ service cloud.firestore {
                        request.resource.data.paymentProvider == resource.data.paymentProvider &&
                        request.resource.data.expiresAt == resource.data.expiresAt &&
                        request.resource.data.createdAt == resource.data.createdAt &&
+                       isValidMarketplaceOrderMutableFields(request.resource.data) &&
                        (
-                         isAdmin() ||
+                         isDeveloper() ||
                          (
                            resource.data.sellerUid == request.auth.uid &&
                            !(resource.data.status in ['selesai', 'kedaluwarsa', 'dibatalkan']) &&
@@ -2342,7 +2299,7 @@ service cloud.firestore {
                          )
                        );
       allow delete: if isValidId(orderId) && isSignedIn() && (
-        isAdmin() ||
+        isDeveloper() ||
         (
           (resource.data.buyerUid == request.auth.uid || resource.data.sellerUid == request.auth.uid) &&
           (
@@ -2356,6 +2313,21 @@ service cloud.firestore {
     // ===============================================================
     // Marketplace Caruban Core - Unified Stores (1 Toko = 1 Induk Data)
     // ===============================================================
+    function isValidStorePaymentConfig(pc) {
+      return pc is map &&
+             pc.keys().hasOnly([
+               'qrisMerchantName', 'qrisPayload', 'qrisImageUrl',
+               'bankAccounts', 'eWallets', 'instructions', 'updatedAt'
+             ]) &&
+             (!('qrisMerchantName' in pc) || (pc.qrisMerchantName is string && pc.qrisMerchantName.size() <= 120)) &&
+             (!('qrisPayload' in pc) || (pc.qrisPayload is string && pc.qrisPayload.size() <= 1500)) &&
+             (!('qrisImageUrl' in pc) || (pc.qrisImageUrl is string && pc.qrisImageUrl.size() <= 1000)) &&
+             (!('bankAccounts' in pc) || (pc.bankAccounts is list && pc.bankAccounts.size() <= 10 && (pc.bankAccounts.size() == 0 || pc.bankAccounts[0] is map))) &&
+             (!('eWallets' in pc) || (pc.eWallets is list && pc.eWallets.size() <= 10 && (pc.eWallets.size() == 0 || pc.eWallets[0] is map))) &&
+             (!('instructions' in pc) || (pc.instructions is string && pc.instructions.size() <= 1500)) &&
+             (!('updatedAt' in pc) || (pc.updatedAt is string && pc.updatedAt.size() <= 64));
+    }
+
     function isValidStore(data) {
       return data.keys().hasAll([
                'name', 'commissionOrigin', 'location', 'openHours',
@@ -2368,7 +2340,7 @@ service cloud.firestore {
                'orderSystem', 'websiteUrl', 'lastSyncedAt',
                'sellerUid', 'sellerName', 'tingkat', 'banom', 'category',
                'deliveryOptions', 'supportsCod', 'codMaxAmount', 'codAreas',
-               'localDeliveryFee', 'roadshowEnabled', 'hidden',
+               'localDeliveryFee', 'roadshowEnabled', 'paymentConfig', 'hidden',
                'description', 'createdAt', 'updatedAt'
              ]) &&
              (!('slug' in data) || (data.slug is string && data.slug.size() <= 80)) &&
@@ -2395,11 +2367,12 @@ service cloud.firestore {
              (!('codAreas' in data) || (data.codAreas is string && data.codAreas.size() <= 300)) &&
              (!('localDeliveryFee' in data) || (data.localDeliveryFee is number && data.localDeliveryFee >= 0 && data.localDeliveryFee <= 5000000)) &&
              (!('roadshowEnabled' in data) || data.roadshowEnabled is bool) &&
+             (!('paymentConfig' in data) || isValidStorePaymentConfig(data.paymentConfig)) &&
              (!('hidden' in data) || data.hidden is bool) &&
              (!('description' in data) || (data.description is string && data.description.size() <= 800)) &&
              (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 64)) &&
              (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64)) &&
-             data.size() <= 28;
+             data.size() <= 29;
     }
 
     function isValidStoreItem(data) {
@@ -2444,7 +2417,7 @@ service cloud.firestore {
 
     function isStoreOwner(storeId) {
       return isSignedIn() && (
-        isAdmin() ||
+        isDeveloper() ||
         get(/databases/$(database)/documents/stores/$(storeId)).data.sellerUid == request.auth.uid
       );
     }
@@ -2455,14 +2428,14 @@ service cloud.firestore {
       allow create: if isValidId(storeId) &&
                        isSignedIn() &&
                        isValidStore(request.resource.data) &&
-                       (isAdmin() || request.resource.data.sellerUid == request.auth.uid);
+                       (isDeveloper() || request.resource.data.sellerUid == request.auth.uid);
       allow update: if isValidId(storeId) &&
                        isSignedIn() &&
                        isValidStore(request.resource.data) &&
                        request.resource.data.sellerUid == resource.data.sellerUid &&
-                       (isAdmin() || resource.data.sellerUid == request.auth.uid);
+                       (isDeveloper() || resource.data.sellerUid == request.auth.uid);
       allow delete: if isValidId(storeId) && isSignedIn() && (
-        isAdmin() ||
+        isDeveloper() ||
         resource.data.sellerUid == request.auth.uid
       );
 
@@ -2483,6 +2456,54 @@ service cloud.firestore {
                                  isValidStorePromo(request.resource.data);
         allow delete: if isValidId(storeId) && isValidId(promoId) && isStoreOwner(storeId);
       }
+    }
+
+    // Persistent Marketplace Payout Requests (survives server restarts)
+    function isValidMarketplacePayoutRequest(data) {
+      return data.keys().hasAll([
+               'payoutId', 'sellerUid', 'amountRp', 'bankName',
+               'accountNumber', 'accountHolder', 'status', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'payoutId', 'sellerUid', 'sellerName', 'amountRp', 'bankName',
+               'accountNumber', 'accountHolder', 'status', 'proofUrl', 'note',
+               'createdAt', 'updatedAt'
+             ]) &&
+             isValidId(data.payoutId) &&
+             data.sellerUid is string && data.sellerUid.size() > 0 && data.sellerUid.size() <= 160 &&
+             (!('sellerName' in data) || (data.sellerName is string && data.sellerName.size() <= 140)) &&
+             data.amountRp is number && data.amountRp >= 1000 && data.amountRp <= 1000000000 &&
+             data.bankName is string && data.bankName.size() > 0 && data.bankName.size() <= 80 &&
+             data.accountNumber is string && data.accountNumber.size() >= 4 && data.accountNumber.size() <= 60 &&
+             data.accountHolder is string && data.accountHolder.size() > 0 && data.accountHolder.size() <= 140 &&
+             data.status in ['PENDING', 'APPROVED', 'PAID', 'REJECTED'] &&
+             (!('proofUrl' in data) || (data.proofUrl is string && data.proofUrl.size() <= 1000 && (data.proofUrl == '' || data.proofUrl.matches('^https://.*')))) &&
+             (!('note' in data) || (data.note is string && data.note.size() <= 400)) &&
+             data.createdAt is string && data.createdAt.size() <= 64 &&
+             data.updatedAt is string && data.updatedAt.size() <= 64;
+    }
+
+    match /marketplace_payout_requests/{payoutId} {
+      allow get: if isValidId(payoutId) && isSignedIn() && (
+        isAdmin() || resource.data.sellerUid == request.auth.uid
+      );
+      allow list: if isSignedIn() && (
+        isAdmin() || resource.data.sellerUid == request.auth.uid
+      );
+      allow create: if isValidId(payoutId) &&
+                       isSignedIn() &&
+                       request.resource.data.payoutId == payoutId &&
+                       request.resource.data.sellerUid == request.auth.uid &&
+                       request.resource.data.status == 'PENDING' &&
+                       isValidMarketplacePayoutRequest(request.resource.data);
+      allow update: if isValidId(payoutId) &&
+                       isAdmin() &&
+                       request.resource.data.payoutId == resource.data.payoutId &&
+                       request.resource.data.sellerUid == resource.data.sellerUid &&
+                       request.resource.data.amountRp == resource.data.amountRp &&
+                       request.resource.data.createdAt == resource.data.createdAt &&
+                       isValidMarketplacePayoutRequest(request.resource.data);
+      allow delete: if isValidId(payoutId) && isAdmin();
     }
   }
 }
