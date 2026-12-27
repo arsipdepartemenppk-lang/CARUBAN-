@@ -641,7 +641,60 @@ describe('buildValidatedMarketplaceOrderPayload & validateMarketplaceOrderPayloa
     expect(payload.totalAmount).toBe(29_345);
     expect(payload.poBatchSlot).toBe('Batch Berikutnya / Koordinasi WA');
     expect(payload.shippingMethod).toBe('Ambil di Sekretariat');
-    expect(Object.keys(payload).length).toBeLessThanOrEqual(59);
+    expect(Object.keys(payload).length).toBeLessThanOrEqual(61);
     expect(validateMarketplaceOrderPayload(payload as Record<string, any>)).toEqual({ ok: true });
+  });
+
+  it('rejects COD and cash_on_pickup on Pre-Order orders while accepting upfront QRIS with store PO terms', () => {
+    const poCod = buildValidatedMarketplaceOrderPayload({
+      orderId: 'CC-MKT-20261227-POCOD1',
+      itemId: 'item-po-1',
+      itemTitle: 'Seragam PO Custom',
+      sellerUid: 'seller-po',
+      sellerName: 'Toko PO',
+      sellerPimpinan: 'PAC',
+      sellerWhatsapp: '628123456789',
+      buyerUid: 'buyer-1',
+      buyerName: 'Kader',
+      buyerPhone: '081234567890',
+      shippingMethod: 'Kurir Lokal (Pesan-Antar)',
+      shippingAddress: 'Jl. Caruban No. 1',
+      unitPrice: 75_000,
+      quantity: 1,
+      subtotal: 75_000,
+      shippingFee: 0,
+      uniqueCode: 0,
+      paymentMethod: 'cod',
+      paymentProvider: 'manual',
+      isPreOrder: true,
+      poPaymentTermsSnapshot: 'Wajib lunas di muka.',
+      expiresAt: '2026-12-28T06:48:00.000Z',
+    });
+    expect(validateMarketplaceOrderPayload(poCod as Record<string, any>).ok).toBe(false);
+
+    const poQris = buildValidatedMarketplaceOrderPayload({
+      orderId: 'CC-MKT-20261227-POQRS1',
+      itemId: 'item-po-1',
+      itemTitle: 'Seragam PO Custom',
+      sellerUid: 'seller-po',
+      sellerName: 'Toko PO',
+      sellerPimpinan: 'PAC',
+      sellerWhatsapp: '628123456789',
+      buyerUid: 'buyer-1',
+      buyerName: 'Kader',
+      buyerPhone: '081234567890',
+      shippingMethod: 'Ambil di Sekretariat',
+      unitPrice: 75_000,
+      quantity: 1,
+      subtotal: 75_000,
+      shippingFee: 0,
+      uniqueCode: 0,
+      paymentMethod: 'qris',
+      paymentProvider: 'manual',
+      isPreOrder: true,
+      poPaymentTermsSnapshot: 'Wajib lunas di muka via QRIS.',
+      expiresAt: '2026-12-28T06:48:00.000Z',
+    });
+    expect(validateMarketplaceOrderPayload(poQris as Record<string, any>)).toEqual({ ok: true });
   });
 });

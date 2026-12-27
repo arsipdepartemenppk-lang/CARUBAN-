@@ -124,6 +124,7 @@ interface FormState {
   supportsCod: boolean;
   codMaxAmount: string;
   codAreas: string;
+  poPaymentTerms: string;
   localDeliveryFee: string;
   roadshowEnabled: boolean;
   paymentConfig: StorePaymentConfig;
@@ -166,6 +167,7 @@ const createEmptyForm = (): FormState => ({
   supportsCod: true,
   codMaxAmount: '100000',
   codAreas: '',
+  poPaymentTerms: '',
   localDeliveryFee: '0',
   roadshowEnabled: false,
   paymentConfig: {
@@ -302,6 +304,7 @@ export const MarketplaceStoreFormModal: React.FC<MarketplaceStoreFormModalProps>
         supportsCod: true,
         codMaxAmount: '100000',
         codAreas: '',
+        poPaymentTerms: '',
         localDeliveryFee: '0',
         roadshowEnabled: Boolean(
           currentItem.deliveryOptions?.includes('Titip Drop Roadshow')
@@ -377,6 +380,8 @@ export const MarketplaceStoreFormModal: React.FC<MarketplaceStoreFormModalProps>
                     ? String(Math.max(0, Math.round(Number(sd.codMaxAmount))))
                     : prev.codMaxAmount,
                 codAreas: sd.codAreas !== undefined ? String(sd.codAreas || '') : prev.codAreas,
+                poPaymentTerms:
+                  sd.poPaymentTerms !== undefined ? String(sd.poPaymentTerms || '') : prev.poPaymentTerms,
                 localDeliveryFee:
                   sd.localDeliveryFee !== undefined && Number.isFinite(Number(sd.localDeliveryFee))
                     ? String(Math.max(0, Math.round(Number(sd.localDeliveryFee))))
@@ -434,6 +439,7 @@ export const MarketplaceStoreFormModal: React.FC<MarketplaceStoreFormModalProps>
           supportsCod: p.supportsCod ?? true,
           codMaxAmount: String(Math.max(0, Math.round(Number(p.codMaxAmount ?? 100000)))),
           codAreas: p.codAreas || '',
+          poPaymentTerms: p.poPaymentTerms || '',
           localDeliveryFee: String(Math.max(0, Math.round(Number(p.localDeliveryFee ?? 0)))),
           roadshowEnabled: Boolean(p.roadshowEnabled),
           paymentConfig: p.paymentConfig
@@ -1154,6 +1160,7 @@ export const MarketplaceStoreFormModal: React.FC<MarketplaceStoreFormModalProps>
               supportsCod: form.supportsCod,
               codMaxAmount: safeCodMax,
               codAreas: form.codAreas.trim(),
+              poPaymentTerms: form.poPaymentTerms.trim(),
               localDeliveryFee: safeLocalFee,
               roadshowEnabled:
                 form.roadshowEnabled || form.deliveryOptions.includes('Titip Drop Roadshow'),
@@ -1380,6 +1387,7 @@ export const MarketplaceStoreFormModal: React.FC<MarketplaceStoreFormModalProps>
             supportsCod: form.supportsCod,
             codMaxAmount: safeCodMax,
             codAreas: form.codAreas.trim(),
+            poPaymentTerms: form.poPaymentTerms.trim(),
             localDeliveryFee: safeLocalFee,
             roadshowEnabled:
               form.roadshowEnabled || form.deliveryOptions.includes('Titip Drop Roadshow'),
@@ -2089,6 +2097,22 @@ export const MarketplaceStoreFormModal: React.FC<MarketplaceStoreFormModalProps>
                     className="w-full h-8 px-2.5 rounded-lg bg-[var(--bg-app)] border border-[var(--border-main)] text-[11px] text-[var(--text-main)]"
                   />
                 </div>
+              </div>
+              <div className="pt-1 border-t border-[var(--border-main)] space-y-1.5">
+                <label className="block text-[10px] font-semibold text-[var(--text-muted)]">
+                  Ketentuan Bayar di Muka Khusus Pre-Order (PO)
+                </label>
+                <textarea
+                  rows={2}
+                  maxLength={500}
+                  value={form.poPaymentTerms}
+                  onChange={(e) => setForm({ ...form, poPaymentTerms: e.target.value })}
+                  placeholder="Contoh: Pesanan PO wajib lunas di muka via QRIS/Transfer sebelum masuk antrean produksi."
+                  className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--bg-app)] border border-[var(--border-main)] text-[11px] text-[var(--text-main)] resize-y"
+                />
+                <p className="text-[10px] text-amber-600 dark:text-amber-400">
+                  Pesanan berstatus Pre-Order (PO) otomatis mengunci COD / Bayar Tunai saat Ambil sehingga pembeli wajib bayar di muka sesuai ketentuan toko.
+                </p>
               </div>
             </div>
 

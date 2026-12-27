@@ -68,6 +68,7 @@ export interface StoreDocument {
   supportsCod?: boolean;
   codMaxAmount?: number;
   codAreas?: string;
+  poPaymentTerms?: string;
   localDeliveryFee?: number;
   roadshowEnabled?: boolean;
   paymentConfig?: StorePaymentConfig;
@@ -376,6 +377,8 @@ export interface MarketplaceOrder {
   storeLogoUrl?: string;
   commissionOrigin?: string;
   poBatchSlot?: string;
+  isPreOrder?: boolean;
+  poPaymentTermsSnapshot?: string;
   promoCode?: string;
   discountAmountRp?: number;
   createdAt: string;

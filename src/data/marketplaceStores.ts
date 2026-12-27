@@ -33,6 +33,7 @@ export interface MarketplaceStoreProfile {
   supportsCod?: boolean;
   codMaxAmount?: number;
   codAreas?: string;
+  poPaymentTerms?: string;
   localDeliveryFee?: number;
   roadshowEnabled?: boolean;
   paymentConfig?: StorePaymentConfig;
@@ -90,6 +91,7 @@ export interface MarketplaceStoreGroup {
     supportsCod?: boolean;
     codMaxAmount?: number;
     codAreas?: string;
+    poPaymentTerms?: string;
     localDeliveryFee?: number;
     roadshowEnabled?: boolean;
     paymentConfig?: StorePaymentConfig;
@@ -596,6 +598,7 @@ export function buildMarketplaceStoreGroups(
     supportsCod?: boolean;
     codMaxAmount?: number;
     codAreas?: string;
+    poPaymentTerms?: string;
     localDeliveryFee?: number;
     roadshowEnabled?: boolean;
     paymentConfig?: StorePaymentConfig;
@@ -929,6 +932,7 @@ export function buildMarketplaceStoreGroups(
               ? fsStore.codMaxAmount
               : officialDef.profile.codMaxAmount ?? 100000,
           codAreas: fsStore?.codAreas ?? officialDef.profile.codAreas ?? '',
+          poPaymentTerms: fsStore?.poPaymentTerms ?? officialDef.profile.poPaymentTerms ?? '',
           localDeliveryFee:
             typeof fsStore?.localDeliveryFee === 'number'
               ? fsStore.localDeliveryFee
@@ -1032,6 +1036,7 @@ export function buildMarketplaceStoreGroups(
           supportsCod: typeof fsStore?.supportsCod === 'boolean' ? fsStore.supportsCod : true,
           codMaxAmount: typeof fsStore?.codMaxAmount === 'number' ? fsStore.codMaxAmount : 0,
           codAreas: fsStore?.codAreas || '',
+          poPaymentTerms: fsStore?.poPaymentTerms || '',
           localDeliveryFee:
             typeof fsStore?.localDeliveryFee === 'number' ? fsStore.localDeliveryFee : 0,
           roadshowEnabled:

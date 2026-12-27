@@ -242,6 +242,64 @@ export function isStrictHttpsUrl(raw: unknown): string {
   }
 }
 
+export function isSafeServerProofUrl(raw: unknown): boolean {
+  const url = String(raw || '').trim();
+  if (url.length < 8 || url.length > 1000) return false;
+  if (url.startsWith('/api/media/') || url.startsWith('/uploads/')) {
+    return !url.includes('..') && !/[\s"'<>]/.test(url);
+  }
+  return Boolean(isStrictHttpsUrl(url));
+}
+
+export function validateCreateOrderMethodPolicy(input: {
+  method: string;
+  isPreOrder?: boolean;
+}): { ok: true } | { ok: false; error: string } {
+  if (input.isPreOrder && (input.method === 'cod' || input.method === 'cash_on_pickup')) {
+    return {
+      ok: false,
+      error:
+        'Pesanan Pre-Order (PO) wajib dibayar di muka dan tidak mendukung COD / Bayar Tunai saat Ambil.',
+    };
+  }
+  return { ok: true };
+}
+
+export function validateManualVerificationRequest(input: {
+  method: string;
+  provider: string;
+  proofUrl?: string;
+  settleOnComplete?: boolean;
+}): { ok: true } | { ok: false; status: number; error: string } {
+  if (input.provider === 'xendit' || input.provider === 'midtrans') {
+    return {
+      ok: false,
+      status: 409,
+      error: 'Pesanan gateway otomatis (Xendit/Midtrans) wajib diverifikasi melalui webhook/API gateway.',
+    };
+  }
+  if (input.method === 'cod' || input.method === 'cash_on_pickup') {
+    if (!input.settleOnComplete) {
+      return {
+        ok: false,
+        status: 400,
+        error:
+          'Pesanan COD / Bayar Tunai saat Ambil dilunaskan bersamaan saat penjual menekan tombol Pesanan Selesai.',
+      };
+    }
+    return { ok: true };
+  }
+  if (!isSafeServerProofUrl(input.proofUrl)) {
+    return {
+      ok: false,
+      status: 400,
+      error:
+        'Penjual tidak dapat memverifikasi Lunas sebelum pembeli mengunggah foto bukti pembayaran yang valid.',
+    };
+  }
+  return { ok: true };
+}
+
 function isSafeRedirectBaseUrl(raw: unknown): string {
   const s = String(raw || '').trim();
   if (!s) return '';
@@ -1455,6 +1513,13 @@ export function registerMarketplacePaymentRoutes(
       if (!allowedMethods.includes(methodRaw)) {
         return res.status(400).json({ ok: false, error: 'Metode pembayaran tidak didukung.' });
       }
+      const poPolicyCheck = validateCreateOrderMethodPolicy({
+        method: methodRaw,
+        isPreOrder: Boolean(body.isPreOrder),
+      });
+      if ('error' in poPolicyCheck) {
+        return res.status(400).json({ ok: false, error: poPolicyCheck.error });
+      }
       if (buyerName.length < 2) {
         return res.status(400).json({ ok: false, error: 'Nama pembeli minimal 2 karakter.' });
       }
@@ -2273,6 +2338,17 @@ export function registerMarketplacePaymentRoutes(
           ok: false,
           error: 'Pesanan gateway otomatis (Xendit/Midtrans) wajib diverifikasi melalui webhook/API gateway.',
         });
+      }
+      if (row.status !== 'lunas') {
+        const verifyCheck = validateManualVerificationRequest({
+          method: row.method,
+          provider: row.provider,
+          proofUrl: sanitizeText(body.proofUrl || '', 1000),
+          settleOnComplete: Boolean(body.settleOnComplete),
+        });
+        if ('error' in verifyCheck) {
+          return res.status(verifyCheck.status).json({ ok: false, error: verifyCheck.error });
+        }
       }
 
       const channel = sanitizeText(body.paymentChannel || row.method || 'MANUAL', 80);

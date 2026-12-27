@@ -3,6 +3,10 @@ import type {
   MarketplaceOrder,
   MarketplaceOrderStatus,
 } from '../types/marketplacePayment';
+import {
+  hasValidPaymentProof,
+  isPayLaterPaymentMethod,
+} from './marketplacePaymentPolicy';
 
 export type OrderActorRole = 'buyer' | 'seller' | 'admin';
 
@@ -21,7 +25,9 @@ export function isTerminalOrderStatus(status: MarketplaceOrderStatus): boolean {
  * Mirrors firestore.rules `match /marketplace_orders/{orderId}` update branches.
  */
 export function canTransitionOrderStatus(
-  order: Pick<MarketplaceOrder, 'status' | 'paymentProvider' | 'paymentMethod'>,
+  order: Pick<MarketplaceOrder, 'status' | 'paymentProvider' | 'paymentMethod'> & {
+    proofUrl?: string | null;
+  },
   nextStatus: MarketplaceOrderStatus,
   actor: OrderActorRole
 ): boolean {
@@ -30,22 +36,23 @@ export function canTransitionOrderStatus(
   if (from === nextStatus) return true;
   if (isTerminalOrderStatus(from)) return false;
 
-  const isCodOrPickupCash =
-    order.paymentMethod === 'cod' || order.paymentMethod === 'cash_on_pickup';
+  const isCodOrPickupCash = isPayLaterPaymentMethod(order.paymentMethod);
   const isManualNonCash = order.paymentProvider === 'manual' && !isCodOrPickupCash;
 
   if (actor === 'seller') {
-    if (isManualNonCash && (from === 'menunggu_pembayaran' || from === 'menunggu_verifikasi') && nextStatus === 'lunas') {
+    if (
+      isManualNonCash &&
+      from === 'menunggu_verifikasi' &&
+      nextStatus === 'lunas' &&
+      hasValidPaymentProof(order)
+    ) {
       return true;
     }
     if (
       isCodOrPickupCash &&
-      (from === 'menunggu_pembayaran' || from === 'diproses' || from === 'siap_diambil') &&
-      nextStatus === 'lunas'
+      from === 'menunggu_pembayaran' &&
+      (nextStatus === 'diproses' || nextStatus === 'siap_diambil')
     ) {
-      return true;
-    }
-    if (isCodOrPickupCash && from === 'menunggu_pembayaran' && (nextStatus === 'diproses' || nextStatus === 'siap_diambil')) {
       return true;
     }
     if (from === 'lunas' && (nextStatus === 'diproses' || nextStatus === 'siap_diambil' || nextStatus === 'selesai')) {

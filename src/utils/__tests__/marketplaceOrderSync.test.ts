@@ -108,7 +108,7 @@ describe('marketplaceOrderSync transitions', () => {
     ).toBe(false);
   });
 
-  it('allows valid buyer/seller/admin transitions', () => {
+  it('allows valid buyer/seller/admin transitions and blocks premature lunas', () => {
     expect(
       canTransitionOrderStatus(
         { status: 'menunggu_pembayaran', paymentProvider: 'manual', paymentMethod: 'ewallet' },
@@ -118,7 +118,36 @@ describe('marketplaceOrderSync transitions', () => {
     ).toBe(true);
     expect(
       canTransitionOrderStatus(
-        { status: 'menunggu_verifikasi', paymentProvider: 'manual', paymentMethod: 'ewallet' },
+        {
+          status: 'menunggu_pembayaran',
+          paymentProvider: 'manual',
+          paymentMethod: 'ewallet',
+          proofUrl: '',
+        },
+        'lunas',
+        'seller'
+      )
+    ).toBe(false);
+    expect(
+      canTransitionOrderStatus(
+        {
+          status: 'menunggu_verifikasi',
+          paymentProvider: 'manual',
+          paymentMethod: 'ewallet',
+          proofUrl: '',
+        },
+        'lunas',
+        'seller'
+      )
+    ).toBe(false);
+    expect(
+      canTransitionOrderStatus(
+        {
+          status: 'menunggu_verifikasi',
+          paymentProvider: 'manual',
+          paymentMethod: 'ewallet',
+          proofUrl: 'https://cdn.example/bukti.jpg',
+        },
         'lunas',
         'seller'
       )
@@ -126,7 +155,21 @@ describe('marketplaceOrderSync transitions', () => {
     expect(
       canTransitionOrderStatus(
         { status: 'menunggu_pembayaran', paymentProvider: 'manual', paymentMethod: 'cod' },
+        'lunas',
+        'seller'
+      )
+    ).toBe(false);
+    expect(
+      canTransitionOrderStatus(
+        { status: 'menunggu_pembayaran', paymentProvider: 'manual', paymentMethod: 'cod' },
         'diproses',
+        'seller'
+      )
+    ).toBe(true);
+    expect(
+      canTransitionOrderStatus(
+        { status: 'diproses', paymentProvider: 'manual', paymentMethod: 'cod' },
+        'selesai',
         'seller'
       )
     ).toBe(true);

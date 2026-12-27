@@ -56,6 +56,8 @@ export interface BuildMarketplaceOrderPayloadInput {
   storeLogoUrl?: string;
   commissionOrigin?: string;
   poBatchSlot?: string;
+  isPreOrder?: boolean;
+  poPaymentTermsSnapshot?: string;
   promoCode?: string;
   buyerUid: string;
   buyerName: string;
@@ -205,6 +207,8 @@ export function buildValidatedMarketplaceOrderPayload(
       : '';
   const safeCommissionOrigin = String(input.commissionOrigin || '').trim().slice(0, 180);
   const safePoBatchSlot = String(input.poBatchSlot || '').trim().slice(0, 120);
+  const safeIsPreOrder = Boolean(input.isPreOrder);
+  const safePoPaymentTermsSnapshot = String(input.poPaymentTermsSnapshot || '').trim().slice(0, 500);
   const safePromoCode = String(input.promoCode || '').trim().slice(0, 40);
   const safeShippingAddress = String(input.shippingAddress || '').trim().slice(0, 500);
   const safeLocationLandmark = String(input.locationLandmark || '').trim().slice(0, 400);
@@ -232,6 +236,8 @@ export function buildValidatedMarketplaceOrderPayload(
     ...(safeStoreLogoUrl ? { storeLogoUrl: safeStoreLogoUrl } : {}),
     ...(safeCommissionOrigin ? { commissionOrigin: safeCommissionOrigin } : {}),
     ...(safePoBatchSlot ? { poBatchSlot: safePoBatchSlot } : {}),
+    ...(safeIsPreOrder ? { isPreOrder: true } : {}),
+    ...(safePoPaymentTermsSnapshot ? { poPaymentTermsSnapshot: safePoPaymentTermsSnapshot } : {}),
     ...(safePromoCode ? { promoCode: safePromoCode } : {}),
     buyerUid: safeBuyerUid,
     buyerName: safeBuyerName,
@@ -364,6 +370,8 @@ const ALLOWED_KEYS = new Set<string>([
   'storeLogoUrl',
   'commissionOrigin',
   'poBatchSlot',
+  'isPreOrder',
+  'poPaymentTermsSnapshot',
   'promoCode',
   'discountAmountRp',
 ]);
@@ -388,7 +396,7 @@ export function validateMarketplaceOrderPayload(
   data: Record<string, any>
 ): { ok: true } | { ok: false; reason: string } {
   const keys = Object.keys(data);
-  if (keys.length > 59) {
+  if (keys.length > 61) {
     return { ok: false, reason: 'Jumlah field pesanan melebihi batas.' };
   }
   for (const reqKey of REQUIRED_KEYS) {
@@ -450,8 +458,19 @@ export function validateMarketplaceOrderPayload(
   if (!ALLOWED_SHIPPING_METHODS.includes(data.shippingMethod)) {
     return { ok: false, reason: 'Metode pengiriman tidak valid.' };
   }
-  if (!ALLOWED_PAYMENT_METHODS.includes(data.paymentMethod)) {
-    return { ok: false, reason: 'Metode pembayaran tidak valid.' };
+  if (
+    !ALLOWED_PAYMENT_METHODS.includes(data.paymentMethod) ||
+    (data.isPreOrder === true &&
+      (data.paymentMethod === 'cod' || data.paymentMethod === 'cash_on_pickup'))
+  ) {
+    return {
+      ok: false,
+      reason:
+        data.isPreOrder === true &&
+        (data.paymentMethod === 'cod' || data.paymentMethod === 'cash_on_pickup')
+          ? 'Pesanan Pre-Order (PO) wajib dibayar di muka dan tidak mendukung COD / Bayar Tunai saat Ambil.'
+          : 'Metode pembayaran tidak valid.',
+    };
   }
   if (!ALLOWED_PROVIDERS.includes(data.paymentProvider)) {
     return { ok: false, reason: 'Penyedia pembayaran tidak valid.' };
@@ -475,6 +494,7 @@ export function validateMarketplaceOrderPayload(
     ['storeLogoUrl', 120000],
     ['commissionOrigin', 180],
     ['poBatchSlot', 120],
+    ['poPaymentTermsSnapshot', 500],
     ['promoCode', 40],
     ['payment_channel', 80],
     ['payment_ref_id', 160],
@@ -491,6 +511,9 @@ export function validateMarketplaceOrderPayload(
     if (field in data && (typeof data[field] !== 'string' || data[field].length > maxLen)) {
       return { ok: false, reason: `Field "${field}" tidak valid atau melebihi ${maxLen} karakter.` };
     }
+  }
+  if ('isPreOrder' in data && typeof data.isPreOrder !== 'boolean') {
+    return { ok: false, reason: 'Status Pre-Order tidak valid.' };
   }
 
   if (

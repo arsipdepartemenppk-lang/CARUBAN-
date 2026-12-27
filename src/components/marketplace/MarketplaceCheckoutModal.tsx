@@ -40,6 +40,13 @@ import {
   validateMarketplaceOrderPayload,
 } from '../../utils/marketplaceOrderPayload';
 import { summarizeGatewayReadiness } from '../../utils/marketplaceOrderSync';
+import {
+  evaluatePaymentMethodEligibility,
+  hasValidPaymentProof,
+  isPayLaterPaymentMethod,
+  isPreOrderContext,
+  resolvePoPaymentTermsText,
+} from '../../utils/marketplacePaymentPolicy';
 import { reserveMarketplaceStock } from '../../utils/marketplaceStock';
 import {
   getProofTypeLabel,
@@ -115,6 +122,7 @@ interface MarketplaceCheckoutModalProps {
   storeSupportsCod?: boolean;
   storeCodMaxAmount?: number;
   storeCodAreas?: string;
+  storePoPaymentTerms?: string;
   storeLocalDeliveryFee?: number;
   storeRoadshowEnabled?: boolean;
   storePaymentConfig?: StorePaymentConfig | null;
@@ -151,6 +159,7 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
   storeSupportsCod,
   storeCodMaxAmount,
   storeCodAreas,
+  storePoPaymentTerms,
   storeLocalDeliveryFee,
   storeRoadshowEnabled,
   storePaymentConfig,
@@ -216,6 +225,23 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
         activeOrder?.storeName || storeDisplayName
       ),
     [storePaymentConfig, paymentConfig, activeOrder?.storeName, storeDisplayName]
+  );
+
+  const isPreOrderCheckout = useMemo(
+    () =>
+      isPreOrderContext({
+        orderSystem:
+          orderSystem ||
+          (cart[0]?.item || item)?.orderSystem ||
+          ((cart[0]?.item || item)?.status === 'Pre-Order' ? 'PO' : 'Ready'),
+        cart: cart.length > 0 ? cart : item ? [{ item }] : [],
+        existingOrder: activeOrder || existingOrder,
+      }),
+    [orderSystem, cart, item, activeOrder, existingOrder]
+  );
+  const resolvedPoTerms = useMemo(
+    () => resolvePoPaymentTermsText(storePoPaymentTerms),
+    [storePoPaymentTerms]
   );
 
   const availableMethods = useMemo(() => {
@@ -297,20 +323,26 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
     });
 
     if (isPickupShippingMethod(shippingMethod)) {
+      const pickupCheck = evaluatePaymentMethodEligibility({
+        method: 'cash_on_pickup',
+        isPreOrder: isPreOrderCheckout,
+        shippingMethod,
+        poPaymentTerms: storePoPaymentTerms,
+      });
       list.push({
         id: 'cash_on_pickup',
         title: 'Bayar Tunai saat Ambil',
-        desc:
-          shippingMethod === 'Ambil di Sekretariat'
-            ? 'Bayar tunai langsung saat pengambilan di sekretariat'
-            : 'Bayar tunai langsung saat mengambil pesanan di toko',
+        desc: !pickupCheck.allowed
+          ? 'Khusus Ready Stock — pesanan Pre-Order (PO) wajib bayar di muka'
+          : shippingMethod === 'Ambil di Sekretariat'
+            ? 'Bayar tunai langsung saat pengambilan di sekretariat (lunas saat serah terima)'
+            : 'Bayar tunai langsung saat mengambil pesanan di toko (lunas saat serah terima)',
         icon: Banknote,
-        badge: 'Otomatis Aktif',
+        badge: pickupCheck.badge,
+        disabled: !pickupCheck.allowed,
       });
     }
 
-    const codAllowedByStore = storeSupportsCod !== false && effectivePayment.codEnabled;
-    const codMax = Number(storeCodMaxAmount || 0);
     const estCartSubtotal = cart.reduce(
       (sum, entry) =>
         sum +
@@ -318,24 +350,46 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
           Math.max(1, entry.quantity),
       0
     );
-    const overCodLimit = codMax > 0 && estCartSubtotal > codMax;
+    const codCheck = evaluatePaymentMethodEligibility({
+      method: 'cod',
+      isPreOrder: isPreOrderCheckout,
+      storeSupportsCod,
+      storeCodMaxAmount,
+      subtotalRp: estCartSubtotal,
+      globalCodEnabled: effectivePayment.codEnabled,
+      poPaymentTerms: storePoPaymentTerms,
+    });
+    const codAllowedByStore = storeSupportsCod !== false && effectivePayment.codEnabled;
     if (codAllowedByStore) {
+      const codMax = Number(storeCodMaxAmount || 0);
       list.push({
         id: 'cod',
         title: 'COD (Bayar di Tempat)',
-        desc: overCodLimit
-          ? `Melebihi batas maksimal COD toko (${formatRupiah(codMax)})`
-          : storeCodAreas
-            ? `Area COD: ${storeCodAreas}${codMax > 0 ? ` · Maks. ${formatRupiah(codMax)}` : ''}`
-            : `Bayar tunai saat kurir tiba${codMax > 0 ? ` · Maks. ${formatRupiah(codMax)}` : ''}`,
+        desc: isPreOrderCheckout
+          ? 'Khusus Ready Stock — pesanan Pre-Order (PO) wajib bayar di muka'
+          : !codCheck.allowed
+            ? codCheck.reason || `Melebihi batas maksimal COD toko (${formatRupiah(codMax)})`
+            : storeCodAreas
+              ? `Area COD: ${storeCodAreas}${codMax > 0 ? ` · Maks. ${formatRupiah(codMax)}` : ''}`
+              : `Bayar tunai saat barang jadi / kurir tiba${codMax > 0 ? ` · Maks. ${formatRupiah(codMax)}` : ''}`,
         icon: Banknote,
-        badge: overCodLimit ? 'Melebihi Batas' : 'COD',
-        disabled: overCodLimit,
+        badge: codCheck.badge || 'COD',
+        disabled: !codCheck.allowed,
       });
     }
 
     return list;
-  }, [gatewayStatus, effectivePayment, shippingMethod, storeSupportsCod, storeCodMaxAmount, storeCodAreas, cart]);
+  }, [
+    gatewayStatus,
+    effectivePayment,
+    shippingMethod,
+    storeSupportsCod,
+    storeCodMaxAmount,
+    storeCodAreas,
+    storePoPaymentTerms,
+    isPreOrderCheckout,
+    cart,
+  ]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -416,6 +470,19 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
     initialShippingMethod,
     user?.uid,
   ]);
+
+  useEffect(() => {
+    if (!isOpen || step !== 'checkout') return;
+    if (isPreOrderCheckout && isPayLaterPaymentMethod(selectedMethod)) {
+      setSelectedMethod(
+        gatewayStatus.providers.xendit.configured
+          ? 'xendit'
+          : gatewayStatus.providers.midtrans.configured
+            ? 'midtrans'
+            : 'qris'
+      );
+    }
+  }, [isOpen, step, isPreOrderCheckout, selectedMethod, gatewayStatus]);
 
   // Keep open invoice synchronized with live server ledger updates
   useEffect(() => {
@@ -757,22 +824,20 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
       failCheckout('Mohon isi alamat lengkap pengiriman (minimal 5 karakter).');
       return;
     }
-    if (selectedMethod === 'cod' && storeSupportsCod === false) {
-      failCheckout('Toko ini belum mengaktifkan layanan COD.');
-      return;
-    }
-    if (
-      selectedMethod === 'cod' &&
-      Number(storeCodMaxAmount || 0) > 0 &&
-      netSubtotalPreview > Number(storeCodMaxAmount)
-    ) {
+    const methodEligibility = evaluatePaymentMethodEligibility({
+      method: selectedMethod,
+      isPreOrder: isPreOrderCheckout,
+      storeSupportsCod,
+      storeCodMaxAmount,
+      subtotalRp: netSubtotalPreview,
+      shippingMethod,
+      globalCodEnabled: effectivePayment.codEnabled,
+      poPaymentTerms: storePoPaymentTerms,
+    });
+    if (!methodEligibility.allowed) {
       failCheckout(
-        `Nominal melebihi batas maksimal COD toko (${formatRupiah(Number(storeCodMaxAmount))}).`
+        methodEligibility.reason || 'Metode pembayaran yang dipilih tidak berlaku untuk pesanan ini.'
       );
-      return;
-    }
-    if (selectedMethod === 'cash_on_pickup' && !isPickupShippingMethod(shippingMethod)) {
-      failCheckout('Bayar Tunai saat Ambil hanya berlaku untuk pengambilan di Sekretariat/Toko.');
       return;
     }
     if (selectedMethod === 'xendit' && !gatewayStatus.providers.xendit.configured) {
@@ -871,6 +936,7 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
           quantity: safeOrderQuantity,
           shippingFee: estimatedShippingRp,
           method: selectedMethod,
+          isPreOrder: isPreOrderCheckout,
           buyerName: nameClean,
           buyerEmail: activeUser.email || user.email || '',
           buyerPhone: phoneClean,
@@ -962,6 +1028,8 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
         commissionOrigin: resolvedCommissionOrigin || undefined,
         poBatchSlot:
           shippingMethod === 'Ambil di Sekretariat' && poBatchSlot ? poBatchSlot : undefined,
+        isPreOrder: isPreOrderCheckout,
+        poPaymentTermsSnapshot: isPreOrderCheckout ? resolvedPoTerms : undefined,
         promoCode:
           appliedPromo && promoEval.eligible && appliedPromo.code ? appliedPromo.code : undefined,
         buyerUid: activeUser.uid,
@@ -1380,8 +1448,9 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
       showToast(msg, 'error');
       return;
     }
-    if (trimmedRef.length < 4 && !cleanProofUrl) {
-      const msg = 'Wajib isi nomor referensi (min. 4 karakter) atau unggah foto bukti pembayaran.';
+    if (!cleanProofUrl || cleanProofUrl.length < 8) {
+      const msg =
+        'Wajib mengunggah foto bukti transfer / QRIS / e-wallet terlebih dahulu sebelum mengirim konfirmasi pembayaran.';
       setCheckoutError(msg);
       showToast(msg, 'error');
       return;
@@ -2120,6 +2189,15 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
               );
             })()}
             <div className="space-y-2">
+              {isPreOrderCheckout && (
+                <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-800 dark:text-amber-200 text-[11px] flex items-start gap-2">
+                  <AlertCircle size={15} className="shrink-0 mt-0.5" />
+                  <div className="space-y-0.5">
+                    <p className="font-bold">Pesanan Pre-Order (PO) · Wajib Bayar di Muka</p>
+                    <p className="leading-relaxed opacity-90">{resolvedPoTerms}</p>
+                  </div>
+                </div>
+              )}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 {availableMethods.map((m) => {
                   const Icon = m.icon;
@@ -2178,7 +2256,7 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
                 <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-800 dark:text-amber-200 text-[11px] flex items-start gap-2">
                   <AlertCircle size={15} className="shrink-0 mt-0.5" />
                   <span>
-                    <strong>Pengingat COD:</strong> Pastikan penerima siap di lokasi &amp; siapkan uang pas sesuai total tagihan saat pesanan tiba.
+                    <strong>Pengingat COD:</strong> Pastikan penerima siap di lokasi &amp; siapkan uang pas. Status Lunas dicatat otomatis saat barang diterima &amp; pesanan diselesaikan penjual.
                   </span>
                 </div>
               )}
@@ -2186,7 +2264,7 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
                 <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-emerald-800 dark:text-emerald-200 text-[11px] flex items-start gap-2">
                   <CheckCircle2 size={15} className="shrink-0 mt-0.5" />
                   <span>
-                    <strong>Bayar Tunai saat Ambil:</strong> Pesanan akan langsung diteruskan ke penjual. Siapkan uang pas saat mengambil pesanan.
+                    <strong>Bayar Tunai saat Ambil:</strong> Pesanan langsung diteruskan ke penjual. Siapkan uang pas saat mengambil pesanan dan penjual akan menyelesaikan pesanan bersamaan saat pelunasan tunai.
                   </span>
                 </div>
               )}
@@ -2345,6 +2423,11 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
                     <span className={cn('px-2.5 py-0.5 rounded-md border text-[10px] font-bold', statusMeta.className)}>
                       {statusMeta.label}
                     </span>
+                    {activeOrder.isPreOrder && (
+                      <span className="px-2 py-0.5 rounded-md border border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300 text-[10px] font-bold">
+                        Pre-Order (Bayar di Muka)
+                      </span>
+                    )}
                     <span className="text-[11px] font-semibold text-[var(--text-muted)]">
                       {PAYMENT_METHOD_LABELS[activeOrder.paymentMethod]}
                     </span>
@@ -2815,14 +2898,14 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
                     Konfirmasi Sudah Membayar (Manual)
                   </p>
                   <p className="text-[11px] text-[var(--text-muted)]">
-                    Wajib unggah <strong>foto struk transfer/QRIS/e-wallet asli</strong> (foto acak akan ditolak otomatis) atau isi <strong>No. Referensi (min. 4 karakter)</strong>.
+                    Wajib unggah <strong>foto struk transfer/QRIS/e-wallet asli</strong> (foto acak akan ditolak otomatis) agar penjual dapat memverifikasi status Lunas.
                   </p>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     <input
                       type="text"
                       value={paymentRef}
                       onChange={(e) => setPaymentRef(e.target.value)}
-                      placeholder="No. referensi / nama pengirim *"
+                      placeholder="No. referensi / nama pengirim (opsional)"
                       className="h-9 px-3 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-main)]"
                     />
                     <div className="flex gap-1.5">
@@ -2837,12 +2920,12 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
                             setProofCheckMessage('');
                           }
                         }}
-                        placeholder="Link https:// atau upload foto"
+                        placeholder="Wajib upload foto bukti atau tempel link https:// *"
                         className="flex-1 min-w-0 h-9 px-3 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-main)]"
                       />
                       <label className="h-9 px-2.5 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] hover:border-emerald-500/40 font-bold inline-flex items-center gap-1 shrink-0 cursor-pointer">
                         {isUploadingProof ? <Loader2 size={12} className="animate-spin" /> : <Upload size={12} className="text-emerald-500" />}
-                        <span>{isUploadingProof ? 'Cek...' : 'Upload'}</span>
+                        <span>{isUploadingProof ? 'Cek...' : 'Upload *'}</span>
                         <input
                           type="file"
                           accept="image/jpeg,image/png,image/webp,image/heic,image/heif"
@@ -2917,7 +3000,12 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
                   <div className="flex flex-wrap gap-2 pt-1">
                     <button
                       type="submit"
-                      disabled={isConfirming || isUploadingProof || proofCheckState === 'rejected'}
+                      disabled={
+                        isConfirming ||
+                        isUploadingProof ||
+                        proofCheckState === 'rejected' ||
+                        !hasValidPaymentProof({ proofUrl })
+                      }
                       className="h-9 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
                     >
                       {isConfirming ? <Loader2 size={13} className="animate-spin" /> : <Send size={13} />}

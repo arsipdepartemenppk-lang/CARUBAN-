@@ -1358,6 +1358,7 @@ export default function MarketplacePimpinan() {
           supportsCod: group.profile.supportsCod ?? true,
           codMaxAmount: group.profile.codMaxAmount ?? 0,
           codAreas: group.profile.codAreas || '',
+          poPaymentTerms: group.profile.poPaymentTerms || '',
           localDeliveryFee: group.profile.localDeliveryFee ?? 0,
           roadshowEnabled: group.profile.roadshowEnabled ?? false,
           ...(existingDoc?.paymentConfig || group.profile.paymentConfig
@@ -3308,6 +3309,7 @@ export default function MarketplacePimpinan() {
         storeSupportsCod={checkoutStoreGroup?.profile.supportsCod}
         storeCodMaxAmount={checkoutStoreGroup?.profile.codMaxAmount}
         storeCodAreas={checkoutStoreGroup?.profile.codAreas}
+        storePoPaymentTerms={checkoutStoreGroup?.profile.poPaymentTerms}
         storeLocalDeliveryFee={checkoutStoreGroup?.profile.localDeliveryFee}
         storeRoadshowEnabled={checkoutStoreGroup?.profile.roadshowEnabled}
         storePaymentConfig={checkoutStoreGroup?.profile.paymentConfig}

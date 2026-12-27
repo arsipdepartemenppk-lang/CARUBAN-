@@ -854,6 +854,8 @@
         "storeLogoUrl": { "type": "string", "maxLength": 120000 },
         "commissionOrigin": { "type": "string", "maxLength": 180 },
         "poBatchSlot": { "type": "string", "maxLength": 120 },
+        "isPreOrder": { "type": "boolean" },
+        "poPaymentTermsSnapshot": { "type": "string", "maxLength": 500 },
         "promoCode": { "type": "string", "maxLength": 40 },
         "discountAmountRp": { "type": "integer" },
         "unit_tier": { "type": "string", "enum": ["PC", "PAC", "PK", "PR"] },
@@ -901,6 +903,7 @@
         "supportsCod": { "type": "boolean" },
         "codMaxAmount": { "type": "integer" },
         "codAreas": { "type": "string", "maxLength": 300 },
+        "poPaymentTerms": { "type": "string", "maxLength": 500 },
         "localDeliveryFee": { "type": "integer" },
         "roadshowEnabled": { "type": "boolean" },
         "paymentConfig": {

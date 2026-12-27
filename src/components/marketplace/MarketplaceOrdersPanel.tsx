@@ -24,6 +24,11 @@ import { db, auth } from '../../firebase';
 import { authFetch } from '../../utils/authFetch';
 import { handleFirestoreError, OperationType } from '../../utils/firebaseUtils';
 import { canTransitionOrderStatus } from '../../utils/marketplaceOrderSync';
+import {
+  canSellerVerifyManualPayment,
+  hasValidPaymentProof,
+  isPayLaterPaymentMethod,
+} from '../../utils/marketplacePaymentPolicy';
 import { getSafeProofUrl } from '../../utils/marketplaceProof';
 import { releaseMarketplaceStockForOrder } from '../../utils/marketplaceStock';
 import { useToast } from '../Toast';
@@ -240,6 +245,21 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
 
   const handleUpdateStatus = async (order: MarketplaceOrder, nextStatus: MarketplaceOrderStatus) => {
     if (busyId) return;
+    const isPayLaterMethod = isPayLaterPaymentMethod(order.paymentMethod);
+    const isAutomated =
+      order.paymentProvider === 'xendit' || order.paymentProvider === 'midtrans';
+
+    if (!isAutomated && nextStatus === 'lunas') {
+      const verifyCheck = canSellerVerifyManualPayment(order);
+      if (!verifyCheck.allowed) {
+        showToast(
+          verifyCheck.reason || 'Pembayaran belum memenuhi syarat verifikasi Lunas.',
+          'error'
+        );
+        return;
+      }
+    }
+
     const actorRole = isAdmin ? 'admin' : mode === 'seller' ? 'seller' : 'buyer';
     if (!canTransitionOrderStatus(order, nextStatus, actorRole)) {
       showToast(
@@ -251,10 +271,6 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
     setBusyId(order.orderId);
     const orderDocId = order.id || order.orderId;
     try {
-      const isAutomated =
-        order.paymentProvider === 'xendit' || order.paymentProvider === 'midtrans';
-      const isPayLaterMethod =
-        order.paymentMethod === 'cod' || order.paymentMethod === 'cash_on_pickup';
 
       if (
         isAutomated &&
@@ -312,6 +328,7 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
               method: order.paymentMethod,
               unitTier: order.unit_tier || 'PAC',
               paymentRef: order.paymentRef || `MANUAL-${order.orderId}`,
+              proofUrl: order.proofUrl || '',
               ...(preserveInProgress ? { fulfillmentStatus: 'diproses' } : {}),
             }),
           }
@@ -392,6 +409,7 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
                 method: order.paymentMethod,
                 unitTier: order.unit_tier || 'PAC',
                 paymentRef: order.paymentRef || `TUNAI-${order.orderId}`,
+                settleOnComplete: true,
                 fulfillmentStatus: 'diproses',
               }),
             }
@@ -434,18 +452,26 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
           }
           const nowIso = new Date().toISOString();
           const postedStatus = data.ledger_status || 'POSTED';
+          const codPaidAt = isPayLaterMethod && !order.paidAt ? nowIso : undefined;
           await updateDoc(doc(db, 'marketplace_orders', orderDocId), {
             status: 'selesai',
             ledger_status: postedStatus,
+            ...(codPaidAt ? { paidAt: codPaidAt } : {}),
             updatedAt: nowIso,
           });
           onOrderUpdated(order.orderId, {
             status: 'selesai',
             fulfillmentStatus: 'selesai',
             ledger_status: postedStatus,
+            ...(codPaidAt ? { paidAt: codPaidAt } : {}),
             updatedAt: nowIso,
           });
-          showToast('Pesanan selesai! Komisi masuk Kas Resmi & saldo penjual siap cair.', 'success');
+          showToast(
+            isPayLaterMethod
+              ? 'Pesanan selesai & pembayaran tunai dicatat LUNAS! Komisi masuk Kas Resmi.'
+              : 'Pesanan selesai! Komisi masuk Kas Resmi & saldo penjual siap cair.',
+            'success'
+          );
           return;
         }
       }
@@ -762,6 +788,11 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
                   <span className={cn('px-2 py-0.5 rounded-md border text-[10px] font-bold', meta.className)}>
                     {meta.label}
                   </span>
+                  {order.isPreOrder && (
+                    <span className="px-2 py-0.5 rounded-md border border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300 text-[10px] font-bold">
+                      Pre-Order (Bayar di Muka)
+                    </span>
+                  )}
                   {isAutomated && (
                     <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-[10px] font-bold">
                       <ShieldCheck size={10} />
@@ -823,6 +854,11 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
                 {order.sellerNote && (
                   <p className="text-[var(--text-muted)]">
                     Catatan Penjual: <span className="text-[var(--text-main)] font-medium">{order.sellerNote}</span>
+                  </p>
+                )}
+                {order.isPreOrder && order.poPaymentTermsSnapshot && (
+                  <p className="text-amber-700 dark:text-amber-300">
+                    Ketentuan PO: <span>{order.poPaymentTermsSnapshot}</span>
                   </p>
                 )}
                 {mode === 'seller' && (
@@ -1097,16 +1133,11 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
                         </button>
                       )}
 
-                    {/* Manual verification: Seller of this order, Admin, or Developer via server verify-manual */}
+                    {/* Manual verification: strictly enabled ONLY after buyer submits valid payment proof photo */}
                     {mode === 'seller' &&
                       !isAutomated &&
-                      ((!isPayLaterMethod &&
-                        (displayStatus === 'menunggu_verifikasi' ||
-                          displayStatus === 'menunggu_pembayaran')) ||
-                        (isPayLaterMethod &&
-                          (displayStatus === 'menunggu_pembayaran' ||
-                            displayStatus === 'diproses' ||
-                            displayStatus === 'siap_diambil'))) && (
+                      !isPayLaterMethod &&
+                      canSellerVerifyManualPayment(order).allowed && (
                         <button
                           type="button"
                           disabled={isBusy}
@@ -1114,22 +1145,27 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
                           className="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold inline-flex items-center gap-1 disabled:opacity-50 cursor-pointer"
                         >
                           <CheckCircle2 size={13} />
-                          <span>
-                            {isPayLaterMethod
-                              ? 'Verifikasi Lunas (Tunai)'
-                              : displayStatus === 'menunggu_pembayaran'
-                                ? 'Verifikasi Lunas (Manual)'
-                                : 'Verifikasi Lunas'}
-                          </span>
+                          <span>Verifikasi Lunas</span>
                         </button>
                       )}
 
                     {mode === 'seller' &&
                       !isAutomated &&
                       !isPayLaterMethod &&
-                      displayStatus === 'menunggu_pembayaran' && (
+                      (displayStatus === 'menunggu_pembayaran' ||
+                        (displayStatus === 'menunggu_verifikasi' && !hasValidPaymentProof(order))) && (
                         <span className="text-[11px] font-semibold text-amber-600 dark:text-amber-400">
-                          Menunggu bukti bayar pembeli
+                          Menunggu pembeli mengunggah foto bukti bayar
+                        </span>
+                      )}
+
+                    {mode === 'seller' &&
+                      isPayLaterMethod &&
+                      (displayStatus === 'menunggu_pembayaran' ||
+                        displayStatus === 'diproses' ||
+                        displayStatus === 'siap_diambil') && (
+                        <span className="text-[11px] font-semibold text-sky-600 dark:text-sky-400">
+                          Lunas tunai dicatat saat menekan Selesai
                         </span>
                       )}
 
@@ -1160,7 +1196,10 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
                         </button>
                       )}
 
-                    {mode === 'seller' && (displayStatus === 'diproses' || displayStatus === 'lunas') && (
+                    {mode === 'seller' &&
+                      (displayStatus === 'diproses' ||
+                        displayStatus === 'lunas' ||
+                        (isPayLaterMethod && displayStatus === 'menunggu_pembayaran')) && (
                       <button
                         type="button"
                         disabled={isBusy}
@@ -1181,7 +1220,8 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
                         onClick={() => handleUpdateStatus(order, 'selesai')}
                         className="h-8 px-3 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white font-bold inline-flex items-center gap-1 disabled:opacity-50 cursor-pointer"
                       >
-                        <CheckCircle2 size={13} /> Selesai
+                        <CheckCircle2 size={13} />
+                        <span>{isPayLaterMethod ? 'Selesai & Lunas Tunai' : 'Selesai'}</span>
                       </button>
                     )}
                   </>

@@ -229,6 +229,7 @@ export async function saveUnifiedStoreToFirestore(input: {
     supportsCod: Boolean(input.store.supportsCod ?? true),
     codMaxAmount: clampedCodMax,
     codAreas: String(input.store.codAreas || '').slice(0, 300),
+    poPaymentTerms: String(input.store.poPaymentTerms || '').trim().slice(0, 500),
     localDeliveryFee: clampedLocalFee,
     roadshowEnabled: Boolean(input.store.roadshowEnabled ?? false),
     ...(input.store.paymentConfig !== undefined
