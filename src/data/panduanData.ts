@@ -58,7 +58,7 @@ export interface NotificationGuideMapping {
   note: string;
 }
 
-export const HANDBOOK_LAST_UPDATED = '24 Desember 2026';
+export const HANDBOOK_LAST_UPDATED = '26 Desember 2026';
 
 export const LOGIN_REGISTER_STEPS = [
   {
@@ -868,6 +868,11 @@ export const MENU_GUIDES: MenuGuideItem[] = [
           'Modal khusus untuk mengatur QRIS merchant, daftar Rekening Bank, daftar E-Wallet, toggle COD/Tunai, instruksi pembayaran, dan aturan komisi Kas Aplikasi.',
       },
       {
+        name: 'Integrasi Link Toko Online (Shopee, Tokopedia, TikTok Shop, Lazada, Bukalapak, Blibli & Lainnya)',
+        detail:
+          'Mendukung tautan toko maupun tautan pendek (shortlink) dari Shopee, Tokopedia, TikTok Shop, Lazada, Bukalapak, Blibli, Instagram, Linktree, serta website toko mandiri. Saat platform membatasi pembacaan otomatis, sistem menyiapkan info dasar dari tautan agar mudah dilengkapi manual, dan pada tab "Web Toko Asli" menampilkan kartu aman dengan tombol buka langsung ke platform terkait.',
+      },
+      {
         name: 'Dompet Unit & Kas Payout Caruban CORE',
         detail:
           'Menghitung otomatis bagi hasil unit usaha dan kontribusi kas aplikasi dari setiap transaksi terverifikasi beserta riwayat mutasinya.',
@@ -875,9 +880,17 @@ export const MENU_GUIDES: MenuGuideItem[] = [
     ],
     sections: [
       {
-        heading: 'Jika Pilihan QRIS, E-Wallet, Rekening Bank, atau Tunai Belum Muncul',
+        heading: 'Jika Pilihan QRIS, E-Wallet, Rekening Bank, atau Tunai Belum Muncul / Gagal Checkout',
         points: [
           'Pastikan Admin atau Developer telah mengisi daftar Rekening Bank, akun E-Wallet, payload/nama merchant QRIS, dan mengaktifkan opsi COD/Tunai melalui tombol "Pengaturan Pembayaran" di header Marketplace.',
+          'Jika muncul kendala izin atau sesi berakhir saat menyimpan pesanan/pembayaran, muat ulang halaman dan pastikan akun sudah login kembali.',
+        ],
+      },
+      {
+        heading: 'Tips Memasukkan Link Shopee, Tokopedia, TikTok Shop, & Toko Online Lain',
+        points: [
+          'Anda dapat menempelkan tautan produk/toko langsung maupun teks bagikan (share text) berisi link pendek; sistem otomatis merapikan tautannya.',
+          'Platform besar seperti Shopee, Tokopedia, TikTok Shop, Lazada, Bukalapak, dan Blibli membatasi pengambilan data & penyematan halaman langsung demi keamanan, sehingga info dasar tautan akan diisi otomatis dan tombol "Buka di [Platform]" tersedia pada pratinjau toko.',
         ],
       },
     ],
@@ -1770,7 +1783,11 @@ export const FORM_GUIDES: FormGuideItem[] = [
 export const FAQ_ITEMS = [
   {
     q: 'Bagaimana cara memilih metode QRIS, E-Wallet, Rekening Bank, atau Tunai/Cash di Marketplace Pimpinan?',
-    a: 'Pilih produk lalu klik Checkout, isi data pembeli dan metode pengiriman, kemudian pilih salah satu kanal pembayaran yang tersedia (QRIS, Transfer Bank, E-Wallet, COD, atau Bayar Tunai saat Ambil). Jika kanal pembayaran belum terisi atau perlu diperbarui, Admin/Developer dapat membukanya melalui tombol "Pengaturan Pembayaran" di header Marketplace (/marketplace). Setelah pesanan masuk, Penjual/Admin/Developer bisa memverifikasi pembayaran manual di tab "Pesanan Masuk" dan mencetak Nota Digital Siap LPJ.',
+    a: 'Pilih produk lalu klik Checkout, isi data pembeli dan metode pengiriman, kemudian pilih salah satu kanal pembayaran yang tersedia (QRIS, Transfer Bank, E-Wallet, COD, atau Bayar Tunai saat Ambil). Jika kanal pembayaran belum terisi atau perlu diperbarui, Admin/Developer dapat membukanya melalui tombol "Pengaturan Pembayaran" di header Marketplace (/marketplace). Setelah pesanan masuk, Penjual/Admin/Developer bisa memverifikasi pembayaran manual di tab "Pesanan Masuk" dan mencetak Nota Digital Siap LPJ. Bila muncul kendala izin saat checkout, pastikan Anda masih login lalu muat ulang halaman dan coba lagi.',
+  },
+  {
+    q: 'Mengapa link Shopee, Tokopedia, TikTok Shop, atau toko online lain tidak tampil di dalam bingkai pratinjau?',
+    a: 'Platform seperti Shopee, Tokopedia, TikTok Shop, Lazada, Bukalapak, dan Blibli membatasi penyematan halaman dan pembacaan otomatis dari luar demi keamanan akun. Aplikasi otomatis merapikan tautan (termasuk shortlink), menyiapkan info dasar dari tautan agar mudah dilengkapi manual, serta menampilkan kartu aman berisi tombol "Buka di [Platform]" pada tab Web Toko Asli.',
   },
   {
     q: 'Bagaimana cara kerja kolaborasi Linktree dengan tab Kaderisasi lainnya (/kaderisasi)?',

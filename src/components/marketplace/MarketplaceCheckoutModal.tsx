@@ -847,10 +847,10 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
           : '';
 
       const nowIso = new Date().toISOString();
-      const safeSubtotal = Math.max(
-        0,
-        Math.round(Number(gwData.subtotal ?? safeOrderUnitPrice * safeOrderQuantity))
-      );
+      const expectedSubtotal = Math.max(0, safeOrderUnitPrice * safeOrderQuantity);
+      const rawServerSubtotal = Math.max(0, Math.round(Number(gwData.subtotal ?? expectedSubtotal)));
+      const safeSubtotal =
+        rawServerSubtotal === expectedSubtotal ? rawServerSubtotal : expectedSubtotal;
       const safeShippingFee = Math.max(0, Math.round(Number(gwData.shippingFee ?? 0)));
       const safeUniqueCode = Math.max(
         0,
@@ -874,6 +874,16 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
           Math.round(Number(gwData.seller_net_amount_rp ?? safeSubtotal) || 0)
         )
       );
+      const allowedTiers = ['PC', 'PAC', 'PK', 'PR'] as const;
+      const rawTier = String(gwData.unit_tier || leadItem.tingkat || 'PAC').toUpperCase();
+      const safeUnitTier = (allowedTiers as readonly string[]).includes(rawTier)
+        ? (rawTier as (typeof allowedTiers)[number])
+        : 'PAC';
+      const allowedLedger = ['NONE', 'HELD', 'POSTED', 'REVERSED'] as const;
+      const rawLedger = String(gwData.ledger_status || 'NONE').toUpperCase();
+      const safeLedgerStatus = (allowedLedger as readonly string[]).includes(rawLedger)
+        ? (rawLedger as (typeof allowedLedger)[number])
+        : 'NONE';
 
       // Note: discountAmountRp is intentionally omitted when gwData.subtotal is already net
       // discounted so Firestore's strict totalAmount arithmetic rule remains 100% consistent.
@@ -889,10 +899,12 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
         sellerName: safeSellerName,
         sellerPimpinan: safeSellerPimpinan,
         sellerWhatsapp: safeSellerWhatsapp,
-        ...(resolvedStoreId ? { storeId: resolvedStoreId } : {}),
+        ...(resolvedStoreId ? { storeId: resolvedStoreId.slice(0, 80) } : {}),
         ...(resolvedStoreName ? { storeName: resolvedStoreName.slice(0, 140) } : {}),
         ...(safeStoreLogoUrl ? { storeLogoUrl: safeStoreLogoUrl } : {}),
-        ...(resolvedCommissionOrigin ? { commissionOrigin: resolvedCommissionOrigin } : {}),
+        ...(resolvedCommissionOrigin
+          ? { commissionOrigin: resolvedCommissionOrigin.slice(0, 180) }
+          : {}),
         ...(shippingMethod === 'Ambil di Sekretariat' && poBatchSlot
           ? { poBatchSlot: poBatchSlot.slice(0, 120) }
           : {}),
@@ -930,11 +942,14 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
         uniqueCode: safeUniqueCode,
         totalAmount: safeTotalAmount,
         paymentMethod: selectedMethod,
-        paymentProvider: gwData.provider || 'manual',
+        paymentProvider:
+          gwData.provider === 'xendit' || gwData.provider === 'midtrans'
+            ? gwData.provider
+            : 'manual',
         paymentUrl: verifiedPaymentUrl,
         status: 'menunggu_pembayaran',
         expiresAt: gwData.expiresAt || new Date(Date.now() + 86400000).toISOString(),
-        unit_tier: gwData.unit_tier || leadItem.tingkat,
+        unit_tier: safeUnitTier,
         subtotal_amount_rp: Math.max(
           0,
           Math.round(Number(gwData.subtotal_amount_rp ?? safeSubtotal))
@@ -953,7 +968,7 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
         seller_net_amount_rp: safeSellerNetRp,
         payment_channel: String(gwData.payment_channel || selectedMethod).slice(0, 80),
         ...(gwData.payment_ref_id ? { payment_ref_id: String(gwData.payment_ref_id).slice(0, 160) } : {}),
-        ledger_status: gwData.ledger_status || 'NONE',
+        ledger_status: safeLedgerStatus,
         createdAt: nowIso,
         updatedAt: nowIso,
       };
@@ -974,7 +989,13 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
         let msg = 'Gagal menyimpan pesanan.';
         try {
           const parsed = JSON.parse(formatted.message);
-          if (parsed.userFriendlyMessage) msg = parsed.userFriendlyMessage;
+          if (parsed.error && String(parsed.error).toLowerCase().includes('permission')) {
+            msg = !auth.currentUser
+              ? 'Sesi login Anda berakhir. Silakan login kembali lalu ulangi checkout.'
+              : 'Pesanan gagal disimpan karena izin atau validasi data pesanan ditolak. Muat ulang halaman lalu coba kembali.';
+          } else if (parsed.userFriendlyMessage) {
+            msg = parsed.userFriendlyMessage;
+          }
         } catch {
           // keep fallback
         }

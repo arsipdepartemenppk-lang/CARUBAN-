@@ -178,7 +178,7 @@ const PROXY_TIMEOUT_MS = 7000;
 const MAX_HTML_BYTES = 1_800_000;
 const MAX_JS_BUNDLE_BYTES = 2_000_000;
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
-const MAX_REDIRECTS = 3;
+const MAX_REDIRECTS = 6;
 const MAX_SCRIPT_FETCHES = 8;
 const MAX_DETECTED_PRODUCTS = 50;
 const IMAGE_EXT_RE = /\.(jpe?g|png|webp|gif|avif|svg|bmp|ico)(\?|#|$)/i;
@@ -194,14 +194,33 @@ const ALLOWED_PAYMENT_TRANSITIONS: Record<GatewayOrderStatus, readonly GatewayOr
 const BLOCKED_IFRAME_DOMAINS = [
   'shopee.co.id',
   'shopee.com',
+  'm.shopee.co.id',
+  'shopee.sg',
+  'shopee.com.my',
   's.shopee.co.id',
   'shp.ee',
   'tokopedia.com',
+  'm.tokopedia.com',
+  'tokopedia.link',
+  'vt.tokopedia.com',
+  'tk.tokopedia.com',
+  'shop-id.tokopedia.com',
   'lazada.co.id',
+  'm.lazada.co.id',
+  's.lazada.co.id',
+  'lazada.com',
   'bukalapak.com',
+  'm.bukalapak.com',
+  'bukalapak.id',
+  'bl.id',
   'blibli.com',
+  'm.blibli.com',
+  's.blibli.com',
+  'blib.li',
   'tiktok.com',
   'vt.tiktok.com',
+  'vm.tiktok.com',
+  'shop.tiktok.com',
   'instagram.com',
   'facebook.com',
   'fb.com',
@@ -1844,15 +1863,212 @@ function extractLinkHref(html: string, relPattern: RegExp): string {
 function detectPlatformName(host: string): string {
   const h = host.toLowerCase();
   if (h.includes('shopee') || h === 'shp.ee') return 'Shopee';
-  if (h.includes('tokopedia')) return 'Tokopedia';
+  if (h.includes('tokopedia') || h === 'tokopedia.link') return 'Tokopedia';
   if (h.includes('tiktok')) return 'TikTok Shop';
   if (h.includes('lazada')) return 'Lazada';
-  if (h.includes('bukalapak')) return 'Bukalapak';
-  if (h.includes('blibli')) return 'Blibli';
+  if (h.includes('bukalapak') || h === 'bl.id') return 'Bukalapak';
+  if (h.includes('blibli') || h === 'blib.li') return 'Blibli';
   if (h.includes('instagram')) return 'Instagram';
   if (h.includes('linktr.ee')) return 'Linktree';
   if (h === 'wa.me' || h === 'wa.link') return 'WhatsApp Store';
   return 'Website Toko';
+}
+
+function humanizeUrlSlug(rawSlug: string): string {
+  const decoded = (() => {
+    try {
+      return decodeURIComponent(rawSlug);
+    } catch {
+      return rawSlug;
+    }
+  })();
+  const cleaned = decoded
+    .replace(/\.(html?|php|aspx?)$/i, '')
+    .replace(/[-_]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned || cleaned.length < 3 || /^\d+$/.test(cleaned)) return '';
+  if (
+    !cleaned.includes(' ') &&
+    cleaned.length >= 6 &&
+    /^[a-z0-9]+$/i.test(cleaned) &&
+    /[A-Z]/.test(decoded) &&
+    /[a-z]/.test(decoded) &&
+    /\d/.test(decoded)
+  ) {
+    return '';
+  }
+  return cleaned
+    .split(' ')
+    .slice(0, 14)
+    .map((w) => (w.length > 0 ? w.charAt(0).toUpperCase() + w.slice(1) : ''))
+    .join(' ')
+    .trim()
+    .slice(0, 140);
+}
+
+function isAntiBotChallengePage(html: string, title = ''): boolean {
+  const t = String(title || '').toLowerCase().trim();
+  if (
+    /^(just a moment|attention required|security check|access denied|verify to continue|robot check|are you a robot|loading\.{0,3}|error\s*\d{3}|login|sign in|masuk ke|captcha)/.test(
+      t
+    )
+  ) {
+    return true;
+  }
+  const sample = String(html || '').slice(0, 25_000).toLowerCase();
+  return (
+    sample.includes('cf-chl-') ||
+    sample.includes('challenge-platform') ||
+    sample.includes('enable javascript and cookies to continue') ||
+    sample.includes('please verify you are a human') ||
+    sample.includes('tiktok-verify-page') ||
+    sample.includes('captcha_verify_container') ||
+    sample.includes('baxia-dialog') ||
+    sample.includes('sec-if-cpt-container')
+  );
+}
+
+function extractFallbackFromStoreUrl(rawUrl: string): {
+  host: string;
+  platformName: string;
+  storeName: string;
+  title: string;
+  description: string;
+} {
+  try {
+    const parsed = new URL(rawUrl);
+    const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
+    const platformName = detectPlatformName(host);
+    const parts = parsed.pathname.split('/').filter(Boolean);
+    let storeName = '';
+    let title = '';
+
+    const isShortener =
+      host === 's.shopee.co.id' ||
+      host === 'shp.ee' ||
+      host === 'vt.tiktok.com' ||
+      host === 'vm.tiktok.com' ||
+      host === 'vt.tokopedia.com' ||
+      host === 'tk.tokopedia.com' ||
+      host === 'tokopedia.link' ||
+      host === 's.lazada.co.id' ||
+      host === 'bl.id' ||
+      host === 's.blibli.com' ||
+      host === 'blib.li' ||
+      host === 'bit.ly' ||
+      host === 'tinyurl.com' ||
+      host === 's.id';
+
+    if (!isShortener && parts.length > 0) {
+      if (platformName === 'Shopee') {
+        const last = parts[parts.length - 1];
+        const productMatch = last.match(/^(.+)-i\.\d+\.\d+$/i);
+        if (productMatch?.[1]) {
+          title = humanizeUrlSlug(productMatch[1]);
+        } else if (parts[0] === 'product' || parts[0] === 'shop') {
+          storeName = '';
+        } else if (parts.length === 1 && !/^(search|flash_sale|m|mall|buyer|cart|user)$/i.test(parts[0])) {
+          storeName = humanizeUrlSlug(parts[0]);
+        } else if (parts.length >= 2 && !/^(product|shop|search|mall|m)$/i.test(parts[0])) {
+          storeName = humanizeUrlSlug(parts[0]);
+          const maybeProd = last.replace(/-i\.\d+\.\d+$/i, '');
+          if (maybeProd && !/^\d+$/.test(maybeProd)) {
+            title = humanizeUrlSlug(maybeProd);
+          }
+        }
+      } else if (platformName === 'Tokopedia') {
+        if (parts[0] === 'p' && parts[1]) {
+          title = humanizeUrlSlug(parts[1]);
+        } else if (!/^(search|discovery|find|promo|cart|help|blog|rekomendasi)$/i.test(parts[0])) {
+          storeName = humanizeUrlSlug(parts[0]);
+          if (parts[1] && !/^(product|etalase|review|info)$/i.test(parts[1])) {
+            title = humanizeUrlSlug(parts[1]);
+          }
+        }
+      } else if (platformName === 'TikTok Shop') {
+        if (parts[0].startsWith('@')) {
+          storeName = humanizeUrlSlug(parts[0].slice(1));
+        } else if (parts[0] === 'shop' || parts[0] === 'view') {
+          const slugCandidate = parts.find(
+            (seg, idx) => idx > 0 && !/^(product|pdp|id|shop|view)$/i.test(seg) && !/^\d+$/.test(seg)
+          );
+          if (slugCandidate) title = humanizeUrlSlug(slugCandidate);
+        }
+      } else if (platformName === 'Lazada') {
+        if (parts[0] === 'products' && parts[1]) {
+          title = humanizeUrlSlug(parts[1].replace(/-i\d+.*$/i, ''));
+        } else if (parts[0] === 'shop' && parts[1]) {
+          storeName = humanizeUrlSlug(parts[1]);
+        }
+      } else if (platformName === 'Bukalapak') {
+        if (parts[0] === 'p' && parts.length >= 2) {
+          title = humanizeUrlSlug(parts[parts.length - 1]);
+        } else if (parts[0] === 'u' && parts[1]) {
+          storeName = humanizeUrlSlug(parts[1]);
+        }
+      } else if (platformName === 'Blibli') {
+        if (parts[0] === 'p' && parts[1]) {
+          title = humanizeUrlSlug(parts[1]);
+        } else if (parts[0] === 'merchant' && parts[1]) {
+          storeName = humanizeUrlSlug(parts[1]);
+        }
+      } else if (platformName === 'Instagram') {
+        if (parts[0] && !/^(p|reel|reels|stories|explore|tv)$/i.test(parts[0])) {
+          storeName = `@${parts[0].replace(/^@/, '')}`.slice(0, 140);
+        }
+      } else {
+        const readable = humanizeUrlSlug(parts[parts.length - 1]);
+        if (readable) title = readable;
+      }
+    }
+
+    const description =
+      title && storeName
+        ? `Produk "${title}" dari toko ${storeName} di ${platformName}.`
+        : title
+          ? `Produk "${title}" di ${platformName}.`
+          : storeName
+            ? `Toko ${storeName} di ${platformName}.`
+            : `Tautan toko resmi di ${platformName} (${host}).`;
+
+    return {
+      host,
+      platformName,
+      storeName: storeName || (platformName !== 'Website Toko' ? platformName : host),
+      title,
+      description,
+    };
+  } catch {
+    return { host: '', platformName: 'Website Toko', storeName: '', title: '', description: '' };
+  }
+}
+
+function getMarketplaceImageReferer(imageUrl: string): string | undefined {
+  try {
+    const h = new URL(imageUrl).hostname.toLowerCase();
+    if (h.endsWith('susercontent.com') || h.endsWith('shopee.co.id') || h.endsWith('shopee.com')) {
+      return 'https://shopee.co.id/';
+    }
+    if (h.endsWith('tokopedia.net') || h.endsWith('tokopedia.com')) {
+      return 'https://www.tokopedia.com/';
+    }
+    if (h.endsWith('tiktokcdn.com') || h.endsWith('ibyteimg.com')) {
+      return 'https://www.tiktok.com/';
+    }
+    if (h.endsWith('lazcdn.com') || h.endsWith('lazada.co.id')) {
+      return 'https://www.lazada.co.id/';
+    }
+    if (h.endsWith('bukalapak.com')) {
+      return 'https://www.bukalapak.com/';
+    }
+    if (h.endsWith('blibli.com') || h.endsWith('static-src.com')) {
+      return 'https://www.blibli.com/';
+    }
+  } catch {
+    // ignore
+  }
+  return undefined;
 }
 
 function isIframeAllowedByHeaders(headers: Headers | undefined, finalUrl: string): boolean {
@@ -3130,9 +3346,11 @@ export default {
         return new Response('Invalid image URL', { status: 400 });
       }
       try {
+        const referer = getMarketplaceImageReferer(normalized);
         const { response } = await safeFetchWithRedirects(normalized, {
           timeoutMs: PROXY_TIMEOUT_MS,
           accept: 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
+          ...(referer ? { headers: { Referer: referer } } : {}),
         });
         if (!response.ok) return new Response('Upstream image error', { status: 502 });
         const contentType = String(response.headers.get('content-type') || '').toLowerCase();
@@ -3312,6 +3530,14 @@ export default {
             const html = await readLimitedText(response, MAX_HTML_BYTES, true);
             const extracted = extractStorePreviewFromHtml(html, finalUrl);
             if (
+              isAntiBotChallengePage(html, extracted.title) &&
+              !extracted.imageUrl &&
+              extracted.detectedProducts.length === 0
+            ) {
+              lastStatus = lastStatus || 403;
+              continue;
+            }
+            if (
               !bestExtracted ||
               (!bestExtracted.imageUrl && extracted.imageUrl) ||
               extracted.detectedProducts.length > bestExtracted.detectedProducts.length
@@ -3336,27 +3562,33 @@ export default {
       }
 
       if (!bestExtracted) {
+        const fallback = extractFallbackFromStoreUrl(bestFinalUrl || normalized);
+        const resolvedHost = fallback.host || host;
+        const resolvedPlatform = fallback.platformName || platformName;
+        const isKnownMarketplace = resolvedPlatform !== 'Website Toko';
         const isWorkersSubrequest404 =
-          lastStatus === 404 && host.toLowerCase().endsWith('.workers.dev');
+          lastStatus === 404 && resolvedHost.toLowerCase().endsWith('.workers.dev');
         return jsonResponse({
           ok: true,
           partial: true,
           partialReason: lastStatus > 0 ? 'upstream_http_error' : 'network_error',
           upstreamStatus: lastStatus || undefined,
-          warning: isWorkersSubrequest404
-            ? 'Server pratinjau mendapat HTTP 404 saat mengambil URL toko ini. Silakan cek link atau lengkapi detail produk secara manual di bawah.'
-            : lastStatus > 0
-              ? `Situs toko menolak akses otomatis (HTTP ${lastStatus}). Anda dapat mengisi detail produk secara manual di bawah.`
-              : lastErrorMsg || 'Tidak dapat mengakses situs toko.',
+          warning: isKnownMarketplace
+            ? `Tautan ${resolvedPlatform} terdeteksi. ${resolvedPlatform} membatasi pembacaan otomatis dari luar, sehingga info dasar tautan sudah disiapkan — silakan lengkapi harga, foto, dan detail lainnya.`
+            : isWorkersSubrequest404
+              ? 'Server pratinjau mendapat HTTP 404 saat mengambil URL toko ini. Silakan cek link atau lengkapi detail produk secara manual di bawah.'
+              : lastStatus > 0
+                ? `Situs toko menolak akses otomatis (HTTP ${lastStatus}). Anda dapat mengisi detail produk secara manual di bawah.`
+                : lastErrorMsg || 'Tidak dapat mengakses situs toko.',
           preview: {
             sourceUrl: bestFinalUrl,
-            siteName: host,
-            storeName: host,
-            host,
-            platformName,
+            siteName: fallback.storeName || resolvedHost,
+            storeName: fallback.storeName || resolvedHost,
+            host: resolvedHost,
+            platformName: resolvedPlatform,
             themeColor: '',
-            title: '',
-            description: '',
+            title: fallback.title,
+            description: fallback.description,
             imageUrl: '',
             galleryUrls: [],
             proxiedImageUrl: '',

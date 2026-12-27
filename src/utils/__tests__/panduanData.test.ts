@@ -11,7 +11,7 @@ import {
 
 describe('panduanData completeness & integrity', () => {
   it('provides complete metadata, login steps, roles, form guides, and FAQs', () => {
-    expect(HANDBOOK_LAST_UPDATED).toBe('24 Desember 2026');
+    expect(HANDBOOK_LAST_UPDATED).toBe('26 Desember 2026');
     expect(LOGIN_REGISTER_STEPS.length).toBeGreaterThanOrEqual(4);
     expect(ROLE_GUIDES.length).toBeGreaterThanOrEqual(7);
     expect(FORM_GUIDES.length).toBeGreaterThanOrEqual(10);
@@ -99,6 +99,9 @@ describe('panduanData completeness & integrity', () => {
     expect(serialized).toContain('qris');
     expect(serialized).toContain('e-wallet');
     expect(serialized).toContain('nota digital siap lpj');
+    expect(serialized).toContain('shopee');
+    expect(serialized).toContain('tokopedia');
+    expect(serialized).toContain('tiktok shop');
     expect(serialized).toContain('pratinjau sp');
     expect(serialized).toContain('konsideran');
     expect(serialized).toContain('unduh pdf tata aturan');

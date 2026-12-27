@@ -695,13 +695,22 @@ export const MarketplaceStoreFormModal: React.FC<MarketplaceStoreFormModalProps>
         );
         showToast(`${detected.length} produk dari link toko siap digunakan!`, 'success');
       } else if (p.title || p.imageUrl) {
-        setPreviewNoticeTone('success');
-        setPreviewNotice(
-          recoveredViaBrowser
-            ? 'Data dasar toko berhasil diambil langsung. Anda dapat melengkapi daftar menu secara manual.'
-            : data.warning || 'Data toko & halaman utama berhasil diisi otomatis dari link.'
-        );
-        showToast('Data toko berhasil diisi otomatis dari link.', 'success');
+        if (data.partial && data.partialReason && !recoveredViaBrowser) {
+          setPreviewNoticeTone('warning');
+          setPreviewNotice(
+            data.warning ||
+              'Info dasar dari tautan toko sudah diisi otomatis. Silakan lengkapi harga dan foto produk.'
+          );
+          showToast('Info dasar dari tautan toko siap dilengkapi.', 'info');
+        } else {
+          setPreviewNoticeTone('success');
+          setPreviewNotice(
+            recoveredViaBrowser
+              ? 'Data dasar toko berhasil diambil langsung. Anda dapat melengkapi daftar menu secara manual.'
+              : data.warning || 'Data toko & halaman utama berhasil diisi otomatis dari link.'
+          );
+          showToast('Data toko berhasil diisi otomatis dari link.', 'success');
+        }
       } else {
         setPreviewNoticeTone(data.partialReason ? 'warning' : 'success');
         setPreviewNotice(

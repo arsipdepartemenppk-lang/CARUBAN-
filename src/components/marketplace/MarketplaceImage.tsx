@@ -16,16 +16,35 @@ const IMAGE_EXT_RE = /\.(jpe?g|png|webp|gif|avif|svg|bmp)(\?|#|$)/i;
 const KNOWN_STORE_DOMAINS = [
   'shopee.co.id',
   'shopee.com',
-  'tokopedia.com',
-  'bukalapak.com',
-  'lazada.co.id',
-  'blibli.com',
-  'tiktok.com',
-  'instagram.com',
-  'linktr.ee',
+  'm.shopee.co.id',
+  'shopee.sg',
+  'shopee.com.my',
   's.shopee.co.id',
   'shp.ee',
+  'tokopedia.com',
+  'm.tokopedia.com',
+  'tokopedia.link',
+  'vt.tokopedia.com',
+  'tk.tokopedia.com',
+  'shop-id.tokopedia.com',
+  'bukalapak.com',
+  'm.bukalapak.com',
+  'bukalapak.id',
+  'bl.id',
+  'lazada.co.id',
+  'm.lazada.co.id',
+  's.lazada.co.id',
+  'lazada.com',
+  'blibli.com',
+  'm.blibli.com',
+  's.blibli.com',
+  'blib.li',
+  'tiktok.com',
   'vt.tiktok.com',
+  'vm.tiktok.com',
+  'shop.tiktok.com',
+  'instagram.com',
+  'linktr.ee',
   'wa.me',
   'wa.link',
   'bit.ly',
@@ -36,14 +55,33 @@ const KNOWN_STORE_DOMAINS = [
 export const KNOWN_BLOCKED_IFRAME_DOMAINS = [
   'shopee.co.id',
   'shopee.com',
+  'm.shopee.co.id',
+  'shopee.sg',
+  'shopee.com.my',
   's.shopee.co.id',
   'shp.ee',
   'tokopedia.com',
+  'm.tokopedia.com',
+  'tokopedia.link',
+  'vt.tokopedia.com',
+  'tk.tokopedia.com',
+  'shop-id.tokopedia.com',
   'lazada.co.id',
+  'm.lazada.co.id',
+  's.lazada.co.id',
+  'lazada.com',
   'bukalapak.com',
+  'm.bukalapak.com',
+  'bukalapak.id',
+  'bl.id',
   'blibli.com',
+  'm.blibli.com',
+  's.blibli.com',
+  'blib.li',
   'tiktok.com',
   'vt.tiktok.com',
+  'vm.tiktok.com',
+  'shop.tiktok.com',
   'instagram.com',
   'facebook.com',
   'fb.com',
@@ -230,9 +268,6 @@ export function looksLikeWebpageUrl(raw?: string): boolean {
     if (path.startsWith('/uploads/') || path.startsWith('/api/')) return false;
     if (IMAGE_EXT_RE.test(normalized)) return false;
     const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
-    if (KNOWN_STORE_DOMAINS.some((d) => host === d || host.endsWith(`.${d}`))) {
-      return true;
-    }
     if (
       host.includes('cloudinary.com') ||
       host.includes('googleusercontent.com') ||
@@ -240,10 +275,18 @@ export function looksLikeWebpageUrl(raw?: string): boolean {
       host.includes('pexels.com') ||
       host.includes('ibb.co') ||
       host.includes('imgur.com') ||
-      host.includes('down-id.img.susercontent.com') ||
-      host.includes('images.tokopedia.net')
+      host.includes('susercontent.com') ||
+      host.includes('cf.shopee.co.id') ||
+      host.includes('tokopedia.net') ||
+      host.includes('tiktokcdn.com') ||
+      host.includes('ibyteimg.com') ||
+      host.includes('lazcdn.com') ||
+      host.includes('static-src.com')
     ) {
       return false;
+    }
+    if (KNOWN_STORE_DOMAINS.some((d) => host === d || host.endsWith(`.${d}`))) {
+      return true;
     }
     return true;
   } catch {
@@ -264,11 +307,11 @@ export function extractHostname(raw?: string): string {
 export function detectStorePlatformLabel(host: string): string {
   const h = host.toLowerCase();
   if (h.includes('shopee') || h === 'shp.ee') return 'Shopee';
-  if (h.includes('tokopedia')) return 'Tokopedia';
+  if (h.includes('tokopedia') || h === 'tokopedia.link') return 'Tokopedia';
   if (h.includes('tiktok')) return 'TikTok Shop';
   if (h.includes('lazada')) return 'Lazada';
-  if (h.includes('bukalapak')) return 'Bukalapak';
-  if (h.includes('blibli')) return 'Blibli';
+  if (h.includes('bukalapak') || h === 'bl.id') return 'Bukalapak';
+  if (h.includes('blibli') || h === 'blib.li') return 'Blibli';
   if (h.includes('instagram')) return 'Instagram';
   if (h.includes('linktr.ee')) return 'Linktree';
   if (h === 'wa.me' || h === 'wa.link') return 'WhatsApp Store';
@@ -871,20 +914,31 @@ export const StorefrontHomepagePreview: React.FC<StorefrontHomepagePreviewProps>
   }, [storeUrl]);
 
   const host = useMemo(() => extractHostname(normalizedStore), [normalizedStore]);
+  const platformLabel = useMemo(() => detectStorePlatformLabel(host), [host]);
+  const canEmbedIframe = useMemo(
+    () => Boolean(normalizedStore && isSafeHttpUrl(normalizedStore) && isLikelyIframeEmbeddable(normalizedStore)),
+    [normalizedStore]
+  );
   const [reloadKey, setReloadKey] = useState(0);
   const [iframeLoaded, setIframeLoaded] = useState(false);
 
   useEffect(() => {
+    if (!canEmbedIframe) {
+      setIframeLoaded(true);
+      return;
+    }
     setIframeLoaded(false);
     const timer = window.setTimeout(() => {
       setIframeLoaded(true);
     }, 4000);
     return () => window.clearTimeout(timer);
-  }, [normalizedStore, reloadKey]);
+  }, [normalizedStore, reloadKey, canEmbedIframe]);
 
-  if (!normalizedStore || !host) return null;
+  if (!normalizedStore || !host || !isSafeHttpUrl(normalizedStore)) return null;
 
   const displaySiteName = fallbackSeller || fallbackTitle || host;
+  const openLabel =
+    platformLabel !== 'Website Toko' ? `Buka di ${platformLabel}` : 'Buka Toko Asli';
 
   const handleReload = () => {
     setIframeLoaded(false);
@@ -907,19 +961,21 @@ export const StorefrontHomepagePreview: React.FC<StorefrontHomepagePreviewProps>
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            onClick={handleReload}
-            title="Muat ulang halaman web toko"
-            className="h-7 w-7 rounded-lg border border-[var(--border-main)] bg-[var(--bg-card)] text-[var(--text-muted)] hover:text-[var(--text-main)] inline-flex items-center justify-center cursor-pointer"
-          >
-            <RefreshCw size={11} className={!iframeLoaded ? 'animate-spin' : ''} />
-          </button>
+          {canEmbedIframe && (
+            <button
+              type="button"
+              onClick={handleReload}
+              title="Muat ulang halaman web toko"
+              className="h-7 w-7 rounded-lg border border-[var(--border-main)] bg-[var(--bg-card)] text-[var(--text-muted)] hover:text-[var(--text-main)] inline-flex items-center justify-center cursor-pointer"
+            >
+              <RefreshCw size={11} className={!iframeLoaded ? 'animate-spin' : ''} />
+            </button>
+          )}
           <a
             href={normalizedStore}
             target="_blank"
             rel="noopener noreferrer"
-            className="h-7 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-bold inline-flex items-center gap-1 transition-colors"
+            className="h-7 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-bold inline-flex items-center gap-1 transition-colors whitespace-nowrap"
           >
             <span>Buka</span>
             <ExternalLink size={10} />
@@ -927,27 +983,63 @@ export const StorefrontHomepagePreview: React.FC<StorefrontHomepagePreviewProps>
         </div>
       </div>
 
-      {/* Live Website Only */}
-      <div className={cn('relative bg-white dark:bg-zinc-950 w-full', compact ? 'h-80 sm:h-96' : 'h-[480px] sm:h-[560px]')}>
-        {!iframeLoaded && (
-          <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-[var(--bg-app)] pointer-events-none">
-            <div className="w-7 h-7 border-2 border-emerald-500 border-t-transparent rounded-full animate-spin" />
-            <span className="text-xs font-semibold text-[var(--text-muted)]">
-              Memuat web live toko...
-            </span>
+      {/* Live Website or Branded External Store Card (for platforms that block iframe embedding) */}
+      {canEmbedIframe ? (
+        <div className={cn('relative bg-white dark:bg-zinc-950 w-full', compact ? 'h-80 sm:h-96' : 'h-[480px] sm:h-[560px]')}>
+          {!iframeLoaded && (
+            <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-[var(--bg-app)] pointer-events-none">
+              <div className="w-7 h-7 border-2 border-emerald-500 border-t-transparent rounded-full animate-spin" />
+              <span className="text-xs font-semibold text-[var(--text-muted)]">
+                Memuat web live toko...
+              </span>
+            </div>
+          )}
+          <iframe
+            key={`${normalizedStore}-${reloadKey}`}
+            src={normalizedStore}
+            title={`Web Live ${displaySiteName}`}
+            sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
+            referrerPolicy="strict-origin-when-cross-origin"
+            loading="eager"
+            onLoad={() => setIframeLoaded(true)}
+            className="w-full h-full border-0 bg-white"
+          />
+        </div>
+      ) : (
+        <div
+          className={cn(
+            'w-full flex flex-col items-center justify-center text-center px-6 bg-gradient-to-br from-emerald-500/8 via-[var(--bg-card)] to-teal-500/8 space-y-4',
+            compact ? 'py-10' : 'py-16 sm:py-20'
+          )}
+        >
+          <div className="w-16 h-16 rounded-2xl bg-emerald-500/12 border border-emerald-500/25 flex items-center justify-center text-emerald-600 dark:text-emerald-400">
+            <Store size={30} />
           </div>
-        )}
-        <iframe
-          key={`${normalizedStore}-${reloadKey}`}
-          src={normalizedStore}
-          title={`Web Live ${displaySiteName}`}
-          sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
-          referrerPolicy="strict-origin-when-cross-origin"
-          loading="eager"
-          onLoad={() => setIframeLoaded(true)}
-          className="w-full h-full border-0 bg-white"
-        />
-      </div>
+          <div className="space-y-1.5 max-w-md">
+            <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+              {platformLabel}
+            </p>
+            <h4 className="text-base font-black text-[var(--text-main)] leading-snug">
+              {displaySiteName}
+            </h4>
+            <p className="text-xs text-[var(--text-muted)] leading-relaxed">
+              {platformLabel} tidak mengizinkan halaman toko disematkan langsung di dalam aplikasi demi keamanan akun. Klik tombol di bawah untuk membuka halaman toko asli secara langsung.
+            </p>
+            <p className="text-[11px] font-mono text-[var(--text-muted)] break-all pt-1">
+              {host}
+            </p>
+          </div>
+          <a
+            href={normalizedStore}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="h-10 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-2 shadow-sm transition-colors"
+          >
+            <ExternalLink size={14} />
+            <span>{openLabel}</span>
+          </a>
+        </div>
+      )}
     </div>
   );
 };

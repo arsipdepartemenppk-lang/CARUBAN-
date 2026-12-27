@@ -1979,15 +1979,17 @@ export default function MarketplacePimpinan() {
                         Pratinjau Web Asli: {activeStoreMeta.name}
                       </span>
                     </div>
-                    <a
-                      href={activeStoreMeta.storeUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-1.5"
-                    >
-                      <ExternalLink size={12} />
-                      <span>Buka di Tab Baru</span>
-                    </a>
+                    {isSafeHttpUrl(activeStoreMeta.storeUrl) && (
+                      <a
+                        href={activeStoreMeta.storeUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-1.5"
+                      >
+                        <ExternalLink size={12} />
+                        <span>Buka di Tab Baru</span>
+                      </a>
+                    )}
                   </div>
                   <StorefrontHomepagePreview
                     storeUrl={activeStoreMeta.storeUrl}

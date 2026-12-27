@@ -1,12 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import {
+  extractFallbackFromStoreUrl,
   extractImagesFromBundleCode,
   extractLogoUrlFromHtml,
   extractProductsFromBundleCode,
   extractStorePreviewFromHtml,
+  isAntiBotChallengePage,
   normalizeExternalUrl,
 } from '../../server/marketplacePreviewRoutes';
 import {
+  detectStorePlatformLabel,
   isLikelyIframeEmbeddable,
   looksLikeWebpageUrl,
   normalizeStoreInputUrl,
@@ -226,5 +229,90 @@ describe('marketplace store preview helpers', () => {
     expect(normalizeStoreNameSpelling('Rise bowl Syifaudin')).toBe('Rice Bowl Syifaudin');
     expect(getStoreInitials('Rice Bowl Syifaudin')).toBe('RS');
     expect(getStoreInitials('Toko Pelajar Cirebon')).toBe('PC');
+  });
+
+  it('detects Indonesian online marketplace platforms and blocks unsafe iframes including shortlinks', () => {
+    expect(detectStorePlatformLabel('s.shopee.co.id')).toBe('Shopee');
+    expect(detectStorePlatformLabel('shp.ee')).toBe('Shopee');
+    expect(detectStorePlatformLabel('vt.tokopedia.com')).toBe('Tokopedia');
+    expect(detectStorePlatformLabel('tokopedia.link')).toBe('Tokopedia');
+    expect(detectStorePlatformLabel('vm.tiktok.com')).toBe('TikTok Shop');
+    expect(detectStorePlatformLabel('shop.tiktok.com')).toBe('TikTok Shop');
+    expect(detectStorePlatformLabel('s.lazada.co.id')).toBe('Lazada');
+    expect(detectStorePlatformLabel('bl.id')).toBe('Bukalapak');
+    expect(detectStorePlatformLabel('blib.li')).toBe('Blibli');
+
+    for (const url of [
+      'https://m.shopee.co.id/ipnucirebon',
+      'https://vt.tokopedia.com/t/ZS123456/',
+      'https://tk.tokopedia.com/ZS987654/',
+      'https://shop-id.tokopedia.com/store',
+      'https://vm.tiktok.com/ZM12345/',
+      'https://shop.tiktok.com/view/product/123',
+      'https://s.lazada.co.id/s.abc12',
+      'https://bl.id/u/tokosaya',
+      'https://blib.li/tokosaya',
+    ]) {
+      expect(looksLikeWebpageUrl(url)).toBe(true);
+      expect(isLikelyIframeEmbeddable(url)).toBe(false);
+    }
+
+    expect(looksLikeWebpageUrl('https://cf.shopee.co.id/file/abc123')).toBe(false);
+    expect(looksLikeWebpageUrl('https://p16-oec-va.ibyteimg.com/tos/img')).toBe(false);
+    expect(looksLikeWebpageUrl('https://img.lazcdn.com/g/p/item.jpg')).toBe(false);
+  });
+
+  it('extracts readable fallback metadata from Shopee, Tokopedia, TikTok, Lazada, Bukalapak, and Blibli URLs', () => {
+    expect(
+      extractFallbackFromStoreUrl('https://shopee.co.id/Jas-Almamater-IPNU-Bordir-Resmi-i.12345.67890')
+    ).toMatchObject({
+      platformName: 'Shopee',
+      title: 'Jas Almamater IPNU Bordir Resmi',
+    });
+
+    expect(
+      extractFallbackFromStoreUrl('https://www.tokopedia.com/dapur-pelajar/paket-rice-bowl-katsu')
+    ).toMatchObject({
+      platformName: 'Tokopedia',
+      storeName: 'Dapur Pelajar',
+      title: 'Paket Rice Bowl Katsu',
+    });
+
+    expect(extractFallbackFromStoreUrl('https://www.tiktok.com/@toko_pelajar_cirebon')).toMatchObject({
+      platformName: 'TikTok Shop',
+      storeName: 'Toko Pelajar Cirebon',
+    });
+
+    expect(
+      extractFallbackFromStoreUrl('https://www.lazada.co.id/products/buku-panduan-makesta-i998877.html')
+    ).toMatchObject({
+      platformName: 'Lazada',
+      title: 'Buku Panduan Makesta',
+    });
+
+    expect(
+      extractFallbackFromStoreUrl('https://www.bukalapak.com/u/pelajar_mart')
+    ).toMatchObject({
+      platformName: 'Bukalapak',
+      storeName: 'Pelajar Mart',
+    });
+
+    expect(
+      extractFallbackFromStoreUrl('https://www.blibli.com/p/peci-nasional-hitam/ps--ABC-123')
+    ).toMatchObject({
+      platformName: 'Blibli',
+      title: 'Peci Nasional Hitam',
+    });
+
+    // Shortener random code should not become bogus product title
+    expect(extractFallbackFromStoreUrl('https://vt.tiktok.com/ZS2AbC99/').title).toBe('');
+    expect(extractFallbackFromStoreUrl('https://s.shopee.co.id/3fK9xL2m').title).toBe('');
+  });
+
+  it('detects anti-bot challenge HTML pages', () => {
+    expect(isAntiBotChallengePage('<html><head><title>Just a moment...</title></head></html>', 'Just a moment...')).toBe(true);
+    expect(isAntiBotChallengePage('<div class="captcha_verify_container"></div>', 'Toko')).toBe(true);
+    expect(isAntiBotChallengePage('<div class="cf-chl-widget"></div>', 'Store')).toBe(true);
+    expect(isAntiBotChallengePage('<html><body><h1>Toko Resmi IPNU</h1></body></html>', 'Toko Resmi IPNU')).toBe(false);
   });
 });
