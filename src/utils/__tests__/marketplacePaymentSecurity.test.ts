@@ -14,6 +14,10 @@ import {
   verifyXenditWebhookMatch,
 } from '../../server/marketplacePaymentRoutes';
 import { isOrderExpired, isStrictHttpsUrl } from '../../types/marketplacePayment';
+import {
+  buildValidatedMarketplaceOrderPayload,
+  validateMarketplaceOrderPayload,
+} from '../marketplaceOrderPayload';
 
 describe('marketplace payment state machine', () => {
   it('allows valid forward transitions from menunggu_pembayaran and menunggu_verifikasi', () => {
@@ -366,4 +370,182 @@ describe('isAuthorizedManualVerifier (QRIS / bank transfer / e-wallet / COD)', (
     }
   });
 });
+
+describe('buildValidatedMarketplaceOrderPayload & validateMarketplaceOrderPayload (Firestore rules mirror)', () => {
+  it('validates the exact Rice Bowl Syifaudin E-Wallet checkout scenario from user report', () => {
+    const payload = buildValidatedMarketplaceOrderPayload({
+      orderId: 'CC-MKT-20261227-RB0001',
+      itemId: 'rice-bowl-syifaudin-teriyaki',
+      itemTitle: 'Rice Bowl Ayam Teriyaki',
+      sellerUid: 'store-rice-bowl-syifaudin',
+      sellerName: 'Rice Bowl Syifaudin',
+      sellerPimpinan: 'Rice Bowl Syifaudin',
+      sellerWhatsapp: '081234567890',
+      storeId: 'rice-bowl-syifaudin',
+      storeName: 'Rice Bowl Syifaudin',
+      poBatchSlot: 'Batch Berikutnya / Koordinasi WA',
+      buyerUid: 'buyer-kader-123',
+      buyerName: 'Ahmad Kader',
+      buyerEmail: 'kader@example.com',
+      buyerPhone: '085712345678',
+      shippingMethod: 'Ambil di Sekretariat',
+      unitPrice: 15_000,
+      quantity: 1,
+      subtotal: 15_000,
+      shippingFee: 0,
+      uniqueCode: 345,
+      gatewayFeeRp: 0,
+      paymentMethod: 'ewallet',
+      paymentProvider: 'manual',
+      expiresAt: '2026-12-28T04:24:00.000Z',
+      unitTier: 'PAC',
+      commissionPercentSnapshot: 2,
+      commissionAmountRp: 300,
+      sellerNetAmountRp: 14_700,
+      paymentChannel: 'ewallet',
+      ledgerStatus: 'NONE',
+    });
+
+    expect(payload.totalAmount).toBe(15_345);
+    expect(payload.buyerPhone).toBe('6285712345678');
+    expect(payload.sellerWhatsapp).toBe('6281234567890');
+    expect(payload.status).toBe('menunggu_pembayaran');
+    expect('discountAmountRp' in payload).toBe(false);
+    expect(validateMarketplaceOrderPayload(payload as Record<string, any>)).toEqual({ ok: true });
+  });
+
+  it('produces valid payloads across all 7 payment methods', () => {
+    const methods = [
+      { method: 'ewallet', provider: 'manual', uniqueCode: 123, gatewayFeeRp: 0, paymentUrl: '' },
+      { method: 'qris', provider: 'manual', uniqueCode: 0, gatewayFeeRp: 0, paymentUrl: '' },
+      { method: 'bank_transfer', provider: 'manual', uniqueCode: 456, gatewayFeeRp: 0, paymentUrl: '' },
+      { method: 'cod', provider: 'manual', uniqueCode: 0, gatewayFeeRp: 0, paymentUrl: '' },
+      { method: 'cash_on_pickup', provider: 'manual', uniqueCode: 0, gatewayFeeRp: 0, paymentUrl: '' },
+      {
+        method: 'xendit',
+        provider: 'xendit',
+        uniqueCode: 0,
+        gatewayFeeRp: 105,
+        paymentUrl: 'https://checkout.xendit.co/web/inv_abc123',
+      },
+      {
+        method: 'midtrans',
+        provider: 'midtrans',
+        uniqueCode: 0,
+        gatewayFeeRp: 105,
+        paymentUrl: 'https://app.sandbox.midtrans.com/snap/v4/redirection/abc123',
+      },
+    ] as const;
+
+    for (const tc of methods) {
+      const payload = buildValidatedMarketplaceOrderPayload({
+        orderId: `CC-MKT-20261227-${tc.method.toUpperCase()}`,
+        itemId: 'item-test-1',
+        itemTitle: 'Produk Uji Pimpinan',
+        sellerUid: 'seller-1',
+        sellerName: 'Unit Usaha PC',
+        sellerPimpinan: 'PC IPNU IPPNU',
+        sellerWhatsapp: '628111222333',
+        buyerUid: 'buyer-1',
+        buyerName: 'Siti Aminah',
+        buyerPhone: '081999888777',
+        shippingMethod: tc.method === 'cod' ? 'Kurir Lokal (Pesan-Antar)' : 'Ambil di Sekretariat',
+        shippingAddress: tc.method === 'cod' ? 'Jl. Raya Caruban No. 10' : '',
+        unitPrice: 15_000,
+        quantity: 1,
+        subtotal: 15_000,
+        shippingFee: 0,
+        uniqueCode: tc.uniqueCode,
+        gatewayFeeRp: tc.gatewayFeeRp,
+        paymentMethod: tc.method,
+        paymentProvider: tc.provider,
+        paymentUrl: tc.paymentUrl,
+        expiresAt: '2026-12-28T04:24:00.000Z',
+        paymentRefId: tc.provider !== 'manual' ? 'ext-ref-001' : undefined,
+      });
+
+      expect(validateMarketplaceOrderPayload(payload as Record<string, any>)).toEqual({ ok: true });
+      expect(Object.keys(payload).length).toBeLessThanOrEqual(59);
+    }
+  });
+
+  it('handles multi-item discounted carts, scheduled delivery, and over-length clamping cleanly', () => {
+    const payload = buildValidatedMarketplaceOrderPayload({
+      orderId: 'CC-MKT-20261227-MULTI01',
+      itemId: 'item-1',
+      itemTitle: 'A'.repeat(240),
+      variantName: 'Pedas Manis '.repeat(20),
+      sellerUid: 'seller-2',
+      sellerName: 'Warung Kader',
+      sellerPimpinan: 'PAC Mejayan',
+      sellerWhatsapp: '081234',
+      promoCode: 'POHEMAT',
+      buyerUid: 'buyer-2',
+      buyerName: 'B'.repeat(200),
+      buyerPhone: '+62 812-3456-7890',
+      shippingMethod: 'Kurir Lokal (Pesan-Antar)',
+      shippingAddress: 'Jl. Merdeka '.repeat(80),
+      locationLandmark: 'Depan Masjid Agung',
+      courierNote: 'Pagar hijau',
+      deliveryScheduleType: 'po_schedule',
+      deliveryDate: '2026-12-30',
+      deliveryTimeSlot: '09:00 - 12:00 WIB',
+      notes: 'N'.repeat(900),
+      unitPrice: 45_000,
+      quantity: 1,
+      subtotal: 45_000,
+      shippingFee: 0,
+      uniqueCode: 0,
+      paymentMethod: 'qris',
+      paymentProvider: 'manual',
+      expiresAt: '2026-12-28T04:24:00.000Z',
+    });
+
+    expect(payload.itemTitle.length).toBeLessThanOrEqual(160);
+    expect(payload.variantName?.length).toBeLessThanOrEqual(80);
+    expect(payload.buyerName.length).toBeLessThanOrEqual(140);
+    expect(payload.shippingAddress?.length).toBeLessThanOrEqual(500);
+    expect(payload.notes?.length).toBeLessThanOrEqual(600);
+    expect(payload.deliveryScheduleType).toBe('po_schedule');
+    expect(validateMarketplaceOrderPayload(payload as Record<string, any>)).toEqual({ ok: true });
+  });
+
+  it('rejects invalid phone numbers, total arithmetic mismatches, and non-HTTPS payment URLs', () => {
+    const valid = buildValidatedMarketplaceOrderPayload({
+      orderId: 'CC-MKT-20261227-INV001',
+      itemId: 'item-1',
+      itemTitle: 'Rice Bowl',
+      sellerUid: 'seller-1',
+      sellerName: 'Penjual',
+      sellerPimpinan: 'PC',
+      sellerWhatsapp: '628123456789',
+      buyerUid: 'buyer-1',
+      buyerName: 'Pembeli',
+      buyerPhone: '628123456789',
+      shippingMethod: 'Ambil di Sekretariat',
+      unitPrice: 15_000,
+      quantity: 1,
+      subtotal: 15_000,
+      shippingFee: 0,
+      uniqueCode: 0,
+      paymentMethod: 'ewallet',
+      paymentProvider: 'manual',
+      expiresAt: '2026-12-28T04:24:00.000Z',
+    });
+
+    expect(
+      validateMarketplaceOrderPayload({ ...valid, buyerPhone: '123' } as Record<string, any>).ok
+    ).toBe(false);
+    expect(
+      validateMarketplaceOrderPayload({ ...valid, totalAmount: 99999 } as Record<string, any>).ok
+    ).toBe(false);
+    expect(
+      validateMarketplaceOrderPayload({
+        ...valid,
+        paymentUrl: 'http://insecure.example/pay',
+      } as Record<string, any>).ok
+    ).toBe(false);
+  });
+});
+
 

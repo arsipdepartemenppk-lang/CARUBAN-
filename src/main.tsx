@@ -15,11 +15,15 @@ if (
     window.location.hostname === '127.0.0.1')
 ) {
   try {
-    registerSW({
-      immediate: false,
+    const updateSW = registerSW({
+      immediate: true,
+      onRegisteredSW(_swUrl, registration) {
+        if (registration) {
+          void registration.update().catch(() => {});
+        }
+      },
       onNeedRefresh() {
-        // Apply updates safely on next full navigation/reload instead of interrupting active sessions
-        console.info('Pembaruan aplikasi siap diterapkan saat sesi berikutnya dimulai.');
+        void updateSW(true).catch(() => {});
       },
       onRegisterError(err) {
         console.warn('Service worker registration notice:', err);

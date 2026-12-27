@@ -4489,7 +4489,7 @@ export default {
             commission_amount_rp: snapshot.commission_amount_rp,
             seller_net_amount_rp: snapshot.seller_net_amount_rp,
             payment_channel: methodRaw,
-            payment_ref_id: externalId || null,
+            payment_ref_id: externalId || '',
             ledger_status: 'NONE',
             status: initialStatus,
             paymentUrl: paymentUrl || '',

@@ -34,6 +34,10 @@ import { doc, setDoc, updateDoc } from 'firebase/firestore';
 import { db, auth } from '../../firebase';
 import { authFetch } from '../../utils/authFetch';
 import { handleFirestoreError, OperationType } from '../../utils/firebaseUtils';
+import {
+  buildValidatedMarketplaceOrderPayload,
+  validateMarketplaceOrderPayload,
+} from '../../utils/marketplaceOrderPayload';
 import { uploadMedia } from '../../utils/uploadUtils';
 import { useToast } from '../Toast';
 import { cn } from '../../lib/utils';
@@ -177,6 +181,7 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
   const [isUploadingProof, setIsUploadingProof] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [warningMsg, setWarningMsg] = useState<string | null>(null);
+  const [checkoutError, setCheckoutError] = useState<string | null>(null);
 
   const [paymentRef, setPaymentRef] = useState('');
   const [proofUrl, setProofUrl] = useState('');
@@ -292,6 +297,7 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
   useEffect(() => {
     if (!isOpen) return;
     setWarningMsg(null);
+    setCheckoutError(null);
     setPromoMessage(null);
     setShowAddMenuDrawer(false);
     setIsLpjReceiptOpen(false);
@@ -664,23 +670,37 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
 
   const handleCreateOrder = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!user || cart.length === 0 || !leadItem || isCreating) return;
+    if (cart.length === 0 || !leadItem || isCreating) return;
+
+    const failCheckout = (msg: string) => {
+      setCheckoutError(msg);
+      showToast(msg, 'error');
+    };
+
+    const activeUser = auth.currentUser;
+    if (!user || !activeUser) {
+      failCheckout(
+        'Sesi login Anda berakhir atau belum siap. Silakan muat ulang / login kembali sebelum checkout.'
+      );
+      return;
+    }
+
     const nameClean = buyerName.trim();
     const phoneClean = normalizeWhatsApp(buyerPhone);
 
     if (nameClean.length < 2 || phoneClean.length < 6 || phoneClean.length > 30) {
-      showToast('Nama lengkap dan nomor WhatsApp pembeli wajib diisi dengan benar.', 'error');
+      failCheckout('Nama lengkap dan nomor WhatsApp pembeli wajib diisi dengan benar.');
       return;
     }
     if (
       isDeliveryShippingMethod(shippingMethod) &&
       shippingAddress.trim().length < 5
     ) {
-      showToast('Mohon isi alamat lengkap pengiriman (minimal 5 karakter).', 'error');
+      failCheckout('Mohon isi alamat lengkap pengiriman (minimal 5 karakter).');
       return;
     }
     if (selectedMethod === 'cod' && storeSupportsCod === false) {
-      showToast('Toko ini belum mengaktifkan layanan COD.', 'error');
+      failCheckout('Toko ini belum mengaktifkan layanan COD.');
       return;
     }
     if (
@@ -688,28 +708,29 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
       Number(storeCodMaxAmount || 0) > 0 &&
       netSubtotalPreview > Number(storeCodMaxAmount)
     ) {
-      showToast(
-        `Nominal melebihi batas maksimal COD toko (${formatRupiah(Number(storeCodMaxAmount))}).`,
-        'error'
+      failCheckout(
+        `Nominal melebihi batas maksimal COD toko (${formatRupiah(Number(storeCodMaxAmount))}).`
       );
       return;
     }
     if (selectedMethod === 'cash_on_pickup' && !isPickupShippingMethod(shippingMethod)) {
-      showToast('Bayar Tunai saat Ambil hanya berlaku untuk pengambilan di Sekretariat/Toko.', 'error');
+      failCheckout('Bayar Tunai saat Ambil hanya berlaku untuk pengambilan di Sekretariat/Toko.');
       return;
     }
     if (selectedMethod === 'xendit' && !gatewayStatus.providers.xendit.configured) {
-      showToast('Gateway Xendit belum aktif di server. Pilih metode lain sementara.', 'error');
+      failCheckout('Gateway Xendit belum aktif di server. Pilih metode lain sementara.');
       return;
     }
     if (selectedMethod === 'xendit' && netSubtotalPreview < 1000) {
-      showToast('Pembayaran Xendit membutuhkan minimal nominal Rp 1.000.', 'error');
+      failCheckout('Pembayaran Xendit membutuhkan minimal nominal Rp 1.000.');
       return;
     }
 
     setIsCreating(true);
     setWarningMsg(null);
+    setCheckoutError(null);
     const orderId = generateOrderId();
+    let gwDraftCreated = false;
 
     const isSingleUndiscounted = cart.length === 1 && discountRp === 0;
     const firstEntry = cart[0];
@@ -774,6 +795,9 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
     const combinedNotes = cartNotesLines.join(' | ').slice(0, 600);
 
     try {
+      // Refresh ID token silently before backend + Firestore write to avoid stale auth state
+      await activeUser.getIdToken();
+
       // 1) Create transaction via server-side payment gateway endpoint
       const gwRes = await authFetch('/api/marketplace/payment/create', {
         method: 'POST',
@@ -790,7 +814,7 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
           shippingFee: 0,
           method: selectedMethod,
           buyerName: nameClean,
-          buyerEmail: user.email || '',
+          buyerEmail: activeUser.email || user.email || '',
           buyerPhone: phoneClean,
           ...(cart.length > 1 || discountRp > 0
             ? {
@@ -811,9 +835,10 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
       });
       const gwData = await gwRes.json().catch(() => ({}));
       if (!gwRes.ok || !gwData.ok) {
-        showToast(gwData.error || 'Gagal membuat transaksi pembayaran.', 'error');
+        failCheckout(gwData.error || 'Gagal membuat transaksi pembayaran.');
         return;
       }
+      gwDraftCreated = true;
 
       if (gwData.warning) {
         setWarningMsg(String(gwData.warning));
@@ -832,7 +857,10 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
         : '';
 
       if ((gwData.provider === 'xendit' || gwData.provider === 'midtrans') && !verifiedPaymentUrl) {
-        showToast('Tautan pembayaran resmi tidak valid (harus HTTPS).', 'error');
+        authFetch(`/api/marketplace/payment/cancel/${encodeURIComponent(orderId)}`, {
+          method: 'POST',
+        }).catch(() => {});
+        failCheckout('Tautan pembayaran resmi tidak valid (harus HTTPS).');
         return;
       }
 
@@ -846,7 +874,6 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
           ? resolvedStoreLogoUrl
           : '';
 
-      const nowIso = new Date().toISOString();
       const expectedSubtotal = Math.max(0, safeOrderUnitPrice * safeOrderQuantity);
       const rawServerSubtotal = Math.max(0, Math.round(Number(gwData.subtotal ?? expectedSubtotal)));
       const safeSubtotal =
@@ -857,149 +884,115 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
         Math.min(999, Math.round(Number(gwData.uniqueCode ?? 0)))
       );
       const safeGatewayFee = Math.max(0, Math.round(Number(gwData.gateway_fee_rp ?? 0)));
-      const safeTotalAmount =
-        safeSubtotal + safeShippingFee + safeUniqueCode + safeGatewayFee;
-      const safeCommissionPct = Math.max(
-        0,
-        Math.min(25, Number(gwData.commission_percent_snapshot ?? 0) || 0)
-      );
-      const safeCommissionRp = Math.max(
-        0,
-        Math.min(safeSubtotal, Math.round(Number(gwData.commission_amount_rp ?? 0) || 0))
-      );
-      const safeSellerNetRp = Math.max(
-        0,
-        Math.min(
-          safeSubtotal,
-          Math.round(Number(gwData.seller_net_amount_rp ?? safeSubtotal) || 0)
-        )
-      );
-      const allowedTiers = ['PC', 'PAC', 'PK', 'PR'] as const;
-      const rawTier = String(gwData.unit_tier || leadItem.tingkat || 'PAC').toUpperCase();
-      const safeUnitTier = (allowedTiers as readonly string[]).includes(rawTier)
-        ? (rawTier as (typeof allowedTiers)[number])
-        : 'PAC';
-      const allowedLedger = ['NONE', 'HELD', 'POSTED', 'REVERSED'] as const;
-      const rawLedger = String(gwData.ledger_status || 'NONE').toUpperCase();
-      const safeLedgerStatus = (allowedLedger as readonly string[]).includes(rawLedger)
-        ? (rawLedger as (typeof allowedLedger)[number])
-        : 'NONE';
 
-      // Note: discountAmountRp is intentionally omitted when gwData.subtotal is already net
-      // discounted so Firestore's strict totalAmount arithmetic rule remains 100% consistent.
-      const orderPayload: Omit<MarketplaceOrder, 'id'> = {
+      const orderPayload = buildValidatedMarketplaceOrderPayload({
         orderId,
         itemId: safeItemId,
         itemTitle: safeItemTitle,
         itemImageUrl: safeThumb,
-        ...(cart.length === 1 && firstEntry.variant
-          ? { variantName: firstEntry.variant.name.slice(0, 80) }
-          : {}),
+        variantName: cart.length === 1 && firstEntry.variant ? firstEntry.variant.name : undefined,
         sellerUid: safeSellerUid,
         sellerName: safeSellerName,
         sellerPimpinan: safeSellerPimpinan,
         sellerWhatsapp: safeSellerWhatsapp,
-        ...(resolvedStoreId ? { storeId: resolvedStoreId.slice(0, 80) } : {}),
-        ...(resolvedStoreName ? { storeName: resolvedStoreName.slice(0, 140) } : {}),
-        ...(safeStoreLogoUrl ? { storeLogoUrl: safeStoreLogoUrl } : {}),
-        ...(resolvedCommissionOrigin
-          ? { commissionOrigin: resolvedCommissionOrigin.slice(0, 180) }
-          : {}),
-        ...(shippingMethod === 'Ambil di Sekretariat' && poBatchSlot
-          ? { poBatchSlot: poBatchSlot.slice(0, 120) }
-          : {}),
-        ...(appliedPromo && promoEval.eligible && appliedPromo.code
-          ? { promoCode: appliedPromo.code.slice(0, 40) }
-          : {}),
-        buyerUid: user.uid,
-        buyerName: nameClean.slice(0, 140),
-        buyerEmail: (user.email || '').slice(0, 160),
-        buyerPhone: phoneClean.slice(0, 30),
+        storeId: resolvedStoreId || undefined,
+        storeName: resolvedStoreName || undefined,
+        storeLogoUrl: safeStoreLogoUrl || undefined,
+        commissionOrigin: resolvedCommissionOrigin || undefined,
+        poBatchSlot:
+          shippingMethod === 'Ambil di Sekretariat' && poBatchSlot ? poBatchSlot : undefined,
+        promoCode:
+          appliedPromo && promoEval.eligible && appliedPromo.code ? appliedPromo.code : undefined,
+        buyerUid: activeUser.uid,
+        buyerName: nameClean,
+        buyerEmail: activeUser.email || user.email || '',
+        buyerPhone: phoneClean,
         shippingMethod,
-        shippingAddress: shippingAddress.trim().slice(0, 500),
-        ...(isDeliveryShippingMethod(shippingMethod) && locationLandmark.trim()
-          ? { locationLandmark: locationLandmark.trim().slice(0, 400) }
-          : {}),
-        ...(isDeliveryShippingMethod(shippingMethod) && courierNote.trim()
-          ? { courierNote: courierNote.trim().slice(0, 400) }
-          : {}),
-        ...(isDeliveryShippingMethod(shippingMethod)
-          ? {
-              deliveryScheduleType,
-              ...(deliveryScheduleType === 'po_schedule' && deliveryDate
-                ? { deliveryDate: deliveryDate.slice(0, 40) }
-                : {}),
-              ...(deliveryScheduleType === 'po_schedule' && deliveryTimeSlot
-                ? { deliveryTimeSlot: deliveryTimeSlot.slice(0, 80) }
-                : {}),
-            }
-          : {}),
+        shippingAddress: shippingAddress.trim(),
+        locationLandmark: isDeliveryShippingMethod(shippingMethod)
+          ? locationLandmark.trim()
+          : undefined,
+        courierNote: isDeliveryShippingMethod(shippingMethod) ? courierNote.trim() : undefined,
+        deliveryScheduleType: isDeliveryShippingMethod(shippingMethod)
+          ? deliveryScheduleType
+          : undefined,
+        deliveryDate:
+          isDeliveryShippingMethod(shippingMethod) && deliveryScheduleType === 'po_schedule'
+            ? deliveryDate
+            : undefined,
+        deliveryTimeSlot:
+          isDeliveryShippingMethod(shippingMethod) && deliveryScheduleType === 'po_schedule'
+            ? deliveryTimeSlot
+            : undefined,
         notes: combinedNotes,
         unitPrice: safeOrderUnitPrice,
         quantity: safeOrderQuantity,
         subtotal: safeSubtotal,
         shippingFee: safeShippingFee,
         uniqueCode: safeUniqueCode,
-        totalAmount: safeTotalAmount,
+        gatewayFeeRp: safeGatewayFee,
         paymentMethod: selectedMethod,
         paymentProvider:
           gwData.provider === 'xendit' || gwData.provider === 'midtrans'
             ? gwData.provider
             : 'manual',
         paymentUrl: verifiedPaymentUrl,
-        status: 'menunggu_pembayaran',
         expiresAt: gwData.expiresAt || new Date(Date.now() + 86400000).toISOString(),
-        unit_tier: safeUnitTier,
-        subtotal_amount_rp: Math.max(
-          0,
-          Math.round(Number(gwData.subtotal_amount_rp ?? safeSubtotal))
-        ),
-        shipping_amount_rp: Math.max(
-          0,
-          Math.round(Number(gwData.shipping_amount_rp ?? safeShippingFee))
-        ),
-        gateway_fee_rp: safeGatewayFee,
-        gross_amount_rp: Math.max(
-          0,
-          Math.round(Number(gwData.gross_amount_rp ?? safeTotalAmount))
-        ),
-        commission_percent_snapshot: safeCommissionPct,
-        commission_amount_rp: safeCommissionRp,
-        seller_net_amount_rp: safeSellerNetRp,
-        payment_channel: String(gwData.payment_channel || selectedMethod).slice(0, 80),
-        ...(gwData.payment_ref_id ? { payment_ref_id: String(gwData.payment_ref_id).slice(0, 160) } : {}),
-        ledger_status: safeLedgerStatus,
-        createdAt: nowIso,
-        updatedAt: nowIso,
-      };
+        unitTier: gwData.unit_tier || leadItem.tingkat || 'PAC',
+        commissionPercentSnapshot: Number(gwData.commission_percent_snapshot ?? 0) || 0,
+        commissionAmountRp: Number(gwData.commission_amount_rp ?? 0) || 0,
+        sellerNetAmountRp: Number(gwData.seller_net_amount_rp ?? safeSubtotal) || 0,
+        paymentChannel: String(gwData.payment_channel || selectedMethod),
+        paymentRefId: gwData.payment_ref_id ? String(gwData.payment_ref_id) : undefined,
+        ledgerStatus: gwData.ledger_status || 'NONE',
+      });
+
+      const validation = validateMarketplaceOrderPayload(orderPayload as Record<string, any>);
+      if ('reason' in validation) {
+        authFetch(`/api/marketplace/payment/cancel/${encodeURIComponent(orderId)}`, {
+          method: 'POST',
+        }).catch(() => {});
+        failCheckout(`Data pesanan belum valid (${validation.reason}). Periksa formulir lalu coba lagi.`);
+        return;
+      }
 
       // 2) Persist order to Firestore for buyer & seller history
       await setDoc(doc(db, 'marketplace_orders', orderId), orderPayload);
 
       const fullOrder: MarketplaceOrder = { id: orderId, ...orderPayload };
       setActiveOrder(fullOrder);
+      setCheckoutError(null);
       setStep('invoice');
       onCartChanged?.([]);
       onOrderCreated?.(fullOrder);
       showToast('Pesanan berhasil dibuat. Silakan selesaikan pembayaran.', 'success');
     } catch (error) {
+      if (gwDraftCreated) {
+        authFetch(`/api/marketplace/payment/cancel/${encodeURIComponent(orderId)}`, {
+          method: 'POST',
+        }).catch(() => {});
+      }
       try {
         handleFirestoreError(error, OperationType.CREATE, `marketplace_orders/${orderId}`, auth);
       } catch (formatted: any) {
-        let msg = 'Gagal menyimpan pesanan.';
+        let msg = 'Gagal menyimpan pesanan. Periksa koneksi Anda lalu coba kembali.';
         try {
           const parsed = JSON.parse(formatted.message);
-          if (parsed.error && String(parsed.error).toLowerCase().includes('permission')) {
-            msg = !auth.currentUser
-              ? 'Sesi login Anda berakhir. Silakan login kembali lalu ulangi checkout.'
-              : 'Pesanan gagal disimpan karena izin atau validasi data pesanan ditolak. Muat ulang halaman lalu coba kembali.';
+          const errStr = String(parsed.error || '').toLowerCase();
+          if (errStr.includes('unauthenticated') || !auth.currentUser) {
+            msg = 'Sesi login Anda berakhir. Silakan muat ulang / login kembali lalu ulangi checkout.';
+          } else if (errStr.includes('permission')) {
+            msg =
+              'Pesanan ditolak oleh sistem keamanan/izin basis data. Pastikan data pembeli terisi benar atau muat ulang aplikasi lalu coba kembali.';
+          } else if (errStr.includes('unavailable') || errStr.includes('network')) {
+            msg = 'Koneksi ke server sedang terganggu. Periksa internet Anda lalu coba kembali.';
           } else if (parsed.userFriendlyMessage) {
             msg = parsed.userFriendlyMessage;
           }
         } catch {
           // keep fallback
         }
-        showToast(msg, 'error');
+        failCheckout(msg);
       }
     } finally {
       setIsCreating(false);
@@ -1068,13 +1061,16 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
         return;
       }
       if (!gwRes.ok && gwRes.status !== 404) {
-        showToast(gwData.error || 'Pembatalan ditolak oleh server pembayaran.', 'error');
+        const msg = gwData.error || 'Pembatalan ditolak oleh server pembayaran.';
+        setCheckoutError(msg);
+        showToast(msg, 'error');
         return;
       }
       const orderDocId = activeOrder.id || activeOrder.orderId;
       const patch = { status: 'dibatalkan' as const, updatedAt: new Date().toISOString() };
       await updateDoc(doc(db, 'marketplace_orders', orderDocId), patch);
       setActiveOrder((prev) => (prev ? { ...prev, ...patch } : prev));
+      setCheckoutError(null);
       onOrderUpdated?.(activeOrder.orderId, patch);
       showToast('Tagihan berhasil dibatalkan.', 'success');
     } catch (error) {
@@ -1093,6 +1089,7 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
         } catch {
           // Keep default fallback
         }
+        setCheckoutError(msg);
         showToast(msg, 'error');
       }
     } finally {
@@ -1119,12 +1116,15 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
   const handleSubmitConfirmation = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeOrder || !user || isConfirming) return;
+    setCheckoutError(null);
     if (activeOrder.paymentProvider === 'xendit' || activeOrder.paymentProvider === 'midtrans') {
       showToast('Pembayaran gateway diverifikasi otomatis oleh sistem.', 'info');
       return;
     }
     if (isOrderExpired(activeOrder)) {
-      showToast('Waktu pembayaran sudah kedaluwarsa. Silakan buat pesanan baru.', 'error');
+      const msg = 'Waktu pembayaran sudah kedaluwarsa. Silakan buat pesanan baru.';
+      setCheckoutError(msg);
+      showToast(msg, 'error');
       return;
     }
 
@@ -1137,11 +1137,15 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
         ? trimmedProof.slice(0, 1000)
         : '';
     if (trimmedProof && !cleanProofUrl) {
-      showToast('URL bukti transfer harus diawali https:// atau hasil unggah foto.', 'error');
+      const msg = 'URL bukti transfer harus diawali https:// atau hasil unggah foto.';
+      setCheckoutError(msg);
+      showToast(msg, 'error');
       return;
     }
     if (trimmedRef.length < 4 && !cleanProofUrl) {
-      showToast('Wajib isi nomor referensi (min. 4 karakter) atau unggah foto bukti pembayaran.', 'error');
+      const msg = 'Wajib isi nomor referensi (min. 4 karakter) atau unggah foto bukti pembayaran.';
+      setCheckoutError(msg);
+      showToast(msg, 'error');
       return;
     }
 
@@ -1158,6 +1162,7 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
       const orderDocId = activeOrder.id || activeOrder.orderId;
       await updateDoc(doc(db, 'marketplace_orders', orderDocId), patch);
       setActiveOrder((prev) => (prev ? { ...prev, ...patch } : prev));
+      setCheckoutError(null);
       onOrderUpdated?.(activeOrder.orderId, patch);
       showToast('Konfirmasi pembayaran dikirim. Menunggu verifikasi penjual.', 'success');
     } catch (error) {
@@ -1176,6 +1181,7 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
         } catch {
           // Keep default fallback
         }
+        setCheckoutError(msg);
         showToast(msg, 'error');
       }
     } finally {
@@ -1644,6 +1650,7 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
                       key={opt.id}
                       onClick={() => {
                         setShippingMethod(opt.id);
+                        setCheckoutError(null);
                         if (selectedMethod === 'cash_on_pickup' && !isPickupShippingMethod(opt.id)) {
                           setSelectedMethod('qris');
                         }
@@ -1844,7 +1851,12 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
                       type="button"
                       key={m.id}
                       disabled={m.disabled}
-                      onClick={() => !m.disabled && setSelectedMethod(m.id)}
+                      onClick={() => {
+                        if (!m.disabled) {
+                          setSelectedMethod(m.id);
+                          setCheckoutError(null);
+                        }
+                      }}
                       className={cn(
                         'p-3 rounded-xl border text-left transition-all flex items-start gap-2.5',
                         m.disabled
@@ -1952,6 +1964,16 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
                 </span>
               </div>
             </div>
+
+            {checkoutError && (
+              <div
+                role="alert"
+                className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-600 dark:text-rose-400 flex items-start gap-2 text-xs font-medium"
+              >
+                <AlertCircle size={15} className="shrink-0 mt-0.5" />
+                <span>{checkoutError}</span>
+              </div>
+            )}
 
             <div className="flex flex-wrap justify-between items-center gap-2">
               {resolvedSellerWa ? (
@@ -2086,6 +2108,16 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
               <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/25 text-amber-700 dark:text-amber-300 flex items-start gap-2">
                 <AlertCircle size={15} className="shrink-0 mt-0.5" />
                 <span>{warningMsg}</span>
+              </div>
+            )}
+
+            {checkoutError && (
+              <div
+                role="alert"
+                className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-600 dark:text-rose-400 flex items-start gap-2 text-xs font-medium"
+              >
+                <AlertCircle size={15} className="shrink-0 mt-0.5" />
+                <span>{checkoutError}</span>
               </div>
             )}
 
