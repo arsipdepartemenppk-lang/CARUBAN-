@@ -1,12 +1,15 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowDownLeft,
+  ArrowRight,
   ArrowUpRight,
   Clock,
   Download,
   ExternalLink,
+  FileCheck2,
   History,
   Image as ImageIcon,
+  MapPin,
   Printer,
   Receipt,
   RotateCcw,
@@ -27,9 +30,11 @@ import { cn } from '../../lib/utils';
 import { useToast } from '../Toast';
 import { StoreLogoAvatar } from './StoreLogoAvatar';
 import { MarketplaceLpjReceiptModal } from './MarketplaceLpjReceiptModal';
+import { MarketplaceOrderFlowTimeline } from './MarketplaceOrderFlowTimeline';
 import {
   formatOrderDate,
   formatRupiah,
+  getShippingLocationMeta,
   ORDER_STATUS_META,
   PAYMENT_METHOD_LABELS,
   type MarketplaceOrder,
@@ -44,6 +49,7 @@ interface MarketplaceTransactionHistoryPanelProps {
   canSell: boolean;
   isAdmin: boolean;
   onOpenInvoice: (order: MarketplaceOrder) => void;
+  onSwitchToIncoming?: () => void;
 }
 
 const DEFAULT_FILTERS: TransactionHistoryFilters = {
@@ -65,6 +71,7 @@ export const MarketplaceTransactionHistoryPanel: React.FC<
   canSell,
   isAdmin,
   onOpenInvoice,
+  onSwitchToIncoming,
 }) => {
   const { showToast } = useToast();
   const [filters, setFilters] = useState<TransactionHistoryFilters>(DEFAULT_FILTERS);
@@ -98,6 +105,11 @@ export const MarketplaceTransactionHistoryPanel: React.FC<
   const summary = useMemo(
     () => summarizeTransactionHistory(filteredRows),
     [filteredRows]
+  );
+
+  const waitingVerificationRows = useMemo(
+    () => allRows.filter((r) => r.displayStatus === 'menunggu_verifikasi'),
+    [allRows]
   );
 
   const hasActiveFilters =
@@ -161,6 +173,56 @@ export const MarketplaceTransactionHistoryPanel: React.FC<
           <span>Ekspor CSV</span>
         </button>
       </div>
+
+      {/* Live Highlight Banner for Submitted Payment Proofs */}
+      {waitingVerificationRows.length > 0 && (
+        <div className="p-3.5 rounded-2xl bg-sky-500/10 border border-sky-500/35 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <div className="flex items-start gap-2.5 min-w-0">
+            <div className="w-8 h-8 rounded-xl bg-sky-500/20 text-sky-600 dark:text-sky-400 flex items-center justify-center shrink-0">
+              <FileCheck2 size={16} />
+            </div>
+            <div className="min-w-0">
+              <p className="text-xs font-black text-sky-700 dark:text-sky-300">
+                Notifikasi Alur &amp; Bukti Terbaru ({waitingVerificationRows.length} Menunggu Verifikasi)
+              </p>
+              <p className="text-[11px] text-[var(--text-main)] truncate">
+                Bukti terbaru: {waitingVerificationRows[0].order.orderId} ·{' '}
+                {waitingVerificationRows[0].order.itemTitle}
+                {waitingVerificationRows[0].order.proofSubmittedAt
+                  ? ` (${formatOrderDate(waitingVerificationRows[0].order.proofSubmittedAt)})`
+                  : ''}
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0 flex-wrap">
+            <button
+              type="button"
+              onClick={() =>
+                setFilters((prev) => ({
+                  ...prev,
+                  status: 'pending',
+                  search: waitingVerificationRows[0].order.orderId,
+                }))
+              }
+              className="h-8 px-3 rounded-xl bg-[var(--bg-card)] border border-sky-500/35 text-sky-700 dark:text-sky-300 text-[11px] font-bold cursor-pointer hover:bg-sky-500/10"
+            >
+              Lihat Menunggu Verifikasi
+            </button>
+            {(canSell || isAdmin) &&
+              waitingVerificationRows.some((r) => r.direction === 'seller') &&
+              onSwitchToIncoming && (
+                <button
+                  type="button"
+                  onClick={onSwitchToIncoming}
+                  className="h-8 px-3 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <span>Proses di Pesanan Masuk</span>
+                  <ArrowRight size={12} />
+                </button>
+              )}
+          </div>
+        </div>
+      )}
 
       {/* KPI Summary Cards */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
@@ -355,129 +417,161 @@ export const MarketplaceTransactionHistoryPanel: React.FC<
             const meta = ORDER_STATUS_META[displayStatus];
             const safeProof = getSafeProofUrl(order.proofUrl);
             const isSellerRow = direction === 'seller';
+            const locMeta = getShippingLocationMeta(order.shippingMethod);
 
             return (
               <div
                 key={`${order.orderId}-${direction}`}
-                className="bg-[var(--bg-card)] border border-[var(--border-main)] rounded-2xl p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                className={cn(
+                  'bg-[var(--bg-card)] border rounded-2xl p-3.5 sm:p-4 space-y-3',
+                  displayStatus === 'menunggu_verifikasi'
+                    ? 'border-sky-500/45 ring-1 ring-sky-500/20'
+                    : 'border-[var(--border-main)]'
+                )}
               >
-                <div className="flex items-start gap-3 min-w-0 flex-1">
-                  <StoreLogoAvatar
-                    logoUrl={order.storeLogoUrl}
-                    storeName={storeLabel}
-                    size="sm"
-                    rounded="squircle"
-                  />
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-start gap-3 min-w-0 flex-1">
+                    <StoreLogoAvatar
+                      logoUrl={order.storeLogoUrl}
+                      storeName={storeLabel}
+                      size="sm"
+                      rounded="squircle"
+                    />
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span
+                          className={cn(
+                            'inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-bold border',
+                            isSellerRow
+                              ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-600 dark:text-emerald-400'
+                              : 'bg-sky-500/10 border-sky-500/25 text-sky-600 dark:text-sky-400'
+                          )}
+                        >
+                          {isSellerRow ? (
+                            <ArrowDownLeft size={10} />
+                          ) : (
+                            <ArrowUpRight size={10} />
+                          )}
+                          {isSellerRow ? 'Penjualan' : 'Pembelian'}
+                        </span>
+                        <span className="font-mono text-[11px] font-black text-[var(--text-main)]">
+                          {order.orderId}
+                        </span>
+                        <span
+                          className={cn(
+                            'px-1.5 py-0.5 rounded-md border text-[10px] font-bold',
+                            meta.className
+                          )}
+                        >
+                          {meta.label}
+                        </span>
+                        {displayStatus === 'menunggu_verifikasi' && (
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-sky-500/15 border border-sky-500/35 text-sky-700 dark:text-sky-300 text-[10px] font-bold">
+                            <FileCheck2 size={10} /> Bukti Baru Masuk
+                          </span>
+                        )}
+                      </div>
+
+                      <p className="text-xs sm:text-sm font-bold text-[var(--text-main)] truncate">
+                        {order.itemTitle}
+                        {order.variantName ? ` (${order.variantName})` : ''}
+                        <span className="font-normal text-[var(--text-muted)]">
+                          {' '}
+                          × {order.quantity}
+                        </span>
+                      </p>
+
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-[var(--text-muted)]">
+                        <span className="inline-flex items-center gap-1">
+                          <Clock size={11} />
+                          {formatOrderDate(order.createdAt)}
+                        </span>
+                        <span>·</span>
+                        <span className="truncate max-w-[180px]">
+                          {isSellerRow ? `Pembeli: ${counterpartyLabel}` : storeLabel}
+                        </span>
+                        <span>·</span>
+                        <span>
+                          {PAYMENT_METHOD_LABELS[order.paymentMethod]}
+                          {order.paymentChannel ? ` (${order.paymentChannel})` : ''}
+                        </span>
+                        {order.paymentRef && (
+                          <>
+                            <span>·</span>
+                            <span className="font-mono text-[10px]">
+                              Ref: {order.paymentRef}
+                            </span>
+                          </>
+                        )}
+                      </div>
+
+                      {order.shippingAddress && (
+                        <p className="text-[11px] text-[var(--text-muted)] flex items-start gap-1">
+                          <MapPin size={11} className="text-emerald-500 shrink-0 mt-0.5" />
+                          <span className="truncate">
+                            <strong className="text-[var(--text-main)]">{locMeta.shortTag}:</strong>{' '}
+                            {order.shippingAddress}
+                          </span>
+                        </p>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex sm:flex-col items-center sm:items-end justify-between gap-2 pt-2 sm:pt-0 border-t sm:border-t-0 border-[var(--border-main)] shrink-0">
+                    <div className="sm:text-right">
+                      <p
                         className={cn(
-                          'inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-bold border',
+                          'text-sm sm:text-base font-black tabular-nums',
                           isSellerRow
-                            ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-600 dark:text-emerald-400'
-                            : 'bg-sky-500/10 border-sky-500/25 text-sky-600 dark:text-sky-400'
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : 'text-[var(--text-main)]'
                         )}
                       >
-                        {isSellerRow ? (
-                          <ArrowDownLeft size={10} />
-                        ) : (
-                          <ArrowUpRight size={10} />
-                        )}
-                        {isSellerRow ? 'Penjualan' : 'Pembelian'}
-                      </span>
-                      <span className="font-mono text-[11px] font-black text-[var(--text-main)]">
-                        {order.orderId}
-                      </span>
-                      <span
-                        className={cn(
-                          'px-1.5 py-0.5 rounded-md border text-[10px] font-bold',
-                          meta.className
-                        )}
-                      >
-                        {meta.label}
-                      </span>
+                        {isSellerRow ? '+' : '-'}
+                        {formatRupiah(row.effectiveAmountRp)}
+                      </p>
+                      {isSellerRow && Number(order.seller_net_amount_rp) > 0 && (
+                        <p className="text-[10px] text-[var(--text-muted)] tabular-nums">
+                          Bersih: {formatRupiah(Number(order.seller_net_amount_rp))}
+                        </p>
+                      )}
                     </div>
 
-                    <p className="text-xs sm:text-sm font-bold text-[var(--text-main)] truncate">
-                      {order.itemTitle}
-                      {order.variantName ? ` (${order.variantName})` : ''}
-                      <span className="font-normal text-[var(--text-muted)]">
-                        {' '}
-                        × {order.quantity}
-                      </span>
-                    </p>
-
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-[var(--text-muted)]">
-                      <span className="inline-flex items-center gap-1">
-                        <Clock size={11} />
-                        {formatOrderDate(order.createdAt)}
-                      </span>
-                      <span>·</span>
-                      <span className="truncate max-w-[180px]">
-                        {isSellerRow ? `Pembeli: ${counterpartyLabel}` : storeLabel}
-                      </span>
-                      <span>·</span>
-                      <span>
-                        {PAYMENT_METHOD_LABELS[order.paymentMethod]}
-                        {order.paymentChannel ? ` (${order.paymentChannel})` : ''}
-                      </span>
-                      {order.paymentRef && (
-                        <>
-                          <span>·</span>
-                          <span className="font-mono text-[10px]">
-                            Ref: {order.paymentRef}
-                          </span>
-                        </>
+                    <div className="flex items-center gap-1.5 flex-wrap justify-end">
+                      {safeProof && (
+                        <button
+                          type="button"
+                          onClick={() => setLightboxProofUrl(safeProof)}
+                          className="h-7 px-2.5 rounded-lg bg-sky-500/10 border border-sky-500/25 text-sky-600 dark:text-sky-400 text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <ImageIcon size={11} /> Bukti
+                        </button>
                       )}
+                      <button
+                        type="button"
+                        onClick={() => setLpjOrder(order)}
+                        className="h-7 px-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/25 text-emerald-600 dark:text-emerald-400 text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Printer size={11} /> LPJ
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onOpenInvoice(order)}
+                        className="h-7 px-2.5 rounded-lg bg-[var(--bg-app)] border border-[var(--border-main)] hover:border-emerald-500/40 text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Receipt size={11} /> Invoice
+                      </button>
                     </div>
                   </div>
                 </div>
 
-                <div className="flex sm:flex-col items-center sm:items-end justify-between gap-2 pt-2 sm:pt-0 border-t sm:border-t-0 border-[var(--border-main)] shrink-0">
-                  <div className="sm:text-right">
-                    <p
-                      className={cn(
-                        'text-sm sm:text-base font-black tabular-nums',
-                        isSellerRow
-                          ? 'text-emerald-600 dark:text-emerald-400'
-                          : 'text-[var(--text-main)]'
-                      )}
-                    >
-                      {isSellerRow ? '+' : '-'}
-                      {formatRupiah(row.effectiveAmountRp)}
-                    </p>
-                    {isSellerRow && Number(order.seller_net_amount_rp) > 0 && (
-                      <p className="text-[10px] text-[var(--text-muted)] tabular-nums">
-                        Bersih: {formatRupiah(Number(order.seller_net_amount_rp))}
-                      </p>
-                    )}
-                  </div>
-
-                  <div className="flex items-center gap-1.5 flex-wrap justify-end">
-                    {safeProof && (
-                      <button
-                        type="button"
-                        onClick={() => setLightboxProofUrl(safeProof)}
-                        className="h-7 px-2.5 rounded-lg bg-sky-500/10 border border-sky-500/25 text-sky-600 dark:text-sky-400 text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer"
-                      >
-                        <ImageIcon size={11} /> Bukti
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => setLpjOrder(order)}
-                      className="h-7 px-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/25 text-emerald-600 dark:text-emerald-400 text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer"
-                    >
-                      <Printer size={11} /> LPJ
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onOpenInvoice(order)}
-                      className="h-7 px-2.5 rounded-lg bg-[var(--bg-app)] border border-[var(--border-main)] hover:border-emerald-500/40 text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer"
-                    >
-                      <Receipt size={11} /> Invoice
-                    </button>
-                  </div>
+                {/* Live Transaction Flow Timeline */}
+                <div className="pt-2 border-t border-[var(--border-main)]">
+                  <MarketplaceOrderFlowTimeline
+                    order={order}
+                    displayStatus={displayStatus}
+                    compact
+                  />
                 </div>
               </div>
             );

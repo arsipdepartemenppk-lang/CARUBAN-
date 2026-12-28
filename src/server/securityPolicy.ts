@@ -31,9 +31,9 @@ export function isCorsOriginAllowed(
     }
 
     if (
-      host.endsWith('.run.app') ||
       host === 'aistudio.google.com' ||
-      host.endsWith('.aistudio.google.com')
+      host.endsWith('.aistudio.google.com') ||
+      ((host.startsWith('ais-dev-') || host.startsWith('ais-pre-')) && host.endsWith('.run.app'))
     ) {
       return true;
     }

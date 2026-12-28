@@ -31,6 +31,10 @@ import {
   RefreshCw,
   Loader2,
   History,
+  Bell,
+  Volume2,
+  VolumeX,
+  ScanLine,
 } from 'lucide-react';
 import {
   collection,
@@ -58,6 +62,19 @@ import { MarketplaceStoreFormModal } from '../components/marketplace/Marketplace
 import { MarketplaceProductEditModal } from '../components/marketplace/MarketplaceProductEditModal';
 import { MarketplaceCashAndWalletPanel } from '../components/marketplace/MarketplaceCashAndWalletPanel';
 import { MarketplaceTransactionHistoryPanel } from '../components/marketplace/MarketplaceTransactionHistoryPanel';
+import { MarketplaceQrisScannerModal } from '../components/marketplace/MarketplaceQrisScannerModal';
+import {
+  detectMarketplaceOrderEvents,
+  getMarketplaceSoundEnabled,
+  playMarketplaceSound,
+  setMarketplaceSoundEnabled,
+  toOrderSnapshotMap,
+  unlockMarketplaceAudio,
+  type MarketplaceBubbleAlert,
+  type MarketplaceBubbleTone,
+  type MarketplaceSoundKind,
+  type TrackedOrderSnapshot,
+} from '../utils/marketplaceAudioNotifications';
 import { getProductFormCopy } from '../utils/marketplaceProductForm';
 import {
   MarketplaceImage,
@@ -238,6 +255,20 @@ export default function MarketplacePimpinan() {
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [pendingDeepLinkNotice, setPendingDeepLinkNotice] = useState<string | null>(null);
 
+  // Audio & Bubble Notifications + Quick QRIS Scan State
+  const [soundEnabled, setSoundEnabled] = useState<boolean>(() => getMarketplaceSoundEnabled());
+  const [marketplaceAlerts, setMarketplaceAlerts] = useState<MarketplaceBubbleAlert[]>([]);
+  const [activeBubble, setActiveBubble] = useState<MarketplaceBubbleAlert | null>(null);
+  const [isNotifPopoverOpen, setIsNotifPopoverOpen] = useState(false);
+  const [isHeaderQrisOpen, setIsHeaderQrisOpen] = useState(false);
+  const initializedMyOrdersRef = React.useRef(false);
+  const initializedIncomingOrdersRef = React.useRef(false);
+  const prevOrdersSnapRef = React.useRef<Record<string, TrackedOrderSnapshot>>({});
+  const bubbleTimerRef = React.useRef<number | null>(null);
+  const seenAlertKeysRef = React.useRef<Set<string>>(new Set());
+  const recentSemanticAlertsRef = React.useRef<Map<string, number>>(new Map());
+  const notifPopoverRef = React.useRef<HTMLDivElement | null>(null);
+
   const reloadStores = React.useCallback(async () => {
     if (!user) return;
     try {
@@ -320,36 +351,62 @@ export default function MarketplacePimpinan() {
     };
   }, [user]);
 
-  // Buyer orders listener
+  // Buyer orders listener (ordered newest-first with graceful fallback if composite index is still building)
   useEffect(() => {
     if (!user) {
       setMyOrders([]);
       return;
     }
     setMyOrdersLoading(true);
-    const q = query(
-      collection(db, 'marketplace_orders'),
-      where('buyerUid', '==', user.uid),
-      limit(100)
-    );
-    const unsub = onSnapshot(
-      q,
-      (snap) => {
-        const rows: MarketplaceOrder[] = snap.docs
-          .map((d) => ({
-            id: d.id,
-            ...(d.data() as Omit<MarketplaceOrder, 'id'>),
-          }))
-          .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
-        setMyOrders(rows);
-        setMyOrdersLoading(false);
-      },
-      (err) => {
+    let active = true;
+    let activeUnsub: (() => void) | null = null;
+    let usedFallback = false;
+
+    const handleSnap = (snap: any) => {
+      if (!active) return;
+      const rows: MarketplaceOrder[] = snap.docs
+        .map((d: any) => ({
+          id: d.id,
+          ...(d.data() as Omit<MarketplaceOrder, 'id'>),
+        }))
+        .sort((a: MarketplaceOrder, b: MarketplaceOrder) =>
+          (b.createdAt || '').localeCompare(a.createdAt || '')
+        );
+      setMyOrders(rows);
+      setMyOrdersLoading(false);
+    };
+
+    const attachBuyerListener = (withOrderBy: boolean) => {
+      const q = withOrderBy
+        ? query(
+            collection(db, 'marketplace_orders'),
+            where('buyerUid', '==', user.uid),
+            orderBy('createdAt', 'desc'),
+            limit(100)
+          )
+        : query(
+            collection(db, 'marketplace_orders'),
+            where('buyerUid', '==', user.uid),
+            limit(100)
+          );
+      activeUnsub = onSnapshot(q, handleSnap, (err: any) => {
+        if (!active) return;
+        if (withOrderBy && !usedFallback && err?.code === 'failed-precondition') {
+          usedFallback = true;
+          activeUnsub?.();
+          attachBuyerListener(false);
+          return;
+        }
         console.warn('Buyer orders listener notice:', err);
         setMyOrdersLoading(false);
-      }
-    );
-    return () => unsub();
+      });
+    };
+
+    attachBuyerListener(true);
+    return () => {
+      active = false;
+      activeUnsub?.();
+    };
   }, [user]);
 
   // Seller / Developer incoming orders listener (non-developer admin only sees own store orders)
@@ -359,31 +416,57 @@ export default function MarketplacePimpinan() {
       return;
     }
     setIncomingOrdersLoading(true);
-    const q = isDeveloper
-      ? query(collection(db, 'marketplace_orders'), limit(150))
-      : query(
-          collection(db, 'marketplace_orders'),
-          where('sellerUid', '==', user.uid),
-          limit(150)
+    let active = true;
+    let activeUnsub: (() => void) | null = null;
+    let usedFallback = false;
+
+    const handleSnap = (snap: any) => {
+      if (!active) return;
+      const rows: MarketplaceOrder[] = snap.docs
+        .map((d: any) => ({
+          id: d.id,
+          ...(d.data() as Omit<MarketplaceOrder, 'id'>),
+        }))
+        .sort((a: MarketplaceOrder, b: MarketplaceOrder) =>
+          (b.createdAt || '').localeCompare(a.createdAt || '')
         );
-    const unsub = onSnapshot(
-      q,
-      (snap) => {
-        const rows: MarketplaceOrder[] = snap.docs
-          .map((d) => ({
-            id: d.id,
-            ...(d.data() as Omit<MarketplaceOrder, 'id'>),
-          }))
-          .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
-        setIncomingOrders(rows);
-        setIncomingOrdersLoading(false);
-      },
-      (err) => {
+      setIncomingOrders(rows);
+      setIncomingOrdersLoading(false);
+    };
+
+    const attachIncomingListener = (withOrderBy: boolean) => {
+      const q = isDeveloper
+        ? query(collection(db, 'marketplace_orders'), orderBy('createdAt', 'desc'), limit(150))
+        : withOrderBy
+          ? query(
+              collection(db, 'marketplace_orders'),
+              where('sellerUid', '==', user.uid),
+              orderBy('createdAt', 'desc'),
+              limit(150)
+            )
+          : query(
+              collection(db, 'marketplace_orders'),
+              where('sellerUid', '==', user.uid),
+              limit(150)
+            );
+      activeUnsub = onSnapshot(q, handleSnap, (err: any) => {
+        if (!active) return;
+        if (!isDeveloper && withOrderBy && !usedFallback && err?.code === 'failed-precondition') {
+          usedFallback = true;
+          activeUnsub?.();
+          attachIncomingListener(false);
+          return;
+        }
         console.warn('Seller orders listener notice:', err);
         setIncomingOrdersLoading(false);
-      }
-    );
-    return () => unsub();
+      });
+    };
+
+    attachIncomingListener(true);
+    return () => {
+      active = false;
+      activeUnsub?.();
+    };
   }, [user, canSell, isDeveloper]);
 
   const mergeWithLedger = useMemo(() => {
@@ -439,6 +522,167 @@ export default function MarketplacePimpinan() {
     () => mergeWithLedger(incomingOrders),
     [mergeWithLedger, incomingOrders]
   );
+
+  const showBubblePopup = React.useCallback((alert: MarketplaceBubbleAlert) => {
+    setActiveBubble(alert);
+    if (bubbleTimerRef.current) {
+      window.clearTimeout(bubbleTimerRef.current);
+    }
+    bubbleTimerRef.current = window.setTimeout(() => {
+      setActiveBubble((cur) => (cur?.id === alert.id ? null : cur));
+    }, 7500);
+  }, []);
+
+  const pushMarketplaceAlert = React.useCallback(
+    (alert: MarketplaceBubbleAlert, playAudio = true) => {
+      if (seenAlertKeysRef.current.has(alert.eventKey)) return;
+      const nowMs = Date.now();
+      const semanticKey = `${alert.orderId}:${alert.soundKind}`;
+      const lastSemanticAt = recentSemanticAlertsRef.current.get(semanticKey) ?? 0;
+      if (nowMs - lastSemanticAt < 12000) {
+        seenAlertKeysRef.current.add(alert.eventKey);
+        return;
+      }
+      if (recentSemanticAlertsRef.current.size > 120) {
+        for (const [k, ts] of recentSemanticAlertsRef.current.entries()) {
+          if (nowMs - ts > 30000) recentSemanticAlertsRef.current.delete(k);
+        }
+      }
+      recentSemanticAlertsRef.current.set(semanticKey, nowMs);
+      seenAlertKeysRef.current.add(alert.eventKey);
+      setMarketplaceAlerts((prev) => [alert, ...prev].slice(0, 30));
+      showBubblePopup(alert);
+      if (playAudio) {
+        playMarketplaceSound(alert.soundKind);
+      }
+    },
+    [showBubblePopup]
+  );
+
+  const pushManualMarketplaceAlert = React.useCallback(
+    (payload: {
+      orderId: string;
+      title: string;
+      message: string;
+      tone: MarketplaceBubbleTone;
+      soundKind: MarketplaceSoundKind;
+      targetTab: 'pesanan_saya' | 'pesanan_masuk' | 'riwayat_transaksi';
+    }) => {
+      const nowIso = new Date().toISOString();
+      const eventKey = `manual:${payload.orderId}:${payload.soundKind}:${Date.now()}`;
+      pushMarketplaceAlert(
+        {
+          id: eventKey,
+          eventKey,
+          orderId: payload.orderId,
+          title: payload.title,
+          message: payload.message,
+          tone: payload.tone,
+          soundKind: payload.soundKind,
+          targetTab: payload.targetTab,
+          createdAt: nowIso,
+          read: false,
+        },
+        true
+      );
+    },
+    [pushMarketplaceAlert]
+  );
+
+  const markAllAlertsRead = React.useCallback(() => {
+    setMarketplaceAlerts((prev) => prev.map((a) => ({ ...a, read: true })));
+  }, []);
+
+  const handleToggleSound = React.useCallback(() => {
+    setSoundEnabled((prev) => {
+      const next = !prev;
+      setMarketplaceSoundEnabled(next);
+      if (next) {
+        unlockMarketplaceAudio();
+        playMarketplaceSound('order_progress', false);
+      }
+      return next;
+    });
+  }, []);
+
+  // Unlock Web Audio on first user interaction inside Marketplace
+  useEffect(() => {
+    const onFirstGesture = () => {
+      unlockMarketplaceAudio();
+      window.removeEventListener('pointerdown', onFirstGesture);
+    };
+    window.addEventListener('pointerdown', onFirstGesture, { passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', onFirstGesture);
+      if (bubbleTimerRef.current) window.clearTimeout(bubbleTimerRef.current);
+    };
+  }, []);
+
+  // Close notification popover on outside click
+  useEffect(() => {
+    if (!isNotifPopoverOpen) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (notifPopoverRef.current && !notifPopoverRef.current.contains(e.target as Node)) {
+        setIsNotifPopoverOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocClick);
+    return () => document.removeEventListener('mousedown', onDocClick);
+  }, [isNotifPopoverOpen]);
+
+  // Reset alert trackers when signed-in account changes
+  useEffect(() => {
+    initializedMyOrdersRef.current = false;
+    initializedIncomingOrdersRef.current = false;
+    prevOrdersSnapRef.current = {};
+    seenAlertKeysRef.current.clear();
+    recentSemanticAlertsRef.current.clear();
+    setMarketplaceAlerts([]);
+    setActiveBubble(null);
+  }, [user?.uid]);
+
+  // Live order-flow detector -> triggers audio chime + notification bubble on every real change
+  useEffect(() => {
+    if (!user) return;
+    const needsIncoming = canSell || isDeveloper;
+    const myReady = !myOrdersLoading;
+    const incReady = !needsIncoming || !incomingOrdersLoading;
+    if (!myReady || !incReady) return;
+
+    const nextSnap = {
+      ...toOrderSnapshotMap(mergedMyOrders),
+      ...toOrderSnapshotMap(mergedIncomingOrders),
+    };
+
+    if (!initializedMyOrdersRef.current || !initializedIncomingOrdersRef.current) {
+      prevOrdersSnapRef.current = nextSnap;
+      initializedMyOrdersRef.current = true;
+      initializedIncomingOrdersRef.current = true;
+      return;
+    }
+
+    const detected = detectMarketplaceOrderEvents(
+      prevOrdersSnapRef.current,
+      mergedMyOrders,
+      mergedIncomingOrders
+    );
+    prevOrdersSnapRef.current = nextSnap;
+
+    if (detected.length > 0) {
+      for (const ev of detected) {
+        pushMarketplaceAlert(ev, true);
+      }
+    }
+  }, [
+    user,
+    canSell,
+    isDeveloper,
+    myOrdersLoading,
+    incomingOrdersLoading,
+    mergedMyOrders,
+    mergedIncomingOrders,
+    pushMarketplaceAlert,
+  ]);
 
   const activeInvoiceOrder = useMemo(() => {
     if (!invoiceOrderId) return invoiceOrderFallback;
@@ -946,6 +1190,46 @@ export default function MarketplacePimpinan() {
       ).length,
     [mergedIncomingOrders]
   );
+
+  const waitingVerifyIncomingCount = useMemo(
+    () => mergedIncomingOrders.filter((o) => o.status === 'menunggu_verifikasi').length,
+    [mergedIncomingOrders]
+  );
+
+  const unreadMarketplaceAlertsCount = useMemo(
+    () => marketplaceAlerts.filter((a) => !a.read).length,
+    [marketplaceAlerts]
+  );
+
+  const unreadBuyerAlertsCount = useMemo(
+    () => marketplaceAlerts.filter((a) => !a.read && a.targetTab === 'pesanan_saya').length,
+    [marketplaceAlerts]
+  );
+
+  const unreadSellerAlertsCount = useMemo(
+    () => marketplaceAlerts.filter((a) => !a.read && a.targetTab === 'pesanan_masuk').length,
+    [marketplaceAlerts]
+  );
+
+  const unreadHistoryAlertsCount = useMemo(
+    () => marketplaceAlerts.filter((a) => !a.read && a.targetTab === 'riwayat_transaksi').length,
+    [marketplaceAlerts]
+  );
+
+  const handleJumpToAlert = (alert: MarketplaceBubbleAlert) => {
+    setMarketplaceAlerts((prev) =>
+      prev.map((a) => (a.id === alert.id ? { ...a, read: true } : a))
+    );
+    setActiveBubble((cur) => (cur?.id === alert.id ? null : cur));
+    setIsNotifPopoverOpen(false);
+    setActiveTab(alert.targetTab);
+    const matched =
+      mergedIncomingOrders.find((o) => o.orderId === alert.orderId) ||
+      mergedMyOrders.find((o) => o.orderId === alert.orderId);
+    if (matched) {
+      openInvoiceForOrder(matched);
+    }
+  };
 
   const myStoreGroups = useMemo(
     () =>
@@ -1508,6 +1792,157 @@ export default function MarketplacePimpinan() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {user && (
+            <>
+              <button
+                type="button"
+                onClick={() => setIsHeaderQrisOpen(true)}
+                className="h-10 px-3 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] hover:border-emerald-500/40 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                title="Pindai kode QRIS pembayaran"
+              >
+                <ScanLine size={15} className="text-emerald-500" />
+                <span className="hidden sm:inline">Scan QRIS</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleToggleSound}
+                aria-label={soundEnabled ? 'Nonaktifkan suara notifikasi' : 'Aktifkan suara notifikasi'}
+                title={soundEnabled ? 'Suara notifikasi aktif (klik untuk bisu)' : 'Suara notifikasi bisu (klik untuk aktifkan)'}
+                className={cn(
+                  'h-10 w-10 rounded-xl border inline-flex items-center justify-center cursor-pointer transition-colors',
+                  soundEnabled
+                    ? 'bg-emerald-500/10 border-emerald-500/35 text-emerald-600 dark:text-emerald-400'
+                    : 'bg-[var(--bg-card)] border-[var(--border-main)] text-[var(--text-muted)]'
+                )}
+              >
+                {soundEnabled ? <Volume2 size={16} /> : <VolumeX size={16} />}
+              </button>
+
+              <div className="relative" ref={notifPopoverRef}>
+                <button
+                  type="button"
+                  onClick={() => setIsNotifPopoverOpen((prev) => !prev)}
+                  aria-label="Buka notifikasi marketplace"
+                  title="Gelembung notifikasi pesanan & alur pembayaran"
+                  className={cn(
+                    'relative h-10 w-10 rounded-xl border inline-flex items-center justify-center cursor-pointer transition-colors',
+                    unreadMarketplaceAlertsCount > 0 || waitingVerifyIncomingCount > 0
+                      ? 'bg-sky-500/10 border-sky-500/40 text-sky-600 dark:text-sky-400'
+                      : 'bg-[var(--bg-card)] border-[var(--border-main)] text-[var(--text-main)] hover:border-emerald-500/40'
+                  )}
+                >
+                  <Bell size={16} />
+                  {unreadMarketplaceAlertsCount + waitingVerifyIncomingCount > 0 && (
+                    <span className="absolute -top-1.5 -right-1.5 min-w-[20px] h-5 px-1 rounded-full bg-rose-500 text-white text-[10px] font-black flex items-center justify-center shadow-sm tabular-nums animate-pulse">
+                      {Math.min(99, unreadMarketplaceAlertsCount || waitingVerifyIncomingCount)}
+                    </span>
+                  )}
+                </button>
+
+                {isNotifPopoverOpen && (
+                  <div className="absolute right-0 mt-2 w-[320px] sm:w-[360px] max-w-[92vw] z-[900] rounded-2xl bg-[var(--bg-card)] border border-[var(--border-main)] shadow-2xl overflow-hidden">
+                    <div className="px-4 py-3 bg-[var(--bg-app)] border-b border-[var(--border-main)] flex items-center justify-between gap-2">
+                      <div>
+                        <p className="text-xs font-black text-[var(--text-main)]">
+                          Notifikasi Marketplace
+                        </p>
+                        <p className="text-[10px] text-[var(--text-muted)]">
+                          {unreadMarketplaceAlertsCount > 0
+                            ? `${unreadMarketplaceAlertsCount} pembaruan belum dibaca`
+                            : 'Semua alur pembayaran terpantau'}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            unlockMarketplaceAudio();
+                            playMarketplaceSound('incoming_order', false);
+                          }}
+                          className="h-7 px-2 rounded-lg bg-[var(--bg-card)] border border-[var(--border-main)] text-[10px] font-bold hover:border-emerald-500/40 cursor-pointer"
+                        >
+                          Tes Suara
+                        </button>
+                        {unreadMarketplaceAlertsCount > 0 && (
+                          <button
+                            type="button"
+                            onClick={markAllAlertsRead}
+                            className="h-7 px-2 rounded-lg bg-emerald-600/10 text-emerald-600 dark:text-emerald-400 text-[10px] font-bold cursor-pointer"
+                          >
+                            Baca Semua
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="max-h-[320px] overflow-y-auto divide-y divide-[var(--border-main)]">
+                      {waitingVerifyIncomingCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setIsNotifPopoverOpen(false);
+                            setActiveTab('pesanan_masuk');
+                          }}
+                          className="w-full text-left px-4 py-3 bg-sky-500/10 hover:bg-sky-500/15 transition-colors cursor-pointer"
+                        >
+                          <p className="text-[11px] font-black text-sky-700 dark:text-sky-300">
+                            {waitingVerifyIncomingCount} Bukti Bayar Menunggu Verifikasi
+                          </p>
+                          <p className="text-[10px] text-[var(--text-muted)] mt-0.5">
+                            Klik untuk membuka Pesanan Masuk dan memverifikasi pembayaran.
+                          </p>
+                        </button>
+                      )}
+                      {marketplaceAlerts.length === 0 ? (
+                        <div className="py-10 px-4 text-center space-y-1">
+                          <Bell size={22} className="mx-auto text-[var(--text-muted)] opacity-50" />
+                          <p className="text-[11px] font-bold text-[var(--text-main)]">
+                            Belum ada gelembung notifikasi baru
+                          </p>
+                          <p className="text-[10px] text-[var(--text-muted)]">
+                            Pesanan masuk, bukti bayar, pembayaran berhasil/gagal akan berbunyi dan muncul di sini secara langsung.
+                          </p>
+                        </div>
+                      ) : (
+                        marketplaceAlerts.map((alert) => {
+                          const dotClass =
+                            alert.tone === 'emerald'
+                              ? 'bg-emerald-500'
+                              : alert.tone === 'sky'
+                                ? 'bg-sky-500'
+                                : alert.tone === 'rose'
+                                  ? 'bg-rose-500'
+                                  : 'bg-amber-500';
+                          return (
+                            <button
+                              key={alert.id}
+                              type="button"
+                              onClick={() => handleJumpToAlert(alert)}
+                              className={cn(
+                                'w-full text-left px-4 py-3 hover:bg-[var(--bg-app)] transition-colors flex items-start gap-2.5 cursor-pointer',
+                                !alert.read && 'bg-emerald-500/5'
+                              )}
+                            >
+                              <span className={cn('w-2 h-2 rounded-full mt-1.5 shrink-0', dotClass)} />
+                              <div className="min-w-0 flex-1 space-y-0.5">
+                                <p className="text-[11px] font-bold text-[var(--text-main)] leading-snug">
+                                  {alert.title}
+                                </p>
+                                <p className="text-[10px] text-[var(--text-muted)] leading-snug line-clamp-2">
+                                  {alert.message}
+                                </p>
+                              </div>
+                            </button>
+                          );
+                        })
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </>
+          )}
           {canManagePaymentSettings && (
             <button
               type="button"
@@ -1581,7 +2016,12 @@ export default function MarketplacePimpinan() {
           </button>
           <button
             type="button"
-            onClick={() => setActiveTab('pesanan_saya')}
+            onClick={() => {
+              setActiveTab('pesanan_saya');
+              setMarketplaceAlerts((prev) =>
+                prev.map((a) => (a.targetTab === 'pesanan_saya' ? { ...a, read: true } : a))
+              );
+            }}
             className={cn(
               'h-9 px-3.5 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors',
               activeTab === 'pesanan_saya'
@@ -1591,23 +2031,30 @@ export default function MarketplacePimpinan() {
           >
             <Receipt size={14} />
             <span>Pesanan Saya</span>
-            {pendingBuyerCount > 0 && (
+            {(pendingBuyerCount > 0 || unreadBuyerAlertsCount > 0) && (
               <span
                 className={cn(
                   'px-1.5 py-0.5 rounded-md text-[10px] font-black tabular-nums',
                   activeTab === 'pesanan_saya'
                     ? 'bg-white/20 text-white'
-                    : 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                    : unreadBuyerAlertsCount > 0
+                      ? 'bg-rose-500 text-white animate-pulse'
+                      : 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
                 )}
               >
-                {pendingBuyerCount}
+                {unreadBuyerAlertsCount > 0 ? unreadBuyerAlertsCount : pendingBuyerCount}
               </span>
             )}
           </button>
           {(canSell || isDeveloper) && (
             <button
               type="button"
-              onClick={() => setActiveTab('pesanan_masuk')}
+              onClick={() => {
+                setActiveTab('pesanan_masuk');
+                setMarketplaceAlerts((prev) =>
+                  prev.map((a) => (a.targetTab === 'pesanan_masuk' ? { ...a, read: true } : a))
+                );
+              }}
               className={cn(
                 'h-9 px-3.5 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors',
                 activeTab === 'pesanan_masuk'
@@ -1617,23 +2064,30 @@ export default function MarketplacePimpinan() {
             >
               <Inbox size={14} />
               <span>Pesanan Masuk</span>
-              {pendingIncomingCount > 0 && (
+              {(pendingIncomingCount > 0 || unreadSellerAlertsCount > 0) && (
                 <span
                   className={cn(
                     'px-1.5 py-0.5 rounded-md text-[10px] font-black tabular-nums',
                     activeTab === 'pesanan_masuk'
                       ? 'bg-white/20 text-white'
-                      : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                      : waitingVerifyIncomingCount > 0 || unreadSellerAlertsCount > 0
+                        ? 'bg-sky-500 text-white animate-pulse'
+                        : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
                   )}
                 >
-                  {pendingIncomingCount}
+                  {unreadSellerAlertsCount > 0 ? unreadSellerAlertsCount : pendingIncomingCount}
                 </span>
               )}
             </button>
           )}
           <button
             type="button"
-            onClick={() => setActiveTab('riwayat_transaksi')}
+            onClick={() => {
+              setActiveTab('riwayat_transaksi');
+              setMarketplaceAlerts((prev) =>
+                prev.map((a) => (a.targetTab === 'riwayat_transaksi' ? { ...a, read: true } : a))
+              );
+            }}
             className={cn(
               'h-9 px-3.5 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors',
               activeTab === 'riwayat_transaksi'
@@ -1643,6 +2097,18 @@ export default function MarketplacePimpinan() {
           >
             <History size={14} />
             <span>Riwayat Transaksi</span>
+            {(unreadHistoryAlertsCount > 0 || waitingVerifyIncomingCount > 0) && (
+              <span
+                className={cn(
+                  'px-1.5 py-0.5 rounded-md text-[10px] font-black tabular-nums',
+                  activeTab === 'riwayat_transaksi'
+                    ? 'bg-white/20 text-white'
+                    : 'bg-sky-500 text-white'
+                )}
+              >
+                {unreadHistoryAlertsCount || waitingVerifyIncomingCount}
+              </span>
+            )}
           </button>
           {(canSell || isDeveloper) && (
             <button
@@ -1686,6 +2152,7 @@ export default function MarketplacePimpinan() {
           onOpenInvoice={openInvoiceForOrder}
           onOrderUpdated={patchLocalOrder}
           onOrderDeleted={removeLocalOrder}
+          onPaymentNotification={pushManualMarketplaceAlert}
         />
       ) : activeTab === 'pesanan_masuk' && (canSell || isDeveloper) ? (
         <MarketplaceOrdersPanel
@@ -1696,6 +2163,7 @@ export default function MarketplacePimpinan() {
           onOpenInvoice={openInvoiceForOrder}
           onOrderUpdated={patchLocalOrder}
           onOrderDeleted={removeLocalOrder}
+          onPaymentNotification={pushManualMarketplaceAlert}
         />
       ) : activeTab === 'riwayat_transaksi' && user ? (
         <MarketplaceTransactionHistoryPanel
@@ -1706,6 +2174,7 @@ export default function MarketplacePimpinan() {
           canSell={canSell}
           isAdmin={isDeveloper}
           onOpenInvoice={openInvoiceForOrder}
+          onSwitchToIncoming={() => setActiveTab('pesanan_masuk')}
         />
       ) : activeTab === 'dompet_unit' && (canSell || isDeveloper) ? (
         <MarketplaceCashAndWalletPanel
@@ -3313,6 +3782,7 @@ export default function MarketplacePimpinan() {
         storeLocalDeliveryFee={checkoutStoreGroup?.profile.localDeliveryFee}
         storeRoadshowEnabled={checkoutStoreGroup?.profile.roadshowEnabled}
         storePaymentConfig={checkoutStoreGroup?.profile.paymentConfig}
+        storeSellerUid={checkoutStoreGroup?.profile.sellerUid}
         existingOrder={activeInvoiceOrder}
         user={user}
         userData={userData}
@@ -3334,6 +3804,7 @@ export default function MarketplacePimpinan() {
           ]);
         }}
         onOrderUpdated={patchLocalOrder}
+        onPaymentNotification={pushManualMarketplaceAlert}
       />
 
       {/* Admin & Developer Payment Gateway Settings Modal */}
@@ -3347,6 +3818,73 @@ export default function MarketplacePimpinan() {
           onSaved={(cfg) => setPaymentConfig(cfg)}
           onGatewayStatusUpdated={(nextStatus) => setGatewayStatus(nextStatus)}
         />
+      )}
+
+      {/* Header Quick QRIS Scanner Modal */}
+      <MarketplaceQrisScannerModal
+        isOpen={isHeaderQrisOpen}
+        onClose={() => setIsHeaderQrisOpen(false)}
+        onQrRecognized={(parsed) => {
+          showToast(`QRIS dikenali: ${parsed.merchantName || parsed.title}`, 'success');
+        }}
+      />
+
+      {/* Floating Marketplace Notification Bubble */}
+      {activeBubble && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-4 right-4 z-[980] max-w-[340px] w-[calc(100vw-2rem)]"
+        >
+          <div
+            className={cn(
+              'rounded-2xl border shadow-2xl backdrop-blur-md p-3.5 flex items-start gap-3 transition-all',
+              activeBubble.tone === 'emerald'
+                ? 'bg-emerald-950/95 border-emerald-500/60 text-emerald-50'
+                : activeBubble.tone === 'sky'
+                  ? 'bg-sky-950/95 border-sky-500/60 text-sky-50'
+                  : activeBubble.tone === 'rose'
+                    ? 'bg-rose-950/95 border-rose-500/60 text-rose-50'
+                    : 'bg-amber-950/95 border-amber-500/60 text-amber-50'
+            )}
+          >
+            <div
+              className={cn(
+                'w-9 h-9 rounded-xl flex items-center justify-center shrink-0',
+                activeBubble.tone === 'emerald'
+                  ? 'bg-emerald-500/25 text-emerald-300'
+                  : activeBubble.tone === 'sky'
+                    ? 'bg-sky-500/25 text-sky-300'
+                    : activeBubble.tone === 'rose'
+                      ? 'bg-rose-500/25 text-rose-300'
+                      : 'bg-amber-500/25 text-amber-300'
+              )}
+            >
+              <Bell size={17} />
+            </div>
+            <button
+              type="button"
+              onClick={() => handleJumpToAlert(activeBubble)}
+              className="flex-1 min-w-0 text-left space-y-0.5 cursor-pointer"
+            >
+              <p className="text-xs font-black leading-snug">{activeBubble.title}</p>
+              <p className="text-[11px] opacity-90 leading-snug line-clamp-2">
+                {activeBubble.message}
+              </p>
+              <p className="text-[10px] font-bold opacity-80 pt-0.5 underline">
+                Klik untuk membuka detail
+              </p>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveBubble(null)}
+              aria-label="Tutup gelembung notifikasi"
+              className="p-1 rounded-lg hover:bg-white/10 shrink-0 cursor-pointer"
+            >
+              <X size={14} />
+            </button>
+          </div>
+        </div>
       )}
     </div>
   );

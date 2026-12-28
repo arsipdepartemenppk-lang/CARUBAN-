@@ -20,6 +20,7 @@ describe('Full-app security & stability audit protections', () => {
     expect(isCorsOriginAllowed('https://myapp.id', '', 'https://myapp.id')).toBe(true);
 
     expect(isCorsOriginAllowed('https://evil-attacker.com', 'caruban.example.id')).toBe(false);
+    expect(isCorsOriginAllowed('https://evil-tenant.run.app', 'caruban.example.id')).toBe(false);
     expect(isCorsOriginAllowed('https://run.app.evil.com', 'caruban.example.id')).toBe(false);
     expect(isCorsOriginAllowed('capacitor://evil.com')).toBe(false);
     expect(isCorsOriginAllowed('javascript:alert(1)')).toBe(false);

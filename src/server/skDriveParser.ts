@@ -128,7 +128,11 @@ async function listDriveFolderEntries(folderId: string): Promise<{
 
 async function fetchDriveFileBuffer(fileId: string, isGoogleDoc = false): Promise<Uint8Array> {
   fs.mkdirSync(SK_CACHE_DIR, { recursive: true });
-  const cachePath = path.join(SK_CACHE_DIR, `${fileId}${isGoogleDoc ? '_gdoc' : ''}.bin`);
+  const baseCacheDir = path.resolve(SK_CACHE_DIR);
+  const cachePath = path.resolve(baseCacheDir, `${fileId}${isGoogleDoc ? '_gdoc' : ''}.bin`);
+  if (!cachePath.startsWith(baseCacheDir + path.sep)) {
+    throw new Error('Invalid Drive file cache path');
+  }
   if (fs.existsSync(cachePath) && fs.statSync(cachePath).size > 512) {
     return new Uint8Array(fs.readFileSync(cachePath));
   }

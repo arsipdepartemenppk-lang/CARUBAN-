@@ -518,7 +518,8 @@ export function isAuthorizedManualVerifier(input: {
 export function registerMarketplacePaymentRoutes(
   app: express.Express,
   requireAuth: express.RequestHandler,
-  db: sqlite3.Database
+  db: sqlite3.Database,
+  getFirestore?: () => any
 ) {
   const dbRun = (sql: string, params: unknown[] = []): Promise<{ changes: number }> =>
     new Promise((resolve, reject) => {
@@ -2246,6 +2247,20 @@ export function registerMarketplacePaymentRoutes(
       }
       const body = req.body || {};
       let row = await getPaymentRow(orderId);
+      let authoritativeProofUrl: string | null = null;
+      const fsDb = getFirestore ? getFirestore() : null;
+      const loadFirestoreOrder = async (): Promise<{ status: 'found'; data: any } | { status: 'missing' } | { status: 'unavailable' }> => {
+        if (!fsDb) return { status: 'unavailable' };
+        try {
+          const snap = await fsDb.collection('marketplace_orders').doc(orderId).get();
+          if (!snap?.exists) return { status: 'missing' };
+          return { status: 'found', data: snap.data() || {} };
+        } catch (fsErr: any) {
+          console.warn('Firestore order lookup unavailable during manual verify:', fsErr?.message || fsErr);
+          return { status: 'unavailable' };
+        }
+      };
+
       if (row) {
         if (
           !isAuthorizedManualVerifier({
@@ -2260,10 +2275,38 @@ export function registerMarketplacePaymentRoutes(
               'Hanya penjual terkait atau Developer yang berwenang memverifikasi pembayaran manual.',
           });
         }
+        const fsOrder = await loadFirestoreOrder();
+        if (fsOrder.status === 'found') {
+          authoritativeProofUrl = sanitizeText(fsOrder.data.proofUrl || '', 1000);
+        }
       } else {
-        // Safely materialize a server ledger row if a legacy manual order was only saved in Firestore
-        const subtotal = parseStrictNonNegativeInt(body.subtotal);
-        const sellerUid = sanitizeText(body.sellerUid || '', 160);
+        // Legacy fallback: only accept missing ledger rows verified directly from Firestore or synced by Developer
+        const fsOrder = await loadFirestoreOrder();
+        if (fsOrder.status === 'missing') {
+          return res.status(404).json({ ok: false, error: 'Pesanan tidak ditemukan di database.' });
+        }
+        if (fsOrder.status === 'unavailable' && !callerIsAdmin) {
+          return res.status(403).json({
+            ok: false,
+            error:
+              'Transaksi belum tercatat di buku besar server. Hubungi Developer untuk sinkronisasi pesanan lama.',
+          });
+        }
+
+        const sourceData = fsOrder.status === 'found' ? fsOrder.data : body;
+        if (fsOrder.status === 'found') {
+          const fsProvider = String(sourceData.paymentProvider || '').toLowerCase();
+          if (fsProvider === 'xendit' || fsProvider === 'midtrans') {
+            return res.status(409).json({
+              ok: false,
+              error: 'Pesanan gateway otomatis (Xendit/Midtrans) wajib diverifikasi melalui webhook/API gateway.',
+            });
+          }
+          authoritativeProofUrl = sanitizeText(sourceData.proofUrl || '', 1000);
+        }
+
+        const subtotal = parseStrictNonNegativeInt(sourceData.subtotal);
+        const sellerUid = sanitizeText(sourceData.sellerUid || '', 160);
         if (subtotal === null || !sellerUid) {
           return res.status(404).json({ ok: false, error: 'Transaksi tidak ditemukan di server.' });
         }
@@ -2280,10 +2323,10 @@ export function registerMarketplacePaymentRoutes(
               'Hanya penjual terkait atau Developer yang berwenang memverifikasi pembayaran manual.',
           });
         }
-        const shippingFee = parseStrictNonNegativeInt(body.shippingFee ?? 0) ?? 0;
-        const uniqueCode = parseStrictNonNegativeInt(body.uniqueCode ?? 0) ?? 0;
-        const method = sanitizeText(body.method || 'qris', 40) as PaymentMethodId;
-        const unitTier = normalizeUnitTier(body.unitTier || body.unit_tier || 'PAC');
+        const shippingFee = parseStrictNonNegativeInt(sourceData.shippingFee ?? 0) ?? 0;
+        const uniqueCode = parseStrictNonNegativeInt(sourceData.uniqueCode ?? 0) ?? 0;
+        const method = sanitizeText(sourceData.paymentMethod || sourceData.method || 'qris', 40) as PaymentMethodId;
+        const unitTier = normalizeUnitTier(sourceData.unitTier || sourceData.unit_tier || 'PAC');
         const settings = await getCommissionSettings();
         const snap = calculateCommissionSnapshot({
           subtotalAmountRp: subtotal,
@@ -2296,12 +2339,12 @@ export function registerMarketplacePaymentRoutes(
         const nowIso = new Date().toISOString();
         await insertPaymentRow({
           order_id: orderId,
-          buyer_uid: sanitizeText(body.buyerUid || user.uid, 160),
+          buyer_uid: sanitizeText(sourceData.buyerUid || user.uid, 160),
           seller_uid: sellerUid,
-          seller_unit_id: sanitizeText(body.sellerUnitId || sellerUid, 160),
+          seller_unit_id: sanitizeText(sourceData.sellerUnitId || sellerUid, 160),
           unit_tier: unitTier,
-          item_id: sanitizeText(body.itemId || 'manual', 160),
-          item_title: sanitizeText(body.itemTitle || orderId, 160),
+          item_id: sanitizeText(sourceData.itemId || 'manual', 160),
+          item_title: sanitizeText(sourceData.itemTitle || orderId, 160),
           provider: 'manual',
           method,
           subtotal,
@@ -2343,7 +2386,7 @@ export function registerMarketplacePaymentRoutes(
         const verifyCheck = validateManualVerificationRequest({
           method: row.method,
           provider: row.provider,
-          proofUrl: sanitizeText(body.proofUrl || '', 1000),
+          proofUrl: authoritativeProofUrl !== null ? authoritativeProofUrl : sanitizeText(body.proofUrl || '', 1000),
           settleOnComplete: Boolean(body.settleOnComplete),
         });
         if ('error' in verifyCheck) {

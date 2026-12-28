@@ -28,6 +28,8 @@ import {
   ChevronDown,
   ChevronUp,
   Printer,
+  ScanLine,
+  FileCheck2,
 } from 'lucide-react';
 import QRCode from 'react-qr-code';
 import imageCompression from 'browser-image-compression';
@@ -35,6 +37,12 @@ import { doc, setDoc, updateDoc } from 'firebase/firestore';
 import { db, auth } from '../../firebase';
 import { authFetch } from '../../utils/authFetch';
 import { handleFirestoreError, OperationType } from '../../utils/firebaseUtils';
+import { sendMarketplaceOrderNotification } from '../../utils/adminNotificationService';
+import {
+  playMarketplaceSound,
+  type MarketplaceBubbleTone,
+  type MarketplaceSoundKind,
+} from '../../utils/marketplaceAudioNotifications';
 import {
   buildValidatedMarketplaceOrderPayload,
   validateMarketplaceOrderPayload,
@@ -61,6 +69,8 @@ import { useToast } from '../Toast';
 import { cn } from '../../lib/utils';
 import { StoreLogoAvatar } from './StoreLogoAvatar';
 import { MarketplaceLpjReceiptModal } from './MarketplaceLpjReceiptModal';
+import { MarketplaceQrisScannerModal } from './MarketplaceQrisScannerModal';
+import { MarketplaceOrderFlowTimeline } from './MarketplaceOrderFlowTimeline';
 import {
   calculatePromoDiscount,
   formatIndonesianPhoneDisplay,
@@ -73,14 +83,13 @@ import {
   formatOrderDate,
   formatRupiah,
   generateOrderId,
-  getOrderProgressIndex,
+  getShippingLocationMeta,
   isDeliveryShippingMethod,
   isOrderExpired,
   isPickupShippingMethod,
   isSafeHttpUrl,
   isStrictHttpsUrl,
   normalizeWhatsApp,
-  ORDER_PROGRESS_STEPS,
   ORDER_STATUS_META,
   PAYMENT_METHOD_LABELS,
   PO_BATCH_SLOTS,
@@ -126,6 +135,7 @@ interface MarketplaceCheckoutModalProps {
   storeLocalDeliveryFee?: number;
   storeRoadshowEnabled?: boolean;
   storePaymentConfig?: StorePaymentConfig | null;
+  storeSellerUid?: string;
   existingOrder?: MarketplaceOrder | null;
   user: { uid: string; email?: string | null; displayName?: string | null } | null;
   userData: Record<string, any> | null;
@@ -134,6 +144,14 @@ interface MarketplaceCheckoutModalProps {
   onOrderCreated?: (order: MarketplaceOrder) => void;
   onOrderUpdated?: (orderId: string, patch: Partial<MarketplaceOrder>) => void;
   onCartChanged?: (nextCart: MarketplaceCartEntry[]) => void;
+  onPaymentNotification?: (info: {
+    orderId: string;
+    title: string;
+    message: string;
+    tone: MarketplaceBubbleTone;
+    soundKind: MarketplaceSoundKind;
+    targetTab: 'pesanan_saya' | 'pesanan_masuk' | 'riwayat_transaksi';
+  }) => void;
 }
 
 export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> = ({
@@ -163,6 +181,7 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
   storeLocalDeliveryFee,
   storeRoadshowEnabled,
   storePaymentConfig,
+  storeSellerUid,
   existingOrder,
   user,
   userData,
@@ -171,6 +190,7 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
   onOrderCreated,
   onOrderUpdated,
   onCartChanged,
+  onPaymentNotification,
 }) => {
   const { showToast } = useToast();
 
@@ -216,6 +236,12 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
   const [proofPreviewFailed, setProofPreviewFailed] = useState(false);
   const [proofLightboxUrl, setProofLightboxUrl] = useState<string | null>(null);
   const [remainingText, setRemainingText] = useState('');
+  const [isQrisScannerOpen, setIsQrisScannerOpen] = useState(false);
+  const [lastQrisScanInfo, setLastQrisScanInfo] = useState<{
+    title: string;
+    summary: string;
+    isValid: boolean;
+  } | null>(null);
 
   const effectivePayment = useMemo(
     () =>
@@ -402,6 +428,8 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
     setProofCheckMessage('');
     setProofPreviewFailed(false);
     setProofLightboxUrl(null);
+    setIsQrisScannerOpen(false);
+    setLastQrisScanInfo(null);
     if (existingOrder) {
       setActiveOrder(existingOrder);
       setPaymentRef(existingOrder.paymentRef || '');
@@ -817,11 +845,11 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
       failCheckout('Nama lengkap dan nomor WhatsApp pembeli wajib diisi dengan benar.');
       return;
     }
-    if (
-      isDeliveryShippingMethod(shippingMethod) &&
-      shippingAddress.trim().length < 5
-    ) {
-      failCheckout('Mohon isi alamat lengkap pengiriman (minimal 5 karakter).');
+    const locationMeta = getShippingLocationMeta(shippingMethod);
+    if (shippingAddress.trim().length < 5) {
+      failCheckout(
+        `Mohon isi ${locationMeta.label.toLowerCase()} dengan jelas (minimal 5 karakter).`
+      );
       return;
     }
     const methodEligibility = evaluatePaymentMethodEligibility({
@@ -875,8 +903,17 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
           : firstEntry.item.title
         : `${firstEntry.item.title} + ${cart.length - 1} menu lainnya`;
     const safeItemTitle = (summaryTitle || 'Pesanan Marketplace').trim().slice(0, 160);
+    const realOwnerUid = [leadItem.sellerUid, storeSellerUid].find(
+      (u) =>
+        typeof u === 'string' &&
+        u.trim() &&
+        !u.trim().startsWith('store-') &&
+        !u.trim().startsWith('official-')
+    );
     const safeSellerUid = (
+      realOwnerUid ||
       leadItem.sellerUid ||
+      storeSellerUid ||
       (resolvedStoreId ? `store-${resolvedStoreId}` : 'official-marketplace')
     )
       .trim()
@@ -1132,6 +1169,26 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
       setStep('invoice');
       onCartChanged?.([]);
       onOrderCreated?.(fullOrder);
+      if (!onPaymentNotification) playMarketplaceSound('payment_pending');
+      onPaymentNotification?.({
+        orderId,
+        title: `Tagihan Pesanan Dibuat (${orderId})`,
+        message: `${safeItemTitle} · ${formatRupiah(fullOrder.totalAmount)}. Silakan selesaikan pembayaran.`,
+        tone: 'amber',
+        soundKind: 'payment_pending',
+        targetTab: 'pesanan_saya',
+      });
+      void sendMarketplaceOrderNotification({
+        title: `Pesanan Masuk Baru: ${orderId}`,
+        message: `${nameClean} memesan ${safeItemTitle} (${fullOrder.quantity}x · ${formatRupiah(fullOrder.totalAmount)}) via ${shippingMethod} — ${shippingAddress.trim()}`,
+        statusTag: 'PESANAN_MASUK',
+        targetUserId: safeSellerUid,
+        targetPhone: safeSellerWhatsapp,
+        senderName: nameClean,
+        createdBy: activeUser.uid,
+        orderId,
+        type: 'info',
+      });
       showToast('Pesanan berhasil dibuat. Silakan selesaikan pembayaran.', 'success');
     } catch (error: any) {
       console.warn('[marketplace-checkout] Firestore order creation rejected:', {
@@ -1200,10 +1257,30 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
         onOrderUpdated?.(activeOrder.orderId, patch);
         if (nextStatus !== activeOrder.status) {
           if (nextStatus === 'lunas') {
+            if (!onPaymentNotification) playMarketplaceSound('payment_success');
+            onPaymentNotification?.({
+              orderId: activeOrder.orderId,
+              title: `Pembayaran Berhasil & Lunas (${activeOrder.orderId})`,
+              message: `Pembayaran ${activeOrder.itemTitle} terkonfirmasi LUNAS oleh ${activeOrder.paymentProvider === 'xendit' ? 'Xendit' : 'gateway'}.`,
+              tone: 'emerald',
+              soundKind: 'payment_success',
+              targetTab: 'pesanan_saya',
+            });
             showToast(
               `Pembayaran terkonfirmasi LUNAS oleh ${activeOrder.paymentProvider === 'xendit' ? 'Xendit' : 'gateway'}!`,
               'success'
             );
+          } else if (nextStatus === 'kedaluwarsa' || nextStatus === 'dibatalkan') {
+            if (!onPaymentNotification) playMarketplaceSound('payment_failed');
+            onPaymentNotification?.({
+              orderId: activeOrder.orderId,
+              title: `Pembayaran Tidak Berhasil (${activeOrder.orderId})`,
+              message: `Tagihan berstatus ${ORDER_STATUS_META[nextStatus]?.label || nextStatus}.`,
+              tone: 'rose',
+              soundKind: 'payment_failed',
+              targetTab: 'pesanan_saya',
+            });
+            showToast(`Status pembayaran: ${ORDER_STATUS_META[nextStatus]?.label || nextStatus}`, 'error');
           } else {
             showToast(`Status pembayaran: ${ORDER_STATUS_META[nextStatus]?.label || nextStatus}`, 'info');
           }
@@ -1248,6 +1325,15 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
       setActiveOrder((prev) => (prev ? { ...prev, ...patch } : prev));
       setCheckoutError(null);
       onOrderUpdated?.(activeOrder.orderId, patch);
+      if (!onPaymentNotification) playMarketplaceSound('payment_failed');
+      onPaymentNotification?.({
+        orderId: activeOrder.orderId,
+        title: `Pesanan Dibatalkan (${activeOrder.orderId})`,
+        message: `Tagihan ${activeOrder.itemTitle} telah dibatalkan.`,
+        tone: 'rose',
+        soundKind: 'payment_failed',
+        targetTab: 'pesanan_saya',
+      });
       showToast('Tagihan berhasil dibatalkan.', 'success');
     } catch (error) {
       try {
@@ -1464,6 +1550,7 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
         paymentRef: trimmedRef.slice(0, 160),
         proofUrl: cleanProofUrl,
         proofNote: proofNote.trim().slice(0, 500),
+        proofSubmittedAt: nowIso,
         updatedAt: nowIso,
       };
       const orderDocId = activeOrder.id || activeOrder.orderId;
@@ -1471,7 +1558,27 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
       setActiveOrder((prev) => (prev ? { ...prev, ...patch } : prev));
       setCheckoutError(null);
       onOrderUpdated?.(activeOrder.orderId, patch);
-      showToast('Konfirmasi pembayaran dikirim. Menunggu verifikasi penjual.', 'success');
+      if (!onPaymentNotification) playMarketplaceSound('proof_uploaded');
+      onPaymentNotification?.({
+        orderId: activeOrder.orderId,
+        title: `Bukti Bayar Terkirim (${activeOrder.orderId})`,
+        message: `Bukti pembayaran untuk ${activeOrder.itemTitle} telah dikirim ke penjual dan masuk ke alur transaksi.`,
+        tone: 'sky',
+        soundKind: 'proof_uploaded',
+        targetTab: 'pesanan_saya',
+      });
+      void sendMarketplaceOrderNotification({
+        title: `Bukti Pembayaran Diterima: ${activeOrder.orderId}`,
+        message: `${activeOrder.buyerName} mengirim bukti bayar ${formatRupiah(activeOrder.totalAmount)}${trimmedRef ? ` (Ref: ${trimmedRef})` : ''}. Buka Pesanan Masuk untuk verifikasi Lunas.`,
+        statusTag: 'BUKTI_BAYAR',
+        targetUserId: activeOrder.sellerUid,
+        targetPhone: activeOrder.sellerWhatsapp,
+        senderName: activeOrder.buyerName,
+        createdBy: user.uid,
+        orderId: activeOrder.orderId,
+        type: 'info',
+      });
+      showToast('Konfirmasi pembayaran dikirim ke penjual. Menunggu verifikasi.', 'success');
     } catch (error) {
       try {
         handleFirestoreError(
@@ -2058,104 +2165,136 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
                 </div>
               )}
 
-              {isDeliveryShippingMethod(shippingMethod) && (
-                <div className="p-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] space-y-2.5">
-                  <div>
-                    <label className="block text-[10px] font-bold text-[var(--text-muted)] mb-1">
-                      Alamat Lengkap Pengiriman <span className="text-rose-500">*</span>
-                    </label>
-                    <textarea
-                      rows={2}
-                      required
-                      maxLength={500}
-                      value={shippingAddress}
-                      onChange={(e) => setShippingAddress(e.target.value)}
-                      placeholder="Desa/Kel, Kecamatan, RT/RW, nomor rumah, kota/kabupaten..."
-                      className="w-full px-3 py-2 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-main)]"
-                    />
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {/* Mandatory Location / Pickup Address for ALL shipping methods */}
+              {(() => {
+                const locMeta = getShippingLocationMeta(shippingMethod);
+                return (
+                  <div className="p-3 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] space-y-2.5">
                     <div>
-                      <label className="block text-[10px] font-bold text-[var(--text-muted)] mb-1">
-                        Patokan Lokasi / Link Google Maps (opsional)
-                      </label>
-                      <input
-                        type="text"
-                        maxLength={400}
-                        value={locationLandmark}
-                        onChange={(e) => setLocationLandmark(e.target.value)}
-                        placeholder="Dekat masjid / link maps.google..."
-                        className="w-full h-9 px-3 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-main)]"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[10px] font-bold text-[var(--text-muted)] mb-1">
-                        Catatan untuk Kurir (opsional)
-                      </label>
-                      <input
-                        type="text"
-                        maxLength={400}
-                        value={courierNote}
-                        onChange={(e) => setCourierNote(e.target.value)}
-                        placeholder="Mis. pagar hijau, hubungi saat sampai"
-                        className="w-full h-9 px-3 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-main)]"
-                      />
-                    </div>
-                  </div>
-                  <div className="space-y-1.5">
-                    <label className="block text-[10px] font-bold text-[var(--text-muted)]">
-                      Waktu Pengantaran
-                    </label>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => setDeliveryScheduleType('now')}
-                        className={cn(
-                          'px-2.5 py-2 rounded-lg border text-left text-[11px] font-semibold cursor-pointer',
-                          deliveryScheduleType === 'now'
-                            ? 'bg-emerald-500/15 border-emerald-500 text-emerald-700 dark:text-emerald-300'
-                            : 'bg-[var(--bg-card)] border-[var(--border-main)] text-[var(--text-muted)]'
-                        )}
-                      >
-                        Kirim Sekarang / Sesuai Jam Buka
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setDeliveryScheduleType('po_schedule')}
-                        className={cn(
-                          'px-2.5 py-2 rounded-lg border text-left text-[11px] font-semibold cursor-pointer',
-                          deliveryScheduleType === 'po_schedule'
-                            ? 'bg-amber-500/15 border-amber-500 text-amber-700 dark:text-amber-300'
-                            : 'bg-[var(--bg-card)] border-[var(--border-main)] text-[var(--text-muted)]'
-                        )}
-                      >
-                        Jadwal PO (Pilih Tanggal &amp; Slot)
-                      </button>
-                    </div>
-                    {deliveryScheduleType === 'po_schedule' && (
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
-                        <input
-                          type="date"
-                          value={deliveryDate}
-                          onChange={(e) => setDeliveryDate(e.target.value)}
-                          className="h-9 px-3 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-main)]"
-                        />
-                        <select
-                          value={deliveryTimeSlot}
-                          onChange={(e) => setDeliveryTimeSlot(e.target.value)}
-                          className="h-9 px-3 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-main)]"
-                        >
-                          {DELIVERY_TIME_SLOTS.map((s) => (
-                            <option key={s} value={s}>
-                              {s}
-                            </option>
-                          ))}
-                        </select>
+                      <div className="flex flex-wrap items-center justify-between gap-1.5 mb-1">
+                        <label className="text-[10px] font-bold text-[var(--text-muted)]">
+                          {locMeta.label} <span className="text-rose-500">*</span>
+                        </label>
+                        {!isDeliveryShippingMethod(shippingMethod) &&
+                          shippingMethod !== 'Layanan Digital' &&
+                          resolvedStoreAddress && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setShippingAddress(
+                                  shippingMethod === 'Ambil di Sekretariat'
+                                    ? `Sekretariat ${resolvedStoreName} — ${resolvedStoreAddress}`
+                                    : `${resolvedStoreName} — ${resolvedStoreAddress}`
+                                )
+                              }
+                              className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer"
+                            >
+                              Isi otomatis alamat toko/sekretariat
+                            </button>
+                          )}
                       </div>
+                      <textarea
+                        rows={2}
+                        required
+                        minLength={5}
+                        maxLength={500}
+                        value={shippingAddress}
+                        onChange={(e) => setShippingAddress(e.target.value)}
+                        placeholder={locMeta.placeholder}
+                        className="w-full px-3 py-2 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-main)]"
+                      />
+                      <p className="text-[10px] text-[var(--text-muted)] mt-1">
+                        Wajib diisi (min. 5 karakter) sebagai bukti detail tujuan / tempat pengambilan pada invoice &amp; nota.
+                      </p>
+                    </div>
+
+                    {isDeliveryShippingMethod(shippingMethod) && (
+                      <>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <div>
+                            <label className="block text-[10px] font-bold text-[var(--text-muted)] mb-1">
+                              Patokan Lokasi / Link Google Maps (opsional)
+                            </label>
+                            <input
+                              type="text"
+                              maxLength={400}
+                              value={locationLandmark}
+                              onChange={(e) => setLocationLandmark(e.target.value)}
+                              placeholder="Dekat masjid / link maps.google..."
+                              className="w-full h-9 px-3 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-main)]"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-bold text-[var(--text-muted)] mb-1">
+                              Catatan untuk Kurir (opsional)
+                            </label>
+                            <input
+                              type="text"
+                              maxLength={400}
+                              value={courierNote}
+                              onChange={(e) => setCourierNote(e.target.value)}
+                              placeholder="Mis. pagar hijau, hubungi saat sampai"
+                              className="w-full h-9 px-3 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-main)]"
+                            />
+                          </div>
+                        </div>
+                        <div className="space-y-1.5">
+                          <label className="block text-[10px] font-bold text-[var(--text-muted)]">
+                            Waktu Pengantaran
+                          </label>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setDeliveryScheduleType('now')}
+                              className={cn(
+                                'px-2.5 py-2 rounded-lg border text-left text-[11px] font-semibold cursor-pointer',
+                                deliveryScheduleType === 'now'
+                                  ? 'bg-emerald-500/15 border-emerald-500 text-emerald-700 dark:text-emerald-300'
+                                  : 'bg-[var(--bg-card)] border-[var(--border-main)] text-[var(--text-muted)]'
+                              )}
+                            >
+                              Kirim Sekarang / Sesuai Jam Buka
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setDeliveryScheduleType('po_schedule')}
+                              className={cn(
+                                'px-2.5 py-2 rounded-lg border text-left text-[11px] font-semibold cursor-pointer',
+                                deliveryScheduleType === 'po_schedule'
+                                  ? 'bg-amber-500/15 border-amber-500 text-amber-700 dark:text-amber-300'
+                                  : 'bg-[var(--bg-card)] border-[var(--border-main)] text-[var(--text-muted)]'
+                              )}
+                            >
+                              Jadwal PO (Pilih Tanggal &amp; Slot)
+                            </button>
+                          </div>
+                          {deliveryScheduleType === 'po_schedule' && (
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                              <input
+                                type="date"
+                                value={deliveryDate}
+                                onChange={(e) => setDeliveryDate(e.target.value)}
+                                className="h-9 px-3 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-main)]"
+                              />
+                              <select
+                                value={deliveryTimeSlot}
+                                onChange={(e) => setDeliveryTimeSlot(e.target.value)}
+                                className="h-9 px-3 rounded-xl bg-[var(--bg-card)] border border-[var(--border-main)] text-[var(--text-main)]"
+                              >
+                                {DELIVERY_TIME_SLOTS.map((s) => (
+                                  <option key={s} value={s}>
+                                    {s}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          )}
+                        </div>
+                      </>
                     )}
                   </div>
-                </div>
-              )}
+                );
+              })()}
             </div>
 
             {/* Payment Method Picker */}
@@ -2403,6 +2542,12 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
                     {activeOrder.shippingMethod}
                     {activeOrder.poBatchSlot ? ` · ${activeOrder.poBatchSlot}` : ''}
                   </p>
+                  {activeOrder.shippingAddress && (
+                    <p className="text-[10px] font-semibold text-[var(--text-main)] truncate">
+                      {getShippingLocationMeta(activeOrder.shippingMethod).shortTag}:{' '}
+                      {activeOrder.shippingAddress}
+                    </p>
+                  )}
                 </div>
               </div>
               <button
@@ -2414,6 +2559,87 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
                 <span>Nota Digital Siap LPJ</span>
               </button>
             </div>
+
+            {/* Live Payment Outcome Banner */}
+            {(() => {
+              const isPaidSuccess =
+                displayOrderStatus === 'lunas' ||
+                displayOrderStatus === 'diproses' ||
+                displayOrderStatus === 'siap_diambil' ||
+                displayOrderStatus === 'selesai';
+              const isWaitingVerify = displayOrderStatus === 'menunggu_verifikasi';
+              const isFailedOrCancelled =
+                displayOrderStatus === 'kedaluwarsa' || displayOrderStatus === 'dibatalkan';
+              const isProofRejected =
+                displayOrderStatus === 'menunggu_pembayaran' &&
+                Boolean(activeOrder.proofRejectedAt) &&
+                (!activeOrder.proofSubmittedAt ||
+                  activeOrder.proofRejectedAt! >= activeOrder.proofSubmittedAt);
+
+              if (isPaidSuccess) {
+                return (
+                  <div className="p-3.5 rounded-2xl bg-emerald-500/12 border border-emerald-500/35 text-emerald-700 dark:text-emerald-300 flex items-start gap-2.5">
+                    <CheckCircle2 size={18} className="shrink-0 mt-0.5 text-emerald-600 dark:text-emerald-400" />
+                    <div className="space-y-0.5 min-w-0">
+                      <p className="text-xs font-black">
+                        {displayOrderStatus === 'selesai'
+                          ? 'Pembayaran Berhasil & Pesanan Selesai'
+                          : 'Pembayaran Berhasil / Terverifikasi Lunas'}
+                      </p>
+                      <p className="text-[11px] opacity-90">
+                        {activeOrder.paidAt
+                          ? `Dikonfirmasi pada ${formatOrderDate(activeOrder.paidAt)}. `
+                          : ''}
+                        Status pesanan saat ini: {statusMeta.label}.
+                      </p>
+                    </div>
+                  </div>
+                );
+              }
+              if (isWaitingVerify) {
+                return (
+                  <div className="p-3.5 rounded-2xl bg-sky-500/12 border border-sky-500/35 text-sky-700 dark:text-sky-300 flex items-start gap-2.5">
+                    <FileCheck2 size={18} className="shrink-0 mt-0.5 text-sky-600 dark:text-sky-400" />
+                    <div className="space-y-0.5 min-w-0">
+                      <p className="text-xs font-black">
+                        Bukti Pembayaran Terkirim — Menunggu Verifikasi Penjual
+                      </p>
+                      <p className="text-[11px] opacity-90">
+                        {activeOrder.proofSubmittedAt
+                          ? `Dikirim ${formatOrderDate(activeOrder.proofSubmittedAt)}. `
+                          : ''}
+                        Notifikasi sudah diteruskan ke riwayat dan pesanan masuk penjual.
+                      </p>
+                    </div>
+                  </div>
+                );
+              }
+              if (isFailedOrCancelled || isProofRejected) {
+                return (
+                  <div className="p-3.5 rounded-2xl bg-rose-500/12 border border-rose-500/35 text-rose-700 dark:text-rose-300 flex items-start gap-2.5">
+                    <AlertCircle size={18} className="shrink-0 mt-0.5 text-rose-600 dark:text-rose-400" />
+                    <div className="space-y-0.5 min-w-0">
+                      <p className="text-xs font-black">
+                        {isProofRejected
+                          ? 'Pembayaran Belum Berhasil — Bukti Ditolak Penjual'
+                          : displayOrderStatus === 'kedaluwarsa'
+                            ? 'Pembayaran Gagal — Batas Waktu Kedaluwarsa'
+                            : 'Pesanan / Pembayaran Dibatalkan'}
+                      </p>
+                      <p className="text-[11px] opacity-90">
+                        {isProofRejected
+                          ? activeOrder.proofRejectedReason ||
+                            'Silakan periksa kembali nominal dan unggah ulang bukti pembayaran yang valid.'
+                          : displayOrderStatus === 'kedaluwarsa'
+                            ? 'Waktu pembayaran telah habis. Buat pesanan baru jika masih ingin membeli.'
+                            : 'Pesanan ini telah dibatalkan dan tidak perlu dibayar.'}
+                      </p>
+                    </div>
+                  </div>
+                );
+              }
+              return null;
+            })()}
 
             {/* Status & Countdown */}
             <div className="p-3.5 rounded-2xl bg-[var(--bg-app)] border border-[var(--border-main)] space-y-3">
@@ -2443,35 +2669,11 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
                   </div>
                 )}
               </div>
-              {(() => {
-                const progressIdx = getOrderProgressIndex(displayOrderStatus);
-                if (progressIdx < 0) return null;
-                return (
-                  <div className="grid grid-cols-4 gap-1.5 pt-2 border-t border-[var(--border-main)]">
-                    {ORDER_PROGRESS_STEPS.map((st, idx) => {
-                      const active = idx <= progressIdx;
-                      return (
-                        <div key={st.key} className="space-y-1">
-                          <div
-                            className={cn(
-                              'h-1.5 rounded-full transition-colors',
-                              active ? 'bg-emerald-500' : 'bg-[var(--border-main)]'
-                            )}
-                          />
-                          <p
-                            className={cn(
-                              'text-[9px] font-bold leading-tight',
-                              active ? 'text-emerald-600 dark:text-emerald-400' : 'text-[var(--text-muted)]'
-                            )}
-                          >
-                            {st.label}
-                          </p>
-                        </div>
-                      );
-                    })}
-                  </div>
-                );
-              })()}
+              <MarketplaceOrderFlowTimeline
+                order={activeOrder}
+                displayStatus={displayOrderStatus}
+                compact
+              />
             </div>
 
             {warningMsg && (
@@ -2642,11 +2844,18 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
                       </p>
                     </div>
                     <div className="flex flex-wrap items-center justify-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setIsQrisScannerOpen(true)}
+                        className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold cursor-pointer"
+                      >
+                        <ScanLine size={13} /> Scan QRIS (Kamera / Upload)
+                      </button>
                       {effectivePayment.qrisImageUrl && (
                         <button
                           type="button"
                           onClick={() => setProofLightboxUrl(effectivePayment.qrisImageUrl)}
-                          className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-lg bg-emerald-600 text-white font-bold cursor-pointer"
+                          className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-lg bg-[var(--bg-card)] border border-[var(--border-main)] hover:border-emerald-500/40 font-bold cursor-pointer"
                         >
                           <ExternalLink size={13} /> Perbesar QRIS
                         </button>
@@ -2664,11 +2873,33 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
                     </div>
                   </>
                 ) : (
-                  <p className="text-[var(--text-muted)] py-2">
-                    {effectivePayment.source === 'store'
-                      ? 'Toko ini belum menambahkan QRIS sendiri. Silakan pilih metode pembayaran toko lainnya atau hubungi penjual lewat WhatsApp.'
-                      : 'QRIS resmi pimpinan belum diatur Admin. Silakan hubungi penjual melalui WhatsApp di bawah untuk menerima kode QRIS pembayaran.'}
-                  </p>
+                  <div className="space-y-2.5 py-2">
+                    <p className="text-[var(--text-muted)]">
+                      {effectivePayment.source === 'store'
+                        ? 'Toko ini belum menambahkan QRIS sendiri. Anda tetap dapat memindai QRIS yang dikirim penjual lewat WhatsApp.'
+                        : 'QRIS resmi pimpinan belum diatur Admin. Hubungi penjual lewat WhatsApp atau pindai kode QRIS dari penjual.'}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setIsQrisScannerOpen(true)}
+                      className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold cursor-pointer"
+                    >
+                      <ScanLine size={13} /> Scan QRIS dari Penjual
+                    </button>
+                  </div>
+                )}
+                {lastQrisScanInfo && (
+                  <div
+                    className={cn(
+                      'p-2.5 rounded-xl border text-left text-[11px]',
+                      lastQrisScanInfo.isValid
+                        ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-800 dark:text-emerald-200'
+                        : 'bg-rose-500/10 border-rose-500/30 text-rose-700 dark:text-rose-300'
+                    )}
+                  >
+                    <p className="font-bold">Hasil Scan QRIS: {lastQrisScanInfo.title}</p>
+                    <p className="opacity-90">{lastQrisScanInfo.summary}</p>
+                  </div>
                 )}
               </div>
             )}
@@ -3055,6 +3286,24 @@ export const MarketplaceCheckoutModal: React.FC<MarketplaceCheckoutModalProps> =
         storeLogoUrl={activeOrder?.storeLogoUrl || resolvedStoreLogoUrl}
         storeName={activeOrder?.storeName || activeOrder?.sellerPimpinan || resolvedStoreName}
         commissionOrigin={activeOrder?.commissionOrigin || resolvedCommissionOrigin}
+      />
+
+      <MarketplaceQrisScannerModal
+        isOpen={isQrisScannerOpen}
+        onClose={() => setIsQrisScannerOpen(false)}
+        expectedAmountRp={activeOrder?.totalAmount}
+        expectedMerchantName={effectivePayment.qrisMerchantName}
+        orderId={activeOrder?.orderId}
+        onQrRecognized={(parsed) => {
+          setLastQrisScanInfo({
+            title: parsed.title,
+            summary: parsed.summary,
+            isValid: parsed.isValid,
+          });
+          if (parsed.isValid) {
+            showToast(`QRIS valid terbaca: ${parsed.title}`, 'success');
+          }
+        }}
       />
 
       {proofLightboxUrl && (

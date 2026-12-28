@@ -48,6 +48,9 @@ export function canTransitionOrderStatus(
     ) {
       return true;
     }
+    if (isManualNonCash && from === 'menunggu_verifikasi' && nextStatus === 'menunggu_pembayaran') {
+      return true;
+    }
     if (
       isCodOrPickupCash &&
       from === 'menunggu_pembayaran' &&

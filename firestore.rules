@@ -1536,8 +1536,8 @@ service cloud.firestore {
       return data.keys().hasAll(['title', 'message', 'category', 'statusTag', 'createdBy']) &&
              data.title is string && data.title.size() > 0 && data.title.size() <= 300 &&
              data.message is string && data.message.size() > 0 && data.message.size() <= 1500 &&
-             data.category in ['AGENDA', 'PERSURATAN', 'VISITASI', 'CORE', 'DATABASE', 'KOORDINASI_ORGANISASI', 'KEANGGOTAAN', 'CHAT'] &&
-             data.statusTag in ['DISETUJUI', 'DITOLAK', 'REVISI', 'PERMOHONAN', 'PERUBAHAN_DATA', 'INFORMASI', 'AGENDA_BARU', 'VISITASI_BARU', 'EVALUASI_CORE', 'VERIFIKASI_AKUN', 'PENDAFTARAN_BARU'] &&
+             data.category in ['AGENDA', 'PERSURATAN', 'VISITASI', 'CORE', 'DATABASE', 'KOORDINASI_ORGANISASI', 'KEANGGOTAAN', 'CHAT', 'MARKETPLACE'] &&
+             data.statusTag in ['DISETUJUI', 'DITOLAK', 'REVISI', 'PERMOHONAN', 'PERUBAHAN_DATA', 'INFORMASI', 'AGENDA_BARU', 'VISITASI_BARU', 'EVALUASI_CORE', 'VERIFIKASI_AKUN', 'PENDAFTARAN_BARU', 'PESANAN_MASUK', 'BUKTI_BAYAR', 'PEMBAYARAN_BERHASIL', 'PEMBAYARAN_GAGAL', 'STATUS_PESANAN'] &&
              data.createdBy == request.auth.uid &&
              (!('targetEmail' in data) || (data.targetEmail is string && data.targetEmail.size() <= 200)) &&
              (!('targetPhone' in data) || (data.targetPhone is string && data.targetPhone.size() <= 40)) &&
@@ -1564,6 +1564,38 @@ service cloud.firestore {
       );
     }
 
+    function isValidMarketplaceNotificationCreate() {
+      let data = request.resource.data;
+      let hasOrderId = 'letterNumber' in data && data.letterNumber is string && isValidId(data.letterNumber);
+      let orderPath = /databases/$(database)/documents/marketplace_orders/$(data.letterNumber);
+      let ord = get(orderPath).data;
+      let isParticipant = ord.buyerUid == request.auth.uid || ord.sellerUid == request.auth.uid;
+      let validDirectRecipient =
+        'targetUserId' in data &&
+        data.targetUserId is string &&
+        (data.targetUserId == ord.buyerUid || data.targetUserId == ord.sellerUid);
+      let validStoreRoleRecipient =
+        (!('targetUserId' in data) || data.targetUserId == null) &&
+        ord.sellerUid is string &&
+        ord.sellerUid.matches('^(store-|official-).*') &&
+        'targetRoles' in data &&
+        data.targetRoles is list &&
+        data.targetRoles.size() > 0 &&
+        data.targetRoles.size() <= 2 &&
+        data.targetRoles.hasOnly(['admin', 'developer']);
+      let canSendPaidTag =
+        data.statusTag != 'PEMBAYARAN_BERHASIL' ||
+        ord.sellerUid == request.auth.uid ||
+        ord.status in ['lunas', 'selesai'];
+      return data.category == 'MARKETPLACE' &&
+             data.statusTag in ['PESANAN_MASUK', 'BUKTI_BAYAR', 'PEMBAYARAN_BERHASIL', 'PEMBAYARAN_GAGAL', 'STATUS_PESANAN'] &&
+             hasOrderId &&
+             exists(orderPath) &&
+             isParticipant &&
+             (validDirectRecipient || validStoreRoleRecipient) &&
+             canSendPaidTag;
+    }
+
     // Notifications: Users can only read & mark read/dismissed notifications addressed to them or broadcast to their role/all
     match /notifications/{id} {
       allow read: if canAccessNotificationDoc();
@@ -1574,6 +1606,10 @@ service cloud.firestore {
             isSignedIn() &&
             request.resource.data.category == 'KEANGGOTAAN' &&
             request.resource.data.statusTag in ['PENDAFTARAN_BARU', 'INFORMASI']
+          ) ||
+          (
+            isSignedIn() &&
+            isValidMarketplaceNotificationCreate()
           )
         )
       );
@@ -2139,7 +2175,7 @@ service cloud.firestore {
                'deliveryScheduleType', 'deliveryDate', 'deliveryTimeSlot', 'notes',
                'unitPrice', 'quantity', 'subtotal', 'shippingFee', 'uniqueCode', 'totalAmount',
                'paymentMethod', 'paymentProvider', 'paymentUrl', 'status',
-               'paymentRef', 'proofUrl', 'proofNote', 'sellerNote',
+               'paymentRef', 'proofUrl', 'proofNote', 'proofSubmittedAt', 'proofRejectedAt', 'proofRejectedReason', 'sellerNote',
                'expiresAt', 'paidAt', 'createdAt', 'updatedAt',
                'unit_tier', 'subtotal_amount_rp', 'shipping_amount_rp', 'gateway_fee_rp',
                'gross_amount_rp', 'commission_percent_snapshot', 'commission_amount_rp',
@@ -2156,6 +2192,7 @@ service cloud.firestore {
              data.buyerName is string && data.buyerName.size() > 0 && data.buyerName.size() <= 140 &&
              data.buyerPhone is string && data.buyerPhone.size() >= 6 && data.buyerPhone.size() <= 30 &&
              data.shippingMethod in ['Ambil di Sekretariat', 'Ambil di Toko / Rumah Penjual', 'Kurir Lokal (Pesan-Antar)', 'Kurir Lokal', 'Kurir Instan / Ojek Online', 'Ekspedisi', 'Titip Drop Roadshow', 'Layanan Digital'] &&
+             ('shippingAddress' in data && data.shippingAddress is string && data.shippingAddress.size() >= 5 && data.shippingAddress.size() <= 500) &&
              data.paymentMethod in ['midtrans', 'xendit', 'qris', 'bank_transfer', 'ewallet', 'cod', 'cash_on_pickup'] &&
              data.paymentProvider in ['midtrans', 'xendit', 'manual'] &&
              (!('isPreOrder' in data) || data.isPreOrder is bool) &&
@@ -2200,6 +2237,9 @@ service cloud.firestore {
              (!('paymentRef' in data) || (data.paymentRef is string && data.paymentRef.size() <= 160)) &&
              (!('proofUrl' in data) || (data.proofUrl is string && data.proofUrl.size() <= 1000)) &&
              (!('proofNote' in data) || (data.proofNote is string && data.proofNote.size() <= 500)) &&
+             (!('proofSubmittedAt' in data) || (data.proofSubmittedAt is string && data.proofSubmittedAt.size() <= 64)) &&
+             (!('proofRejectedAt' in data) || (data.proofRejectedAt is string && data.proofRejectedAt.size() <= 64)) &&
+             (!('proofRejectedReason' in data) || (data.proofRejectedReason is string && data.proofRejectedReason.size() <= 400)) &&
              (!('sellerNote' in data) || (data.sellerNote is string && data.sellerNote.size() <= 500)) &&
              (!('paidAt' in data) || (data.paidAt is string && data.paidAt.size() <= 64)) &&
              data.updatedAt is string && data.updatedAt.size() <= 64;
@@ -2224,6 +2264,9 @@ service cloud.firestore {
                        !('paymentRef' in request.resource.data) &&
                        !('proofUrl' in request.resource.data) &&
                        !('proofNote' in request.resource.data) &&
+                       !('proofSubmittedAt' in request.resource.data) &&
+                       !('proofRejectedAt' in request.resource.data) &&
+                       !('proofRejectedReason' in request.resource.data) &&
                        !('sellerNote' in request.resource.data) &&
                        !('paidAt' in request.resource.data) &&
                        isValidMarketplaceOrder(request.resource.data);
@@ -2244,15 +2287,17 @@ service cloud.firestore {
                        request.resource.data.expiresAt == resource.data.expiresAt &&
                        request.resource.data.createdAt == resource.data.createdAt &&
                        isValidMarketplaceOrderMutableFields(request.resource.data) &&
+                       (!('shippingAddress' in request.resource.data.diff(resource.data).affectedKeys()) || (request.resource.data.shippingAddress is string && request.resource.data.shippingAddress.size() >= 5)) &&
                        (
                          isDeveloper() ||
                          (
                            resource.data.sellerUid == request.auth.uid &&
                            !(resource.data.status in ['selesai', 'kedaluwarsa', 'dibatalkan']) &&
-                           request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'sellerNote', 'buyerName', 'buyerPhone', 'shippingMethod', 'poBatchSlot', 'shippingAddress', 'locationLandmark', 'courierNote', 'deliveryScheduleType', 'deliveryDate', 'deliveryTimeSlot', 'notes', 'paidAt', 'ledger_status', 'updatedAt']) &&
+                           request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'sellerNote', 'buyerName', 'buyerPhone', 'shippingMethod', 'poBatchSlot', 'shippingAddress', 'locationLandmark', 'courierNote', 'deliveryScheduleType', 'deliveryDate', 'deliveryTimeSlot', 'notes', 'proofRejectedAt', 'proofRejectedReason', 'paidAt', 'ledger_status', 'updatedAt']) &&
                            (
                              request.resource.data.status == resource.data.status ||
                              (resource.data.paymentProvider == 'manual' && !(resource.data.paymentMethod in ['cod', 'cash_on_pickup']) && resource.data.status == 'menunggu_verifikasi' && 'proofUrl' in resource.data && resource.data.proofUrl is string && resource.data.proofUrl.size() >= 8 && request.resource.data.status == 'lunas') ||
+                             (resource.data.paymentProvider == 'manual' && !(resource.data.paymentMethod in ['cod', 'cash_on_pickup']) && resource.data.status == 'menunggu_verifikasi' && request.resource.data.status == 'menunggu_pembayaran') ||
                              (resource.data.paymentMethod in ['cod', 'cash_on_pickup'] && resource.data.status == 'menunggu_pembayaran' && request.resource.data.status in ['diproses', 'siap_diambil']) ||
                              (resource.data.status == 'lunas' && request.resource.data.status in ['diproses', 'siap_diambil', 'selesai']) ||
                              (resource.data.status == 'diproses' && request.resource.data.status in ['siap_diambil', 'selesai']) ||
@@ -2273,7 +2318,7 @@ service cloud.firestore {
                            resource.data.status in ['menunggu_pembayaran', 'menunggu_verifikasi'] &&
                            request.resource.data.status == 'menunggu_verifikasi' &&
                            ('proofUrl' in request.resource.data && request.resource.data.proofUrl is string && request.resource.data.proofUrl.size() >= 8) &&
-                           request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'paymentRef', 'proofUrl', 'proofNote', 'updatedAt'])
+                           request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'paymentRef', 'proofUrl', 'proofNote', 'proofSubmittedAt', 'updatedAt'])
                          ) ||
                          (
                            resource.data.buyerUid == request.auth.uid &&

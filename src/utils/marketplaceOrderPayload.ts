@@ -349,6 +349,9 @@ const ALLOWED_KEYS = new Set<string>([
   'paymentRef',
   'proofUrl',
   'proofNote',
+  'proofSubmittedAt',
+  'proofRejectedAt',
+  'proofRejectedReason',
   'sellerNote',
   'expiresAt',
   'paidAt',
@@ -396,7 +399,7 @@ export function validateMarketplaceOrderPayload(
   data: Record<string, any>
 ): { ok: true } | { ok: false; reason: string } {
   const keys = Object.keys(data);
-  if (keys.length > 61) {
+  if (keys.length > 65) {
     return { ok: false, reason: 'Jumlah field pesanan melebihi batas.' };
   }
   for (const reqKey of REQUIRED_KEYS) {
@@ -458,6 +461,14 @@ export function validateMarketplaceOrderPayload(
   if (!ALLOWED_SHIPPING_METHODS.includes(data.shippingMethod)) {
     return { ok: false, reason: 'Metode pengiriman tidak valid.' };
   }
+  const trimmedLocation =
+    typeof data.shippingAddress === 'string' ? data.shippingAddress.trim() : '';
+  if (trimmedLocation.length < 5 || trimmedLocation.length > 500) {
+    return {
+      ok: false,
+      reason: 'Alamat pengiriman atau tempat pengambilan wajib diisi minimal 5 karakter.',
+    };
+  }
   if (
     !ALLOWED_PAYMENT_METHODS.includes(data.paymentMethod) ||
     (data.isPreOrder === true &&
@@ -501,6 +512,9 @@ export function validateMarketplaceOrderPayload(
     ['paymentRef', 160],
     ['proofUrl', 1000],
     ['proofNote', 500],
+    ['proofSubmittedAt', 64],
+    ['proofRejectedAt', 64],
+    ['proofRejectedReason', 400],
     ['sellerNote', 500],
     ['expiresAt', 64],
     ['paidAt', 64],

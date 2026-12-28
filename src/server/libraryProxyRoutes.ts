@@ -223,8 +223,14 @@ export function registerLibraryProxyRoutes(app: express.Express) {
       fs.mkdirSync(DRIVE_THUMB_CACHE_DIR, { recursive: true });
       fs.mkdirSync(DRIVE_PDF_CACHE_DIR, { recursive: true });
 
-      const cachedImgPath = path.join(DRIVE_THUMB_CACHE_DIR, `${fileId}.img`);
-      const cachedMetaPath = path.join(DRIVE_THUMB_CACHE_DIR, `${fileId}.meta.json`);
+      const cachedImgPath = path.resolve(DRIVE_THUMB_CACHE_DIR, `${fileId}.img`);
+      const cachedMetaPath = path.resolve(DRIVE_THUMB_CACHE_DIR, `${fileId}.meta.json`);
+      if (
+        !cachedImgPath.startsWith(path.resolve(DRIVE_THUMB_CACHE_DIR) + path.sep) ||
+        !cachedMetaPath.startsWith(path.resolve(DRIVE_THUMB_CACHE_DIR) + path.sep)
+      ) {
+        return res.status(400).json({ error: 'Invalid Google Drive fileId path' });
+      }
 
       if (fs.existsSync(cachedImgPath) && fs.existsSync(cachedMetaPath)) {
         try {
@@ -232,6 +238,8 @@ export function registerLibraryProxyRoutes(app: express.Express) {
           const imgBuf = fs.readFileSync(cachedImgPath);
           if (imgBuf.length > 500) {
             res.setHeader('Content-Type', meta.contentType || 'image/png');
+            res.setHeader('X-Content-Type-Options', 'nosniff');
+            res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
             res.setHeader('Cache-Control', 'public, max-age=86400');
             return res.send(imgBuf);
           }
@@ -268,7 +276,10 @@ export function registerLibraryProxyRoutes(app: express.Express) {
             }
           }
 
-          const pdfCachePath = path.join(DRIVE_PDF_CACHE_DIR, `${fileId}.pdf`);
+          const pdfCachePath = path.resolve(DRIVE_PDF_CACHE_DIR, `${fileId}.pdf`);
+          if (!pdfCachePath.startsWith(path.resolve(DRIVE_PDF_CACHE_DIR) + path.sep)) {
+            throw new Error('Invalid PDF cache path');
+          }
           if (!fs.existsSync(pdfCachePath) || fs.statSync(pdfCachePath).size < 1024) {
             const downloadUrl = `https://drive.usercontent.google.com/download?id=${encodeURIComponent(
               fileId
@@ -293,7 +304,10 @@ export function registerLibraryProxyRoutes(app: express.Express) {
             fs.writeFileSync(pdfCachePath, pdfBuf);
           }
 
-          const outPngPath = path.join(DRIVE_THUMB_CACHE_DIR, `${fileId}.gs.png`);
+          const outPngPath = path.resolve(DRIVE_THUMB_CACHE_DIR, `${fileId}.gs.png`);
+          if (!outPngPath.startsWith(path.resolve(DRIVE_THUMB_CACHE_DIR) + path.sep)) {
+            throw new Error('Invalid thumbnail output path');
+          }
           await execFileAsync('/usr/bin/gs', [
             '-dNOPAUSE',
             '-dBATCH',
@@ -322,6 +336,8 @@ export function registerLibraryProxyRoutes(app: express.Express) {
 
       const result = await pending;
       res.setHeader('Content-Type', result.contentType);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
       res.setHeader('Cache-Control', 'public, max-age=86400');
       return res.send(result.buf);
     } catch (error: any) {

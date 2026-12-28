@@ -20,7 +20,8 @@ export type NotificationCategory =
   | 'VISITASI'
   | 'CORE'
   | 'KEANGGOTAAN'
-  | 'CHAT';
+  | 'CHAT'
+  | 'MARKETPLACE';
 
 export type NotificationStatusTag =
   | 'DISETUJUI'
@@ -33,7 +34,12 @@ export type NotificationStatusTag =
   | 'VISITASI_BARU'
   | 'EVALUASI_CORE'
   | 'VERIFIKASI_AKUN'
-  | 'PENDAFTARAN_BARU';
+  | 'PENDAFTARAN_BARU'
+  | 'PESANAN_MASUK'
+  | 'BUKTI_BAYAR'
+  | 'PEMBAYARAN_BERHASIL'
+  | 'PEMBAYARAN_GAGAL'
+  | 'STATUS_PESANAN';
 
 export type NotificationTargetRole =
   | 'all'
@@ -1058,4 +1064,55 @@ export async function sendAccountRoleVerifiedNotification(params: {
   });
 
   return { ok, whatsappSent: waRes.whatsappSent, waUrl: waRes.waUrl };
+}
+
+/**
+ * Mengirim notifikasi Marketplace Pimpinan real-time ke Firestore (pesanan masuk, bukti bayar, pembayaran berhasil/gagal, progres).
+ */
+export async function sendMarketplaceOrderNotification(params: {
+  title: string;
+  message: string;
+  statusTag:
+    | 'PESANAN_MASUK'
+    | 'BUKTI_BAYAR'
+    | 'PEMBAYARAN_BERHASIL'
+    | 'PEMBAYARAN_GAGAL'
+    | 'STATUS_PESANAN';
+  targetUserId?: string | null;
+  targetRole?: NotificationTargetRole;
+  targetRoles?: string[];
+  targetPhone?: string;
+  senderName?: string;
+  createdBy: string;
+  orderId: string;
+  type?: 'info' | 'warning' | 'success' | 'error';
+}): Promise<boolean> {
+  const rawUid = String(params.targetUserId || '').trim();
+  const isRealUid =
+    Boolean(rawUid) &&
+    !rawUid.startsWith('store-') &&
+    !rawUid.startsWith('official-');
+
+  return sendAdminNotification({
+    title: params.title,
+    message: params.message,
+    category: 'MARKETPLACE',
+    statusTag: params.statusTag,
+    targetRole: isRealUid ? 'user' : params.targetRole || 'admin',
+    ...(isRealUid
+      ? { targetUserId: rawUid }
+      : {
+          targetRoles:
+            params.targetRoles && params.targetRoles.length > 0
+              ? params.targetRoles
+              : ['admin', 'developer'],
+        }),
+    targetPhone: params.targetPhone || '',
+    senderName: params.senderName || 'Marketplace Pimpinan',
+    senderRole: 'Pengurus',
+    createdBy: params.createdBy,
+    letterNumber: params.orderId,
+    link: '/marketplace',
+    type: params.type || 'info',
+  });
 }

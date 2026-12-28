@@ -18,11 +18,18 @@ import {
   Copy,
   Check,
   Image as ImageIcon,
+  AlertCircle,
 } from 'lucide-react';
 import { deleteDoc, doc, updateDoc } from 'firebase/firestore';
 import { db, auth } from '../../firebase';
 import { authFetch } from '../../utils/authFetch';
 import { handleFirestoreError, OperationType } from '../../utils/firebaseUtils';
+import { sendMarketplaceOrderNotification } from '../../utils/adminNotificationService';
+import {
+  playMarketplaceSound,
+  type MarketplaceBubbleTone,
+  type MarketplaceSoundKind,
+} from '../../utils/marketplaceAudioNotifications';
 import { canTransitionOrderStatus } from '../../utils/marketplaceOrderSync';
 import {
   canSellerVerifyManualPayment,
@@ -35,15 +42,14 @@ import { useToast } from '../Toast';
 import { cn } from '../../lib/utils';
 import { StoreLogoAvatar } from './StoreLogoAvatar';
 import { MarketplaceLpjReceiptModal } from './MarketplaceLpjReceiptModal';
+import { MarketplaceOrderFlowTimeline } from './MarketplaceOrderFlowTimeline';
 import {
   formatOrderDate,
   formatRupiah,
-  getOrderProgressIndex,
-  isDeliveryShippingMethod,
+  getShippingLocationMeta,
   isOrderExpired,
   isSafeHttpUrl,
   normalizeWhatsApp,
-  ORDER_PROGRESS_STEPS,
   ORDER_STATUS_META,
   PAYMENT_METHOD_LABELS,
   PO_BATCH_SLOTS,
@@ -61,6 +67,14 @@ interface MarketplaceOrdersPanelProps {
   onOpenInvoice: (order: MarketplaceOrder) => void;
   onOrderUpdated: (orderId: string, patch: Partial<MarketplaceOrder>) => void;
   onOrderDeleted?: (orderId: string) => void;
+  onPaymentNotification?: (payload: {
+    orderId: string;
+    title: string;
+    message: string;
+    tone: MarketplaceBubbleTone;
+    soundKind: MarketplaceSoundKind;
+    targetTab: 'pesanan_saya' | 'pesanan_masuk' | 'riwayat_transaksi';
+  }) => void;
 }
 
 export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
@@ -71,6 +85,7 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
   onOpenInvoice,
   onOrderUpdated,
   onOrderDeleted,
+  onPaymentNotification,
 }) => {
   const { showToast } = useToast();
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -90,6 +105,9 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
   const [lightboxProofUrl, setLightboxProofUrl] = useState<string | null>(null);
   const [brokenProofIds, setBrokenProofIds] = useState<Record<string, boolean>>({});
   const [copiedLinkKey, setCopiedLinkKey] = useState<string | null>(null);
+  const [rejectTarget, setRejectTarget] = useState<MarketplaceOrder | null>(null);
+  const [rejectReason, setRejectReason] = useState('');
+  const [rejectingProof, setRejectingProof] = useState(false);
 
   const handleCopyOrderLink = async (key: string, value: string, label: string) => {
     try {
@@ -114,11 +132,13 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
   };
 
   useEffect(() => {
-    if (!editingOrder && !deleteTarget && !lightboxProofUrl) return;
+    if (!editingOrder && !deleteTarget && !lightboxProofUrl && !rejectTarget) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         if (lightboxProofUrl) {
           setLightboxProofUrl(null);
+        } else if (rejectTarget && !rejectingProof) {
+          setRejectTarget(null);
         } else if (deleteTarget && !deletingOrder) {
           setDeleteTarget(null);
         } else if (editingOrder && !savingEdit) {
@@ -128,7 +148,7 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [editingOrder, savingEdit, deleteTarget, deletingOrder, lightboxProofUrl]);
+  }, [editingOrder, savingEdit, deleteTarget, deletingOrder, lightboxProofUrl, rejectTarget, rejectingProof]);
 
   const handleConfirmDeleteOrder = async () => {
     if (!deleteTarget || deletingOrder) return;
@@ -191,11 +211,9 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
       showToast('Nomor WhatsApp penerima tidak valid (minimal 6 digit).', 'error');
       return;
     }
-    if (
-      isDeliveryShippingMethod(editShippingMethod) &&
-      cleanAddress.length < 5
-    ) {
-      showToast('Alamat pengiriman wajib diisi minimal 5 karakter untuk layanan antar.', 'error');
+    const locMeta = getShippingLocationMeta(editShippingMethod);
+    if (cleanAddress.length < 5) {
+      showToast(`${locMeta.label} wajib diisi minimal 5 karakter.`, 'error');
       return;
     }
 
@@ -240,6 +258,118 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
       }
     } finally {
       setSavingEdit(false);
+    }
+  };
+
+  const notifyOrderFlow = (
+    order: MarketplaceOrder,
+    params: {
+      title: string;
+      message: string;
+      statusTag: 'PEMBAYARAN_BERHASIL' | 'PEMBAYARAN_GAGAL' | 'STATUS_PESANAN';
+      tone: MarketplaceBubbleTone;
+      soundKind: MarketplaceSoundKind;
+      target?: 'buyer' | 'seller' | 'both';
+    }
+  ) => {
+    const actorUid = auth.currentUser?.uid || '';
+    const recipientTab =
+      mode === 'seller' ? 'pesanan_masuk' : 'pesanan_saya';
+    onPaymentNotification?.({
+      orderId: order.orderId,
+      title: params.title,
+      message: params.message,
+      tone: params.tone,
+      soundKind: params.soundKind,
+      targetTab: recipientTab,
+    });
+    if (!onPaymentNotification) {
+      playMarketplaceSound(params.soundKind);
+    }
+
+    if (!actorUid) return;
+    const notifType =
+      params.tone === 'emerald' ? 'success' : params.tone === 'rose' ? 'error' : 'info';
+
+    if (params.target === 'buyer' || params.target === 'both') {
+      void sendMarketplaceOrderNotification({
+        title: params.title,
+        message: params.message,
+        statusTag: params.statusTag,
+        targetUserId: order.buyerUid,
+        targetPhone: order.buyerPhone,
+        senderName: order.storeName || order.sellerPimpinan || 'Penjual Marketplace',
+        createdBy: actorUid,
+        orderId: order.orderId,
+        type: notifType,
+      });
+    }
+    if (params.target === 'seller' || params.target === 'both') {
+      void sendMarketplaceOrderNotification({
+        title: params.title,
+        message: params.message,
+        statusTag: params.statusTag,
+        targetUserId: order.sellerUid,
+        targetPhone: order.sellerWhatsapp,
+        senderName: order.buyerName || 'Pembeli Marketplace',
+        createdBy: actorUid,
+        orderId: order.orderId,
+        type: notifType,
+      });
+    }
+  };
+
+  const handleConfirmRejectProof = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!rejectTarget || rejectingProof) return;
+    const reason = rejectReason.trim().slice(0, 300);
+    if (reason.length < 5) {
+      showToast('Tuliskan alasan penolakan minimal 5 karakter agar pembeli jelas.', 'error');
+      return;
+    }
+    setRejectingProof(true);
+    const orderDocId = rejectTarget.id || rejectTarget.orderId;
+    try {
+      const nowIso = new Date().toISOString();
+      const patch: Partial<MarketplaceOrder> = {
+        status: 'menunggu_pembayaran',
+        proofRejectedAt: nowIso,
+        proofRejectedReason: reason,
+        updatedAt: nowIso,
+      };
+      await updateDoc(doc(db, 'marketplace_orders', orderDocId), patch);
+      onOrderUpdated(rejectTarget.orderId, patch);
+      notifyOrderFlow(rejectTarget, {
+        title: `Bukti Pembayaran Ditolak (${rejectTarget.orderId})`,
+        message: `Penjual menolak bukti bayar ${rejectTarget.itemTitle}. Alasan: ${reason}. Silakan unggah ulang bukti yang sesuai.`,
+        statusTag: 'PEMBAYARAN_GAGAL',
+        tone: 'rose',
+        soundKind: 'payment_failed',
+        target: 'buyer',
+      });
+      showToast('Bukti pembayaran ditolak & pembeli telah diberitahu.', 'info');
+      setRejectTarget(null);
+      setRejectReason('');
+    } catch (error) {
+      try {
+        handleFirestoreError(
+          error,
+          OperationType.UPDATE,
+          `marketplace_orders/${orderDocId}`,
+          auth
+        );
+      } catch (formatted: unknown) {
+        let msg = 'Gagal menolak bukti pembayaran.';
+        try {
+          const parsed = JSON.parse(formatted instanceof Error ? formatted.message : '');
+          if (parsed?.userFriendlyMessage) msg = parsed.userFriendlyMessage;
+        } catch {
+          // keep default
+        }
+        showToast(msg, 'error');
+      }
+    } finally {
+      setRejectingProof(false);
     }
   };
 
@@ -300,6 +430,14 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
           updatedAt: nowIso,
           gatewayVerified: true,
         });
+        notifyOrderFlow(order, {
+          title: `${ORDER_STATUS_META[nextStatus].label} (${order.orderId})`,
+          message: `Pesanan ${order.itemTitle} kini berstatus "${ORDER_STATUS_META[nextStatus].label}".`,
+          statusTag: 'STATUS_PESANAN',
+          tone: 'emerald',
+          soundKind: nextStatus === 'selesai' ? 'payment_success' : 'order_progress',
+          target: mode === 'seller' ? 'buyer' : 'seller',
+        });
         showToast(
           `Status pesanan diperbarui ke "${ORDER_STATUS_META[nextStatus].label}".`,
           'success'
@@ -352,6 +490,14 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
           commission_percent_snapshot: vData.commission_percent_snapshot,
           commission_amount_rp: vData.commission_amount_rp,
           seller_net_amount_rp: vData.seller_net_amount_rp,
+        });
+        notifyOrderFlow(order, {
+          title: `Pembayaran Berhasil & Lunas (${order.orderId})`,
+          message: `Pembayaran ${order.itemTitle} (${formatRupiah(order.totalAmount)}) telah diverifikasi LUNAS oleh penjual.`,
+          statusTag: 'PEMBAYARAN_BERHASIL',
+          tone: 'emerald',
+          soundKind: 'payment_success',
+          target: 'buyer',
         });
         showToast('Pembayaran diverifikasi LUNAS & dana dicatat ke Kas Tertahan.', 'success');
         return;
@@ -466,6 +612,16 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
             ...(codPaidAt ? { paidAt: codPaidAt } : {}),
             updatedAt: nowIso,
           });
+          notifyOrderFlow(order, {
+            title: isPayLaterMethod
+              ? `Pesanan Selesai & Lunas Tunai (${order.orderId})`
+              : `Pesanan Selesai (${order.orderId})`,
+            message: `${order.itemTitle} (${formatRupiah(order.totalAmount)}) telah selesai${isPayLaterMethod ? ' dan pembayaran tunai dicatat LUNAS' : ''}.`,
+            statusTag: 'PEMBAYARAN_BERHASIL',
+            tone: 'emerald',
+            soundKind: 'payment_success',
+            target: mode === 'seller' ? 'buyer' : 'seller',
+          });
           showToast(
             isPayLaterMethod
               ? 'Pesanan selesai & pembayaran tunai dicatat LUNAS! Komisi masuk Kas Resmi.'
@@ -509,6 +665,16 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
       }
 
       onOrderUpdated(order.orderId, patch);
+      const isFailure = nextStatus === 'dibatalkan' || nextStatus === 'kedaluwarsa';
+      const isPaid = nextStatus === 'lunas' || nextStatus === 'selesai';
+      notifyOrderFlow(order, {
+        title: `${ORDER_STATUS_META[nextStatus].label} (${order.orderId})`,
+        message: `Status pesanan ${order.itemTitle} berubah menjadi "${ORDER_STATUS_META[nextStatus].label}".`,
+        statusTag: isFailure ? 'PEMBAYARAN_GAGAL' : isPaid ? 'PEMBAYARAN_BERHASIL' : 'STATUS_PESANAN',
+        tone: isFailure ? 'rose' : 'emerald',
+        soundKind: isFailure ? 'payment_failed' : isPaid ? 'payment_success' : 'order_progress',
+        target: mode === 'seller' ? 'buyer' : 'seller',
+      });
       showToast(
         stockRestored
           ? `Status pesanan diperbarui ke "${ORDER_STATUS_META[nextStatus].label}" & stok dikembalikan.`
@@ -566,6 +732,14 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
       };
       await updateDoc(doc(db, 'marketplace_orders', orderDocId), patch);
       onOrderUpdated(order.orderId, patch);
+      notifyOrderFlow(order, {
+        title: `Pesanan Dibatalkan (${order.orderId})`,
+        message: `Pesanan ${order.itemTitle} (${formatRupiah(order.totalAmount)}) telah dibatalkan.`,
+        statusTag: 'PEMBAYARAN_GAGAL',
+        tone: 'rose',
+        soundKind: 'payment_failed',
+        target: mode === 'seller' ? 'buyer' : 'seller',
+      });
       showToast('Pesanan berhasil dibatalkan.', 'success');
     } catch (error) {
       try {
@@ -619,6 +793,14 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
         ledger_status: 'REVERSED',
         updatedAt: nowIso,
       });
+      notifyOrderFlow(order, {
+        title: `Pesanan Dibatalkan & Refund (${order.orderId})`,
+        message: `Dana tertahan pesanan ${order.itemTitle} telah dibalikkan (REVERSED).`,
+        statusTag: 'PEMBAYARAN_GAGAL',
+        tone: 'rose',
+        soundKind: 'payment_failed',
+        target: 'buyer',
+      });
       showToast('Dana tertahan & komisi telah dibatalkan (REVERSED).', 'success');
     } catch {
       showToast('Gagal menghubungi server untuk reversal.', 'error');
@@ -660,10 +842,28 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
         });
         if (nextStatus !== order.status) {
           if (nextStatus === 'lunas') {
+            notifyOrderFlow(order, {
+              title: `Pembayaran Berhasil & Lunas (${order.orderId})`,
+              message: `Pembayaran ${order.itemTitle} (${formatRupiah(order.totalAmount)}) terverifikasi LUNAS oleh gateway.`,
+              statusTag: 'PEMBAYARAN_BERHASIL',
+              tone: 'emerald',
+              soundKind: 'payment_success',
+              target: 'both',
+            });
             showToast(
               `Pembayaran terverifikasi LUNAS oleh ${order.paymentProvider === 'xendit' ? 'Xendit' : 'gateway'}!`,
               'success'
             );
+          } else if (nextStatus === 'kedaluwarsa' || nextStatus === 'dibatalkan') {
+            notifyOrderFlow(order, {
+              title: `Pembayaran Gagal / ${ORDER_STATUS_META[nextStatus]?.label || nextStatus} (${order.orderId})`,
+              message: `Status tagihan ${order.itemTitle} kini ${ORDER_STATUS_META[nextStatus]?.label || nextStatus}.`,
+              statusTag: 'PEMBAYARAN_GAGAL',
+              tone: 'rose',
+              soundKind: 'payment_failed',
+              target: 'both',
+            });
+            showToast(`Status pembayaran diperbarui: ${ORDER_STATUS_META[nextStatus]?.label || nextStatus}`, 'info');
           } else {
             showToast(`Status pembayaran diperbarui: ${ORDER_STATUS_META[nextStatus]?.label || nextStatus}`, 'info');
           }
@@ -743,42 +943,16 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
           ...(order.notes ? [`• Catatan: ${order.notes}`] : []),
         ];
         const waText = encodeURIComponent(waSummaryLines.join('\n'));
-        const progressIdx = getOrderProgressIndex(displayStatus);
         const isPayLaterMethod =
           order.paymentMethod === 'cod' || order.paymentMethod === 'cash_on_pickup';
+        const locMeta = getShippingLocationMeta(order.shippingMethod);
 
         return (
           <div
             key={order.orderId}
             className="bg-[var(--bg-card)] border border-[var(--border-main)] rounded-2xl p-4 space-y-3"
           >
-            {progressIdx >= 0 && (
-              <div className="grid grid-cols-4 gap-1.5 pb-2 border-b border-[var(--border-main)]">
-                {ORDER_PROGRESS_STEPS.map((st, idx) => {
-                  const active = idx <= progressIdx;
-                  return (
-                    <div key={st.key} className="space-y-1">
-                      <div
-                        className={cn(
-                          'h-1.5 rounded-full transition-colors',
-                          active ? 'bg-emerald-500' : 'bg-[var(--border-main)]'
-                        )}
-                      />
-                      <p
-                        className={cn(
-                          'text-[9px] sm:text-[10px] font-bold leading-tight truncate',
-                          active
-                            ? 'text-emerald-600 dark:text-emerald-400'
-                            : 'text-[var(--text-muted)]'
-                        )}
-                      >
-                        {st.label}
-                      </p>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
+            <MarketplaceOrderFlowTimeline order={order} displayStatus={displayStatus} />
             <div className="flex flex-wrap items-start justify-between gap-2 pb-2.5 border-b border-[var(--border-main)]">
               <div className="space-y-0.5 min-w-0">
                 <div className="flex items-center gap-2 flex-wrap">
@@ -836,8 +1010,19 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
                 <p className="text-[var(--text-muted)]">
                   Pengiriman: <strong className="text-[var(--text-main)]">{order.shippingMethod}</strong>
                   {scheduleLabel ? ` · ${scheduleLabel}` : ''}
-                  {order.shippingAddress ? ` — ${order.shippingAddress}` : ''}
                 </p>
+                {order.shippingAddress ? (
+                  <p className="px-2.5 py-1.5 rounded-lg bg-[var(--bg-app)] border border-[var(--border-main)] text-[11px] text-[var(--text-main)]">
+                    <span className="font-bold text-emerald-600 dark:text-emerald-400">
+                      {locMeta.shortTag}:
+                    </span>{' '}
+                    {order.shippingAddress}
+                  </p>
+                ) : (
+                  <p className="text-[11px] font-semibold text-amber-600 dark:text-amber-400">
+                    {locMeta.shortTag} belum diisi — klik Edit Pesanan untuk melengkapi.
+                  </p>
+                )}
                 {order.locationLandmark && (
                   <p className="text-[var(--text-muted)]">
                     Patokan / Maps: <span className="text-[var(--text-main)]">{order.locationLandmark}</span>
@@ -1152,6 +1337,24 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
                     {mode === 'seller' &&
                       !isAutomated &&
                       !isPayLaterMethod &&
+                      displayStatus === 'menunggu_verifikasi' && (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => {
+                            setRejectTarget(order);
+                            setRejectReason('');
+                          }}
+                          className="h-8 px-3 rounded-lg bg-rose-500/10 border border-rose-500/30 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 font-bold inline-flex items-center gap-1 disabled:opacity-50 cursor-pointer"
+                        >
+                          <XCircle size={13} />
+                          <span>Tolak Bukti / Gagal</span>
+                        </button>
+                      )}
+
+                    {mode === 'seller' &&
+                      !isAutomated &&
+                      !isPayLaterMethod &&
                       (displayStatus === 'menunggu_pembayaran' ||
                         (displayStatus === 'menunggu_verifikasi' && !hasValidPaymentProof(order))) && (
                         <span className="text-[11px] font-semibold text-amber-600 dark:text-amber-400">
@@ -1347,22 +1550,28 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
                 </div>
               )}
 
-              <div className="space-y-1">
-                <label className="block text-[11px] font-bold text-[var(--text-main)]">
-                  Alamat / Detail Pengambilan{' '}
-                  {isDeliveryShippingMethod(editShippingMethod) && (
-                    <span className="text-rose-500">*</span>
-                  )}
-                </label>
-                <textarea
-                  rows={2}
-                  maxLength={500}
-                  value={editShippingAddress}
-                  onChange={(e) => setEditShippingAddress(e.target.value)}
-                  placeholder="Alamat lengkap tujuan pengiriman atau catatan lokasi ambil"
-                  className="w-full p-2.5 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-xs text-[var(--text-main)] focus:outline-none focus:border-emerald-500 resize-none"
-                />
-              </div>
+              {(() => {
+                const locMeta = getShippingLocationMeta(editShippingMethod);
+                return (
+                  <div className="space-y-1">
+                    <label className="block text-[11px] font-bold text-[var(--text-main)]">
+                      {locMeta.label} <span className="text-rose-500">*</span>
+                    </label>
+                    <textarea
+                      rows={2}
+                      required
+                      maxLength={500}
+                      value={editShippingAddress}
+                      onChange={(e) => setEditShippingAddress(e.target.value)}
+                      placeholder={locMeta.placeholder}
+                      className="w-full p-2.5 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-xs text-[var(--text-main)] focus:outline-none focus:border-emerald-500 resize-none"
+                    />
+                    <p className="text-[10px] text-[var(--text-muted)]">
+                      Wajib diisi minimal 5 karakter sebagai alamat tujuan atau tempat pengambilan pesanan.
+                    </p>
+                  </div>
+                );
+              })()}
 
               <div className="space-y-1">
                 <label className="block text-[11px] font-bold text-[var(--text-main)]">
@@ -1457,6 +1666,64 @@ export const MarketplaceOrdersPanel: React.FC<MarketplaceOrdersPanelProps> = ({
               </button>
             </div>
           </div>
+        </div>
+      )}
+      {rejectTarget && (
+        <div
+          className="fixed inset-0 z-[1060] bg-black/65 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => !rejectingProof && setRejectTarget(null)}
+        >
+          <form
+            onSubmit={handleConfirmRejectProof}
+            className="w-full max-w-md bg-[var(--bg-card)] border border-[var(--border-main)] rounded-2xl p-5 space-y-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start gap-2.5">
+              <div className="w-9 h-9 rounded-xl bg-rose-500/10 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0">
+                <AlertCircle size={18} />
+              </div>
+              <div className="min-w-0">
+                <h3 className="text-sm font-black text-[var(--text-main)]">
+                  Tolak Bukti Pembayaran?
+                </h3>
+                <p className="text-[11px] text-[var(--text-muted)]">
+                  Pesanan <strong className="font-mono">{rejectTarget.orderId}</strong> akan dikembalikan ke status Menunggu Pembayaran dan pembeli menerima notifikasi beserta alasannya.
+                </p>
+              </div>
+            </div>
+            <div className="space-y-1">
+              <label className="block text-[11px] font-bold text-[var(--text-main)]">
+                Alasan Penolakan <span className="text-rose-500">*</span>
+              </label>
+              <textarea
+                rows={3}
+                required
+                maxLength={300}
+                value={rejectReason}
+                onChange={(e) => setRejectReason(e.target.value)}
+                placeholder="Contoh: Nominal transfer kurang, foto bukti buram, atau dana belum masuk rekening."
+                className="w-full p-2.5 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-xs text-[var(--text-main)] focus:outline-none focus:border-rose-500 resize-none"
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={rejectingProof}
+                onClick={() => setRejectTarget(null)}
+                className="h-9 px-4 rounded-xl bg-[var(--bg-app)] border border-[var(--border-main)] text-xs font-semibold cursor-pointer disabled:opacity-50"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                disabled={rejectingProof}
+                className="h-9 px-4 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                <XCircle size={13} />
+                <span>{rejectingProof ? 'Memproses...' : 'Tolak & Beritahu Pembeli'}</span>
+              </button>
+            </div>
+          </form>
         </div>
       )}
       <MarketplaceLpjReceiptModal

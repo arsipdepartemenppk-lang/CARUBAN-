@@ -355,6 +355,9 @@ export interface MarketplaceOrder {
   paymentRef?: string;
   proofUrl?: string;
   proofNote?: string;
+  proofSubmittedAt?: string;
+  proofRejectedAt?: string;
+  proofRejectedReason?: string;
   sellerNote?: string;
   expiresAt: string;
   paidAt?: string;
@@ -417,6 +420,46 @@ export function isDeliveryShippingMethod(method: ShippingMethod): boolean {
 
 export function isPickupShippingMethod(method: ShippingMethod): boolean {
   return method === 'Ambil di Sekretariat' || method === 'Ambil di Toko / Rumah Penjual';
+}
+
+export function getShippingLocationMeta(method: ShippingMethod): {
+  label: string;
+  placeholder: string;
+  shortTag: string;
+} {
+  if (isDeliveryShippingMethod(method)) {
+    return {
+      label: 'Alamat Lengkap Pengiriman',
+      placeholder: 'Contoh: Jl. Merdeka No. 12, Desa Pegagan, Kec. Palimanan, RT 02/03, Kab. Cirebon',
+      shortTag: 'Alamat Kirim',
+    };
+  }
+  if (method === 'Ambil di Sekretariat') {
+    return {
+      label: 'Tempat Pengambilan (Sekretariat / Lokasi Serah Terima)',
+      placeholder: 'Contoh: Sekretariat PC IPNU IPPNU Kab. Cirebon (Jl. ... ) / Aula Gedung ...',
+      shortTag: 'Tempat Ambil',
+    };
+  }
+  if (method === 'Ambil di Toko / Rumah Penjual') {
+    return {
+      label: 'Tempat Pengambilan (Alamat Toko / Rumah Penjual)',
+      placeholder: 'Contoh: Toko / Stand Penjual di ... atau konfirmasi titik ambil langsung',
+      shortTag: 'Tempat Ambil',
+    };
+  }
+  if (method === 'Titip Drop Roadshow') {
+    return {
+      label: 'Tempat Pengambilan / Titip Drop Roadshow',
+      placeholder: 'Contoh: Titip di acara Roadshow Zona 3 / MA Al-Hikmah / Gedung NU Kec. ...',
+      shortTag: 'Lokasi Drop',
+    };
+  }
+  return {
+    label: 'Tujuan Pengiriman Digital (Email / WhatsApp / Akun)',
+    placeholder: 'Contoh: emailkader@gmail.com atau WA 0812xxxx untuk pengiriman file desain',
+    shortTag: 'Tujuan Kirim',
+  };
 }
 
 export const SHIPPING_OPTIONS: { id: ShippingMethod; desc: string; isFree?: boolean }[] = [
@@ -501,25 +544,32 @@ export const ORDER_STATUS_META: Record<
   },
 };
 
-export const ORDER_PROGRESS_STEPS: { key: 'confirm' | 'process' | 'ready' | 'done'; label: string }[] = [
-  { key: 'confirm', label: 'Menunggu Konfirmasi' },
+export const ORDER_PROGRESS_STEPS: {
+  key: 'created' | 'proof' | 'paid' | 'process' | 'ready' | 'done';
+  label: string;
+}[] = [
+  { key: 'created', label: 'Pesanan Dibuat' },
+  { key: 'proof', label: 'Bukti / Konfirmasi' },
+  { key: 'paid', label: 'Lunas' },
   { key: 'process', label: 'Diproses' },
-  { key: 'ready', label: 'Siap Diambil / Diantar' },
+  { key: 'ready', label: 'Siap Diambil' },
   { key: 'done', label: 'Selesai' },
 ];
 
 export function getOrderProgressIndex(status: MarketplaceOrderStatus): number {
   switch (status) {
     case 'menunggu_pembayaran':
-    case 'menunggu_verifikasi':
-    case 'lunas':
       return 0;
-    case 'diproses':
+    case 'menunggu_verifikasi':
       return 1;
-    case 'siap_diambil':
+    case 'lunas':
       return 2;
-    case 'selesai':
+    case 'diproses':
       return 3;
+    case 'siap_diambil':
+      return 4;
+    case 'selesai':
+      return 5;
     default:
       return -1;
   }

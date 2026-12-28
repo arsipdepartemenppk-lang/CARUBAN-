@@ -293,6 +293,14 @@ async function startServer() {
   // 1. Web Application Firewall (WAF) & Anti-DDoS Mitigation Shield
   app.use(waf.middleware);
 
+  // Baseline HTTP security headers (iframe-compatible: no X-Frame-Options)
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(self), microphone=(), geolocation=(self)');
+    next();
+  });
+
   app.use((req, res, next) => {
     const reqHost = String(req.headers['x-forwarded-host'] || req.headers.host || '');
     return cors({
@@ -432,7 +440,7 @@ async function startServer() {
       res.json(auditResult);
     } catch (error: any) {
       console.error('Deep Audit Error:', error);
-      res.status(500).json({ error: error.message || 'Gagal melakukan deep audit' });
+      res.status(500).json({ error: 'Gagal melakukan deep audit keamanan.' });
     }
   });
 
@@ -828,6 +836,78 @@ async function startServer() {
     });
   };
 
+  const googleOAuthStates = new Map<string, { uid: string; expiresAt: number }>();
+  const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
+  const OAUTH_STATE_COOKIE = 'caruban_gcal_state';
+
+  const readCookieValue = (cookieHeader: string | undefined, name: string): string => {
+    if (!cookieHeader) return '';
+    for (const part of cookieHeader.split(';')) {
+      const idx = part.indexOf('=');
+      if (idx === -1) continue;
+      const key = part.slice(0, idx).trim();
+      if (key === name) {
+        return decodeURIComponent(part.slice(idx + 1).trim());
+      }
+    }
+    return '';
+  };
+
+  const pruneExpiredOAuthStates = () => {
+    const now = Date.now();
+    for (const [k, v] of googleOAuthStates.entries()) {
+      if (v.expiresAt <= now) googleOAuthStates.delete(k);
+    }
+    if (googleOAuthStates.size > 500) {
+      const oldestKey = googleOAuthStates.keys().next().value;
+      if (oldestKey) googleOAuthStates.delete(oldestKey);
+    }
+  };
+
+  const userRateLimitBuckets = new Map<string, number[]>();
+  const checkUserRateLimit = (key: string, maxRequests: number, windowMs: number): boolean => {
+    const now = Date.now();
+    const recent = (userRateLimitBuckets.get(key) || []).filter((ts) => now - ts < windowMs);
+    if (recent.length >= maxRequests) {
+      userRateLimitBuckets.set(key, recent);
+      return false;
+    }
+    recent.push(now);
+    userRateLimitBuckets.set(key, recent);
+    if (userRateLimitBuckets.size > 1000) {
+      const oldestKey = userRateLimitBuckets.keys().next().value;
+      if (oldestKey) userRateLimitBuckets.delete(oldestKey);
+    }
+    return true;
+  };
+
+  const isCallerAuthorizedForDispatch = async (caller: { uid?: string; email?: string | null; role?: string } | undefined): Promise<boolean> => {
+    if (!caller?.uid) return false;
+    const emailLower = (caller.email || '').trim().toLowerCase();
+    if (emailLower && PERMANENT_ADMIN_EMAILS.has(emailLower)) return true;
+    if (caller.role && NOTIFICATION_PRIVILEGED_ROLES.has(caller.role)) return true;
+    const dbInstance = firestore;
+    if (!dbInstance) return false;
+    try {
+      const callerDoc = await dbInstance.collection('users').doc(caller.uid).get();
+      const callerData = callerDoc.exists ? callerDoc.data() : null;
+      const callerRole = typeof callerData?.role === 'string' ? callerData.role : '';
+      if (NOTIFICATION_PRIVILEGED_ROLES.has(callerRole) || callerData?.isPcSekretaris === true) {
+        return true;
+      }
+      const wsMemSnap = await dbInstance
+        .collection('workspace_members')
+        .where('uid', '==', caller.uid)
+        .where('is_active', '==', true)
+        .limit(1)
+        .get();
+      return !wsMemSnap.empty;
+    } catch (authLookupErr: any) {
+      console.warn('Dispatch role lookup notice:', authLookupErr?.message || authLookupErr);
+      return false;
+    }
+  };
+
   app.get('/api/auth/google/url', requireAuth, (req, res) => {
     const uid = req.authUser?.uid;
     if (!uid) return res.status(401).json({ error: 'Unauthorized' });
@@ -844,28 +924,61 @@ async function startServer() {
       });
     }
 
+    pruneExpiredOAuthStates();
+    const stateNonce = crypto.randomBytes(32).toString('hex');
+    googleOAuthStates.set(stateNonce, {
+      uid,
+      expiresAt: Date.now() + OAUTH_STATE_TTL_MS,
+    });
+    res.setHeader(
+      'Set-Cookie',
+      `${OAUTH_STATE_COOKIE}=${encodeURIComponent(stateNonce)}; HttpOnly; Secure; SameSite=None; Partitioned; Path=/auth/google/callback; Max-Age=600`
+    );
+
     const oauth2Client = createGoogleOAuthClient(true);
     const scopes = ['https://www.googleapis.com/auth/calendar.events'];
     const url = oauth2Client.generateAuthUrl({
       access_type: 'offline',
       scope: scopes,
       prompt: 'consent',
-      state: uid,
+      state: stateNonce,
     });
 
     res.json({ url });
   });
 
   app.get('/auth/google/callback', async (req, res) => {
-    const { code, state: uid } = req.query;
+    const { code, state } = req.query;
     if (
       !code ||
-      !uid ||
+      !state ||
       typeof code !== 'string' ||
-      typeof uid !== 'string' ||
-      !/^[a-zA-Z0-9_-]{1,160}$/.test(uid)
+      typeof state !== 'string' ||
+      !/^[a-f0-9]{64}$/i.test(state)
     ) {
       return res.status(400).send('Missing or invalid OAuth parameters');
+    }
+
+    const stateEntry = googleOAuthStates.get(state);
+    googleOAuthStates.delete(state); // Single-use CSRF state
+    const cookieNonce = readCookieValue(req.headers.cookie, OAUTH_STATE_COOKIE);
+    res.setHeader(
+      'Set-Cookie',
+      `${OAUTH_STATE_COOKIE}=; HttpOnly; Secure; SameSite=None; Partitioned; Path=/auth/google/callback; Max-Age=0`
+    );
+
+    if (!stateEntry || stateEntry.expiresAt < Date.now()) {
+      return res.status(403).send('Sesi OAuth sudah kedaluwarsa atau tidak valid.');
+    }
+
+    const stateBuf = Buffer.from(state, 'utf8');
+    const cookieBuf = Buffer.from(cookieNonce, 'utf8');
+    if (
+      !cookieNonce ||
+      stateBuf.length !== cookieBuf.length ||
+      !crypto.timingSafeEqual(stateBuf, cookieBuf)
+    ) {
+      return res.status(403).send('Validasi keamanan OAuth (CSRF state) gagal.');
     }
 
     if (!isGoogleCalendarConfigured()) {
@@ -875,7 +988,7 @@ async function startServer() {
     try {
       const oauth2Client = createGoogleOAuthClient(true);
       const { tokens } = await oauth2Client.getToken(code);
-      await saveGoogleTokens(uid, tokens as Record<string, any>);
+      await saveGoogleTokens(stateEntry.uid, tokens as Record<string, any>);
 
       res.send(`
         <html>
@@ -2128,20 +2241,26 @@ Aturan:
   // SMTP Email Notification Endpoint (Nodemailer transport with safe HTML escaping & mailto fallback)
   app.post('/api/notifications/send-email', requireAuth, async (req, res) => {
     try {
+      const callerUid = req.authUser?.uid || 'anon';
+      if (!checkUserRateLimit(`email:${callerUid}`, 15, 10 * 60 * 1000)) {
+        return res.status(429).json({
+          error: 'Terlalu banyak permintaan email dalam waktu singkat. Coba lagi beberapa menit lagi.',
+        });
+      }
       const { toEmail, subject, statusTag, reason, letterNumber, perihal, applicantName } = req.body || {};
-      const cleanEmail = String(toEmail || '').trim().slice(0, 200);
+      const cleanEmail = String(toEmail || '').replace(/[\r\n]/g, '').trim().slice(0, 200);
       if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
         return res.status(400).json({
           error: 'Alamat email tujuan tidak valid.',
         });
       }
 
-      const cleanStatus = String(statusTag || 'INFORMASI').trim().slice(0, 40);
-      const cleanLetterNumber = String(letterNumber || '-').trim().slice(0, 160);
-      const cleanPerihal = String(perihal || '-').trim().slice(0, 300);
-      const cleanApplicant = String(applicantName || 'Pengaju Surat').trim().slice(0, 160);
+      const cleanStatus = String(statusTag || 'INFORMASI').replace(/[\r\n]/g, ' ').trim().slice(0, 40);
+      const cleanLetterNumber = String(letterNumber || '-').replace(/[\r\n]/g, ' ').trim().slice(0, 160);
+      const cleanPerihal = String(perihal || '-').replace(/[\r\n]/g, ' ').trim().slice(0, 300);
+      const cleanApplicant = String(applicantName || 'Pengaju Surat').replace(/[\r\n]/g, ' ').trim().slice(0, 160);
       const cleanReason = String(reason || 'Sesuai Pedoman Administrasi IPNU-IPPNU').trim().slice(0, 1500);
-      const cleanSubject = String(subject || `Notifikasi Peninjauan Surat: ${cleanStatus}`).trim().slice(0, 220);
+      const cleanSubject = String(subject || `Notifikasi Peninjauan Surat: ${cleanStatus}`).replace(/[\r\n]+/g, ' ').trim().slice(0, 220);
 
       const textBody = [
         `Assalamu'alaikum Wr. Wb.,`,
@@ -2171,9 +2290,10 @@ Aturan:
         timestamp: new Date().toISOString(),
       };
 
+      const canUseServerSmtp = await isCallerAuthorizedForDispatch(req.authUser);
       const smtp = resolveSmtpConfig();
       let smtpErrorReason = '';
-      if (smtp.configured) {
+      if (smtp.configured && canUseServerSmtp) {
         try {
           const transporter = createSmtpTransporter(smtp);
 
@@ -2228,13 +2348,19 @@ Aturan:
       });
     } catch (err: any) {
       console.error('Send Email Notification Error:', err);
-      res.status(500).json({ error: 'Gagal memproses notifikasi email', message: err.message });
+      res.status(500).json({ error: 'Gagal memproses notifikasi email.' });
     }
   });
 
   // WhatsApp notification dispatch endpoint (server gateway via env or safe wa.me link fallback)
   app.post('/api/notifications/send-whatsapp', requireAuth, async (req, res) => {
     try {
+      const callerUid = req.authUser?.uid || 'anon';
+      if (!checkUserRateLimit(`wa:${callerUid}`, 20, 10 * 60 * 1000)) {
+        return res.status(429).json({
+          error: 'Terlalu banyak permintaan WhatsApp dalam waktu singkat. Coba lagi beberapa menit lagi.',
+        });
+      }
       const rawPhone = String(req.body?.to || '').trim();
       const rawMessage = String(req.body?.message || '').trim();
       const contextType = String(req.body?.contextType || 'general').slice(0, 60);
@@ -2265,7 +2391,8 @@ Aturan:
       const gatewayToken = (process.env.WHATSAPP_API_TOKEN || '').trim();
       const provider = (process.env.WHATSAPP_PROVIDER || 'generic').trim().toLowerCase();
 
-      if (gatewayUrlRaw && gatewayToken) {
+      const canUseServerGateway = await isCallerAuthorizedForDispatch(req.authUser);
+      if (gatewayUrlRaw && gatewayToken && canUseServerGateway) {
         let parsedUrl: URL;
         try {
           parsedUrl = new URL(gatewayUrlRaw);
@@ -2366,7 +2493,7 @@ Aturan:
       });
     } catch (err: any) {
       console.error('Send WhatsApp Notification Error:', err);
-      res.status(500).json({ error: 'Gagal memproses notifikasi WhatsApp', message: err.message });
+      res.status(500).json({ error: 'Gagal memproses notifikasi WhatsApp.' });
     }
   });
 
@@ -2908,7 +3035,7 @@ Aturan:
   // Register modular library proxy routes (Google Drive public shelves + Archive.org PDF/OCR proxies)
   registerLibraryProxyRoutes(app);
   registerSkDriveParserRoutes(app, requireAuth);
-  registerMarketplacePaymentRoutes(app, requireAuth, db);
+  registerMarketplacePaymentRoutes(app, requireAuth, db, () => firestore);
   registerBiometricAuthRoutes(app, requireAuth, db, () => firebaseApp);
   registerMarketplacePreviewRoutes(app, requireAuth);
 

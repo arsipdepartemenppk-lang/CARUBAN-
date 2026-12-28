@@ -393,6 +393,7 @@ describe('buildValidatedMarketplaceOrderPayload & validateMarketplaceOrderPayloa
       buyerEmail: 'kader@example.com',
       buyerPhone: '085712345678',
       shippingMethod: 'Ambil di Sekretariat',
+      shippingAddress: 'Sekretariat PC IPNU IPPNU Cirebon',
       unitPrice: 15_000,
       quantity: 1,
       subtotal: 15_000,
@@ -454,7 +455,8 @@ describe('buildValidatedMarketplaceOrderPayload & validateMarketplaceOrderPayloa
         buyerName: 'Siti Aminah',
         buyerPhone: '081999888777',
         shippingMethod: tc.method === 'cod' ? 'Kurir Lokal (Pesan-Antar)' : 'Ambil di Sekretariat',
-        shippingAddress: tc.method === 'cod' ? 'Jl. Raya Caruban No. 10' : '',
+        shippingAddress:
+          tc.method === 'cod' ? 'Jl. Raya Caruban No. 10' : 'Sekretariat PC IPNU IPPNU Cirebon',
         unitPrice: 15_000,
         quantity: 1,
         subtotal: 15_000,
@@ -527,6 +529,7 @@ describe('buildValidatedMarketplaceOrderPayload & validateMarketplaceOrderPayloa
       buyerName: 'Pembeli',
       buyerPhone: '628123456789',
       shippingMethod: 'Ambil di Sekretariat',
+      shippingAddress: 'Sekretariat PC IPNU IPPNU Cirebon',
       unitPrice: 15_000,
       quantity: 1,
       subtotal: 15_000,
@@ -537,6 +540,9 @@ describe('buildValidatedMarketplaceOrderPayload & validateMarketplaceOrderPayloa
       expiresAt: '2026-12-28T04:24:00.000Z',
     });
 
+    expect(
+      validateMarketplaceOrderPayload({ ...valid, shippingAddress: '' } as Record<string, any>).ok
+    ).toBe(false);
     expect(
       validateMarketplaceOrderPayload({ ...valid, buyerPhone: '123' } as Record<string, any>).ok
     ).toBe(false);
@@ -578,6 +584,7 @@ describe('buildValidatedMarketplaceOrderPayload & validateMarketplaceOrderPayloa
       buyerName: 'Kader Uji',
       buyerPhone: '081234567890',
       shippingMethod: 'Ambil di Toko / Rumah Penjual',
+      shippingAddress: 'Toko Rice Bowl Syifaudin, Mejayan',
       unitPrice: 3_000,
       quantity: 1,
       subtotal: 3_000,
@@ -618,7 +625,7 @@ describe('buildValidatedMarketplaceOrderPayload & validateMarketplaceOrderPayloa
       buyerEmail: 'kader@example.com',
       buyerPhone: '081234567890',
       shippingMethod: 'Ambil di Sekretariat',
-      shippingAddress: '',
+      shippingAddress: 'Sekretariat PC IPNU IPPNU Kab. Cirebon',
       notes: '',
       unitPrice: 29_000,
       quantity: 1,
@@ -684,6 +691,7 @@ describe('buildValidatedMarketplaceOrderPayload & validateMarketplaceOrderPayloa
       buyerName: 'Kader',
       buyerPhone: '081234567890',
       shippingMethod: 'Ambil di Sekretariat',
+      shippingAddress: 'Sekretariat PAC IPNU IPPNU',
       unitPrice: 75_000,
       quantity: 1,
       subtotal: 75_000,

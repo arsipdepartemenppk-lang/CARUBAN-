@@ -1,5 +1,6 @@
 import jsPDF from 'jspdf';
 import html2canvas from 'html2canvas';
+import QRCode from 'qrcode';
 
 export interface BrandedPDFOptions {
   title: string;
@@ -122,7 +123,18 @@ export async function generateMemberCard(member: any) {
   const safeTanggalLahir = escapeHtml(member.tanggalLahir || '-');
   const safeDomisili = escapeHtml(member.domisili || '-');
   const safeStatusPimpinan = escapeHtml(member.statusPimpinan || 'Anggota');
-  const qrPayload = encodeURIComponent(`NIA:${member.nomorIndukAnggota || ''}|NAMA:${member.namaLengkap || ''}`);
+  const rawQrPayload = `NIA:${member.nomorIndukAnggota || ''}|NAMA:${member.namaLengkap || ''}`;
+  let qrDataUrl = '';
+  try {
+    qrDataUrl = await QRCode.toDataURL(rawQrPayload, {
+      width: 140,
+      margin: 1,
+      errorCorrectionLevel: 'M',
+      color: { dark: '#0f172a', light: '#ffffff' },
+    });
+  } catch (qrErr) {
+    console.warn('Local KTA QR generation failed:', qrErr);
+  }
 
   const primaryColor = isIPPNU ? '#1d4ed8' : '#059669';
   const secondaryColor = isIPPNU ? '#1e3a8a' : '#064e3b';
@@ -164,7 +176,7 @@ export async function generateMemberCard(member: any) {
           </div>
         </div>
         <div style="background: white; padding: 4px; border-radius: 8px; box-shadow: 0 4px 6px rgba(0,0,0,0.1);">
-          <img src="https://api.qrserver.com/v1/create-qr-code/?size=100x100&data=${qrPayload}" style="width: 45px; height: 45px;" />
+          ${qrDataUrl ? `<img src="${qrDataUrl}" style="width: 45px; height: 45px; display: block;" alt="QR KTA" />` : `<div style="width: 45px; height: 45px; display: flex; align-items: center; justify-content: center; font-size: 8px; color: #64748b; font-weight: 700;">KTA</div>`}
         </div>
       </div>
 
