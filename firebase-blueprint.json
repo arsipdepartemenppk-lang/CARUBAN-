@@ -520,6 +520,7 @@
         "sk_file_name": { "type": "string", "maxLength": 260 },
         "sk_susunan_ringkas": { "type": "array", "items": { "type": "object" } },
         "master_pk_id": { "type": "string", "maxLength": 160 },
+        "sp_key": { "type": "string", "maxLength": 128 },
         "approved_by": { "type": "string" },
         "approved_by_name": { "type": "string" },
         "approved_at": { "type": "string", "format": "date-time" },
@@ -529,6 +530,22 @@
         "updated_at": { "type": "string", "format": "date-time" }
       },
       "required": ["banom", "tingkatan", "nama_lembaga", "nomor_sk", "tgl_mulai_sk", "tgl_berakhir_sk", "status_sk"]
+    },
+    "WorkspaceSpLock": {
+      "title": "WorkspaceSpLock",
+      "description": "Dokumen pengunci unik berbasis Nomor SP untuk menjamin 1 SP hanya memiliki 1 Ruang Kerja Kepengurusan",
+      "type": "object",
+      "properties": {
+        "sp_key": { "type": "string", "maxLength": 128 },
+        "nomor_sk": { "type": "string", "maxLength": 140 },
+        "banom": { "type": "string", "enum": ["IPNU", "IPPNU"] },
+        "tingkatan": { "type": "string", "enum": ["PC", "PAC", "PK", "PR", "PAR"] },
+        "nama_lembaga": { "type": "string", "maxLength": 200 },
+        "workspace_id": { "type": "string", "maxLength": 160 },
+        "created_by": { "type": "string", "maxLength": 160 },
+        "created_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["sp_key", "nomor_sk", "banom", "tingkatan", "nama_lembaga", "workspace_id", "created_by", "created_at"]
     },
     "WorkspaceMember": {
       "title": "WorkspaceMember",
@@ -1015,6 +1032,7 @@
     "/users/{userId}/favorites/{favoriteId}": { "schema": "UserFavorite", "description": "Surat dan dokumen favorite per pengguna" },
     "/cabang_zone_config/{cabangId}": { "schema": "CabangZoneConfig", "description": "Konfigurasi alamat kantor dan pembagian zona/koorzon PC IPNU dan PC IPPNU" },
     "/workspaces/{workspaceId}": { "schema": "Workspace", "description": "Profil Ruang Kerja Pimpinan berbasis SK aktif" },
+    "/workspace_sp_locks/{spKey}": { "schema": "WorkspaceSpLock", "description": "Pengunci keunikan 1 SP = 1 Ruang Kerja Kepengurusan" },
     "/workspace_members/{memberDocId}": { "schema": "WorkspaceMember", "description": "Daftar pengurus tertaut SK dalam Ruang Kerja Pimpinan" },
     "/pending_updates/{updateId}": { "schema": "PendingUpdate", "description": "Antrean moderasi perubahan data induk dari Wakil Admin dan Koorzon" },
     "/audit_logs/{logId}": { "schema": "AuditLog", "description": "Rekam jejak audit aksi pribadi di dalam Ruang Kerja Pimpinan" },

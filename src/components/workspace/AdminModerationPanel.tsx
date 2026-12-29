@@ -43,6 +43,7 @@ import {
   computeDefaultSkEndDate,
   resolveEffectiveWorkspaceSkDates,
 } from '../../utils/pedomanIpnuIppnu';
+import { findDuplicateWorkspaceForSp } from '../../utils/spWorkspaceUniqueness';
 import { SkPublisherPanel } from './SkPublisherPanel';
 import type {
   PendingUpdate,
@@ -190,6 +191,19 @@ export const AdminModerationPanel: React.FC<AdminModerationPanelProps> = ({ user
   };
 
   const handleApproveWorkspace = async (ws: Workspace) => {
+    const duplicateActive = findDuplicateWorkspaceForSp({
+      nomorSk: ws.nomor_sk,
+      workspaces: workspaces.filter((item) => item.status_sk === 'active'),
+      excludeWorkspaceId: ws.id,
+    });
+    if (duplicateActive) {
+      showToast(
+        `Tidak dapat menyetujui: Nomor SP "${ws.nomor_sk}" sudah aktif pada Ruang Kerja "${duplicateActive.nama_lembaga}". 1 SP hanya boleh memiliki 1 Ruang Kerja Kepengurusan.`,
+        'error'
+      );
+      return;
+    }
+
     const wsMembers = allMembers.filter((m) => m.workspace_id === ws.id && m.is_active !== false);
     const todayIso = new Date().toISOString().slice(0, 10);
     const resolvedDates = resolveEffectiveWorkspaceSkDates({

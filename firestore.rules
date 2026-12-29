@@ -1712,16 +1712,49 @@ service cloud.firestore {
              (!('sk_file_url' in data) || (data.sk_file_url is string && data.sk_file_url.size() <= 1000)) &&
              (!('sk_file_name' in data) || (data.sk_file_name is string && data.sk_file_name.size() <= 260)) &&
              (!('sk_susunan_ringkas' in data) || (data.sk_susunan_ringkas is list && data.sk_susunan_ringkas.size() <= 250)) &&
-             (!('master_pk_id' in data) || data.master_pk_id == null || (data.master_pk_id is string && data.master_pk_id.size() <= 160));
+             (!('master_pk_id' in data) || data.master_pk_id == null || (data.master_pk_id is string && data.master_pk_id.size() <= 160)) &&
+             (!('sp_key' in data) || (isValidId(data.sp_key) && data.sp_key.size() <= 128));
+    }
+
+    function isValidWorkspaceSpLockData(data) {
+      return data.keys().hasAll(['sp_key', 'nomor_sk', 'banom', 'tingkatan', 'nama_lembaga', 'workspace_id', 'created_by', 'created_at']) &&
+             data.keys().hasOnly(['sp_key', 'nomor_sk', 'banom', 'tingkatan', 'nama_lembaga', 'workspace_id', 'created_by', 'created_at']) &&
+             isValidId(data.sp_key) &&
+             data.sp_key.size() <= 128 &&
+             data.nomor_sk is string && data.nomor_sk.size() > 0 && data.nomor_sk.size() <= 140 &&
+             data.banom in ['IPNU', 'IPPNU'] &&
+             data.tingkatan in ['PC', 'PAC', 'PK', 'PR', 'PAR'] &&
+             data.nama_lembaga is string && data.nama_lembaga.size() > 0 && data.nama_lembaga.size() <= 200 &&
+             isValidId(data.workspace_id) &&
+             data.created_by == request.auth.uid &&
+             data.created_at is string && data.created_at.size() <= 50;
     }
 
     match /workspaces/{workspaceId} {
       allow get: if isValidId(workspaceId);
       allow list: if isSekretarisPC() || (isSignedIn() && (resource.data.status_sk == 'active' || resource.data.created_by == request.auth.uid));
       // Eksklusif hanya Admin, Developer, dan Sekretaris / Sekjen PC yang dapat menerbitkan SK Ruang Kerja
-      allow create: if isValidId(workspaceId) && isValidWorkspaceData(request.resource.data) && isSekretarisPC();
+      allow create: if isValidId(workspaceId) && isValidWorkspaceData(request.resource.data) && isSekretarisPC() &&
+                       (!('sp_key' in request.resource.data) || existsAfter(/databases/$(database)/documents/workspace_sp_locks/$(request.resource.data.sp_key)));
       allow update: if isValidId(workspaceId) && isValidWorkspaceData(request.resource.data) && isSekretarisPC();
       allow delete: if isAdmin();
+    }
+
+    match /workspace_sp_locks/{spKey} {
+      allow get: if isValidId(spKey) && isSekretarisPC();
+      allow list: if isSekretarisPC();
+      allow create: if isValidId(spKey) && isSekretarisPC() &&
+                       isValidWorkspaceSpLockData(request.resource.data) &&
+                       request.resource.data.sp_key == spKey &&
+                       existsAfter(/databases/$(database)/documents/workspaces/$(request.resource.data.workspace_id));
+      allow update: if isValidId(spKey) && isSekretarisPC() &&
+                       isValidWorkspaceSpLockData(request.resource.data) &&
+                       request.resource.data.sp_key == spKey &&
+                       existsAfter(/databases/$(database)/documents/workspaces/$(request.resource.data.workspace_id)) &&
+                       (!exists(/databases/$(database)/documents/workspaces/$(resource.data.workspace_id)) ||
+                        get(/databases/$(database)/documents/workspaces/$(resource.data.workspace_id)).data.status_sk == 'rejected' ||
+                        request.resource.data.workspace_id == resource.data.workspace_id);
+      allow delete: if isValidId(spKey) && (isAdmin() || isSekretarisPC());
     }
 
     function isValidWorkspaceMemberData(data) {

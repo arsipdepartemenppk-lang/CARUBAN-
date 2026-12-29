@@ -740,6 +740,20 @@ export const WorkspaceProgramKerja: React.FC<WorkspaceProgramKerjaProps> = ({
                 setFormState((p) => ({ ...p, estimasi_biaya: String(total) }));
                 showToast('Total RAB diterapkan sebagai Estimasi Biaya program.', 'success');
               }}
+              aiContext={{
+                namaKegiatan: formState.nama_program,
+                kategori: 'Program Kerja',
+                penyelenggara: workspace.nama_lembaga,
+                unitBidang: formState.unit_bidang,
+                tingkat: workspace.tingkatan,
+                banom: workspace.banom,
+                tanggal: formState.tanggal_rencana
+                  ? toReadableDateString(formState.tanggal_rencana)
+                  : undefined,
+                targetPeserta: formState.target_output,
+                deskripsi: formState.tujuan,
+                estimasiBiaya: Number(formState.estimasi_biaya) || 0,
+              }}
               onPreviewDraft={() =>
                 setPreviewTorTarget({
                   title: formState.nama_program || 'Draf Program Kerja',

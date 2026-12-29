@@ -5,7 +5,8 @@ import {
   Menu, X, Calendar, Book, 
   GraduationCap, FileCheck, Database, ShieldCheck, LogOut, Settings,
   Compass, Search, Bell, Trophy, BookOpenText, BookOpen,
-  ChevronDown, QrCode, FolderKanban, Heart, Store
+  ChevronDown, QrCode, FolderKanban, Heart, Store,
+  Building2, IdCard, ClipboardList, Wallet, FileSpreadsheet
 } from 'lucide-react';
 import { useFirebase } from '../FirebaseProvider';
 import { useTheme } from '../ThemeProvider';
@@ -33,6 +34,7 @@ import { BiometricLockOverlay } from '../auth/BiometricLockOverlay';
 
 interface NavSubItem {
   name: string;
+  description?: string;
   icon: React.ElementType;
   path: string;
   color?: string;
@@ -256,7 +258,20 @@ export default function AppLayout() {
     }
   }, [currentUserUid, hasScheduledReminders, navigate]);
 
-  const isActive = (path: string) => location.pathname === path;
+  const currentTabParam = new URLSearchParams(location.search).get('tab');
+
+  const isActive = (path: string) => {
+    if (!path.includes('?')) {
+      return location.pathname === path;
+    }
+    const [targetPath, queryStr] = path.split('?');
+    if (location.pathname !== targetPath) return false;
+    const targetTab = new URLSearchParams(queryStr).get('tab');
+    if (targetTab) {
+      return (currentTabParam || 'profil') === targetTab;
+    }
+    return `${location.pathname}${location.search}` === path;
+  };
 
   const toggleMenu = (name: string) => {
     setExpandedMenus(prev => prev.includes(name) ? prev.filter(m => m !== name) : [...prev, name]);
@@ -274,6 +289,17 @@ export default function AppLayout() {
   const ADMINISTRATION_ROLES = ['admin', 'developer', 'PC', 'PAC', 'PK', 'PR'];
   const PIMPINAN_ROLES = ['admin', 'developer', 'PC', 'PAC', 'PK', 'PR', 'Pengurus'];
   const ADMIN_ROLES = ['admin', 'developer'];
+
+  const canSeeRuangKerja =
+    ADMIN_ROLES.includes(effectiveRole || '') ||
+    canPublishSk ||
+    workspaceAvailableWorkspaces.length > 0;
+
+  const canViewKoorzonCockpitInNav =
+    ADMIN_ROLES.includes(effectiveRole || '') ||
+    workspaceCapability.canAccessKoorzonCockpit ||
+    workspaceCapability.isKoorzon ||
+    workspaceAvailableWorkspaces.some((opt) => Boolean(opt.membership?.is_koorzon));
 
   const sideNavItems: NavItem[] = [
     { 
@@ -309,7 +335,6 @@ export default function AppLayout() {
       path: '/manajemen', 
       roles: PIMPINAN_ROLES,
       subItems: [
-        { name: 'Ruang Kerja Pimpinan', icon: FolderKanban, path: '/ruang-kerja', roles: ALL_ROLES },
         { name: 'Modul CORE', icon: LayoutDashboard, path: '/core', roles: MANAGEMENT_ROLES },
         { name: 'Tata Aturan CORE', icon: BookOpenText, path: '/core-rules', roles: ALL_ROLES },
         { name: 'Leaderboard CORE', icon: Trophy, path: '/leaderboard', roles: ALL_ROLES },
@@ -317,12 +342,82 @@ export default function AppLayout() {
         { name: 'Admin & Hak Akses', icon: ShieldCheck, path: '/admin/users', roles: ADMIN_ROLES },
       ] as NavSubItem[]
     },
+    {
+      name: 'Ruang Kerja Kepengurusan',
+      icon: FolderKanban,
+      path: '/ruang-kerja',
+      roles: ALL_ROLES,
+      subItems: [
+        {
+          name: '1. Profil & Legalitas',
+          description: 'Identitas lembaga, pedoman PP, QR & masa berlaku SP',
+          icon: Building2,
+          path: '/ruang-kerja?tab=profil',
+          roles: ALL_ROLES,
+        },
+        {
+          name: '2. Struktur & Reshuffle',
+          description: 'Susunan pengurus baku, tupoksi & riwayat SP',
+          icon: Users,
+          path: '/ruang-kerja?tab=struktur',
+          roles: ALL_ROLES,
+        },
+        {
+          name: '3. Data Kepengurusan & Anggota',
+          description: 'Data pengurus SP, anggota & kartu identitas lengkap',
+          icon: IdCard,
+          path: '/ruang-kerja?tab=kepengurusan_anggota',
+          roles: ALL_ROLES,
+        },
+        {
+          name: '4. Log Kebijakan Pimpinan',
+          description: 'Ketetapan forum rapat resmi & keputusan organisasi',
+          icon: FileText,
+          path: '/ruang-kerja?tab=kebijakan',
+          roles: ALL_ROLES,
+        },
+        {
+          name: '5. Program Kerja',
+          description: 'Rencana kerja per bidang, realisasi & dokumentasi',
+          icon: ClipboardList,
+          path: '/ruang-kerja?tab=program',
+          roles: ALL_ROLES,
+        },
+        {
+          name: '6. Kokpit Koorzon & Wilayah',
+          description: 'Khusus Koorzon, Admin & Developer — radar zona & visitasi',
+          icon: Compass,
+          path: '/ruang-kerja?tab=core',
+          roles: ALL_ROLES,
+        },
+        {
+          name: '7. Kesekretariatan (Sekretaris)',
+          description: 'Persuratan terkunci, agenda, notulensi rapat & arsip resmi',
+          icon: BookOpen,
+          path: '/ruang-kerja?tab=kesekretariatan',
+          roles: ALL_ROLES,
+        },
+        {
+          name: '8. Kebendaharaan & Kas (Bendahara)',
+          description: 'Buku kas umum, donasi & realisasi anggaran',
+          icon: Wallet,
+          path: '/ruang-kerja?tab=keuangan',
+          roles: ALL_ROLES,
+        },
+        {
+          name: '9. Kompilasi LPJ Otomatis',
+          description: 'Rekapitulasi pertanggungjawaban akhir masa khidmat',
+          icon: FileSpreadsheet,
+          path: '/ruang-kerja?tab=lpj',
+          roles: ALL_ROLES,
+        },
+      ] as NavSubItem[]
+    },
   ].filter(item => {
-    const canSeeRuangKerja =
-      ADMIN_ROLES.includes(effectiveRole || '') ||
-      canPublishSk ||
-      workspaceAvailableWorkspaces.length > 0;
-    if (item.path === '/manajemen' && (workspaceCapability.isWorkspaceMode || canSeeRuangKerja)) {
+    if (item.path === '/ruang-kerja') {
+      return canSeeRuangKerja;
+    }
+    if (item.path === '/manajemen' && workspaceCapability.isWorkspaceMode) {
       return true;
     }
     return !item.roles || item.roles.includes(effectiveRole || 'user');
@@ -330,12 +425,8 @@ export default function AppLayout() {
    .map(item => ({
      ...item,
      subItems: item.subItems?.filter(sub => {
-       if (sub.path === '/ruang-kerja') {
-         return (
-           ADMIN_ROLES.includes(effectiveRole || '') ||
-           canPublishSk ||
-           workspaceAvailableWorkspaces.length > 0
-         );
+       if (sub.path === '/ruang-kerja?tab=core') {
+         return canViewKoorzonCockpitInNav;
        }
        if (workspaceCapability.isWorkspaceMode) {
          if (sub.path === '/templates' && workspaceCapability.canManageLettersLockedTier) return true;
@@ -367,11 +458,15 @@ export default function AppLayout() {
     if (mainContent) {
       mainContent.scrollTo({ top: 0 });
     }
-    const matchingParent = sideNavItems.find(item => item.subItems?.some(sub => sub.path === location.pathname));
+    const matchingParent = sideNavItems.find(
+      item =>
+        item.path === location.pathname ||
+        item.subItems?.some(sub => sub.path.split('?')[0] === location.pathname)
+    );
     if (matchingParent) {
       setExpandedMenus(prev => prev.includes(matchingParent.name) ? prev : [...prev, matchingParent.name]);
     }
-  }, [location.pathname]);
+  }, [location.pathname, location.search]);
 
   if (loading) return (
     <div className="min-h-screen flex flex-col items-center justify-center gap-3 bg-[var(--bg-app)] text-[var(--text-main)]">
@@ -442,7 +537,7 @@ export default function AppLayout() {
       
       if (path === 'core-rules') name = 'Tata Aturan CORE';
       if (path === 'database-pimpinan') name = 'Database Pimpinan';
-      if (path === 'ruang-kerja') name = 'Ruang Kerja Pimpinan';
+      if (path === 'ruang-kerja') name = 'Ruang Kerja Kepengurusan';
       if (path === 'admin') name = 'Admin';
       if (path === 'pk') name = 'Master PK';
       if (path === 'pk-management') name = 'Manajemen PK';
@@ -626,11 +721,13 @@ export default function AppLayout() {
                               <Link
                                 key={`${isMobile ? 'mobile' : 'desktop'}-sub-${subItem.name}`}
                                 to={subItem.path}
+                                title={subItem.description ? `${subItem.name} — ${subItem.description}` : subItem.name}
                                 onClick={() => {
                                   if (isMobile) setIsSideNavOpen(false);
                                 }}
                                 className={cn(
-                                  "flex items-center gap-2 px-2.5 py-1.5 rounded-md text-[12.5px] transition-colors",
+                                  "flex gap-2 px-2.5 py-1.5 rounded-md text-[12.5px] transition-colors",
+                                  subItem.description ? "items-start" : "items-center",
                                   subActive
                                     ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 font-semibold"
                                     : "text-[var(--text-muted)] hover:text-[var(--text-main)] hover:bg-[var(--bg-app)] font-medium"
@@ -640,10 +737,20 @@ export default function AppLayout() {
                                   size={14}
                                   className={cn(
                                     "shrink-0",
+                                    subItem.description && "mt-0.5",
                                     subActive ? "text-emerald-600 dark:text-emerald-400" : "opacity-75"
                                   )}
                                 />
-                                <span className="truncate">{subItem.name}</span>
+                                <div className="min-w-0 flex-1">
+                                  <span className={cn("block leading-snug", subItem.description ? "line-clamp-2" : "truncate")}>
+                                    {subItem.name}
+                                  </span>
+                                  {subItem.description && (
+                                    <span className="block text-[10.5px] font-normal text-[var(--text-muted)] leading-snug mt-0.5 line-clamp-2">
+                                      {subItem.description}
+                                    </span>
+                                  )}
+                                </div>
                               </Link>
                             );
                           })}

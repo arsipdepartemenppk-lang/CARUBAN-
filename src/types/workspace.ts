@@ -60,6 +60,7 @@ export interface Workspace {
   sk_file_name?: string;
   sk_susunan_ringkas?: WorkspaceSkSummaryMember[];
   master_pk_id?: string;
+  sp_key?: string;
   approved_by?: string;
   approved_by_name?: string;
   approved_at?: string;

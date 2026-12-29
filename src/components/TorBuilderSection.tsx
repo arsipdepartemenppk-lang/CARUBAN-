@@ -1,16 +1,22 @@
 import React, { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   ChevronDown,
   ChevronUp,
   Eye,
   FileSpreadsheet,
   FolderInput,
+  Loader2,
   Plus,
   RotateCcw,
   Sparkles,
   Trash2,
+  Wand2,
+  X,
 } from 'lucide-react';
 import { cn } from '../lib/utils';
+import { authFetch } from '../utils/authFetch';
+import { useToast } from './Toast';
 import type { ActivityTor, TorRabCategory, TorRabItem, TorRundownItem } from '../types/workspace';
 import {
   TOR_LIMITS,
@@ -22,6 +28,7 @@ import {
   formatRupiahTor,
   hasTorContent,
   inferRabCategory,
+  normalizeAiTorDraft,
 } from '../utils/torTemplates';
 
 export interface ImportableProgramTorOption {
@@ -31,6 +38,22 @@ export interface ImportableProgramTorOption {
   target_output?: string;
   estimasi_biaya?: number;
   tor: ActivityTor;
+}
+
+export interface TorAiContext {
+  namaKegiatan: string;
+  kategori?: string;
+  penyelenggara?: string;
+  unitBidang?: string;
+  tingkat?: string;
+  banom?: string;
+  tanggal?: string;
+  waktu?: string;
+  lokasi?: string;
+  targetPeserta?: string;
+  deskripsi?: string;
+  estimasiBiaya?: number;
+  rundownDraft?: Array<{ waktu?: string; agenda?: string; pengisi?: string }>;
 }
 
 interface TorBuilderSectionProps {
@@ -43,6 +66,7 @@ interface TorBuilderSectionProps {
   importablePrograms?: ImportableProgramTorOption[];
   onImportProgramTor?: (program: ImportableProgramTorOption) => void;
   onPreviewDraft?: () => void;
+  aiContext?: TorAiContext;
 }
 
 export const TorBuilderSection: React.FC<TorBuilderSectionProps> = ({
@@ -55,11 +79,19 @@ export const TorBuilderSection: React.FC<TorBuilderSectionProps> = ({
   importablePrograms = [],
   onImportProgramTor,
   onPreviewDraft,
+  aiContext,
 }) => {
+  const { showToast } = useToast();
   const [expanded, setExpanded] = useState<boolean>(
     defaultExpanded || hasTorContent(value)
   );
   const [selectedImportId, setSelectedImportId] = useState<string>('');
+  const [showAiPanel, setShowAiPanel] = useState<boolean>(false);
+  const [isGeneratingAi, setIsGeneratingAi] = useState<boolean>(false);
+  const [aiError, setAiError] = useState<{ code?: string; message: string } | null>(null);
+  const [aiParticipants, setAiParticipants] = useState<string>('50');
+  const [aiDurationDays, setAiDurationDays] = useState<string>('1');
+  const [aiNotes, setAiNotes] = useState<string>('');
 
   const filled = useMemo(() => hasTorContent(value), [value]);
   const rundownCount = value.susunan_acara?.length || 0;
@@ -111,6 +143,92 @@ export const TorBuilderSection: React.FC<TorBuilderSectionProps> = ({
     onChange(cloned);
     onImportProgramTor?.(found);
     setExpanded(true);
+  };
+
+  const handleGenerateAiTor = async () => {
+    const cleanTitle = (aiContext?.namaKegiatan || '').trim();
+    if (!cleanTitle) {
+      const msg = 'Isi terlebih dahulu Nama Kegiatan / Program Kerja di atas sebelum menyusun TOR otomatis dengan AI.';
+      setAiError({ message: msg });
+      showToast(msg, 'error');
+      return;
+    }
+
+    setExpanded(true);
+    setShowAiPanel(true);
+    setAiError(null);
+    setIsGeneratingAi(true);
+
+    try {
+      const res = await authFetch('/api/gemini/generate-tor', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          namaKegiatan: cleanTitle,
+          kategori: aiContext?.kategori || '',
+          penyelenggara: aiContext?.penyelenggara || '',
+          unitBidang: aiContext?.unitBidang || '',
+          tingkat: aiContext?.tingkat || '',
+          banom: aiContext?.banom || '',
+          tanggal: aiContext?.tanggal || '',
+          waktu: aiContext?.waktu || '',
+          lokasi: aiContext?.lokasi || '',
+          targetPeserta: aiContext?.targetPeserta || '',
+          deskripsi: aiContext?.deskripsi || '',
+          estimasiAnggaran: aiContext?.estimasiBiaya || 0,
+          estimasiPeserta: Math.max(0, Number(aiParticipants) || 0),
+          durasiHari: Math.min(14, Math.max(1, Number(aiDurationDays) || 1)),
+          catatanKhusus: aiNotes.trim(),
+          rundownDraft:
+            aiContext?.rundownDraft && aiContext.rundownDraft.length > 0
+              ? aiContext.rundownDraft
+              : value.susunan_acara?.length > 0
+              ? value.susunan_acara
+              : undefined,
+        }),
+      });
+
+      const payload = await res.json().catch(() => null);
+      if (!res.ok) {
+        const errMsg =
+          payload?.message ||
+          payload?.error ||
+          `Server mengembalikan status ${res.status}.`;
+        setAiError({ code: payload?.error, message: errMsg });
+        showToast(errMsg, 'error');
+        return;
+      }
+
+      const normalized = normalizeAiTorDraft(payload?.tor ?? payload);
+      if (!normalized) {
+        const msg = 'Hasil penyusunan TOR dari AI kosong atau tidak valid. Silakan coba lagi.';
+        setAiError({ code: 'INVALID_AI_TOR_OUTPUT', message: msg });
+        showToast(msg, 'error');
+        return;
+      }
+
+      onChange(normalized);
+      if (onTujuanMirrorChange && normalized.tujuan) {
+        onTujuanMirrorChange(normalized.tujuan);
+      }
+
+      const generatedTotal = computeTorRabTotal(normalized);
+      showToast(
+        `TOR otomatis selesai disusun (${normalized.susunan_acara.length} sesi${
+          generatedTotal > 0 ? ` · RAB ${formatRupiahTor(generatedTotal)}` : ''
+        }). Silakan tinjau & sesuaikan.`,
+        'success'
+      );
+      setAiError(null);
+    } catch (err: any) {
+      const msg =
+        err?.message ||
+        'Gagal terhubung ke layanan penyusun TOR otomatis. Periksa koneksi internet Anda lalu coba lagi.';
+      setAiError({ message: msg });
+      showToast(msg, 'error');
+    } finally {
+      setIsGeneratingAi(false);
+    }
   };
 
   const addRundownRow = () => {
@@ -187,7 +305,28 @@ export const TorBuilderSection: React.FC<TorBuilderSectionProps> = ({
           </div>
         </button>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <button
+            type="button"
+            onClick={() => {
+              setExpanded(true);
+              setShowAiPanel(true);
+            }}
+            disabled={isGeneratingAi}
+            className={cn(
+              'inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-bold cursor-pointer whitespace-nowrap disabled:opacity-60',
+              accent === 'orange'
+                ? 'bg-orange-600 hover:bg-orange-500 text-white border-orange-600'
+                : 'bg-emerald-600 hover:bg-emerald-500 text-white border-emerald-600'
+            )}
+          >
+            {isGeneratingAi ? (
+              <Loader2 size={12} className="animate-spin" />
+            ) : (
+              <Wand2 size={12} />
+            )}
+            <span>{isGeneratingAi ? 'Menyusun...' : 'Buat AI'}</span>
+          </button>
           {filled && onPreviewDraft && (
             <button
               type="button"
@@ -214,6 +353,138 @@ export const TorBuilderSection: React.FC<TorBuilderSectionProps> = ({
 
       {expanded && (
         <div className="pt-2.5 border-t border-[var(--border-main)] space-y-3">
+          {/* AI TOR Generator Panel */}
+          <div className="rounded-xl border border-[var(--border-main)] bg-[var(--bg-card)] p-3 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => setShowAiPanel((prev) => !prev)}
+                className="flex items-center gap-1.5 text-left cursor-pointer"
+              >
+                <Wand2 size={14} className={accentText} />
+                <div>
+                  <p className="text-[11.5px] font-extrabold text-[var(--text-main)]">
+                    Generator TOR Otomatis (AI)
+                  </p>
+                  <p className="text-[10.5px] text-[var(--text-muted)]">
+                    Susun narasi A–F, susunan acara, dan RAB 3 bagian otomatis dari data kegiatan.
+                  </p>
+                </div>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowAiPanel((prev) => !prev)}
+                className="text-[10.5px] font-semibold text-[var(--text-muted)] hover:text-[var(--text-main)] cursor-pointer whitespace-nowrap"
+              >
+                {showAiPanel ? 'Sembunyikan Opsi' : 'Atur & Buat'}
+              </button>
+            </div>
+
+            {showAiPanel && (
+              <div className="pt-2 border-t border-[var(--border-main)] space-y-2.5">
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                  <div className="sm:col-span-3">
+                    <label className="text-[10.5px] font-semibold text-[var(--text-muted)] block mb-1">
+                      Est. Peserta
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={5000}
+                      value={aiParticipants}
+                      onChange={(e) => setAiParticipants(e.target.value)}
+                      placeholder="50"
+                      className="w-full rounded-lg border border-[var(--border-main)] bg-[var(--bg-app)] px-2.5 py-1.5 text-xs font-mono tabular-nums text-[var(--text-main)]"
+                    />
+                  </div>
+                  <div className="sm:col-span-3">
+                    <label className="text-[10.5px] font-semibold text-[var(--text-muted)] block mb-1">
+                      Durasi (Hari)
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={14}
+                      value={aiDurationDays}
+                      onChange={(e) => setAiDurationDays(e.target.value)}
+                      placeholder="1"
+                      className="w-full rounded-lg border border-[var(--border-main)] bg-[var(--bg-app)] px-2.5 py-1.5 text-xs font-mono tabular-nums text-[var(--text-main)]"
+                    />
+                  </div>
+                  <div className="sm:col-span-6">
+                    <label className="text-[10.5px] font-semibold text-[var(--text-muted)] block mb-1">
+                      Catatan / Fokus Khusus Panitia (Opsional)
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={300}
+                      value={aiNotes}
+                      onChange={(e) => setAiNotes(e.target.value)}
+                      placeholder="Misal: Sertakan sesi FGD, pembaiatan malam, & snack 2x"
+                      className="w-full rounded-lg border border-[var(--border-main)] bg-[var(--bg-app)] px-2.5 py-1.5 text-xs text-[var(--text-main)]"
+                    />
+                  </div>
+                </div>
+
+                {aiError && (
+                  <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-2.5 flex items-start justify-between gap-2 text-[11px] text-rose-700 dark:text-rose-300">
+                    <div className="flex items-start gap-2 min-w-0">
+                      <AlertTriangle size={14} className="shrink-0 mt-0.5 text-rose-500" />
+                      <div className="space-y-0.5">
+                        <p className="font-bold">Gagal menyusun TOR otomatis</p>
+                        <p className="leading-snug">{aiError.message}</p>
+                        {aiError.code === 'MISSING_GEMINI_API_KEY' && (
+                          <p className="text-[10.5px] opacity-90">
+                            Kunci layanan AI belum aktif di server. Anda tetap dapat memakai Template Cepat atau mengisi manual di bawah.
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setAiError(null)}
+                      className="p-0.5 hover:opacity-70 cursor-pointer shrink-0"
+                      aria-label="Tutup pesan kesalahan"
+                    >
+                      <X size={13} />
+                    </button>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-[10.5px] text-[var(--text-muted)]">
+                    {filled
+                      ? 'Menyusun ulang akan mengganti isi TOR saat ini dengan draf baru.'
+                      : `Sumber judul: ${aiContext?.namaKegiatan?.trim() || 'Belum diisi (isi Nama Kegiatan/Program dulu)'}`}
+                  </p>
+                  <button
+                    type="button"
+                    disabled={isGeneratingAi}
+                    onClick={handleGenerateAiTor}
+                    className={cn(
+                      'inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-[11px] font-bold text-white cursor-pointer disabled:opacity-60 transition-all whitespace-nowrap',
+                      accent === 'orange'
+                        ? 'bg-orange-600 hover:bg-orange-500'
+                        : 'bg-emerald-600 hover:bg-emerald-500'
+                    )}
+                  >
+                    {isGeneratingAi ? (
+                      <>
+                        <Loader2 size={13} className="animate-spin" />
+                        <span>Menyusun TOR AI...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Wand2 size={13} />
+                        <span>{filled ? 'Susun Ulang TOR (AI)' : 'Buat TOR Otomatis (AI)'}</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
           {/* Quick Template Presets */}
           <div className="space-y-1.5">
             <div className="flex items-center justify-between gap-2">

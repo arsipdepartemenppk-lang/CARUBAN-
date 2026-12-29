@@ -251,6 +251,37 @@ export function normalizeRundownItems(raw: unknown): TorRundownItem[] {
   return items;
 }
 
+export function parseTorNominal(raw: unknown): number {
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) && raw >= 0 ? Math.round(raw) : 0;
+  }
+  if (typeof raw !== 'string') return 0;
+  const cleaned = raw
+    .trim()
+    .replace(/rp\.?/gi, '')
+    .replace(/\s+/g, '')
+    .replace(/[^\d.,-]/g, '');
+  if (!cleaned || cleaned.startsWith('-')) return 0;
+
+  // Handle Indonesian thousand separators (e.g. "1.500.000" or "1.500.000,00")
+  // vs decimal dot (e.g. "1500000.50")
+  let numericStr = cleaned;
+  const lastComma = cleaned.lastIndexOf(',');
+  const lastDot = cleaned.lastIndexOf('.');
+  if (lastComma > lastDot && lastComma !== -1) {
+    numericStr = cleaned.replace(/\./g, '').replace(',', '.');
+  } else if (lastDot !== -1 && (cleaned.match(/\./g)?.length || 0) > 1) {
+    numericStr = cleaned.replace(/\./g, '');
+  } else if (lastDot !== -1 && cleaned.length - lastDot - 1 === 3) {
+    numericStr = cleaned.replace(/\./g, '');
+  } else {
+    numericStr = cleaned.replace(/,/g, '');
+  }
+
+  const parsed = Number(numericStr);
+  return Number.isFinite(parsed) && parsed >= 0 ? Math.round(parsed) : 0;
+}
+
 export function normalizeRabItems(raw: unknown): TorRabItem[] {
   if (!Array.isArray(raw)) return [];
   const items: TorRabItem[] = [];
@@ -259,8 +290,7 @@ export function normalizeRabItems(raw: unknown): TorRabItem[] {
     const item = entry as Record<string, unknown>;
     const uraian = clampString(item.uraian, TOR_LIMITS.rab_uraian);
     const volume = clampString(item.volume, TOR_LIMITS.rab_volume);
-    const nominalNum = Number(item.nominal);
-    const nominal = Number.isFinite(nominalNum) && nominalNum >= 0 ? Math.round(nominalNum) : 0;
+    const nominal = parseTorNominal(item.nominal);
     if (!uraian && !volume && nominal === 0) continue;
     const resolvedUraian = uraian || 'Kebutuhan Kegiatan';
     const normalized: TorRabItem = {
@@ -349,6 +379,134 @@ export function sanitizeTorPayload(tor?: Partial<ActivityTor> | null): ActivityT
   if (rab.length > 0) cleaned.rincian_anggaran = rab;
 
   return cleaned;
+}
+
+function pickTextOrList(obj: Record<string, unknown>, keys: string[], numbered = false): string {
+  for (const key of keys) {
+    const val = obj[key];
+    if (typeof val === 'string' && val.trim()) {
+      return val.trim();
+    }
+    if (Array.isArray(val)) {
+      const lines = val
+        .map((entry) => (typeof entry === 'string' ? entry.trim() : ''))
+        .filter(Boolean);
+      if (lines.length > 0) {
+        return lines
+          .map((line, idx) =>
+            numbered && !/^\d+[.)]\s/.test(line) ? `${idx + 1}. ${line}` : line
+          )
+          .join('\n');
+      }
+    }
+  }
+  return '';
+}
+
+function pickArray(obj: Record<string, unknown>, keys: string[]): unknown[] {
+  for (const key of keys) {
+    const val = obj[key];
+    if (Array.isArray(val)) return val;
+  }
+  return [];
+}
+
+/**
+ * Normalizes loosely structured AI JSON output into a clean, bounded ActivityTor.
+ * Handles common Indonesian/English key aliases and array-formatted narrative lists.
+ */
+export function normalizeAiTorDraft(raw: unknown): ActivityTor | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const root = raw as Record<string, unknown>;
+  const source =
+    root.tor && typeof root.tor === 'object' && !Array.isArray(root.tor)
+      ? (root.tor as Record<string, unknown>)
+      : root;
+
+  const rawRundown = pickArray(source, ['susunan_acara', 'susunanAcara', 'rundown', 'jadwal', 'sessions']);
+  const mappedRundown = rawRundown.map((entry) => {
+    if (!entry || typeof entry !== 'object') return entry;
+    const item = entry as Record<string, unknown>;
+    return {
+      waktu:
+        typeof item.waktu === 'string'
+          ? item.waktu
+          : typeof item.time === 'string'
+          ? item.time
+          : typeof item.jam === 'string'
+          ? item.jam
+          : '',
+      agenda:
+        typeof item.agenda === 'string'
+          ? item.agenda
+          : typeof item.kegiatan === 'string'
+          ? item.kegiatan
+          : typeof item.title === 'string'
+          ? item.title
+          : '',
+      pengisi:
+        typeof item.pengisi === 'string'
+          ? item.pengisi
+          : typeof item.pemateri === 'string'
+          ? item.pemateri
+          : typeof item.pic === 'string'
+          ? item.pic
+          : '',
+    };
+  });
+
+  const rawRab = pickArray(source, ['rincian_anggaran', 'rincianAnggaran', 'rab', 'anggaran', 'budget']);
+  const mappedRab = rawRab.map((entry) => {
+    if (!entry || typeof entry !== 'object') return entry;
+    const item = entry as Record<string, unknown>;
+    const rawCat = String(item.kategori ?? item.category ?? '').toLowerCase();
+    let explicitKategori: TorRabCategory | undefined;
+    if (rawCat.includes('sekret') || rawCat.includes('atk') || rawCat.includes('admin')) {
+      explicitKategori = 'Kesekretariatan';
+    } else if (rawCat.includes('konsum') || rawCat.includes('makan') || rawCat.includes('snack')) {
+      explicitKategori = 'Konsumsi';
+    } else if (rawCat.includes('lain') || rawCat.includes('perlengkapan') || rawCat.includes('operasional')) {
+      explicitKategori = 'Lainnya';
+    }
+    return {
+      kategori: explicitKategori,
+      uraian:
+        typeof item.uraian === 'string'
+          ? item.uraian
+          : typeof item.item === 'string'
+          ? item.item
+          : typeof item.deskripsi === 'string'
+          ? item.deskripsi
+          : typeof item.nama === 'string'
+          ? item.nama
+          : '',
+      volume:
+        typeof item.volume === 'string'
+          ? item.volume
+          : typeof item.jumlah === 'string'
+          ? item.jumlah
+          : typeof item.qty === 'string' || typeof item.qty === 'number'
+          ? String(item.qty)
+          : '',
+      nominal: item.nominal ?? item.biaya ?? item.jumlah_biaya ?? item.total ?? 0,
+    };
+  });
+
+  return sanitizeTorPayload({
+    tema: pickTextOrList(source, ['tema', 'theme']),
+    latar_belakang: pickTextOrList(source, ['latar_belakang', 'latarBelakang', 'background', 'dasar_pemikiran']),
+    tujuan: pickTextOrList(source, ['tujuan', 'objectives', 'goal'], true),
+    sasaran_peserta: pickTextOrList(source, ['sasaran_peserta', 'sasaranPeserta', 'sasaran', 'targetPeserta', 'target_peserta']),
+    metode_pelaksanaan: pickTextOrList(source, ['metode_pelaksanaan', 'metodePelaksanaan', 'metode', 'method']),
+    indikator_keberhasilan: pickTextOrList(
+      source,
+      ['indikator_keberhasilan', 'indikatorKeberhasilan', 'indikator', 'output'],
+      true
+    ),
+    panitia_pelaksana: pickTextOrList(source, ['panitia_pelaksana', 'panitiaPelaksana', 'panitia', 'pelaksana']),
+    susunan_acara: mappedRundown as TorRundownItem[],
+    rincian_anggaran: mappedRab as TorRabItem[],
+  });
 }
 
 export function computeTorRabTotal(tor?: Partial<ActivityTor> | null): number {

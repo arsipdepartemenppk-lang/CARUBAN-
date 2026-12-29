@@ -9,6 +9,7 @@ import {
   getDocs,
   limit,
   query,
+  runTransaction,
   setDoc,
   updateDoc,
   where,
@@ -52,6 +53,12 @@ import {
   buildWorkspacePatchFromMasterPk,
   matchWorkspaceToPk,
 } from '../utils/pkWorkspaceSync';
+import {
+  buildSpLockDocId,
+  extractWorkspaceSpKeys,
+  findDuplicateWorkspaceForSp,
+  normalizeSpNumberKey,
+} from '../utils/spWorkspaceUniqueness';
 import { stripUndefinedDeep } from '../utils/firestoreBatch';
 import { flatStrukturToGrouped, sanitizeMasterPkParentPayload } from '../utils/masterPkUtils';
 import { syncStrukturToMemberHistory } from '../utils/memberHistorySync';
@@ -548,6 +555,33 @@ export interface CreateWorkspaceInput {
 export async function createWorkspaceWithMembers(
   input: CreateWorkspaceInput
 ): Promise<string> {
+  const normalizedSp = normalizeSpNumberKey(input.nomor_sk);
+  const spKey = buildSpLockDocId(input.nomor_sk, input.banom);
+  if (!normalizedSp || !spKey) {
+    throw new Error('Nomor SP pengesahan wajib diisi dengan nomor SP yang sah (bukan kosong atau "-").');
+  }
+
+  // Cek duplikasi terhadap seluruh ruang kerja yang sudah ada (termasuk data lama & riwayat SP reshuffle)
+  try {
+    const existingSnap = await getDocs(query(collection(db, 'workspaces'), limit(500)));
+    const existingWorkspaces = existingSnap.docs.map(
+      (d) => ({ id: d.id, ...(d.data() as any) } as Workspace)
+    );
+    const duplicate = findDuplicateWorkspaceForSp({
+      nomorSk: input.nomor_sk,
+      workspaces: existingWorkspaces,
+    });
+    if (duplicate) {
+      throw new Error(
+        `Nomor SP "${input.nomor_sk.trim()}" sudah digunakan oleh Ruang Kerja "${duplicate.nama_lembaga}" (${duplicate.banom} · ${duplicate.tingkatan}). 1 SP hanya dapat membuat 1 Ruang Kerja Kepengurusan.`
+      );
+    }
+  } catch (precheckErr: any) {
+    if (String(precheckErr?.message || '').includes('1 SP hanya dapat membuat 1 Ruang Kerja')) {
+      throw precheckErr;
+    }
+  }
+
   const now = new Date().toISOString();
   const workspaceId = makeDocId('ws');
   const status_sk = input.autoActivate ? 'active' : 'pending';
@@ -559,6 +593,7 @@ export async function createWorkspaceWithMembers(
     zona_koorzon: input.zona_koorzon.trim(),
     covered_kecamatan: input.covered_kecamatan || [],
     nomor_sk: input.nomor_sk.trim(),
+    sp_key: spKey,
     tgl_mulai_sk: input.tgl_mulai_sk,
     tgl_berakhir_sk: input.tgl_berakhir_sk,
     koordinat_gps: input.koordinat_gps,
@@ -594,7 +629,37 @@ export async function createWorkspaceWithMembers(
   };
 
   try {
-    await setDoc(doc(db, 'workspaces', workspaceId), workspaceDoc);
+    await runTransaction(db, async (tx) => {
+      const lockRef = doc(db, 'workspace_sp_locks', spKey);
+      const lockSnap = await tx.get(lockRef);
+
+      if (lockSnap.exists()) {
+        const lockData = lockSnap.data() as Record<string, any>;
+        const existingWsId = String(lockData?.workspace_id || '').trim();
+        if (existingWsId) {
+          const existingWsSnap = await tx.get(doc(db, 'workspaces', existingWsId));
+          if (existingWsSnap.exists() && existingWsSnap.data()?.status_sk !== 'rejected') {
+            const existingName =
+              existingWsSnap.data()?.nama_lembaga || lockData?.nama_lembaga || existingWsId;
+            throw new Error(
+              `Nomor SP "${input.nomor_sk.trim()}" sudah terdaftar pada Ruang Kerja "${existingName}". 1 SP hanya dapat membuat 1 Ruang Kerja Kepengurusan.`
+            );
+          }
+        }
+      }
+
+      tx.set(doc(db, 'workspaces', workspaceId), workspaceDoc);
+      tx.set(lockRef, {
+        sp_key: spKey,
+        nomor_sk: input.nomor_sk.trim(),
+        banom: input.banom,
+        tingkatan: input.tingkatan,
+        nama_lembaga: input.nama_lembaga.trim(),
+        workspace_id: workspaceId,
+        created_by: input.actor.uid,
+        created_at: now,
+      });
+    });
 
     const batch = writeBatch(db);
     const seenMemberIds = new Set<string>();
@@ -743,7 +808,10 @@ export async function createWorkspaceWithMembers(
     });
 
     return workspaceId;
-  } catch (error) {
+  } catch (error: any) {
+    if (String(error?.message || '').includes('1 SP hanya dapat membuat 1 Ruang Kerja')) {
+      throw error;
+    }
     handleFirestoreError(error, OperationType.CREATE, 'workspaces');
   }
 }
@@ -769,6 +837,24 @@ export async function reshuffleWorkspaceMembers(params: {
   const now = new Date().toISOString();
   const prevVersion = Number(params.workspace.sk_version || 1);
   const nextVersion = prevVersion + 1;
+  const newSpKey = buildSpLockDocId(params.nomor_sk_baru, params.workspace.banom);
+
+  if (newSpKey) {
+    const existingSnap = await getDocs(query(collection(db, 'workspaces'), limit(500)));
+    const existingWorkspaces = existingSnap.docs.map(
+      (d) => ({ id: d.id, ...(d.data() as any) } as Workspace)
+    );
+    const duplicate = findDuplicateWorkspaceForSp({
+      nomorSk: params.nomor_sk_baru,
+      workspaces: existingWorkspaces,
+      excludeWorkspaceId: params.workspace.id,
+    });
+    if (duplicate) {
+      throw new Error(
+        `Nomor SP "${params.nomor_sk_baru.trim()}" sudah dipakai oleh Ruang Kerja "${duplicate.nama_lembaga}". 1 SP hanya dapat digunakan untuk 1 Ruang Kerja Kepengurusan.`
+      );
+    }
+  }
 
   try {
     const batch = writeBatch(db);
@@ -855,6 +941,7 @@ export async function reshuffleWorkspaceMembers(params: {
 
     batch.update(doc(db, 'workspaces', params.workspace.id), {
       nomor_sk: params.nomor_sk_baru.trim(),
+      ...(newSpKey ? { sp_key: newSpKey } : {}),
       tgl_mulai_sk: params.tgl_mulai_baru,
       tgl_berakhir_sk: params.tgl_berakhir_baru,
       sk_version: nextVersion,
@@ -864,6 +951,19 @@ export async function reshuffleWorkspaceMembers(params: {
       ...(params.sk_file_name ? { sk_file_name: params.sk_file_name } : {}),
       updated_at: now,
     });
+
+    if (newSpKey) {
+      batch.set(doc(db, 'workspace_sp_locks', newSpKey), {
+        sp_key: newSpKey,
+        nomor_sk: params.nomor_sk_baru.trim(),
+        banom: params.workspace.banom,
+        tingkatan: params.workspace.tingkatan,
+        nama_lembaga: params.workspace.nama_lembaga,
+        workspace_id: params.workspace.id,
+        created_by: params.actor.uid,
+        created_at: now,
+      });
+    }
 
     await batch.commit();
 
@@ -1066,6 +1166,9 @@ export async function rejectWorkspaceSK(params: {
       rejection_reason: params.reason,
       updated_at: now,
     });
+    for (const spLockKey of extractWorkspaceSpKeys(params.workspace)) {
+      await deleteDoc(doc(db, 'workspace_sp_locks', spLockKey)).catch(() => {});
+    }
     if (params.workspace.tingkatan === 'PK') {
       try {
         await ensureMasterPkSyncedForWorkspace({
@@ -1654,6 +1757,9 @@ export async function deleteWorkspaceWithMembers(params: {
     );
     const batch = writeBatch(db);
     memSnap.docs.forEach((d) => batch.delete(doc(db, 'workspace_members', d.id)));
+    extractWorkspaceSpKeys(params.workspace).forEach((spLockKey) => {
+      batch.delete(doc(db, 'workspace_sp_locks', spLockKey));
+    });
     batch.delete(doc(db, 'workspaces', params.workspace.id));
     await batch.commit();
 

@@ -9,6 +9,8 @@ import {
   formatTorPlainText,
   hasTorContent,
   inferRabCategory,
+  normalizeAiTorDraft,
+  parseTorNominal,
   sanitizeTorPayload,
 } from '../torTemplates';
 
@@ -121,5 +123,56 @@ describe('torTemplates', () => {
     expect(summary).toContain('2. Konsumsi');
     expect(summary).toContain('3. Yang Lainnya');
     expect(summary).toContain('2.900.000');
+  });
+
+  it('parses formatted Rupiah strings safely and clamps invalid nominals', () => {
+    expect(parseTorNominal(750000)).toBe(750000);
+    expect(parseTorNominal('Rp 1.500.000')).toBe(1500000);
+    expect(parseTorNominal('Rp. 250.000,00')).toBe(250000);
+    expect(parseTorNominal('1500000.50')).toBe(1500001);
+    expect(parseTorNominal('-50000')).toBe(0);
+    expect(parseTorNominal('abc')).toBe(0);
+    expect(parseTorNominal(null)).toBe(0);
+  });
+
+  it('normalizes AI JSON output with alias keys, array goals, and bounded RAB categories', () => {
+    expect(normalizeAiTorDraft(null)).toBeUndefined();
+    expect(normalizeAiTorDraft({})).toBeUndefined();
+
+    const aiPayload = {
+      tor: {
+        theme: 'Pelajar NU Adaptif dan Berintegritas',
+        background: 'Pentingnya penguatan kaderisasi pelajar.',
+        objectives: ['Menanamkan nilai Aswaja', '2. Melatih kepemimpinan'],
+        targetPeserta: '50 pelajar SLTA se-Kabupaten Cirebon',
+        metode: 'Ceramah dan FGD',
+        indikator: ['Minimal 85% kehadiran penuh'],
+        panitia: 'Panitia SC & OC',
+        rundown: [
+          { jam: '08.00 - 09.00', kegiatan: 'Registrasi', pic: 'Kesekretariatan' },
+          { time: '09.00 - 10.30', title: 'Pembukaan & Materi I', pemateri: 'Instruktur Cabang' },
+        ],
+        rab: [
+          { category: 'Kesekretariatan & ATK', item: 'Cetak Modul & Sertifikat', qty: '50 paket', biaya: 'Rp 500.000' },
+          { category: 'Konsumsi Panitia', nama: 'Snack & Makan', jumlah: '60 box', total: 1200000 },
+          { category: 'Perlengkapan Operasional', deskripsi: 'Banner & Sound', volume: '1 paket', nominal: 300000 },
+        ],
+      },
+    };
+
+    const normalized = normalizeAiTorDraft(aiPayload);
+    expect(normalized).toBeDefined();
+    expect(normalized!.tema).toBe('Pelajar NU Adaptif dan Berintegritas');
+    expect(normalized!.tujuan).toBe('1. Menanamkan nilai Aswaja\n2. Melatih kepemimpinan');
+    expect(normalized!.susunan_acara).toEqual([
+      { waktu: '08.00 - 09.00', agenda: 'Registrasi', pengisi: 'Kesekretariatan' },
+      { waktu: '09.00 - 10.30', agenda: 'Pembukaan & Materi I', pengisi: 'Instruktur Cabang' },
+    ]);
+    expect(normalized!.rincian_anggaran).toEqual([
+      { kategori: 'Kesekretariatan', uraian: 'Cetak Modul & Sertifikat', volume: '50 paket', nominal: 500000 },
+      { kategori: 'Konsumsi', uraian: 'Snack & Makan', volume: '60 box', nominal: 1200000 },
+      { kategori: 'Lainnya', uraian: 'Banner & Sound', volume: '1 paket', nominal: 300000 },
+    ]);
+    expect(computeTorRabTotal(normalized)).toBe(2000000);
   });
 });

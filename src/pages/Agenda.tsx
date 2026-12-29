@@ -1933,6 +1933,22 @@ export const Agenda: React.FC = () => {
                   accent="orange"
                   value={formData.tor}
                   onChange={(nextTor) => setFormData((prev) => ({ ...prev, tor: nextTor }))}
+                  aiContext={{
+                    namaKegiatan: formData.title,
+                    kategori: formData.category,
+                    penyelenggara: formData.organizer,
+                    unitBidang: capability.unitBidang || undefined,
+                    tingkat: formData.tingkat,
+                    banom: activeWorkspace?.banom || undefined,
+                    tanggal: formData.date ? formatDisplayDate(formData.date) : undefined,
+                    waktu:
+                      formData.startTime && formData.endTime
+                        ? `${formData.startTime} - ${formData.endTime} WIB`
+                        : undefined,
+                    lokasi: formData.location,
+                    targetPeserta: formData.targetParticipants,
+                    deskripsi: formData.description,
+                  }}
                   importablePrograms={activeWorkspace?.id ? importablePrograms : []}
                   onImportProgramTor={(prog) => {
                     setFormData((prev) => ({

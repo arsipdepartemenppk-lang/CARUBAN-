@@ -4,7 +4,6 @@ import {
   ArrowRight,
   BookOpen,
   Building2,
-  ChevronDown,
   ChevronLeft,
   ChevronRight,
   ClipboardList,
@@ -20,7 +19,6 @@ import {
 } from 'lucide-react';
 import { collection, doc, getDoc, getDocs, limit, onSnapshot, query, where } from 'firebase/firestore';
 import { db } from '../../firebase';
-import { cn } from '../../lib/utils';
 import { useFirebase } from '../FirebaseProvider';
 import { useWorkspace } from './WorkspaceProvider';
 import { isAdminOrDeveloper, isPKOrAbove } from '../../utils/rbac';
@@ -34,10 +32,6 @@ import {
   isValidSkStructureEntry,
   type LookupMemberCandidate,
 } from '../../utils/skParser';
-import {
-  doesMemberMatchWorkspaceScope,
-  matchWorkspaceMemberIdentity,
-} from '../../utils/workspaceRosterUtils';
 import type { Member } from '../../pages/DataAnggota';
 import { WorkspaceProfileLegality } from './WorkspaceProfileLegality';
 import { WorkspaceStructureReshuffle } from './WorkspaceStructureReshuffle';
@@ -147,7 +141,6 @@ export const WorkspaceShell: React.FC = () => {
     : 'profil';
 
   const [activeTab, setActiveTab] = useState<WorkspaceMenuKey>(initialTab);
-  const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [wsMembers, setWsMembers] = useState<WorkspaceMember[]>([]);
   const [policies, setPolicies] = useState<WorkspacePolicy[]>([]);
   const [programs, setPrograms] = useState<WorkspaceProgram[]>([]);
@@ -440,40 +433,6 @@ export const WorkspaceShell: React.FC = () => {
     [activeWorkspace]
   );
 
-  const scopedAnggotaCount = useMemo(() => {
-    if (!activeWorkspace) return 0;
-    const linkedIds = new Set<string>();
-    wsMembers.forEach((wsm) => {
-      if (wsm.is_active === false) return;
-      const matched = matchWorkspaceMemberIdentity(wsm, fullMembers);
-      if (matched) linkedIds.add(matched.id);
-    });
-    return fullMembers.filter((m) =>
-      doesMemberMatchWorkspaceScope(m, activeWorkspace, linkedIds)
-    ).length;
-  }, [activeWorkspace, wsMembers, fullMembers]);
-
-  const tabCounts = useMemo<Partial<Record<WorkspaceMenuKey, string>>>(
-    () => ({
-      struktur: `${activeMemberCount}`,
-      kepengurusan_anggota: `${activeMemberCount}/${scopedAnggotaCount}`,
-      kebijakan: `${policies.length}`,
-      program: `${programs.length}`,
-      kesekretariatan: `${lettersOut.length + lettersInCount + notulensiList.length}`,
-      keuangan: `${transactions.length}`,
-    }),
-    [
-      activeMemberCount,
-      scopedAnggotaCount,
-      policies.length,
-      programs.length,
-      lettersOut.length,
-      lettersInCount,
-      notulensiList.length,
-      transactions.length,
-    ]
-  );
-
   const activeTabIndex = visibleTabs.findIndex((t) => t.key === activeTab);
   const currentTabMeta = visibleTabs[activeTabIndex >= 0 ? activeTabIndex : 0];
   const CurrentTabIcon = currentTabMeta.icon;
@@ -481,12 +440,10 @@ export const WorkspaceShell: React.FC = () => {
   const handleSelectTab = (key: WorkspaceMenuKey) => {
     if (key === 'core' && !canViewKoorzonCockpit) {
       setActiveTab('profil');
-      setIsMobileMenuOpen(false);
       setSearchParams({ tab: 'profil' }, { replace: true });
       return;
     }
     setActiveTab(key);
-    setIsMobileMenuOpen(false);
     if (searchParams.get('tab') !== key) {
       setSearchParams({ tab: key }, { replace: true });
     }
@@ -705,160 +662,8 @@ export const WorkspaceShell: React.FC = () => {
           )}
         </div>
       ) : (
-        /* Active Workspace Mode: Spacious Vertical Menu Rail (Desktop) + Clean Collapsible Grid (Mobile/Tablet) */
-        <div className="grid grid-cols-1 lg:grid-cols-[280px_minmax(0,1fr)] gap-6 items-start">
-          {/* Mobile / Tablet Navigation Selector (replaces cramped horizontal overflow tabs) */}
-          <div className="lg:hidden rounded-2xl border border-[var(--border-main)] bg-[var(--bg-card)] overflow-hidden">
-            <button
-              type="button"
-              onClick={() => setIsMobileMenuOpen((prev) => !prev)}
-              className="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left cursor-pointer hover:bg-[var(--bg-app)] transition-colors"
-            >
-              <div className="flex items-center gap-3 min-w-0">
-                <div className="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
-                  <CurrentTabIcon size={18} />
-                </div>
-                <div className="min-w-0">
-                  <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
-                    Menu Ruang Kerja · {activeTabIndex + 1} dari {visibleTabs.length}
-                  </p>
-                  <p className="text-sm font-black truncate">{currentTabMeta.label}</p>
-                </div>
-              </div>
-              <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] text-xs font-bold whitespace-nowrap shrink-0">
-                <span>{isMobileMenuOpen ? 'Tutup' : 'Pilih Menu'}</span>
-                <ChevronDown
-                  size={14}
-                  className={cn('transition-transform', isMobileMenuOpen && 'rotate-180')}
-                />
-              </span>
-            </button>
-
-            {isMobileMenuOpen && (
-              <div className="border-t border-[var(--border-main)] p-3 grid grid-cols-1 sm:grid-cols-2 gap-2.5 bg-[var(--bg-app)]/60">
-                {visibleTabs.map((tab, idx) => {
-                  const Icon = tab.icon;
-                  const isSelected = activeTab === tab.key;
-                  const count = tabCounts[tab.key];
-                  return (
-                    <button
-                      key={tab.key}
-                      type="button"
-                      onClick={() => handleSelectTab(tab.key)}
-                      className={cn(
-                        'w-full text-left px-3.5 py-3 rounded-xl border transition-all flex items-start gap-3 cursor-pointer',
-                        isSelected
-                          ? 'bg-emerald-600 border-emerald-600 text-white shadow-md shadow-emerald-600/20'
-                          : 'bg-[var(--bg-card)] border-[var(--border-main)] text-[var(--text-main)] hover:border-emerald-500/50'
-                      )}
-                    >
-                      <div
-                        className={cn(
-                          'w-8 h-8 rounded-lg flex items-center justify-center shrink-0 mt-0.5',
-                          isSelected
-                            ? 'bg-white/20 text-white'
-                            : 'bg-[var(--bg-app)] text-[var(--text-muted)]'
-                        )}
-                      >
-                        <Icon size={16} />
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs font-black leading-snug">
-                            {idx + 1}. {tab.label}
-                          </span>
-                          {count !== undefined && (
-                            <span
-                              className={cn(
-                                'text-[11px] font-bold tabular-nums shrink-0',
-                                isSelected ? 'text-white/90' : 'text-[var(--text-muted)]'
-                              )}
-                            >
-                              {count}
-                            </span>
-                          )}
-                        </div>
-                        <p
-                          className={cn(
-                            'text-[11px] leading-snug mt-0.5',
-                            isSelected ? 'text-emerald-50' : 'text-[var(--text-muted)]'
-                          )}
-                        >
-                          {tab.description}
-                        </p>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-
-          {/* Desktop Left Navigation Rail (spacious vertical cards, never squeezed horizontally) */}
-          <aside className="hidden lg:block rounded-2xl border border-[var(--border-main)] bg-[var(--bg-card)] p-3 space-y-2 sticky top-4">
-            <div className="px-2.5 pt-1 pb-2 border-b border-[var(--border-main)]">
-              <p className="text-[11px] font-black uppercase tracking-wider text-[var(--text-muted)]">
-                Navigasi Ruang Kerja
-              </p>
-            </div>
-            <nav className="space-y-1.5" aria-label="Menu Ruang Kerja Kepengurusan">
-              {visibleTabs.map((tab, idx) => {
-                const Icon = tab.icon;
-                const isSelected = activeTab === tab.key;
-                const count = tabCounts[tab.key];
-                return (
-                  <button
-                    key={tab.key}
-                    type="button"
-                    onClick={() => handleSelectTab(tab.key)}
-                    className={cn(
-                      'w-full text-left px-3.5 py-3 rounded-xl transition-all flex items-start gap-3 cursor-pointer',
-                      isSelected
-                        ? 'bg-emerald-600 text-white shadow-md shadow-emerald-600/20'
-                        : 'text-[var(--text-main)] hover:bg-[var(--bg-app)]'
-                    )}
-                  >
-                    <div
-                      className={cn(
-                        'w-9 h-9 rounded-xl flex items-center justify-center shrink-0 mt-0.5 transition-colors',
-                        isSelected
-                          ? 'bg-white/20 text-white'
-                          : 'bg-[var(--bg-app)] border border-[var(--border-main)] text-[var(--text-muted)]'
-                      )}
-                    >
-                      <Icon size={17} />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[13px] font-bold leading-snug">
-                          {idx + 1}. {tab.label}
-                        </span>
-                        {count !== undefined && (
-                          <span
-                            className={cn(
-                              'text-xs font-bold tabular-nums shrink-0',
-                              isSelected ? 'text-white/90' : 'text-[var(--text-muted)]'
-                            )}
-                          >
-                            {count}
-                          </span>
-                        )}
-                      </div>
-                      <p
-                        className={cn(
-                          'text-[11px] leading-snug mt-0.5 line-clamp-2',
-                          isSelected ? 'text-emerald-50/90' : 'text-[var(--text-muted)]'
-                        )}
-                      >
-                        {tab.description}
-                      </p>
-                    </div>
-                  </button>
-                );
-              })}
-            </nav>
-          </aside>
-
+        /* Active Workspace Mode: Navigasi modul hanya melalui sub-menu Ruang Kerja Kepengurusan di sidebar */
+        <div className="space-y-5">
           {/* Main Active Module Viewport */}
           <section className="min-w-0 space-y-5">
             {/* Clean Active Section Title Bar with Quick Prev/Next */}
@@ -989,7 +794,7 @@ export const WorkspaceShell: React.FC = () => {
                 attendances={attendances}
                 transactions={transactions}
                 capability={capability}
-                onNavigateTab={setActiveTab}
+                onNavigateTab={handleSelectTab}
               />
             )}
           </section>
@@ -1009,6 +814,11 @@ export const WorkspaceShell: React.FC = () => {
                 if (isGlobalAdmin) {
                   setTimeout(() => switchWorkspace(wsId), 350);
                 }
+              }}
+              onOpenExistingWorkspace={(existingWsId) => {
+                setIsPublishSkOpen(false);
+                setSkPreset(null);
+                void switchWorkspace(existingWsId);
               }}
               onCancel={() => {
                 setIsPublishSkOpen(false);

@@ -40,6 +40,7 @@ import {
   parseFirestoreRestDocument,
 } from './src/utils/publicVerificationPure';
 import { injectShareMetaTags, resolveShareOrigin } from './src/utils/shareMetaTags';
+import { computeTorRabTotal, normalizeAiTorDraft } from './src/utils/torTemplates';
 import {
   buildGeocodeCandidates,
   classifyNominatimResultPrecision,
@@ -1694,6 +1695,7 @@ async function startServer() {
   const getCandidateModels = (preferred?: string) => {
     const invalidOrDeprecated = new Set([
       'gemini-3.8-flash',
+      'gemini-3.1-flash-lite',
       'gemini-flash-latest',
       'gemini-1.5-flash',
       'gemini-1.5-pro',
@@ -1703,8 +1705,8 @@ async function startServer() {
       'gemini-2.0-flash-thinking',
     ]);
     const validPreferred =
-      preferred && !invalidOrDeprecated.has(preferred) ? preferred : 'gemini-4-hydrogen';
-    return Array.from(new Set([validPreferred, 'gemini-4-hydrogen', 'gemini-3.1-flash-lite']));
+      preferred && !invalidOrDeprecated.has(preferred) ? preferred : 'gemini-helium';
+    return Array.from(new Set([validPreferred, 'gemini-helium', 'gemini-3.5-flash-lite', 'gemini-4-hydrogen']));
   };
 
   const buildModelConfig = (
@@ -1715,8 +1717,8 @@ async function startServer() {
   ) => {
     const cfg: Record<string, any> = { ...baseConfig };
 
-    // Gemini 4 models do not accept deprecated sampling parameters
-    if (modelName.startsWith('gemini-4')) {
+    // Gemini 4 / helium models do not accept deprecated sampling parameters
+    if (modelName.startsWith('gemini-4') || modelName === 'gemini-helium') {
       delete cfg.temperature;
       delete cfg.topP;
       delete cfg.topK;
@@ -1725,12 +1727,11 @@ async function startServer() {
 
     if (omitThinking) {
       delete cfg.thinkingConfig;
-    } else if (modelName.startsWith('gemini-4')) {
+    } else if (modelName.startsWith('gemini-4') || modelName === 'gemini-helium') {
       if (cfg.thinkingConfig?.thinkingLevel === ThinkingLevel.MINIMAL) {
         cfg.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
       }
-    } else if (modelName.startsWith('gemini-3')) {
-      // gemini-3.1-flash-lite defaults to MINIMAL latency when omitted
+    } else if (modelName.startsWith('gemini-3.5-flash-lite')) {
       if (!baseConfig.thinkingConfig || baseConfig.thinkingConfig?.thinkingLevel === ThinkingLevel.LOW) {
         delete cfg.thinkingConfig;
       }
@@ -1805,7 +1806,7 @@ async function startServer() {
       attempts.push({ model: m, grounding: false, omitThinking: false });
     }
     if (baseConfig.thinkingConfig) {
-      attempts.push({ model: 'gemini-3.1-flash-lite', grounding: false, omitThinking: true });
+      attempts.push({ model: 'gemini-3.5-flash-lite', grounding: false, omitThinking: true });
     }
 
     let lastError: any;
@@ -2151,7 +2152,7 @@ Aturan:
             {
               maxOutputTokens: 8192,
             },
-            'gemini-3.1-flash-lite',
+            'gemini-helium',
             false
           );
           parsed = parseModelJsonObject(plainResponse.text);
@@ -2189,6 +2190,215 @@ Aturan:
     } catch (error: any) {
       console.error('Server Generate Agenda Error:', error);
       return sendGeminiErrorResponse(res, error, 'Gagal menghasilkan draf agenda AI');
+    }
+  });
+
+  app.post('/api/gemini/generate-tor', requireAuth, async (req, res) => {
+    try {
+      const {
+        namaKegiatan,
+        kategori = '',
+        penyelenggara = '',
+        unitBidang = '',
+        tingkat = '',
+        banom = '',
+        tanggal = '',
+        waktu = '',
+        lokasi = '',
+        targetPeserta = '',
+        deskripsi = '',
+        estimasiPeserta,
+        durasiHari = 1,
+        estimasiAnggaran,
+        catatanKhusus = '',
+        rundownDraft,
+      } = req.body || {};
+
+      const cleanTitle = String(namaKegiatan || '').trim().slice(0, 200);
+      if (!cleanTitle) {
+        return res.status(400).json({
+          error: 'MISSING_ACTIVITY_TITLE',
+          message: 'Nama kegiatan atau program kerja wajib diisi sebelum membuat TOR otomatis.',
+        });
+      }
+
+      const safeDurasi = Math.min(14, Math.max(1, Math.round(Number(durasiHari) || 1)));
+      const safePesertaNum =
+        Number.isFinite(Number(estimasiPeserta)) && Number(estimasiPeserta) > 0
+          ? Math.min(5000, Math.round(Number(estimasiPeserta)))
+          : 0;
+      const safeBudgetNum =
+        Number.isFinite(Number(estimasiAnggaran)) && Number(estimasiAnggaran) > 0
+          ? Math.min(1_000_000_000, Math.round(Number(estimasiAnggaran)))
+          : 0;
+
+      const draftRundownLines = Array.isArray(rundownDraft)
+        ? rundownDraft
+            .slice(0, 25)
+            .map((row: any, idx: number) => {
+              const t = String(row?.waktu || row?.startTime || '').trim();
+              const a = String(row?.agenda || row?.title || '').trim();
+              const p = String(row?.pengisi || row?.organizer || '').trim();
+              if (!a) return '';
+              return `${idx + 1}. ${t ? `[${t}] ` : ''}${a}${p ? ` (${p})` : ''}`;
+            })
+            .filter(Boolean)
+        : [];
+
+      const contextLines = [
+        `- Nama Kegiatan / Program: ${cleanTitle}`,
+        kategori ? `- Kategori: ${String(kategori).trim().slice(0, 80)}` : '',
+        penyelenggara ? `- Penyelenggara: ${String(penyelenggara).trim().slice(0, 160)}` : '',
+        banom ? `- Banom / Organisasi: ${String(banom).trim().slice(0, 80)}` : '',
+        tingkat ? `- Tingkatan: ${String(tingkat).trim().slice(0, 60)}` : '',
+        unitBidang ? `- Unit / Bidang / Departemen: ${String(unitBidang).trim().slice(0, 120)}` : '',
+        tanggal ? `- Tanggal Pelaksanaan: ${String(tanggal).trim().slice(0, 60)}` : '',
+        waktu ? `- Waktu: ${String(waktu).trim().slice(0, 80)}` : '',
+        lokasi ? `- Lokasi / Tempat: ${String(lokasi).trim().slice(0, 200)}` : '',
+        targetPeserta ? `- Sasaran Peserta: ${String(targetPeserta).trim().slice(0, 240)}` : '',
+        safePesertaNum > 0 ? `- Estimasi Jumlah Peserta: ${safePesertaNum} orang` : '',
+        `- Durasi Kegiatan: ${safeDurasi} hari`,
+        safeBudgetNum > 0 ? `- Acuan Plafon Anggaran: Rp ${safeBudgetNum.toLocaleString('id-ID')}` : '',
+        deskripsi ? `- Deskripsi Awal / Tujuan Singkat: ${String(deskripsi).trim().slice(0, 600)}` : '',
+        catatanKhusus ? `- Fokus / Catatan Khusus Panitia: ${String(catatanKhusus).trim().slice(0, 500)}` : '',
+      ].filter(Boolean);
+
+      const prompt = [
+        'Susun dokumen Kerangka Acuan Kerja (TOR / Term of Reference) profesional dan siap pakai dalam Bahasa Indonesia baku untuk kegiatan organisasi berikut:',
+        ...contextLines,
+        draftRundownLines.length > 0
+          ? `\nDraf sesi acara awal (jadikan rujukan utama untuk menyempurnakan susunan_acara):\n${draftRundownLines.join('\n')}`
+          : '',
+        '\nKetentuan wajib penyusunan:',
+        '1. Sesuaikan nuansa, istilah, dan materi dengan kultur organisasi pelajar/kepemudaan Nahdlatul Ulama (IPNU/IPPNU) bila relevan dengan penyelenggara, atau sesuaikan secara umum jika non-NU.',
+        '2. JANGAN mengarang nomor surat/SK, nama tokoh asli yang tidak diberikan, atau URL fiktif. Gunakan peran/jabatan generik seperti "Ketua Pimpinan", "Narasumber", "Tim Instruktur", "Moderator", "Panitia Kesekretariatan".',
+        '3. Susun "tujuan" sebagai daftar bernomor (3–5 poin jelas).',
+        '4. Susun "susunan_acara" yang realistis dan runtut sesuai durasi kegiatan (5–16 sesi). Format "waktu" seperti "08.00 - 09.00" (atau tambahkan "H1 08.00 - 09.00" bila lebih dari 1 hari).',
+        '5. Susun "rincian_anggaran" (RAB) yang wajib terbagi ke tepat 3 kategori: "Kesekretariatan", "Konsumsi", dan "Lainnya" (total 6–12 item realistis tingkat daerah/Kabupaten Cirebon). Nilai "nominal" harus berupa angka bulat Rupiah (tanpa titik/simbol Rp) yang selaras dengan estimasi peserta & durasi' +
+          (safeBudgetNum > 0
+            ? ` serta mendekati acuan plafon sekitar Rp ${safeBudgetNum.toLocaleString('id-ID')}.`
+            : '.'),
+        '6. Kembalikan HANYA JSON sesuai skema.',
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      const torJsonSchema = {
+        type: 'object',
+        properties: {
+          tema: { type: 'string' },
+          latar_belakang: { type: 'string' },
+          tujuan: { type: 'string' },
+          sasaran_peserta: { type: 'string' },
+          metode_pelaksanaan: { type: 'string' },
+          indikator_keberhasilan: { type: 'string' },
+          panitia_pelaksana: { type: 'string' },
+          susunan_acara: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                waktu: { type: 'string' },
+                agenda: { type: 'string' },
+                pengisi: { type: 'string' },
+              },
+              required: ['waktu', 'agenda', 'pengisi'],
+            },
+          },
+          rincian_anggaran: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                kategori: { type: 'string', enum: ['Kesekretariatan', 'Konsumsi', 'Lainnya'] },
+                uraian: { type: 'string' },
+                volume: { type: 'string' },
+                nominal: { type: 'number' },
+              },
+              required: ['kategori', 'uraian', 'volume', 'nominal'],
+            },
+          },
+        },
+        required: [
+          'tema',
+          'latar_belakang',
+          'tujuan',
+          'sasaran_peserta',
+          'metode_pelaksanaan',
+          'indikator_keberhasilan',
+          'panitia_pelaksana',
+          'susunan_acara',
+          'rincian_anggaran',
+        ],
+      };
+
+      const systemInstruction =
+        'Anda adalah penyusun dokumen administrasi dan Kerangka Acuan Kerja (TOR) profesional untuk organisasi pelajar dan kepemudaan IPNU-IPPNU Kabupaten Cirebon. Tulis ringkas, rapi, sistematis, dan realistis. Kembalikan hanya objek JSON valid tanpa markdown.';
+
+      const client = getAIClient();
+      let modelUsed = 'gemini-helium';
+      let rawText = '';
+
+      try {
+        const interaction = await withTimeout(
+          client.interactions.create({
+            model: 'gemini-helium',
+            input: prompt,
+            system_instruction: systemInstruction,
+            response_format: {
+              type: 'text',
+              mime_type: 'application/json',
+              schema: torJsonSchema,
+            },
+            generation_config: {
+              thinking_level: 'low',
+            },
+            store: false,
+          }),
+          24000,
+          'Penyusunan TOR AI melebihi batas waktu.'
+        );
+        rawText = String(interaction.output_text || '').trim();
+      } catch (primaryErr: any) {
+        if (
+          isAuthKeyError(primaryErr) ||
+          isQuotaError(primaryErr) ||
+          primaryErr?.code === 'MISSING_GEMINI_API_KEY'
+        ) {
+          throw primaryErr;
+        }
+        modelUsed = 'gemini-3.5-flash-lite';
+        const fallbackInteraction = await withTimeout(
+          client.interactions.create({
+            model: 'gemini-3.5-flash-lite',
+            input: `${prompt}\n\nPENTING: Balas HANYA dengan objek JSON murni berisi key: tema, latar_belakang, tujuan, sasaran_peserta, metode_pelaksanaan, indikator_keberhasilan, panitia_pelaksana, susunan_acara (array {waktu, agenda, pengisi}), rincian_anggaran (array {kategori: "Kesekretariatan"|"Konsumsi"|"Lainnya", uraian, volume, nominal}).`,
+            system_instruction: systemInstruction,
+            store: false,
+          }),
+          24000,
+          'Penyusunan TOR AI fallback melebihi batas waktu.'
+        );
+        rawText = String(fallbackInteraction.output_text || '').trim();
+      }
+
+      const parsed = parseModelJsonObject(rawText);
+      const normalizedTor = normalizeAiTorDraft(parsed);
+
+      if (!normalizedTor) {
+        return res.status(502).json({
+          error: 'INVALID_AI_TOR_OUTPUT',
+          message: 'Model AI tidak mengembalikan struktur TOR yang valid. Silakan coba lagi.',
+        });
+      }
+
+      return res.json({
+        tor: normalizedTor,
+        estimasiTotalRab: computeTorRabTotal(normalizedTor),
+        modelUsed,
+      });
+    } catch (error: any) {
+      console.error('Server Generate TOR Error:', error);
+      return sendGeminiErrorResponse(res, error, 'Gagal menyusun TOR otomatis dengan AI');
     }
   });
 

@@ -622,7 +622,7 @@ ${catalogIndex}${contextStr}`;
             message: userMsg,
             history: conversationHistory,
             systemInstruction,
-            model: 'gemini-3.1-flash-lite',
+            model: 'gemini-helium',
             useSearchGrounding: false,
           }),
         });
