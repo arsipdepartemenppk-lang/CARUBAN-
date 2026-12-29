@@ -47,6 +47,11 @@ import { useWorkspace } from '../components/workspace/WorkspaceProvider';
 import { TorBuilderSection, type ImportableProgramTorOption } from '../components/TorBuilderSection';
 import { TorPreviewModal, type TorPreviewTarget } from '../components/TorPreviewModal';
 import { createEmptyTor, hasTorContent, sanitizeTorPayload } from '../utils/torTemplates';
+import {
+  ensureValidTimeRange,
+  normalizeAgendaTime,
+  normalizeAiRundownPayload,
+} from '../utils/rundownAiUtils';
 import type { ActivityTor } from '../types/workspace';
 
 export interface AgendaItem {
@@ -716,15 +721,6 @@ export const Agenda: React.FC = () => {
     return `${y}-${m}-${day}`;
   };
 
-  const normalizeAgendaCategory = (raw?: string): AgendaItem['category'] => {
-    const lower = (raw || '').toLowerCase();
-    if (lower.includes('rapat') || lower.includes('raker') || lower.includes('sidang') || lower.includes('pleno')) return 'Rapat';
-    if (lower.includes('phbi') || lower.includes('sholawat') || lower.includes('harlah')) return 'PHBI';
-    if (lower.includes('konferensi') || lower.includes('kongres')) return 'Konferensi';
-    if (lower.includes('umum') || lower.includes('istirahat') || lower.includes('ishoma') || lower.includes('registrasi')) return 'Umum';
-    return 'Kaderisasi';
-  };
-
   const applyAIPreset = (preset: string) => {
     if (preset === 'MAKESTA') {
       setAiForm(prev => ({
@@ -804,14 +800,8 @@ export const Agenda: React.FC = () => {
     }
   };
 
-  const normalizeHHMM = (raw: any, fallback: string): string => {
-    const cleaned = String(raw || '').replace(/\./g, ':').trim();
-    const match = cleaned.match(/(\d{1,2}):(\d{2})/);
-    if (!match) return fallback;
-    const hh = Math.min(23, Math.max(0, Number(match[1]))).toString().padStart(2, '0');
-    const mm = Math.min(59, Math.max(0, Number(match[2]))).toString().padStart(2, '0');
-    return `${hh}:${mm}`;
-  };
+  const normalizeHHMM = (raw: any, fallback: string): string =>
+    normalizeAgendaTime(raw, fallback);
 
   const handleGenerateAISchedule = async () => {
     if (!aiForm.namaKegiatan.trim()) {
@@ -840,34 +830,42 @@ export const Agenda: React.FC = () => {
         throw err;
       }
 
-      if (!payload?.items || !Array.isArray(payload.items) || payload.items.length === 0) {
+      const defaultOrganizer = `${aiForm.tingkat} ${aiForm.organisasi} ${aiForm.wilayah}`.trim();
+      const normalized = normalizeAiRundownPayload(payload, {
+        maxDays: aiForm.durasiHari || 1,
+        defaultTitle: aiForm.namaKegiatan,
+        defaultLocation: aiForm.lokasi || 'Venue Kegiatan',
+        defaultOrganizer,
+        defaultTargetParticipants: aiForm.targetPeserta || '',
+      });
+
+      if (!normalized || normalized.items.length === 0) {
         throw new Error('Draf jadwal tidak berhasil dihasilkan oleh AI. Silakan coba lagi.');
       }
 
-      const defaultOrganizer = `${aiForm.tingkat} ${aiForm.organisasi} ${aiForm.wilayah}`.trim();
-      const normalizedItems: RundownDraftItem[] = payload.items.map((rawItem: any, idx: number) => {
-        const dayNum = Number(rawItem.dayNumber);
+      const normalizedItems: RundownDraftItem[] = normalized.items.map((rawItem, idx) => {
+        const rawSource = Array.isArray(payload?.items) ? payload.items[idx] : undefined;
         const computedDate =
-          typeof rawItem.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(rawItem.date)
-            ? rawItem.date
-            : addDaysToIsoDate(aiForm.tanggalMulai, Number.isFinite(dayNum) && dayNum > 0 ? dayNum - 1 : 0);
+          typeof rawSource?.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(rawSource.date)
+            ? rawSource.date
+            : addDaysToIsoDate(aiForm.tanggalMulai, Math.max(0, rawItem.dayNumber - 1));
 
         return {
           id: `sesi-${Date.now()}-${idx}`,
-          title: String(rawItem.title || `Sesi ${idx + 1}`),
-          category: normalizeAgendaCategory(rawItem.category),
+          title: rawItem.title,
+          category: rawItem.category,
           date: computedDate,
-          startTime: normalizeHHMM(rawItem.startTime, '08:00'),
-          endTime: normalizeHHMM(rawItem.endTime, '09:30'),
-          location: String(rawItem.location || aiForm.lokasi || 'Venue Kegiatan'),
-          organizer: String(rawItem.organizer || defaultOrganizer),
-          description: String(rawItem.description || ''),
-          targetParticipants: String(rawItem.targetParticipants || aiForm.targetPeserta || ''),
+          startTime: rawItem.startTime,
+          endTime: rawItem.endTime,
+          location: rawItem.location,
+          organizer: rawItem.organizer,
+          description: rawItem.description,
+          targetParticipants: rawItem.targetParticipants,
         };
       });
 
       setAiGeneratedSchedule({
-        ringkasanAcara: String(payload.ringkasanAcara || payload.summary || `Rundown ${aiForm.namaKegiatan}`),
+        ringkasanAcara: normalized.summary,
         totalSesi: normalizedItems.length,
         items: normalizedItems,
       });
@@ -933,13 +931,14 @@ export const Agenda: React.FC = () => {
       if (!prev) return prev;
       const lastItem = prev.items[prev.items.length - 1];
       const defaultOrganizer = `${aiForm.tingkat} ${aiForm.organisasi} ${aiForm.wilayah}`.trim();
+      const nextRange = ensureValidTimeRange(lastItem?.endTime || '10:00', undefined, 90);
       const newSession: RundownDraftItem = {
         id: `sesi-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         title: 'Sesi Kegiatan Baru',
         category: lastItem?.category || 'Kaderisasi',
         date: lastItem?.date || aiForm.tanggalMulai || new Date().toISOString().slice(0, 10),
-        startTime: lastItem?.endTime || '10:00',
-        endTime: '11:30',
+        startTime: nextRange.startTime,
+        endTime: nextRange.endTime,
         location: lastItem?.location || aiForm.lokasi || 'Venue Kegiatan',
         organizer: lastItem?.organizer || defaultOrganizer,
         description: '',
@@ -2458,7 +2457,7 @@ export const Agenda: React.FC = () => {
                         </p>
                         {aiError.code === 'MISSING_GEMINI_API_KEY' && (
                           <p className="text-[11px] text-[var(--text-muted)]">
-                            Tambahkan kunci <code className="font-mono font-semibold">GEMINI_API_KEY</code> pada panel Settings &rarr; Secrets, atau klik <strong>Susun Manual Sendiri</strong> di bawah untuk langsung menulis rundown tanpa AI.
+                            Layanan AI belum aktif di server. Anda tetap dapat mengklik <strong>Susun Manual Sendiri</strong> di bawah untuk langsung menulis rundown tanpa AI.
                           </p>
                         )}
                       </div>

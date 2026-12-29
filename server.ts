@@ -41,6 +41,7 @@ import {
 } from './src/utils/publicVerificationPure';
 import { injectShareMetaTags, resolveShareOrigin } from './src/utils/shareMetaTags';
 import { computeTorRabTotal, normalizeAiTorDraft } from './src/utils/torTemplates';
+import { ALLOWED_AGENDA_CATEGORIES, normalizeAiRundownPayload } from './src/utils/rundownAiUtils';
 import {
   buildGeocodeCandidates,
   classifyNominatimResultPrecision,
@@ -2060,136 +2061,161 @@ Panduan penulisan:
         catatanKhusus = '',
       } = req.body || {};
 
-      if (!namaKegiatan || !String(namaKegiatan).trim()) {
-        return res.status(400).json({ error: 'namaKegiatan is required' });
+      const cleanTitle = String(namaKegiatan || '').trim().slice(0, 200);
+      if (!cleanTitle) {
+        return res.status(400).json({
+          error: 'MISSING_ACTIVITY_TITLE',
+          message: 'Nama kegiatan wajib diisi sebelum menyusun jadwal otomatis.',
+        });
       }
 
-      const safeDurasiHari = Math.min(14, Math.max(1, Number(durasiHari) || 1));
+      const safeDurasiHari = Math.min(14, Math.max(1, Math.round(Number(durasiHari) || 1)));
       const safeTanggalMulai =
         typeof tanggalMulai === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(tanggalMulai)
           ? tanggalMulai
           : new Date().toISOString().slice(0, 10);
+      const safeTingkat = String(tingkat || 'PAC').trim().slice(0, 40);
+      const safeWilayah = String(wilayah || 'Kabupaten Cirebon').trim().slice(0, 120);
+      const safeOrganisasi = String(organisasi || 'BERSAMA').trim().slice(0, 60);
+      const safeLokasi = String(lokasi || 'Gedung MWC NU').trim().slice(0, 200);
+      const safeTarget = String(targetPeserta || 'Kader Pelajar & Santri').trim().slice(0, 240);
+      const safeNotes = String(catatanKhusus || '').trim().slice(0, 500);
+      const defaultOrganizer = `${safeTingkat} ${safeOrganisasi} ${safeWilayah}`.trim();
 
-      const prompt = `Anda adalah instruktur kaderisasi dan pengatur agenda ahli untuk organisasi IPNU (Ikatan Pelajar Nahdlatul Ulama) dan IPPNU (Ikatan Pelajar Putri Nahdlatul Ulama) di Kabupaten Cirebon.
-Susunlah jadwal rundown kegiatan terstruktur dalam format JSON untuk kegiatan:
-- Nama Kegiatan: ${String(namaKegiatan).trim()}
-- Tingkat Penyelenggara: ${tingkat} (${wilayah})
-- Organisasi: ${organisasi}
-- Durasi: ${safeDurasiHari} hari
-- Tanggal Mulai: ${safeTanggalMulai}
-- Lokasi Utama: ${lokasi}
-- Target Peserta: ${targetPeserta}
-- Catatan Khusus: ${catatanKhusus || 'Sesuaikan standar baku kaderisasi & ke-NU-an'}
+      const minSessionsPerDay = safeDurasiHari >= 4 ? 3 : 4;
+      const maxSessionsPerDay = safeDurasiHari >= 4 ? 5 : 7;
+      const totalTargetCap = Math.min(36, safeDurasiHari * maxSessionsPerDay);
 
-Aturan:
-1. Buat sesi-sesi yang realistis, runtut dari Hari ke-1 hingga Hari ke-${safeDurasiHari}, lengkap dengan pembukaan, materi pokok (seperti Aswaja, Ke-NU-an, Ke-IPNU/IPPNU-an, Keorganisasian, Leadership), istirahat sholat, pembaiatan/penutupan sesuai jenis kegiatan.
-2. Kolom category wajib salah satu dari: Kaderisasi, Rapat, PHBI, Konferensi, Umum.
-3. Format startTime dan endTime wajib HH:MM (contoh 08:00, 09:30).
-4. Kembalikan JSON object valid dengan properti "summary" (string) dan "items" (array berisi objek dengan field: dayNumber, title, category, startTime, endTime, location, organizer, description, targetParticipants).`;
+      const prompt = [
+        'Susunlah jadwal rundown kegiatan terstruktur dalam format JSON untuk kegiatan organisasi berikut:',
+        `- Nama Kegiatan: ${cleanTitle}`,
+        `- Tingkat Penyelenggara: ${safeTingkat} (${safeWilayah})`,
+        `- Organisasi: ${safeOrganisasi}`,
+        `- Durasi: ${safeDurasiHari} hari`,
+        `- Tanggal Mulai: ${safeTanggalMulai}`,
+        `- Lokasi Utama: ${safeLokasi}`,
+        `- Target Peserta: ${safeTarget}`,
+        `- Catatan Khusus: ${safeNotes || 'Sesuaikan standar baku kaderisasi & ke-NU-an'}`,
+        '',
+        'Aturan wajib:',
+        `1. Buat sesi realistis dan runtut dari dayNumber 1 hingga dayNumber ${safeDurasiHari} (${minSessionsPerDay}–${maxSessionsPerDay} sesi per hari, maksimal ${totalTargetCap} sesi total agar ringkas dan padat).`,
+        '2. Sertakan alur lengkap sesuai jenis kegiatan: registrasi, pembukaan, materi pokok/agenda inti (mis. Aswaja, Ke-NU-an, Ke-IPNU/IPPNU-an, Leadership, atau sidang/rapat), ISHOMA/istirahat sholat, serta pembaiatan/RTL/penutupan.',
+        `3. Nilai "category" wajib tepat salah satu dari: ${ALLOWED_AGENDA_CATEGORIES.join(', ')}.`,
+        '4. Format "startTime" dan "endTime" wajib HH:MM 24 jam (contoh "08:00", "09:30"), dan endTime harus lebih besar dari startTime.',
+        '5. Jangan mengarang nomor surat/SK, URL, atau nama tokoh asli yang tidak diberikan; gunakan peran generik seperti "Tim Instruktur", "Narasumber", "Panitia Pelaksana", "Moderator".',
+        '6. Kembalikan HANYA objek JSON valid sesuai skema dengan field "summary" dan "items".',
+      ].join('\n');
 
-      const agendaSchema = {
-        type: Type.OBJECT,
+      const agendaJsonSchema = {
+        type: 'object',
         properties: {
-          summary: { type: Type.STRING },
+          summary: { type: 'string' },
           items: {
-            type: Type.ARRAY,
+            type: 'array',
             items: {
-              type: Type.OBJECT,
+              type: 'object',
               properties: {
-                dayNumber: { type: Type.INTEGER },
-                title: { type: Type.STRING },
-                category: { type: Type.STRING },
-                startTime: { type: Type.STRING },
-                endTime: { type: Type.STRING },
-                location: { type: Type.STRING },
-                organizer: { type: Type.STRING },
-                description: { type: Type.STRING },
-                targetParticipants: { type: Type.STRING },
+                dayNumber: { type: 'integer' },
+                title: { type: 'string' },
+                category: { type: 'string', enum: [...ALLOWED_AGENDA_CATEGORIES] },
+                startTime: { type: 'string' },
+                endTime: { type: 'string' },
+                location: { type: 'string' },
+                organizer: { type: 'string' },
+                description: { type: 'string' },
+                targetParticipants: { type: 'string' },
               },
-              required: ['dayNumber', 'title', 'category', 'startTime', 'endTime', 'location', 'description'],
+              required: [
+                'dayNumber',
+                'title',
+                'category',
+                'startTime',
+                'endTime',
+                'location',
+                'organizer',
+                'description',
+              ],
             },
           },
         },
         required: ['summary', 'items'],
       };
 
-      let parsed: any = null;
+      const systemInstruction =
+        'Anda adalah instruktur kaderisasi dan perancang rundown kegiatan ahli untuk organisasi IPNU-IPPNU Kabupaten Cirebon. Susun jadwal yang realistis, runtut, tidak tumpang tindih jamnya, dan sesuai budaya organisasi pelajar NU. Kembalikan hanya JSON valid tanpa markdown.';
+
+      const client = getAIClient();
+      let modelUsed = 'gemini-helium';
+      let rawText = '';
+
       try {
-        const response = await generateWithFallback(
-          prompt,
-          {
-            responseMimeType: 'application/json',
-            responseSchema: agendaSchema,
-            maxOutputTokens: 8192,
-          },
-          'gemini-4-hydrogen',
-          false
+        const interaction = await withTimeout(
+          client.interactions.create({
+            model: 'gemini-helium',
+            input: prompt,
+            system_instruction: systemInstruction,
+            response_format: {
+              type: 'text',
+              mime_type: 'application/json',
+              schema: agendaJsonSchema,
+            },
+            generation_config: {
+              thinking_level: 'low',
+            },
+            store: false,
+          }),
+          28000,
+          'Penyusunan rundown AI melebihi batas waktu. Coba kurangi durasi hari atau ulangi beberapa saat lagi.'
         );
-        parsed = parseModelJsonObject(response.text);
+        rawText = String(interaction.output_text || '').trim();
       } catch (primaryErr: any) {
-        if (isQuotaError(primaryErr) || isAuthKeyError(primaryErr) || primaryErr?.code === 'MISSING_GEMINI_API_KEY') {
+        if (
+          isAuthKeyError(primaryErr) ||
+          isQuotaError(primaryErr) ||
+          primaryErr?.code === 'MISSING_GEMINI_API_KEY'
+        ) {
           throw primaryErr;
         }
-        // Fallback retry without strict responseSchema in case schema constraint caused 400 or invalid JSON
-        try {
-          const fallbackResponse = await generateWithFallback(
-            prompt,
-            {
-              responseMimeType: 'application/json',
-              maxOutputTokens: 8192,
-            },
-            'gemini-4-hydrogen',
-            false
-          );
-          parsed = parseModelJsonObject(fallbackResponse.text);
-        } catch (secondaryErr: any) {
-          if (isQuotaError(secondaryErr) || isAuthKeyError(secondaryErr) || secondaryErr?.code === 'MISSING_GEMINI_API_KEY') {
-            throw secondaryErr;
-          }
-          // Final plain-text JSON prompt without responseMimeType for maximum compatibility
-          const plainResponse = await generateWithFallback(
-            `${prompt}\n\nPENTING: Balas HANYA dengan JSON murni tanpa teks pengantar dan tanpa blok markdown.`,
-            {
-              maxOutputTokens: 8192,
-            },
-            'gemini-helium',
-            false
-          );
-          parsed = parseModelJsonObject(plainResponse.text);
-        }
+        modelUsed = 'gemini-3.5-flash-lite';
+        const fallbackInteraction = await withTimeout(
+          client.interactions.create({
+            model: 'gemini-3.5-flash-lite',
+            input: `${prompt}\n\nPENTING: Balas HANYA dengan objek JSON murni tanpa teks pengantar dan tanpa blok markdown.`,
+            system_instruction: systemInstruction,
+            store: false,
+          }),
+          28000,
+          'Penyusunan rundown AI fallback melebihi batas waktu.'
+        );
+        rawText = String(fallbackInteraction.output_text || '').trim();
       }
 
-      const rawItems = Array.isArray(parsed)
-        ? parsed
-        : parsed?.items || parsed?.sessions || parsed?.rundown || parsed?.jadwal || parsed?.schedule || [];
+      const parsed = parseModelJsonObject(rawText);
+      const normalized = normalizeAiRundownPayload(parsed, {
+        maxDays: safeDurasiHari,
+        defaultTitle: cleanTitle,
+        defaultLocation: safeLokasi,
+        defaultOrganizer,
+        defaultTargetParticipants: safeTarget,
+        maxItems: 45,
+      });
 
-      if (!Array.isArray(rawItems) || rawItems.length === 0) {
+      if (!normalized) {
         return res.status(502).json({
-          error: 'Draf jadwal AI kosong atau tidak lengkap',
+          error: 'INVALID_AI_RUNDOWN_OUTPUT',
           message: 'Model AI tidak mengembalikan sesi kegiatan yang valid. Silakan coba lagi.',
         });
       }
 
-      const defaultOrganizer = `${tingkat} ${organisasi} ${wilayah}`.trim();
-      const normalizedItems = rawItems.map((item: any, idx: number) => ({
-        dayNumber: Math.min(safeDurasiHari, Math.max(1, Math.round(Number(item?.dayNumber) || 1))),
-        title: String(item?.title || item?.namaSesi || item?.kegiatan || `Sesi Kegiatan ${idx + 1}`),
-        category: String(item?.category || item?.kategori || 'Kaderisasi'),
-        startTime: normalizeAgendaTime(item?.startTime || item?.jamMulai, '08:00'),
-        endTime: normalizeAgendaTime(item?.endTime || item?.jamSelesai, '09:30'),
-        location: String(item?.location || item?.lokasi || lokasi || 'Venue Kegiatan'),
-        organizer: String(item?.organizer || item?.pemateri || defaultOrganizer),
-        description: String(item?.description || item?.deskripsi || ''),
-        targetParticipants: String(item?.targetParticipants || targetPeserta || ''),
-      }));
-
-      res.json({
-        summary: String(parsed?.summary || parsed?.ringkasanAcara || `Rundown ${String(namaKegiatan).trim()}`),
-        items: normalizedItems,
+      return res.json({
+        summary: normalized.summary,
+        ringkasanAcara: normalized.summary,
+        items: normalized.items,
+        modelUsed,
       });
     } catch (error: any) {
       console.error('Server Generate Agenda Error:', error);
-      return sendGeminiErrorResponse(res, error, 'Gagal menghasilkan draf agenda AI');
+      return sendGeminiErrorResponse(res, error, 'Gagal menghasilkan draf rundown AI');
     }
   });
 

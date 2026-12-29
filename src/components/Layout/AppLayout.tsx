@@ -579,7 +579,6 @@ export default function AppLayout() {
   const renderSidebarNavigation = (isMobile = false) => (
     <>
       <div className="px-3 pt-3 pb-2 space-y-2">
-        {user && <WorkspaceSwitcher compact />}
         <button
           onClick={() => {
             if (isMobile) setIsSideNavOpen(false);
