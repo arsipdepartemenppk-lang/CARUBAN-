@@ -22,6 +22,8 @@ export const ALIAS_OR_STANDALONE_ROUTES = new Set<string>([
   '/admin/roles',
   '/admin/hak-akses',
   '/admin/pk',
+  '/bagikan',
+  '/share',
 ]);
 
 export const ROUTE_ALIASES_BY_PRIMARY: Record<string, string[]> = {

@@ -5,7 +5,7 @@ import {
   Menu, X, Calendar, Book, 
   GraduationCap, FileCheck, Database, ShieldCheck, LogOut, Settings,
   Compass, Search, Bell, Trophy, BookOpenText, BookOpen,
-  ChevronDown, QrCode, FolderKanban, Heart, Store,
+  ChevronDown, QrCode, FolderKanban, Heart, Store, Share2,
   Building2, IdCard, ClipboardList, Wallet, FileSpreadsheet
 } from 'lucide-react';
 import { useFirebase } from '../FirebaseProvider';
@@ -809,6 +809,23 @@ export default function AppLayout() {
               className="overflow-hidden"
             >
               <div className="pt-1.5 space-y-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (isMobile) setIsSideNavOpen(false);
+                    navigate('/bagikan');
+                  }}
+                  className={cn(
+                    "w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[13px] font-medium transition-colors cursor-pointer",
+                    isActive('/bagikan')
+                      ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 font-semibold"
+                      : "text-[var(--text-muted)] hover:bg-[var(--bg-app)] hover:text-[var(--text-main)]"
+                  )}
+                >
+                  <Share2 size={16} className="shrink-0" />
+                  <span>Bagikan Aplikasi</span>
+                </button>
+
                 <button
                   type="button"
                   onClick={() => {

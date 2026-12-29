@@ -52,6 +52,7 @@ const EventSummary = lazyWithRetry(() => import('./pages/EventSummary'));
 const PublicAttendance = lazyWithRetry(() => import('./pages/PublicAttendance'));
 const PublicBeasiswaRegister = lazyWithRetry(() => import('./pages/PublicBeasiswaRegister'));
 const WorkspaceShell = lazyWithRetry(() => import('./components/workspace/WorkspaceShell'));
+const BagikanAplikasi = lazyWithRetry(() => import('./pages/BagikanAplikasi'));
 
 const RedirectWithQuery: React.FC<{ to: string }> = ({ to }) => {
   const { search } = useLocation();
@@ -84,6 +85,8 @@ export default function App() {
                   <Route path="/presensi/public/:agendaId" element={<PublicAttendance />} />
                   <Route path="/beasiswa/daftar/:beasiswaId" element={<PublicBeasiswaRegister />} />
                   <Route path="/beasiswa/daftar" element={<PublicBeasiswaRegister />} />
+                  <Route path="/bagikan" element={<BagikanAplikasi />} />
+                  <Route path="/share" element={<Navigate to="/bagikan" replace />} />
 
                   {/* Authenticated Application Layout Routes */}
                   <Route element={<AppLayout />}>

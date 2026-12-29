@@ -23,6 +23,7 @@ import {
   MapPin,
   MessageCircle,
   BellOff,
+  Share2,
   CheckCircle2,
   Phone,
   Send,
@@ -989,6 +990,24 @@ export default function PengaturanUser() {
           </div>
         </div>
       </div>
+
+      <Link
+        to="/bagikan"
+        className="w-full bg-[var(--bg-card)] hover:border-emerald-500/50 border border-[var(--border-main)] rounded-[32px] p-5 transition-all flex items-center justify-between gap-3"
+      >
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="p-2.5 bg-emerald-500/10 text-emerald-500 rounded-xl shrink-0">
+            <Share2 size={20} />
+          </div>
+          <div className="min-w-0">
+            <p className="text-sm font-bold">Bagikan Aplikasi</p>
+            <p className="text-xs text-[var(--text-muted)] truncate">
+              Kartu poster visual, kode QR & pesan siap kirim ke WhatsApp.
+            </p>
+          </div>
+        </div>
+        <ChevronRight size={18} className="text-[var(--text-muted)] shrink-0" />
+      </Link>
 
       <Link
         to="/panduan"

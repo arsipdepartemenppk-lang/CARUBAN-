@@ -7,6 +7,7 @@ export const OFFLINE_GENERAL_PATHS = [
   '/beasiswa',
   '/marketplace',
   '/donasi',
+  '/bagikan',
 ] as const;
 
 export function isOfflineGeneralRoute(pathname: string): boolean {
