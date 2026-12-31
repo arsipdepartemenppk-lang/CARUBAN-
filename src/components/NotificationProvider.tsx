@@ -5,9 +5,9 @@ import {
   query,
   orderBy,
   limit,
+  setDoc,
   updateDoc,
   doc,
-  arrayUnion,
   where,
 } from 'firebase/firestore';
 import { db } from '../firebase';
@@ -15,6 +15,7 @@ import { useFirebase } from './FirebaseProvider';
 import {
   BatchedNotification,
   NotificationPreferences,
+  NotificationUserStateMap,
   batchNotifications,
   filterRelevantNotifications,
   isNotificationReadByUser,
@@ -61,6 +62,7 @@ interface NotificationContextType {
   rawNotifications: AppNotification[];
   relevantNotifications: AppNotification[];
   notifications: BatchedNotification<AppNotification>[];
+  userStateMap: NotificationUserStateMap;
   unreadCount: number;
   quietActive: boolean;
   preferences: NotificationPreferences;
@@ -75,6 +77,7 @@ const NotificationContext = createContext<NotificationContextType | undefined>(u
 export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { user, role, userData } = useFirebase();
   const [rawNotifications, setRawNotifications] = useState<AppNotification[]>([]);
+  const [userStateMap, setUserStateMap] = useState<NotificationUserStateMap>({});
   const [clockTick, setClockTick] = useState(() => Date.now());
 
   const preferences = useMemo(
@@ -90,6 +93,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
     banom: userData?.banom || null,
     tingkatanPimpinan: userData?.tingkatanPimpinan || null,
     prefs: preferences,
+    userStateMap: {} as NotificationUserStateMap,
   });
 
   useEffect(() => {
@@ -100,8 +104,41 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
       banom: userData?.banom || null,
       tingkatanPimpinan: userData?.tingkatanPimpinan || null,
       prefs: preferences,
+      userStateMap,
     };
-  }, [user?.uid, role, user?.email, userData?.banom, userData?.tingkatanPimpinan, preferences]);
+  }, [user?.uid, role, user?.email, userData?.banom, userData?.tingkatanPimpinan, preferences, userStateMap]);
+
+  // Scalable per-user read/dismiss state subcollection (avoids shared broadcast doc contention & 500-UID cap)
+  useEffect(() => {
+    if (!user?.uid) {
+      setUserStateMap({});
+      return;
+    }
+    const stateQuery = query(
+      collection(db, 'users', user.uid, 'notification_state'),
+      orderBy('updatedAt', 'desc'),
+      limit(200)
+    );
+    const unsub = onSnapshot(
+      stateQuery,
+      (snapshot) => {
+        const nextMap: NotificationUserStateMap = {};
+        snapshot.docs.forEach((d) => {
+          const data = d.data() || {};
+          nextMap[d.id] = {
+            read: Boolean(data.read),
+            dismissed: Boolean(data.dismissed),
+            updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : undefined,
+          };
+        });
+        setUserStateMap(nextMap);
+      },
+      (error) => {
+        console.warn('Notification user state snapshot notice:', error?.message || error);
+      }
+    );
+    return () => unsub();
+  }, [user?.uid]);
 
   // Periodically tick clock every 30s so quiet hours state remains accurate
   useEffect(() => {
@@ -131,6 +168,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
 
       const ctx = contextRef.current;
       if (!isNotificationRelevantToUser(data, ctx)) return;
+      if (isNotificationReadByUser(data, ctx.uid, ctx.userStateMap)) return;
       if (data.createdBy && data.createdBy === ctx.uid) return;
 
       const createdTime = data.createdAt ? toJSDate(data.createdAt).getTime() : Date.now();
@@ -172,9 +210,18 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
               // Ignore focus errors in restricted frames
             }
             if (ctx.uid) {
-              updateDoc(doc(db, 'notifications', data.id), {
-                readBy: arrayUnion(ctx.uid),
-              }).catch(() => {});
+              const nowIso = new Date().toISOString();
+              setDoc(
+                doc(db, 'users', ctx.uid, 'notification_state', data.id),
+                { read: true, dismissed: false, updatedAt: nowIso },
+                { merge: true }
+              ).catch(() => {});
+              const isPrivate =
+                data.targetUserId === ctx.uid ||
+                (data.userId === ctx.uid && data.targetRole !== 'all');
+              if (isPrivate) {
+                updateDoc(doc(db, 'notifications', data.id), { read: true }).catch(() => {});
+              }
             }
             if (data.link) {
               window.dispatchEvent(
@@ -218,6 +265,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
       });
     };
 
+    const normalizedEmail = (user.email || '').trim().toLowerCase();
     const queries: { key: string; q: ReturnType<typeof query> }[] = isAdminOrDeveloper(role)
       ? [
           {
@@ -244,6 +292,18 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
               limit(30)
             ),
           },
+          ...(normalizedEmail
+            ? [
+                {
+                  key: 'target_email',
+                  q: query(
+                    collection(db, 'notifications'),
+                    where('targetEmail', '==', normalizedEmail),
+                    limit(40)
+                  ),
+                },
+              ]
+            : []),
           {
             key: 'target_all',
             q: query(
@@ -293,7 +353,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
     );
 
     return () => unsubs.forEach((u) => u());
-  }, [user?.uid, role]);
+  }, [user?.uid, user?.email, role]);
 
   const relevantNotifications = useMemo(() => {
     if (!user?.uid) return [];
@@ -304,6 +364,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
       banom: userData?.banom,
       tingkatanPimpinan: userData?.tingkatanPimpinan,
       prefs: preferences,
+      userStateMap,
     });
   }, [
     rawNotifications,
@@ -313,16 +374,17 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
     userData?.banom,
     userData?.tingkatanPimpinan,
     preferences,
+    userStateMap,
   ]);
 
   const notifications = useMemo(
-    () => batchNotifications(relevantNotifications, user?.uid),
-    [relevantNotifications, user?.uid]
+    () => batchNotifications(relevantNotifications, user?.uid, userStateMap),
+    [relevantNotifications, user?.uid, userStateMap]
   );
 
   const unreadCount = useMemo(
-    () => relevantNotifications.filter((n) => !isNotificationReadByUser(n, user?.uid)).length,
-    [relevantNotifications, user?.uid]
+    () => relevantNotifications.filter((n) => !isNotificationReadByUser(n, user?.uid, userStateMap)).length,
+    [relevantNotifications, user?.uid, userStateMap]
   );
 
   const resolveTargetDocs = useCallback(
@@ -353,51 +415,75 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
       if (!user?.uid) return;
       const targets = resolveTargetDocs(notifOrId);
       if (targets.length === 0) return;
+      const nowIso = new Date().toISOString();
       try {
-        const ops: BatchedWriteOp[] = targets.map((item) => {
+        const ops: BatchedWriteOp[] = [];
+        targets.forEach((item) => {
+          ops.push({
+            type: 'set',
+            ref: doc(db, 'users', user.uid, 'notification_state', item.id),
+            data: {
+              read: true,
+              dismissed: Boolean(userStateMap[item.id]?.dismissed),
+              updatedAt: nowIso,
+            },
+            options: { merge: true },
+          });
           const isPrivate =
             item.targetUserId === user.uid ||
             (item.userId === user.uid && item.targetRole !== 'all');
-          return {
-            type: 'update',
-            ref: doc(db, 'notifications', item.id),
-            data: {
-              readBy: arrayUnion(user.uid),
-              ...(isPrivate ? { read: true } : {}),
-            },
-          };
+          if (isPrivate) {
+            ops.push({
+              type: 'update',
+              ref: doc(db, 'notifications', item.id),
+              data: { read: true },
+            });
+          }
         });
         await commitBatchedWrites(db, ops);
       } catch (error) {
         console.error('Error marking notification as read:', error);
       }
     },
-    [user?.uid, resolveTargetDocs]
+    [user?.uid, userStateMap, resolveTargetDocs]
   );
 
   const markAllAsRead = useCallback(async () => {
     if (!user?.uid) return;
-    const unread = relevantNotifications.filter((n) => !isNotificationReadByUser(n, user.uid));
+    const unread = relevantNotifications.filter(
+      (n) => !isNotificationReadByUser(n, user.uid, userStateMap)
+    );
     if (unread.length === 0) return;
+    const nowIso = new Date().toISOString();
     try {
-      const ops: BatchedWriteOp[] = unread.map((item) => {
+      const ops: BatchedWriteOp[] = [];
+      unread.forEach((item) => {
+        ops.push({
+          type: 'set',
+          ref: doc(db, 'users', user.uid, 'notification_state', item.id),
+          data: {
+            read: true,
+            dismissed: Boolean(userStateMap[item.id]?.dismissed),
+            updatedAt: nowIso,
+          },
+          options: { merge: true },
+        });
         const isPrivate =
           item.targetUserId === user.uid ||
           (item.userId === user.uid && item.targetRole !== 'all');
-        return {
-          type: 'update',
-          ref: doc(db, 'notifications', item.id),
-          data: {
-            readBy: arrayUnion(user.uid),
-            ...(isPrivate ? { read: true } : {}),
-          },
-        };
+        if (isPrivate) {
+          ops.push({
+            type: 'update',
+            ref: doc(db, 'notifications', item.id),
+            data: { read: true },
+          });
+        }
       });
       await commitBatchedWrites(db, ops);
     } catch (error) {
       console.error('Error marking all notifications as read:', error);
     }
-  }, [user?.uid, relevantNotifications]);
+  }, [user?.uid, userStateMap, relevantNotifications]);
 
   const dismissNotification = useCallback(
     async (notifOrId: string | AppNotification | BatchedNotification<AppNotification>) => {
@@ -405,25 +491,30 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
       const targets = resolveTargetDocs(notifOrId);
       if (targets.length === 0) return;
       const isAdminUser = isAdminOrDeveloper(role || userData?.role);
+      const nowIso = new Date().toISOString();
       try {
-        const ops: BatchedWriteOp[] = targets.map((item) => {
+        const ops: BatchedWriteOp[] = [];
+        targets.forEach((item) => {
           const isStrictlyPrivate =
             item.targetUserId === user.uid ||
             (item.userId === user.uid && item.targetRole !== 'all');
           if (isAdminUser && isStrictlyPrivate) {
-            return {
+            ops.push({
               type: 'delete',
               ref: doc(db, 'notifications', item.id),
-            };
+            });
+          } else {
+            ops.push({
+              type: 'set',
+              ref: doc(db, 'users', user.uid, 'notification_state', item.id),
+              data: {
+                read: true,
+                dismissed: true,
+                updatedAt: nowIso,
+              },
+              options: { merge: true },
+            });
           }
-          return {
-            type: 'update',
-            ref: doc(db, 'notifications', item.id),
-            data: {
-              dismissedBy: arrayUnion(user.uid),
-              readBy: arrayUnion(user.uid),
-            },
-          };
         });
         await commitBatchedWrites(db, ops);
       } catch (error) {
@@ -442,6 +533,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
         statusTag: (data.statusTag as any) || 'INFORMASI',
         targetRole: (data.targetRole as any) || (data.userId === 'all' || !data.userId ? 'all' : 'user'),
         targetUserId: data.targetUserId || undefined,
+        targetEmail: data.targetEmail ? data.targetEmail.trim().toLowerCase() : undefined,
         link: data.link || '',
         type: data.type || 'info',
         createdBy: data.createdBy || user?.uid || 'system',
@@ -456,6 +548,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
         rawNotifications,
         relevantNotifications,
         notifications,
+        userStateMap,
         unreadCount,
         quietActive,
         preferences,

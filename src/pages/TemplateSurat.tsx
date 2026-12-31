@@ -42,7 +42,7 @@ import { SignaturePadModal } from '../components/SignaturePadModal';
 import { PDFPreviewModal } from '../components/PDFPreviewModal';
 import { AuditTrailModal } from '../components/AuditTrailModal';
 import { addLetterAuditLog } from '../services/auditLogService';
-import { sendAdminNotification } from '../utils/adminNotificationService';
+import { TemplateSuratStatusNotifPanel } from '../components/TemplateSuratStatusNotifPanel';
 import { copyToClipboard } from '../utils/clipboardUtils';
 import {
   isAdminOrDeveloper,
@@ -1920,7 +1920,6 @@ export const TemplateSurat: React.FC = () => {
   const [editorStep, setEditorStep] = useState<1 | 2 | 3 | 4>(1);
   const [showKopAdvanced, setShowKopAdvanced] = useState(false);
   const [showNumberAdvanced, setShowNumberAdvanced] = useState(false);
-  const [showNotifPanel, setShowNotifPanel] = useState(false);
   const [pedomanModal, setPedomanModal] = useState<'IPNU' | 'IPPNU' | null>(null);
   const [isPDFPreviewOpen, setIsPDFPreviewOpen] = useState(false);
   const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
@@ -4904,95 +4903,18 @@ export const TemplateSurat: React.FC = () => {
                 </div>
 
                 {/* Disclosure: Kirim Notifikasi Status Persuratan */}
-                <div className="pt-2 border-t border-[var(--border-main)] space-y-2.5">
-                  <button
-                    type="button"
-                    onClick={() => setShowNotifPanel(!showNotifPanel)}
-                    className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-blue-400 hover:text-blue-300"
-                  >
-                    <ChevronDown size={14} className={cn("transition-transform", showNotifPanel && "rotate-180")} />
-                    <span>Kirim Notifikasi Status Persuratan</span>
-                  </button>
-
-                  {showNotifPanel && (
-                    <div className="grid grid-cols-3 gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          sendAdminNotification({
-                            title: `Surat Disetujui: ${selectedTemplate?.name || 'Surat Resmi'}`,
-                            message: `Surat no. ${currentLetterNumber} perihal ${perihal} telah disetujui dan diverifikasi oleh Pimpinan ${kodeTingkat} ${namaWilayah}.`,
-                            category: 'PERSURATAN',
-                            statusTag: 'DISETUJUI',
-                            targetRole: 'pengurus',
-                            targetRoles: ['admin', 'developer', 'PC', 'PAC', 'PK', 'PR'],
-                            targetTingkat: kodeTingkat,
-                            targetBanom: selectedTemplate?.organisasi,
-                            letterNumber: currentLetterNumber,
-                            senderName: user?.displayName || 'Sekretariat',
-                            senderRole: userRole || kodeTingkat || 'PC',
-                            createdBy: user?.uid || 'system',
-                            link: '/template-surat',
-                          });
-                          showToast('Notifikasi status SURAT DISETUJUI berhasil dikirim!', 'success');
-                        }}
-                        className="py-2 px-2 bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30 rounded-xl text-[11px] font-bold"
-                      >
-                        Disetujui
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          sendAdminNotification({
-                            title: `Revisi Administrasi Surat: ${selectedTemplate?.name || 'Surat Resmi'}`,
-                            message: `Surat no. ${currentLetterNumber} memerlukan revisi tata naskah/penomoran sesuai Pedoman Administrasi PP IPNU-IPPNU. Mohon sesuaikan kembali.`,
-                            category: 'PERSURATAN',
-                            statusTag: 'REVISI',
-                            targetRole: 'pengurus',
-                            targetRoles: ['admin', 'developer', 'PC', 'PAC', 'PK', 'PR'],
-                            targetTingkat: kodeTingkat,
-                            targetBanom: selectedTemplate?.organisasi,
-                            letterNumber: currentLetterNumber,
-                            senderName: user?.displayName || 'Sekretariat',
-                            senderRole: userRole || kodeTingkat || 'PC',
-                            createdBy: user?.uid || 'system',
-                            link: '/template-surat',
-                          });
-                          showToast('Notifikasi REVISI ADMINISTRASI berhasil dikirim!', 'info');
-                        }}
-                        className="py-2 px-2 bg-amber-600/20 hover:bg-amber-600/30 text-amber-300 border border-amber-500/30 rounded-xl text-[11px] font-bold"
-                      >
-                        Revisi
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          sendAdminNotification({
-                            title: `Surat Ditolak: ${selectedTemplate?.name || 'Surat Resmi'}`,
-                            message: `Pengajuan surat no. ${currentLetterNumber} tidak dapat diproses/ditolak karena ketidaksesuaian hierarki pimpinan atau persyaratan administrasi.`,
-                            category: 'PERSURATAN',
-                            statusTag: 'DITOLAK',
-                            targetRole: 'pengurus',
-                            targetRoles: ['admin', 'developer', 'PC', 'PAC', 'PK', 'PR'],
-                            targetTingkat: kodeTingkat,
-                            targetBanom: selectedTemplate?.organisasi,
-                            letterNumber: currentLetterNumber,
-                            senderName: user?.displayName || 'Sekretariat',
-                            senderRole: userRole || kodeTingkat || 'PC',
-                            createdBy: user?.uid || 'system',
-                            link: '/template-surat',
-                          });
-                          showToast('Notifikasi SURAT DITOLAK berhasil dikirim!', 'error');
-                        }}
-                        className="py-2 px-2 bg-rose-600/20 hover:bg-rose-600/30 text-rose-300 border border-rose-500/30 rounded-xl text-[11px] font-bold"
-                      >
-                        Ditolak
-                      </button>
-                    </div>
-                  )}
-                </div>
+                <TemplateSuratStatusNotifPanel
+                  templateName={selectedTemplate?.name}
+                  letterNumber={currentLetterNumber}
+                  perihal={perihal}
+                  kodeTingkat={kodeTingkat}
+                  namaWilayah={namaWilayah}
+                  organisasi={selectedTemplate?.organisasi}
+                  senderName={user?.displayName || userData?.displayName || 'Sekretariat'}
+                  senderRole={userRole || undefined}
+                  senderUid={user?.uid}
+                  showToast={showToast}
+                />
               </div>
             )}
           </div>

@@ -336,6 +336,12 @@ service cloud.firestore {
         allow write: if isSignedIn() && isValidId(logId) && request.auth.uid == userId &&
                         request.resource.data.size() <= 20;
       }
+      match /notification_state/{notificationId} {
+        allow read: if isSignedIn() && request.auth.uid == userId;
+        allow create, update: if isSignedIn() && isValidId(notificationId) && request.auth.uid == userId &&
+          isValidNotificationState(request.resource.data);
+        allow delete: if isSignedIn() && isValidId(notificationId) && request.auth.uid == userId;
+      }
       match /prompt_library/{promptId} {
         allow read: if isSignedIn() && request.auth.uid == userId;
         allow write: if isSignedIn() && isValidId(promptId) && request.auth.uid == userId &&
@@ -1543,7 +1549,7 @@ service cloud.firestore {
              (!('targetPhone' in data) || (data.targetPhone is string && data.targetPhone.size() <= 40)) &&
              (!('whatsappUrl' in data) || (data.whatsappUrl is string && data.whatsappUrl.size() <= 2500)) &&
              (!('link' in data) || (data.link is string && data.link.size() <= 300)) &&
-             (!('targetRoles' in data) || (data.targetRoles is list && data.targetRoles.size() <= 15 && (data.targetRoles.size() == 0 || (data.targetRoles[0] is string && data.targetRoles[0].size() <= 40)))) &&
+             (!('targetRoles' in data) || (data.targetRoles is list && data.targetRoles.size() <= 15 && data.targetRoles.hasOnly(['all', 'admin', 'developer', 'pengurus', 'Pengurus', 'PC', 'PAC', 'PK', 'PR', 'Anggota', 'user']))) &&
              (!('readBy' in data) || (data.readBy is list && data.readBy.size() <= 500)) &&
              (!('dismissedBy' in data) || (data.dismissedBy is list && data.dismissedBy.size() <= 500));
     }
@@ -1553,6 +1559,12 @@ service cloud.firestore {
         isSignedIn() && (
           ('createdBy' in resource.data && resource.data.createdBy == request.auth.uid) ||
           ('targetUserId' in resource.data && resource.data.targetUserId == request.auth.uid) ||
+          ('targetEmail' in resource.data &&
+            resource.data.targetEmail is string &&
+            resource.data.targetEmail.size() > 0 &&
+            request.auth.token.email is string &&
+            request.auth.token.email_verified == true &&
+            resource.data.targetEmail == request.auth.token.email.lower()) ||
           ('userId' in resource.data && (resource.data.userId == request.auth.uid || resource.data.userId == 'all')) ||
           ('targetRole' in resource.data && (
             resource.data.targetRole == 'all' ||
@@ -1596,52 +1608,35 @@ service cloud.firestore {
              canSendPaidTag;
     }
 
+    function isValidNotificationState(d) {
+      return d.keys().hasAll(['read', 'dismissed', 'updatedAt']) &&
+             d.keys().hasOnly(['read', 'dismissed', 'updatedAt']) &&
+             d.read is bool && d.dismissed is bool &&
+             d.updatedAt is string && d.updatedAt.size() > 0 && d.updatedAt.size() <= 64;
+    }
+
+    function canUpdateNotificationDoc() {
+      let c = request.resource.data.diff(resource.data).affectedKeys();
+      let d = request.resource.data;
+      let r = resource.data;
+      return canAccessNotificationDoc() &&
+             c.hasOnly(['read', 'readBy', 'dismissedBy']) &&
+             (!('read' in c) || (d.read is bool && (isAdmin() || ('targetUserId' in r && r.targetUserId == request.auth.uid) || ('userId' in r && r.userId == request.auth.uid && (!('targetRole' in r) || r.targetRole != 'all'))))) &&
+             (!('readBy' in c) || (d.readBy is list && d.readBy.size() <= 500 && (!('readBy' in r) || !(r.readBy is list) || d.readBy.size() >= r.readBy.size()))) &&
+             (!('dismissedBy' in c) || (d.dismissedBy is list && d.dismissedBy.size() <= 500 && (!('dismissedBy' in r) || !(r.dismissedBy is list) || d.dismissedBy.size() >= r.dismissedBy.size())));
+    }
+
     // Notifications: Users can only read & mark read/dismissed notifications addressed to them or broadcast to their role/all
     match /notifications/{id} {
       allow read: if canAccessNotificationDoc();
       allow create: if isAdmin() || (
         isValidNotificationCreate() && (
           isPR() ||
-          (
-            isSignedIn() &&
-            request.resource.data.category == 'KEANGGOTAAN' &&
-            request.resource.data.statusTag in ['PENDAFTARAN_BARU', 'INFORMASI']
-          ) ||
-          (
-            isSignedIn() &&
-            isValidMarketplaceNotificationCreate()
-          )
+          (isSignedIn() && request.resource.data.category == 'KEANGGOTAAN' && request.resource.data.statusTag in ['PENDAFTARAN_BARU', 'INFORMASI']) ||
+          (isSignedIn() && isValidMarketplaceNotificationCreate())
         )
       );
-      allow update: if canAccessNotificationDoc() &&
-                       request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read', 'readBy', 'dismissedBy']) &&
-                       (
-                         !('read' in request.resource.data.diff(resource.data).affectedKeys()) ||
-                         (
-                           request.resource.data.read is bool &&
-                           (
-                             isAdmin() ||
-                             ('targetUserId' in resource.data && resource.data.targetUserId == request.auth.uid) ||
-                             ('userId' in resource.data && resource.data.userId == request.auth.uid && (!('targetRole' in resource.data) || resource.data.targetRole != 'all'))
-                           )
-                         )
-                       ) &&
-                       (
-                         !('readBy' in request.resource.data.diff(resource.data).affectedKeys()) ||
-                         (
-                           request.resource.data.readBy is list &&
-                           request.resource.data.readBy.size() <= 500 &&
-                           (!('readBy' in resource.data) || !(resource.data.readBy is list) || request.resource.data.readBy.size() >= resource.data.readBy.size())
-                         )
-                       ) &&
-                       (
-                         !('dismissedBy' in request.resource.data.diff(resource.data).affectedKeys()) ||
-                         (
-                           request.resource.data.dismissedBy is list &&
-                           request.resource.data.dismissedBy.size() <= 500 &&
-                           (!('dismissedBy' in resource.data) || !(resource.data.dismissedBy is list) || request.resource.data.dismissedBy.size() >= resource.data.dismissedBy.size())
-                         )
-                       );
+      allow update: if canUpdateNotificationDoc();
       allow delete: if isAdmin();
     }
     match /global_notifications/{id} {

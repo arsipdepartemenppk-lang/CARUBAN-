@@ -10,8 +10,11 @@ import {
   DEFAULT_NOTIFICATION_PREFERENCES,
   isWithinQuietHours,
   isNotificationRelevantToUser,
+  isNotificationReadByUser,
   filterRelevantNotifications,
   batchNotifications,
+  getWibDateKey,
+  expandHierarchyTargetRoles,
 } from '../adminNotificationService';
 
 describe('whatsappUtils', () => {
@@ -153,5 +156,113 @@ describe('adminNotificationService filtering, quiet hours, and batching', () => 
     expect(batched[0].originalIds).toHaveLength(6);
     expect(batched[0].read).toBe(false);
     expect(batched[0].message).toContain('2 belum dibaca');
+  });
+
+  it('uses WIB timezone for digest day keys and separates distinct entities with identical titles', () => {
+    // 2026-06-10T18:30:00Z is 2026-06-11 01:30 WIB
+    expect(getWibDateKey('2026-06-10T18:30:00.000Z')).toBe('2026-06-11');
+    expect(getWibDateKey('2026-06-10T16:30:00.000Z')).toBe('2026-06-10');
+
+    const orders = [
+      ...Array.from({ length: 3 }, (_, idx) => ({
+        id: `ordA-${idx}`,
+        title: 'Status Pesanan Diperbarui',
+        message: `Update order A ${idx}`,
+        category: 'MARKETPLACE',
+        statusTag: 'STATUS_PESANAN',
+        letterNumber: 'ORD-001',
+        createdAt: '2026-06-10T10:00:00.000Z',
+      })),
+      ...Array.from({ length: 3 }, (_, idx) => ({
+        id: `ordB-${idx}`,
+        title: 'Status Pesanan Diperbarui',
+        message: `Update order B ${idx}`,
+        category: 'MARKETPLACE',
+        statusTag: 'STATUS_PESANAN',
+        letterNumber: 'ORD-002',
+        createdAt: '2026-06-10T10:05:00.000Z',
+      })),
+    ];
+
+    const batched = batchNotifications(orders, 'u1');
+    expect(batched).toHaveLength(2);
+    expect(batched.every((b) => b.isDigest)).toBe(true);
+  });
+
+  it('expands hierarchy targetRoles for sub-tiers without loosening private or Marketplace targeting', () => {
+    expect(expandHierarchyTargetRoles({ category: 'AGENDA', targetRole: 'PAC' })).toEqual(
+      expect.arrayContaining(['PAC', 'PC', 'admin', 'developer'])
+    );
+    expect(expandHierarchyTargetRoles({ category: 'AGENDA', targetRole: 'PR' })).toEqual(
+      expect.arrayContaining(['PR', 'PAC', 'PC', 'admin', 'developer'])
+    );
+    expect(
+      expandHierarchyTargetRoles({
+        category: 'PERSURATAN',
+        targetRole: 'user',
+        targetUserId: 'uid-1',
+      })
+    ).toBeUndefined();
+    expect(
+      expandHierarchyTargetRoles({
+        category: 'MARKETPLACE',
+        targetRole: 'admin',
+        targetRoles: ['admin', 'developer'],
+      })
+    ).toEqual(['admin', 'developer']);
+  });
+
+  it('honors per-user notification_state map and new category preferences', () => {
+    const broadcastMarket = {
+      id: 'm1',
+      title: 'Pesanan Baru',
+      message: 'Ada pesanan baru',
+      category: 'MARKETPLACE',
+      statusTag: 'PESANAN_MASUK',
+      targetRole: 'all',
+      readBy: [],
+      dismissedBy: [],
+    };
+    const broadcastChat = {
+      id: 'c1',
+      title: 'Pesan Baru',
+      message: 'Halo',
+      category: 'CHAT',
+      statusTag: 'INFORMASI',
+      targetRole: 'all',
+      readBy: [],
+      dismissedBy: [],
+    };
+    const broadcastKoord = {
+      id: 'k1',
+      title: 'Koordinasi',
+      message: 'Update DB',
+      category: 'KOORDINASI_ORGANISASI',
+      statusTag: 'PERUBAHAN_DATA',
+      targetRole: 'all',
+      readBy: [],
+      dismissedBy: [],
+    };
+
+    expect(
+      isNotificationReadByUser(broadcastMarket, 'u1', {
+        m1: { read: true, dismissed: false },
+      })
+    ).toBe(true);
+
+    expect(
+      filterRelevantNotifications([broadcastMarket, broadcastChat, broadcastKoord], {
+        uid: 'u1',
+        role: 'PC',
+        prefs: {
+          ...DEFAULT_NOTIFICATION_PREFERENCES,
+          enableMarketplace: false,
+          enableChat: false,
+        },
+        userStateMap: {
+          k1: { read: true, dismissed: true },
+        },
+      })
+    ).toEqual([]);
   });
 });

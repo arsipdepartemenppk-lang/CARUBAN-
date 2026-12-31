@@ -768,6 +768,24 @@ export default function PengaturanUser() {
               checked={notificationPrefs.enableKeanggotaan}
               onChange={(val) => updatePref('enableKeanggotaan', val)}
             />
+            <ToggleRow
+              label="Marketplace & Pesanan"
+              description="Pesanan masuk, bukti bayar, dan pembaruan status transaksi"
+              checked={notificationPrefs.enableMarketplace}
+              onChange={(val) => updatePref('enableMarketplace', val)}
+            />
+            <ToggleRow
+              label="Pesan & Chat"
+              description="Pemberitahuan percakapan baru dari rekan atau pimpinan"
+              checked={notificationPrefs.enableChat}
+              onChange={(val) => updatePref('enableChat', val)}
+            />
+            <ToggleRow
+              label="Koordinasi & Database"
+              description="Pembaruan data induk organisasi dan koordinasi lintas bidang"
+              checked={notificationPrefs.enableKoordinasi}
+              onChange={(val) => updatePref('enableKoordinasi', val)}
+            />
           </div>
 
           {isManagement && (

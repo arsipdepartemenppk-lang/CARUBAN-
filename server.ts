@@ -1217,38 +1217,80 @@ async function startServer() {
     }
   });
 
-  app.get('/api/notifications/reminders', requireAuth, async (_req, res) => {
+  const sentVisitasiReminderKeys = new Set<string>();
+  const getWibDateIso = (date: Date = new Date()): string =>
+    new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Jakarta',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(date);
+
+  app.get('/api/notifications/reminders', requireAuth, async (req, res) => {
     try {
+      const callerUid = req.authUser?.uid || 'anon';
+      const authorized = await isCallerAuthorizedForDispatch(req.authUser);
+      if (!authorized) {
+        return res.status(403).json({
+          error: 'Akses ditolak: Hanya pengurus berwenang yang dapat memicu pengingat visitasi.',
+        });
+      }
+      if (!checkUserRateLimit(`reminders:${callerUid}`, 5, 10 * 60 * 1000)) {
+        return res.status(429).json({
+          error: 'Terlalu banyak permintaan pengingat dalam waktu singkat. Coba lagi nanti.',
+        });
+      }
+
       const dbInstance = firestore;
       if (!dbInstance) throw new Error('Firestore not initialized');
 
       const now = new Date();
-      const tomorrow = new Date(now.getTime() + 24 * 60 * 60 * 1000);
+      const todayWib = getWibDateIso(now);
+      const tomorrowWib = getWibDateIso(new Date(now.getTime() + 24 * 60 * 60 * 1000));
 
-      const visitasis = await dbInstance
-        .collection('visitasis')
-        .where('tanggalVisitasi', '>=', now.toISOString().slice(0, 10))
-        .where('tanggalVisitasi', '<=', tomorrow.toISOString().slice(0, 10))
-        .get();
-
-      let sentCount = 0;
-      for (const docSnap of visitasis.docs) {
-        const data = docSnap.data();
-        if (data.status === 'Terjadwal') {
-          const messaging = (await import('firebase-admin/messaging')).getMessaging(firebaseApp);
-          await messaging.send({
-            notification: {
-              title: 'Pengingat Visitasi Besok',
-              body: `Besok ada jadwal visitasi ke ${data.targetLembaga} pukul ${data.waktu || '09:00'} WIB.`,
-            },
-            topic: 'management',
-            data: { url: '/visitasi' },
-          });
-          sentCount++;
+      // Prune stale in-memory dedup entries from previous days
+      for (const existingKey of Array.from(sentVisitasiReminderKeys)) {
+        if (!existingKey.startsWith(`${todayWib}:`)) {
+          sentVisitasiReminderKeys.delete(existingKey);
         }
       }
 
-      res.json({ success: true, remindersSent: sentCount });
+      const visitasis = await dbInstance
+        .collection('visitasis')
+        .where('tanggalVisitasi', '>=', todayWib)
+        .where('tanggalVisitasi', '<=', tomorrowWib)
+        .get();
+
+      let sentCount = 0;
+      let skippedDuplicates = 0;
+      for (const docSnap of visitasis.docs) {
+        const data = docSnap.data();
+        if (data.status !== 'Terjadwal') continue;
+
+        const dedupKey = `${todayWib}:${docSnap.id}`;
+        if (
+          sentVisitasiReminderKeys.has(dedupKey) ||
+          data.lastReminderSentDate === todayWib
+        ) {
+          skippedDuplicates++;
+          continue;
+        }
+
+        const messaging = (await import('firebase-admin/messaging')).getMessaging(firebaseApp);
+        await messaging.send({
+          notification: {
+            title: 'Pengingat Visitasi Besok',
+            body: `Jadwal visitasi ke ${String(data.targetLembaga || 'lembaga').slice(0, 120)} pukul ${String(data.waktu || '09:00').slice(0, 20)} WIB.`,
+          },
+          topic: 'management',
+          data: { url: '/visitasi' },
+        });
+        sentVisitasiReminderKeys.add(dedupKey);
+        await docSnap.ref.update({ lastReminderSentDate: todayWib }).catch(() => {});
+        sentCount++;
+      }
+
+      res.json({ success: true, remindersSent: sentCount, skippedDuplicates });
     } catch (error: any) {
       if (isFirebaseIamPermissionError(error)) {
         return res.status(200).json({

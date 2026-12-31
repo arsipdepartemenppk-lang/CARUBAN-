@@ -58,6 +58,9 @@ export interface NotificationPreferences {
   enablePersuratan: boolean;
   enableVisitasiCore: boolean;
   enableKeanggotaan: boolean;
+  enableMarketplace: boolean;
+  enableChat: boolean;
+  enableKoordinasi: boolean;
   enablePC: boolean;
   enablePAC: boolean;
   enablePK: boolean;
@@ -83,6 +86,9 @@ export const DEFAULT_NOTIFICATION_PREFERENCES: NotificationPreferences = {
   enablePersuratan: true,
   enableVisitasiCore: true,
   enableKeanggotaan: true,
+  enableMarketplace: true,
+  enableChat: true,
+  enableKoordinasi: true,
   enablePC: true,
   enablePAC: true,
   enablePK: true,
@@ -101,6 +107,89 @@ export const DEFAULT_NOTIFICATION_PREFERENCES: NotificationPreferences = {
   },
   scheduledReminders: [],
 };
+
+export interface NotificationUserStateEntry {
+  read?: boolean;
+  dismissed?: boolean;
+  updatedAt?: string;
+}
+
+export type NotificationUserStateMap = Record<string, NotificationUserStateEntry>;
+
+const WIB_DATE_FORMATTER = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Asia/Jakarta',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+
+/**
+ * Mengembalikan kunci tanggal YYYY-MM-DD dalam zona waktu WIB (Asia/Jakarta).
+ */
+export function getWibDateKey(dateInput?: any): string {
+  const jsDate = toJSDate(dateInput);
+  if (!Number.isFinite(jsDate.getTime())) {
+    return WIB_DATE_FORMATTER.format(new Date());
+  }
+  return WIB_DATE_FORMATTER.format(jsDate);
+}
+
+/**
+ * Memperluas targetRoles dengan jenjang induk (PC untuk PAC/PK; PAC & PC untuk PR)
+ * agar listener Firestore non-admin selalu menerima notifikasi hierarki bawahnya.
+ * Tidak mengubah notifikasi privat atau Marketplace agar aturan Firestore tetap ketat.
+ */
+export function expandHierarchyTargetRoles(params: {
+  category?: NotificationCategory;
+  targetRole?: NotificationTargetRole;
+  targetRoles?: string[];
+  targetUserId?: string;
+  targetEmail?: string;
+}): string[] | undefined {
+  const { category, targetRole, targetRoles, targetUserId, targetEmail } = params;
+  const hasExplicitPrivateRecipient = Boolean(targetUserId || (targetEmail && targetEmail.trim()));
+  const baseRoles = Array.isArray(targetRoles) ? targetRoles.filter(Boolean) : [];
+
+  if (category === 'MARKETPLACE') {
+    return baseRoles.length > 0 ? Array.from(new Set(baseRoles)) : undefined;
+  }
+
+  if (
+    hasExplicitPrivateRecipient &&
+    (!targetRole || targetRole === 'user') &&
+    baseRoles.length === 0
+  ) {
+    return undefined;
+  }
+
+  if (targetRole === 'all' && baseRoles.length === 0) {
+    return undefined;
+  }
+
+  const expanded = new Set<string>(baseRoles);
+  if (targetRole === 'PAC' || targetRole === 'PK') {
+    expanded.add(targetRole);
+    expanded.add('PC');
+    expanded.add('admin');
+    expanded.add('developer');
+  } else if (targetRole === 'PR') {
+    expanded.add('PR');
+    expanded.add('PAC');
+    expanded.add('PC');
+    expanded.add('admin');
+    expanded.add('developer');
+  }
+
+  if (expanded.has('PAC') || expanded.has('PK')) {
+    expanded.add('PC');
+  }
+  if (expanded.has('PR')) {
+    expanded.add('PAC');
+    expanded.add('PC');
+  }
+
+  return expanded.size > 0 ? Array.from(expanded) : undefined;
+}
 
 export function mergeNotificationPreferences(
   raw?: Partial<NotificationPreferences> | null
@@ -165,11 +254,19 @@ export interface NotificationFilterContext {
   banom?: string | null;
   tingkatanPimpinan?: string | null;
   prefs?: Partial<NotificationPreferences> | null;
+  userStateMap?: NotificationUserStateMap;
 }
 
-export function isNotificationReadByUser(notif: any, uid?: string | null): boolean {
+export function isNotificationReadByUser(
+  notif: any,
+  uid?: string | null,
+  userStateMap?: NotificationUserStateMap
+): boolean {
   if (notif?.isDigest && Array.isArray(notif?.items)) {
-    return notif.items.every((item: any) => isNotificationReadByUser(item, uid));
+    return notif.items.every((item: any) => isNotificationReadByUser(item, uid, userStateMap));
+  }
+  if (uid && notif?.id && userStateMap?.[notif.id]?.read === true) {
+    return true;
   }
   if (!uid) return Boolean(notif?.read);
   if (Array.isArray(notif?.readBy)) {
@@ -178,8 +275,15 @@ export function isNotificationReadByUser(notif: any, uid?: string | null): boole
   return Boolean(notif?.read);
 }
 
-export function isNotificationDismissedByUser(notif: any, uid?: string | null): boolean {
+export function isNotificationDismissedByUser(
+  notif: any,
+  uid?: string | null,
+  userStateMap?: NotificationUserStateMap
+): boolean {
   if (!uid) return false;
+  if (notif?.id && userStateMap?.[notif.id]?.dismissed === true) {
+    return true;
+  }
   return Array.isArray(notif?.dismissedBy) && notif.dismissedBy.includes(uid);
 }
 
@@ -213,7 +317,7 @@ export function isNotificationRelevantToUser(
   const tingkatan = ctx.tingkatanPimpinan || null;
   const prefs = mergeNotificationPreferences(ctx.prefs);
 
-  if (isNotificationDismissedByUser(notif, uid)) return false;
+  if (isNotificationDismissedByUser(notif, uid, ctx.userStateMap)) return false;
 
   const isDirectUid = Boolean(uid && (notif?.targetUserId === uid || notif?.userId === uid));
   const isDirectEmail = Boolean(
@@ -231,6 +335,14 @@ export function isNotificationRelevantToUser(
       return false;
     }
     if (category === 'KEANGGOTAAN' && prefs.enableKeanggotaan === false) return false;
+    if (category === 'MARKETPLACE' && prefs.enableMarketplace === false) return false;
+    if (category === 'CHAT' && prefs.enableChat === false) return false;
+    if (
+      (category === 'KOORDINASI_ORGANISASI' || category === 'DATABASE') &&
+      prefs.enableKoordinasi === false
+    ) {
+      return false;
+    }
   }
 
   if (isDirect) return true;
@@ -331,7 +443,7 @@ export function filterRelevantNotifications<T = any>(
     .filter((n) => isNotificationRelevantToUser(n, ctx))
     .map((n) => ({
       ...n,
-      read: isNotificationReadByUser(n, ctx.uid),
+      read: isNotificationReadByUser(n, ctx.uid, ctx.userStateMap),
     }));
 }
 
@@ -349,20 +461,24 @@ export interface BatchedNotification<T = any> {
 
 export function batchNotifications<T extends Record<string, any>>(
   notifs: T[],
-  uid?: string | null
+  uid?: string | null,
+  userStateMap?: NotificationUserStateMap
 ): BatchedNotification<T>[] {
   if (notifs.length <= 5) {
     return notifs.map((n) => ({
       ...n,
-      read: isNotificationReadByUser(n, uid),
+      read: isNotificationReadByUser(n, uid, userStateMap),
     })) as unknown as BatchedNotification<T>[];
   }
 
   const grouped: Record<string, T[]> = {};
   notifs.forEach((n) => {
-    const jsDate = toJSDate(n.createdAt);
-    const dayKey = jsDate.toISOString().split('T')[0];
-    const key = `${dayKey}_${n.title}`;
+    const dayKey = getWibDateKey(n.createdAt);
+    const catKey = String(n.category || '').toUpperCase();
+    const tagKey = String(n.statusTag || '').toUpperCase();
+    const entityKey = String(n.letterNumber || n.agendaId || '').trim();
+    const titleKey = String(n.title || '').trim().toLowerCase();
+    const key = `${dayKey}_${catKey}_${tagKey}_${entityKey}_${titleKey}`;
     if (!grouped[key]) grouped[key] = [];
     grouped[key].push(n);
   });
@@ -371,7 +487,9 @@ export function batchNotifications<T extends Record<string, any>>(
   Object.values(grouped).forEach((group) => {
     if (group.length > 2) {
       const first = group[0];
-      const unreadInside = group.filter((item) => !isNotificationReadByUser(item, uid)).length;
+      const unreadInside = group.filter(
+        (item) => !isNotificationReadByUser(item, uid, userStateMap)
+      ).length;
       result.push({
         ...first,
         id: `digest_${group.map((g) => g.id).join('_')}`,
@@ -381,7 +499,7 @@ export function batchNotifications<T extends Record<string, any>>(
             ? `${group.length} pembaruan (${unreadInside} belum dibaca) terkait ${String(first.title || 'aktivitas').toLowerCase()}.`
             : `${group.length} pembaruan terkait ${String(first.title || 'aktivitas').toLowerCase()}.`,
         createdAt: first.createdAt,
-        read: group.every((n) => isNotificationReadByUser(n, uid)),
+        read: group.every((n) => isNotificationReadByUser(n, uid, userStateMap)),
         isDigest: true,
         items: group,
         originalIds: group.map((n) => n.id),
@@ -390,7 +508,7 @@ export function batchNotifications<T extends Record<string, any>>(
       group.forEach((item) => {
         result.push({
           ...item,
-          read: isNotificationReadByUser(item, uid),
+          read: isNotificationReadByUser(item, uid, userStateMap),
         } as unknown as BatchedNotification<T>);
       });
     }
@@ -481,6 +599,14 @@ export async function sendAdminNotification(options: AdminNotificationOptions): 
   try {
     const targetRole = options.targetRole || (options.targetRoles?.length ? 'pengurus' : 'all');
     const normalizedPhone = normalizeWhatsAppNumber(options.targetPhone);
+    const normalizedEmail = String(options.targetEmail || '').trim().toLowerCase();
+    const expandedTargetRoles = expandHierarchyTargetRoles({
+      category: options.category,
+      targetRole,
+      targetRoles: options.targetRoles,
+      targetUserId: options.targetUserId,
+      targetEmail: normalizedEmail,
+    });
 
     const payload: Record<string, any> = {
       title: String(options.title || '').slice(0, 300),
@@ -488,14 +614,14 @@ export async function sendAdminNotification(options: AdminNotificationOptions): 
       category: options.category || 'PERSURATAN',
       statusTag: options.statusTag || 'INFORMASI',
       targetRole,
-      ...(Array.isArray(options.targetRoles) && options.targetRoles.length > 0
-        ? { targetRoles: options.targetRoles }
+      ...(expandedTargetRoles && expandedTargetRoles.length > 0
+        ? { targetRoles: expandedTargetRoles }
         : {}),
       ...(options.targetBanom ? { targetBanom: options.targetBanom } : {}),
       ...(options.targetTingkat ? { targetTingkat: options.targetTingkat } : {}),
       userId: options.targetUserId || (targetRole === 'all' ? 'all' : targetRole),
       targetUserId: options.targetUserId || null,
-      targetEmail: options.targetEmail || '',
+      targetEmail: normalizedEmail,
       targetPhone: normalizedPhone || '',
       whatsappUrl: options.whatsappUrl || '',
       reasonText: options.reasonText || '',

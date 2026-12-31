@@ -409,6 +409,17 @@
       },
       "required": ["itemId", "type", "title", "route", "createdAt"]
     },
+    "NotificationUserState": {
+      "title": "NotificationUserState",
+      "description": "Status baca dan sembunyi notifikasi per pengguna agar notifikasi broadcast berskala tanpa batas 500 UID",
+      "type": "object",
+      "properties": {
+        "read": { "type": "boolean" },
+        "dismissed": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time", "maxLength": 64 }
+      },
+      "required": ["read", "dismissed", "updatedAt"]
+    },
     "CabangZoneConfig": {
       "title": "CabangZoneConfig",
       "description": "Konfigurasi alamat kantor resmi PC IPNU / PC IPPNU Kab. Cirebon serta daftar zona dan koorzon",
@@ -1030,6 +1041,7 @@
     "/arsip_digital/{id}": { "schema": "object", "description": "Arsip digital organisasi" },
     "/system_bugs/{id}": { "schema": "SystemBug", "description": "Laporan error/bug aplikasi" },
     "/users/{userId}/favorites/{favoriteId}": { "schema": "UserFavorite", "description": "Surat dan dokumen favorite per pengguna" },
+    "/users/{userId}/notification_state/{notificationId}": { "schema": "NotificationUserState", "description": "Status baca/dismissed notifikasi per pengguna" },
     "/cabang_zone_config/{cabangId}": { "schema": "CabangZoneConfig", "description": "Konfigurasi alamat kantor dan pembagian zona/koorzon PC IPNU dan PC IPPNU" },
     "/workspaces/{workspaceId}": { "schema": "Workspace", "description": "Profil Ruang Kerja Pimpinan berbasis SK aktif" },
     "/workspace_sp_locks/{spKey}": { "schema": "WorkspaceSpLock", "description": "Pengunci keunikan 1 SP = 1 Ruang Kerja Kepengurusan" },

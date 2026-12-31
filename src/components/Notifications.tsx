@@ -32,6 +32,7 @@ export const Notifications: React.FC<{ isOpen: boolean; onClose: () => void }> =
   const navigate = useNavigate();
   const {
     relevantNotifications,
+    userStateMap,
     unreadCount,
     quietActive,
     markAsRead,
@@ -40,7 +41,7 @@ export const Notifications: React.FC<{ isOpen: boolean; onClose: () => void }> =
   } = useNotifications();
 
   const [filter, setFilter] = useState<
-    'all' | 'agenda' | 'persuratan' | 'core_visitasi' | 'role' | 'private'
+    'all' | 'agenda' | 'persuratan' | 'core_visitasi' | 'marketplace' | 'keanggotaan' | 'role' | 'private'
   >('all');
   const [expandedDigests, setExpandedDigests] = useState<Record<string, boolean>>({});
 
@@ -51,7 +52,10 @@ export const Notifications: React.FC<{ isOpen: boolean; onClose: () => void }> =
         return cat === 'AGENDA' || n.statusTag === 'AGENDA_BARU' || n.link === '/agenda';
       }
       if (filter === 'persuratan') {
-        return cat === 'PERSURATAN' || Boolean(n.letterNumber);
+        return (
+          cat === 'PERSURATAN' ||
+          (Boolean(n.letterNumber) && cat !== 'MARKETPLACE')
+        );
       }
       if (filter === 'core_visitasi') {
         return (
@@ -60,6 +64,12 @@ export const Notifications: React.FC<{ isOpen: boolean; onClose: () => void }> =
           n.link === '/core' ||
           n.link === '/visitasi'
         );
+      }
+      if (filter === 'marketplace') {
+        return cat === 'MARKETPLACE' || n.link === '/marketplace';
+      }
+      if (filter === 'keanggotaan') {
+        return cat === 'KEANGGOTAAN';
       }
       if (filter === 'role') {
         return (
@@ -81,11 +91,11 @@ export const Notifications: React.FC<{ isOpen: boolean; onClose: () => void }> =
       return true;
     });
 
-    return batchNotifications(subset, user?.uid);
-  }, [relevantNotifications, filter, role, user?.uid, user?.email]);
+    return batchNotifications(subset, user?.uid, userStateMap);
+  }, [relevantNotifications, filter, role, user?.uid, user?.email, userStateMap]);
 
   const handleNotificationClick = async (notif: any) => {
-    if (!isNotificationReadByUser(notif, user?.uid)) {
+    if (!isNotificationReadByUser(notif, user?.uid, userStateMap)) {
       await markAsRead(notif);
     }
     if (notif.link) {
@@ -186,6 +196,8 @@ export const Notifications: React.FC<{ isOpen: boolean; onClose: () => void }> =
                 { id: 'agenda', label: 'Agenda' },
                 { id: 'persuratan', label: 'Persuratan' },
                 { id: 'core_visitasi', label: 'CORE/Visitasi' },
+                { id: 'marketplace', label: 'Marketplace' },
+                { id: 'keanggotaan', label: 'Keanggotaan' },
                 { id: 'role', label: role || 'Peran' },
                 { id: 'private', label: 'Pribadi' },
               ].map((tab) => (
@@ -194,7 +206,7 @@ export const Notifications: React.FC<{ isOpen: boolean; onClose: () => void }> =
                   type="button"
                   onClick={() => setFilter(tab.id as any)}
                   className={cn(
-                    'flex-1 py-1.5 px-2.5 rounded-xl text-[10px] font-black uppercase tracking-wider transition-all whitespace-nowrap text-center cursor-pointer',
+                    'shrink-0 py-1.5 px-2.5 rounded-xl text-[10px] font-black uppercase tracking-wider transition-all whitespace-nowrap text-center cursor-pointer',
                     filter === tab.id
                       ? 'bg-emerald-600 text-white shadow-sm'
                       : resolvedTheme === 'dark'
@@ -225,7 +237,7 @@ export const Notifications: React.FC<{ isOpen: boolean; onClose: () => void }> =
                 </div>
               ) : (
                 filteredByTab.map((notif) => {
-                  const readForMe = isNotificationReadByUser(notif, user?.uid);
+                  const readForMe = isNotificationReadByUser(notif, user?.uid, userStateMap);
                   const isExpanded = Boolean(expandedDigests[notif.id]);
                   const hasDigestItems = Boolean(notif.isDigest && Array.isArray(notif.items) && notif.items.length > 0);
 
@@ -254,19 +266,25 @@ export const Notifications: React.FC<{ isOpen: boolean; onClose: () => void }> =
                           <span
                             className={cn(
                               'px-2 py-0.5 rounded-md text-[9px] font-black uppercase tracking-wider border inline-flex items-center gap-1',
-                              notif.statusTag === 'DISETUJUI'
+                              notif.statusTag === 'DISETUJUI' || notif.statusTag === 'PEMBAYARAN_BERHASIL'
                                 ? 'bg-emerald-500/20 text-emerald-500 border-emerald-500/30'
-                                : notif.statusTag === 'DITOLAK'
+                                : notif.statusTag === 'DITOLAK' || notif.statusTag === 'PEMBAYARAN_GAGAL'
                                   ? 'bg-rose-500/20 text-rose-500 border-rose-500/30'
-                                  : notif.statusTag === 'REVISI'
+                                  : notif.statusTag === 'REVISI' ||
+                                      notif.statusTag === 'PESANAN_MASUK' ||
+                                      notif.statusTag === 'PERMOHONAN'
                                     ? 'bg-amber-500/20 text-amber-500 border-amber-500/30'
                                     : notif.statusTag === 'AGENDA_BARU'
                                       ? 'bg-orange-500/20 text-orange-500 border-orange-500/30'
-                                      : notif.statusTag === 'VISITASI_BARU' || notif.statusTag === 'EVALUASI_CORE'
+                                      : notif.statusTag === 'VISITASI_BARU' ||
+                                          notif.statusTag === 'EVALUASI_CORE' ||
+                                          notif.statusTag === 'BUKTI_BAYAR'
                                         ? 'bg-sky-500/20 text-sky-500 border-sky-500/30'
                                         : notif.statusTag === 'PERUBAHAN_DATA'
                                           ? 'bg-teal-500/20 text-teal-500 border-teal-500/30'
-                                          : 'bg-blue-500/20 text-blue-500 border-blue-500/30'
+                                          : notif.statusTag === 'STATUS_PESANAN'
+                                            ? 'bg-indigo-500/20 text-indigo-500 border-indigo-500/30'
+                                            : 'bg-blue-500/20 text-blue-500 border-blue-500/30'
                             )}
                           >
                             {notif.statusTag === 'AGENDA_BARU' && <Calendar size={9} />}
@@ -276,19 +294,33 @@ export const Notifications: React.FC<{ isOpen: boolean; onClose: () => void }> =
                                 ? 'Ditolak'
                                 : notif.statusTag === 'REVISI'
                                   ? 'Revisi'
-                                  : notif.statusTag === 'AGENDA_BARU'
-                                    ? 'Agenda Baru'
-                                    : notif.statusTag === 'VISITASI_BARU'
-                                      ? 'Visitasi'
-                                      : notif.statusTag === 'EVALUASI_CORE'
-                                        ? 'CORE PK'
-                                        : notif.statusTag === 'PENDAFTARAN_BARU'
-                                          ? 'Akun Baru'
-                                          : notif.statusTag === 'VERIFIKASI_AKUN'
-                                            ? 'Verifikasi'
-                                            : notif.statusTag === 'PERUBAHAN_DATA'
-                                              ? 'Update Data'
-                                              : notif.statusTag}
+                                  : notif.statusTag === 'PERMOHONAN'
+                                    ? 'Permohonan'
+                                    : notif.statusTag === 'INFORMASI'
+                                      ? 'Informasi'
+                                      : notif.statusTag === 'AGENDA_BARU'
+                                        ? 'Agenda Baru'
+                                        : notif.statusTag === 'VISITASI_BARU'
+                                          ? 'Visitasi'
+                                          : notif.statusTag === 'EVALUASI_CORE'
+                                            ? 'CORE PK'
+                                            : notif.statusTag === 'PENDAFTARAN_BARU'
+                                              ? 'Akun Baru'
+                                              : notif.statusTag === 'VERIFIKASI_AKUN'
+                                                ? 'Verifikasi'
+                                                : notif.statusTag === 'PERUBAHAN_DATA'
+                                                  ? 'Update Data'
+                                                  : notif.statusTag === 'PESANAN_MASUK'
+                                                    ? 'Pesanan Masuk'
+                                                    : notif.statusTag === 'BUKTI_BAYAR'
+                                                      ? 'Bukti Bayar'
+                                                      : notif.statusTag === 'PEMBAYARAN_BERHASIL'
+                                                        ? 'Lunas'
+                                                        : notif.statusTag === 'PEMBAYARAN_GAGAL'
+                                                          ? 'Gagal Bayar'
+                                                          : notif.statusTag === 'STATUS_PESANAN'
+                                                            ? 'Status Pesanan'
+                                                            : notif.statusTag}
                           </span>
                         )}
 
@@ -360,7 +392,7 @@ export const Notifications: React.FC<{ isOpen: boolean; onClose: () => void }> =
                           {isExpanded && (
                             <div className="mt-2 space-y-1.5 pl-2 border-l-2 border-emerald-500/30">
                               {notif.items!.map((sub: any) => {
-                                const subRead = isNotificationReadByUser(sub, user?.uid);
+                                const subRead = isNotificationReadByUser(sub, user?.uid, userStateMap);
                                 return (
                                   <div
                                     key={sub.id}
