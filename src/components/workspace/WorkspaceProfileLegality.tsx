@@ -54,6 +54,10 @@ import {
   matchWorkspaceToPk,
 } from '../../utils/pkWorkspaceSync';
 import { authFetch } from '../../utils/authFetch';
+import {
+  extractMediaIdFromUrl,
+  resolveSpBlobFromBrowserCache,
+} from '../../utils/spClientCache';
 import { mapMasterPkDoc, type MasterPK } from '../../services/pkService';
 import type {
   Workspace,
@@ -467,9 +471,46 @@ export const WorkspaceProfileLegality: React.FC<WorkspaceProfileLegalityProps> =
           nomorSp: workspace.nomor_sk,
         }),
       });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data?.ok) {
-        showToast(data?.error || 'Gagal membaca tanggal dari file SP.', 'error');
+      let data = await res.json().catch(() => ({}));
+
+      if ((!res.ok || !data?.ok) && !/drive\.google\.com|docs\.google\.com/i.test(workspace.sk_file_url)) {
+        try {
+          const cached = await resolveSpBlobFromBrowserCache(
+            workspace.sk_file_url,
+            workspace.sk_file_name || 'surat_pengesahan.pdf'
+          );
+          if (cached) {
+            const form = new FormData();
+            form.append('file', cached.blob, cached.fileName);
+            form.append('organisasi', workspace.banom || '');
+            form.append('namaPk', workspace.nama_lembaga || '');
+            form.append('nomorSp', workspace.nomor_sk || '');
+            const mediaId = extractMediaIdFromUrl(workspace.sk_file_url);
+            if (mediaId) {
+              form.append('rehydrateMediaId', mediaId);
+            }
+            const upRes = await authFetch('/api/drive-pk/sync-upload', {
+              method: 'POST',
+              body: form,
+            });
+            const upData = await upRes.json().catch(() => ({}));
+            if (upRes.ok && upData?.ok) {
+              data = upData;
+            } else if (upData?.error) {
+              data = upData;
+            }
+          }
+        } catch {
+          // keep original server error below
+        }
+      }
+
+      if (!data?.ok) {
+        const rawErr = String(data?.error || '');
+        const friendlyErr = /File media lokal tidak ditemukan/i.test(rawErr)
+          ? 'File SP sementara di server terhapus setelah server dimulai ulang. Silakan unggah ulang file PDF SP melalui tombol "Perbarui File PDF SP Asli" di kartu QR Code.'
+          : rawErr || 'Gagal membaca tanggal dari file SP.';
+        showToast(friendlyErr, 'error');
         return;
       }
 
@@ -894,23 +935,37 @@ export const WorkspaceProfileLegality: React.FC<WorkspaceProfileLegalityProps> =
 
           {/* Sinkronisasi Master PK & Kelengkapan Data (khusus Ruang Kerja PK) */}
           {workspace.tingkatan === 'PK' && (
-            <div className="rounded-xl border border-teal-500/30 bg-teal-500/5 p-4 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
+            <div className="rounded-xl border border-teal-500/30 bg-teal-500/5 p-4 space-y-3 overflow-hidden">
+              <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-start justify-between gap-3">
+                <div className="min-w-0 flex-1 space-y-1">
                   <p className="text-xs font-black text-[var(--text-main)] flex items-center gap-1.5">
-                    <Building2 size={14} className="text-teal-500" />
-                    <span>Koneksi Database Master PK &amp; Kelengkapan Data</span>
+                    <Building2 size={14} className="text-teal-500 shrink-0" />
+                    <span className="break-words">Koneksi Database Master PK &amp; Kelengkapan Data</span>
                   </p>
-                  <p className="text-[11px] text-[var(--text-muted)]">
-                    {loadingMasterPk
-                      ? 'Memeriksa keterhubungan dengan Master PK...'
-                      : matchedMasterPk
-                        ? `Terhubung ke Master PK: ${matchedMasterPk.namaPK} (${matchedMasterPk.pkId || matchedMasterPk.id})`
-                        : 'Belum ditemukan entri Master PK yang terhubung ke komisariat ini.'}
-                  </p>
+                  {loadingMasterPk ? (
+                    <p className="text-[11px] text-[var(--text-muted)]">
+                      Memeriksa keterhubungan dengan Master PK...
+                    </p>
+                  ) : matchedMasterPk ? (
+                    <div className="space-y-1 min-w-0">
+                      <p className="text-[11px] text-[var(--text-muted)] break-words leading-snug">
+                        Terhubung ke Master PK:{' '}
+                        <strong className="text-[var(--text-main)] break-words">
+                          {matchedMasterPk.namaPK}
+                        </strong>
+                      </p>
+                      <p className="text-[10px] font-mono text-[var(--text-muted)] break-all leading-snug bg-[var(--bg-card)]/70 border border-[var(--border-main)] rounded-lg px-2 py-1 inline-block max-w-full">
+                        ID: {matchedMasterPk.pkId || matchedMasterPk.id}
+                      </p>
+                    </div>
+                  ) : (
+                    <p className="text-[11px] text-[var(--text-muted)]">
+                      Belum ditemukan entri Master PK yang terhubung ke komisariat ini.
+                    </p>
+                  )}
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
                   {(isGlobalAdmin || canPublishSk) && (
                     <button
                       type="button"

@@ -46,6 +46,12 @@ export interface SkDriveParserRouteOptions {
   readMediaById?: (
     id: string
   ) => Promise<{ buffer: Uint8Array; filename?: string; mimeType?: string } | null>;
+  restoreMissingMediaById?: (params: {
+    id: string;
+    buffer: Uint8Array;
+    filename: string;
+    mimeType: string;
+  }) => Promise<boolean>;
   extractStrukturWithAi?: (params: {
     bytes: Uint8Array;
     mimeType: string;
@@ -146,6 +152,40 @@ function detectMimeFromBytes(bytes: Uint8Array, fallbackName = '', fallbackMime 
     return 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
   }
   return 'application/octet-stream';
+}
+
+function ensureFileNameMatchesMime(fileName: string, mimeType: string): string {
+  const safeName = String(fileName || 'dokumen_sp').trim() || 'dokumen_sp';
+  const extByMime: Record<string, string> = {
+    'application/pdf': '.pdf',
+    'image/png': '.png',
+    'image/jpeg': '.jpg',
+    'image/webp': '.webp',
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document': '.docx',
+    'application/msword': '.doc',
+  };
+  const expectedExt = extByMime[String(mimeType || '').toLowerCase()];
+  if (!expectedExt) return safeName;
+  if (safeName.toLowerCase().endsWith(expectedExt)) return safeName;
+  if (expectedExt === '.jpg' && safeName.toLowerCase().endsWith('.jpeg')) return safeName;
+  return `${safeName.replace(/\.[a-z0-9]{2,5}$/i, '')}${expectedExt}`;
+}
+
+function decodeDataUrlToBytes(rawUrl: string): { bytes: Uint8Array; mimeType: string } | null {
+  const match = rawUrl.match(/^data:([a-zA-Z0-9.+/-]+)(;charset=[^;,]+)?(;base64)?,([\s\S]+)$/i);
+  if (!match) return null;
+  const mimeType = match[1].toLowerCase().trim();
+  const isBase64 = Boolean(match[3]);
+  const payload = match[4];
+  try {
+    const buf = isBase64
+      ? Buffer.from(payload.replace(/\s+/g, ''), 'base64')
+      : Buffer.from(decodeURIComponent(payload), 'utf8');
+    if (buf.length < 100 || buf.length > MAX_SP_SYNC_BYTES) return null;
+    return { bytes: new Uint8Array(buf), mimeType };
+  } catch {
+    return null;
+  }
 }
 
 function normalizeMasaKhidmatRange(
@@ -283,7 +323,11 @@ async function extractPdfContentWithPdfjs(bytes: Uint8Array): Promise<ExtractedD
 
   const plainText = allLines.map((l) => l.replace(/\s*\|\s*/g, ' ')).join('\n');
   const susunanStartLine = findSusunanStartLineIndex(allLines);
-  if (susunanStartLine === -1 && /SURAT\s+PENGESAHAN/i.test(plainText)) {
+  const hasStructureMarkers =
+    /(?:BADAN\s+PENGURUS|PENGURUS\s+HARIAN|PELINDUNG|DEWAN\s+PEMBINA|DEPARTEMEN|LEMBAGA|KOMANDAN|DIREKTUR|KETUA\s*[:|]|SEKRETARIS\s*[:|]|BENDAHARA\s*[:|])/i.test(
+      plainText
+    );
+  if (susunanStartLine === -1 && /SURAT\s+PENGESAHAN/i.test(plainText) && !hasStructureMarkers) {
     return {
       plainText,
       lampiranRows: [],
@@ -363,7 +407,28 @@ async function fetchDriveFileBuffer(fileId: string, isGoogleDoc = false): Promis
       }
       const ct = (dlRes.headers.get('content-type') || '').toLowerCase();
       if (ct.includes('text/html')) {
-        lastErr = new Error('Drive returned HTML instead of binary');
+        const html = await dlRes.text();
+        // Follow Google Drive large-file confirmation form when available
+        const confirmAction = html.match(/action="(https:\/\/drive\.usercontent\.google\.com\/download[^"]*)"/i)?.[1];
+        const uuidVal = html.match(/name="uuid"\s+value="([^"]+)"/i)?.[1];
+        const confirmVal = html.match(/name="confirm"\s+value="([^"]+)"/i)?.[1];
+        if (!isGoogleDoc && (confirmAction || uuidVal || confirmVal)) {
+          const confirmedUrl = `https://drive.usercontent.google.com/download?id=${encodeURIComponent(fileId)}&export=download&confirm=${encodeURIComponent(confirmVal || 't')}${uuidVal ? `&uuid=${encodeURIComponent(uuidVal)}` : ''}`;
+          const retryRes = await fetch(confirmedUrl, {
+            headers: { 'User-Agent': 'Mozilla/5.0 (compatible; CarubanCoreSK/1.0)' },
+            redirect: 'follow',
+            signal: AbortSignal.timeout(20000),
+          });
+          const retryCt = (retryRes.headers.get('content-type') || '').toLowerCase();
+          if (retryRes.ok && !retryCt.includes('text/html')) {
+            const buf = Buffer.from(await retryRes.arrayBuffer());
+            if (buf.length > 512) {
+              fs.writeFileSync(cachePath, buf);
+              return new Uint8Array(buf);
+            }
+          }
+        }
+        lastErr = new Error('Google Drive mengembalikan halaman login/peringatan, bukan file PDF');
         continue;
       }
       const buf = Buffer.from(await dlRes.arrayBuffer());
@@ -657,197 +722,164 @@ export function registerSkDriveParserRoutes(
         });
       }
 
-      const resolveCandidateBytes = async (
-        cand: { kind: 'url' | 'drive'; value: string; label: string }
-      ): Promise<{ bytes: Uint8Array; fileName: string; mimeType: string } | null> => {
-        if (cand.kind === 'drive') {
-          const bytes = await fetchDriveFileBuffer(cand.value, false);
-          return {
-            bytes,
-            fileName: cand.label,
-            mimeType: detectMimeFromBytes(bytes, cand.label),
-          };
-        }
+      const overridePlainText =
+        typeof req.body?.extractedText === 'string' ? req.body.extractedText.trim() : '';
 
-        const rawUrl = cand.value;
+      const runExtractionAndRespond = async (
+        candidatesList: Array<{ bytes: Uint8Array; fileName: string; mimeType: string; sourceUrl: string; sourceDriveId: string }>,
+        failureReasons: string[]
+      ) => {
+        let bestBinaryForAi: { bytes: Uint8Array; fileName: string; mimeType: string } | null = null;
+        let lastMeta: {
+          nomorSp: string;
+          tanggalDitetapkan: string;
+          tanggalBerakhir: string;
+          masaKhidmat: string;
+          namaKetua: string;
+          namaSekretaris: string;
+          namaPembina: string;
+          fileName: string;
+        } | null = null;
 
-        // 1. Local /api/media/<id>
-        const mediaMatch = rawUrl.match(/(?:^|\/)api\/media\/([a-zA-Z0-9_-]{4,120})(?:[?#]|$)/);
-        if (mediaMatch && options?.readMediaById) {
-          const media = await options.readMediaById(mediaMatch[1]);
-          if (media && media.buffer && media.buffer.length > 100) {
-            const name = media.filename || cand.label;
-            return {
-              bytes: media.buffer,
-              fileName: name,
-              mimeType: detectMimeFromBytes(media.buffer, name, media.mimeType),
+        for (const resolved of candidatesList) {
+          const normalizedName = ensureFileNameMatchesMime(resolved.fileName, resolved.mimeType);
+          if (
+            !bestBinaryForAi &&
+            (resolved.mimeType === 'application/pdf' || resolved.mimeType.startsWith('image/'))
+          ) {
+            bestBinaryForAi = {
+              bytes: resolved.bytes,
+              fileName: normalizedName,
+              mimeType: resolved.mimeType,
             };
           }
-        }
 
-        // 2. Local /uploads/<filename>
-        const uploadsMatch = rawUrl.match(/(?:^|\/)uploads\/([a-zA-Z0-9._-]+)(?:[?#]|$)/);
-        if (uploadsMatch && options?.uploadsDir) {
-          const safeBase = path.basename(uploadsMatch[1]);
-          const baseDir = path.resolve(options.uploadsDir);
-          const fullPath = path.resolve(baseDir, safeBase);
-          if (fullPath.startsWith(baseDir + path.sep) && fs.existsSync(fullPath)) {
-            const stat = fs.statSync(fullPath);
-            if (stat.size > 100 && stat.size <= MAX_SP_SYNC_BYTES) {
-              const bytes = new Uint8Array(fs.readFileSync(fullPath));
-              return {
-                bytes,
-                fileName: safeBase || cand.label,
-                mimeType: detectMimeFromBytes(bytes, safeBase || cand.label),
-              };
-            }
-          }
-        }
-
-        // 3. Google Drive link
-        const driveInfo = extractDriveIdAndKindFromUrl(rawUrl);
-        if (driveInfo && DRIVE_ID_REGEX.test(driveInfo.id)) {
-          const bytes = await fetchDriveFileBuffer(driveInfo.id, driveInfo.isGoogleDoc);
-          const name = driveInfo.isGoogleDoc
-            ? cand.label.replace(/\.pdf$/i, '') + '.docx'
-            : cand.label;
-          return {
-            bytes,
-            fileName: name,
-            mimeType: detectMimeFromBytes(bytes, name),
-          };
-        }
-
-        // 4. Allowlisted external HTTPS URL (prevents SSRF)
-        let parsedUrl: URL;
-        try {
-          parsedUrl = new URL(rawUrl);
-        } catch {
-          return null;
-        }
-        if (
-          parsedUrl.protocol !== 'https:' ||
-          !ALLOWED_EXTERNAL_SP_HOSTS.has(parsedUrl.hostname.toLowerCase())
-        ) {
-          return null;
-        }
-        const dlRes = await fetch(parsedUrl.toString(), {
-          headers: { 'User-Agent': 'Mozilla/5.0 (compatible; CarubanCoreSK/1.0)' },
-          redirect: 'follow',
-          signal: AbortSignal.timeout(20000),
-        });
-        if (!dlRes.ok) return null;
-        const ct = String(dlRes.headers.get('content-type') || '').toLowerCase();
-        if (ct.includes('text/html')) return null;
-        const arrayBuf = await dlRes.arrayBuffer();
-        if (arrayBuf.byteLength < 100 || arrayBuf.byteLength > MAX_SP_SYNC_BYTES) {
-          return null;
-        }
-        const bytes = new Uint8Array(arrayBuf);
-        const urlName = decodeURIComponent(path.basename(parsedUrl.pathname || '') || '') || cand.label;
-        return {
-          bytes,
-          fileName: urlName,
-          mimeType: detectMimeFromBytes(bytes, urlName, ct),
-        };
-      };
-
-      let bestBinaryForAi: { bytes: Uint8Array; fileName: string; mimeType: string } | null = null;
-      let lastMeta: {
-        nomorSp: string;
-        tanggalDitetapkan: string;
-        tanggalBerakhir: string;
-        masaKhidmat: string;
-        namaKetua: string;
-        namaSekretaris: string;
-        namaPembina: string;
-        fileName: string;
-      } | null = null;
-
-      for (const cand of candidates) {
-        let resolved: { bytes: Uint8Array; fileName: string; mimeType: string } | null = null;
-        try {
-          resolved = await resolveCandidateBytes(cand);
-        } catch {
-          continue;
-        }
-        if (!resolved) continue;
-
-        if (
-          !bestBinaryForAi &&
-          (resolved.mimeType === 'application/pdf' || resolved.mimeType.startsWith('image/'))
-        ) {
-          bestBinaryForAi = resolved;
-        }
-
-        try {
-          const parsed = await extractBufferForSpUpload(
-            resolved.bytes,
-            resolved.fileName,
-            {
-              driveFileId: cand.kind === 'drive' ? cand.value : driveFileId,
-              driveFileUrl: cand.kind === 'url' ? cand.value : fileSpUrl,
-            },
-            extractPdfContentWithPdfjs
-          );
-          const rec = parsed.record;
-          if (rec) {
-            const cleanStruktur = sanitizeGroupedStruktur(rec.struktur || EMPTY_MASTER_PK_STRUKTUR);
-            const normalizedMasa = normalizeMasaKhidmatRange(
-              rec.masaKhidmat || masaKhidmatHint,
-              rec.tgl_mulai_sk,
-              rec.tgl_berakhir_sk
+          try {
+            const parsed = await extractBufferForSpUpload(
+              resolved.bytes,
+              normalizedName,
+              {
+                driveFileId: resolved.sourceDriveId,
+                driveFileUrl: resolved.sourceUrl,
+                mimeType: resolved.mimeType,
+                overridePlainText: overridePlainText || undefined,
+              },
+              extractPdfContentWithPdfjs
             );
-            lastMeta = {
-              nomorSp: rec.nomor_sk || nomorSpHint,
-              tanggalDitetapkan: rec.tgl_mulai_sk || '',
-              tanggalBerakhir: rec.tgl_berakhir_sk || '',
-              masaKhidmat: normalizedMasa,
-              namaKetua: rec.namaKetua || '',
-              namaSekretaris: rec.namaSekretaris || '',
-              namaPembina: rec.namaPembina || '',
-              fileName: resolved.fileName,
-            };
-
-            if (hasUsableStruktur(cleanStruktur)) {
-              const leaders = extractBphLeadersFromGrouped(cleanStruktur);
-              const counts = countStrukturEntries(cleanStruktur);
-              return res.json({
-                ok: true,
-                method: 'deterministic',
-                fileName: resolved.fileName,
-                struktur: cleanStruktur,
-                counts,
-                namaKetua: leaders.namaKetua || rec.namaKetua || '',
-                namaSekretaris: leaders.namaSekretaris || rec.namaSekretaris || '',
-                namaPembina: leaders.namaPembina || rec.namaPembina || '',
-                nomorSp: rec.nomor_sk || nomorSpHint || '',
+            const rec = parsed.record;
+            if (rec) {
+              const cleanStruktur = sanitizeGroupedStruktur(rec.struktur || EMPTY_MASTER_PK_STRUKTUR);
+              const normalizedMasa = normalizeMasaKhidmatRange(
+                rec.masaKhidmat || masaKhidmatHint,
+                rec.tgl_mulai_sk,
+                rec.tgl_berakhir_sk
+              );
+              lastMeta = {
+                nomorSp: rec.nomor_sk || nomorSpHint,
                 tanggalDitetapkan: rec.tgl_mulai_sk || '',
                 tanggalBerakhir: rec.tgl_berakhir_sk || '',
                 masaKhidmat: normalizedMasa,
-              });
-            }
-          }
-        } catch {
-          // Continue to AI/OCR fallback below for scanned PDFs or image files
-        }
-      }
+                namaKetua: rec.namaKetua || '',
+                namaSekretaris: rec.namaSekretaris || '',
+                namaPembina: rec.namaPembina || '',
+                fileName: normalizedName,
+              };
 
-      // Fallback for scanned image PDFs or photo scans using server-side document/OCR extraction
-      if (bestBinaryForAi && options?.extractStrukturWithAi) {
-        try {
-          const aiResult = await options.extractStrukturWithAi({
-            bytes: bestBinaryForAi.bytes,
-            mimeType: bestBinaryForAi.mimeType,
-            fileName: bestBinaryForAi.fileName,
-            organisasi: organisasiHint,
-            namaPk: namaPkHint,
-          });
-          if (aiResult) {
-            const cleanStruktur = sanitizeGroupedStruktur(aiResult.struktur || EMPTY_MASTER_PK_STRUKTUR);
-            const counts = countStrukturEntries(cleanStruktur);
-            if (counts.total > 0) {
-              const leaders = extractBphLeadersFromGrouped(cleanStruktur);
+              if (hasUsableStruktur(cleanStruktur)) {
+                const leaders = extractBphLeadersFromGrouped(cleanStruktur);
+                const counts = countStrukturEntries(cleanStruktur);
+                return res.json({
+                  ok: true,
+                  method: 'deterministic',
+                  fileName: normalizedName,
+                  struktur: cleanStruktur,
+                  counts,
+                  namaKetua: leaders.namaKetua || rec.namaKetua || '',
+                  namaSekretaris: leaders.namaSekretaris || rec.namaSekretaris || '',
+                  namaPembina: leaders.namaPembina || rec.namaPembina || '',
+                  nomorSp: rec.nomor_sk || nomorSpHint || '',
+                  tanggalDitetapkan: rec.tgl_mulai_sk || '',
+                  tanggalBerakhir: rec.tgl_berakhir_sk || '',
+                  masaKhidmat: normalizedMasa,
+                });
+              }
+            }
+          } catch (parseErr: any) {
+            failureReasons.push(
+              `Gagal membaca teks ${normalizedName}: ${parseErr?.message || 'format tidak dikenali'}`
+            );
+          }
+        }
+
+        // Fallback: bila teks PDF kosong (hasil scan) namun browser mengirim overridePlainText
+        if (overridePlainText && !lastMeta) {
+          try {
+            const synthetic = parseSkTextToRecord(
+              {
+                plainText: overridePlainText,
+                lampiranRows: [],
+                lampiranTailLines: overridePlainText.split('\n').map((l) => l.trim()).filter(Boolean),
+              },
+              {
+                driveFileId,
+                driveFileName: requestedFileName || 'surat_pengesahan.pdf',
+                driveFileUrl: fileSpUrl,
+              }
+            );
+            if (synthetic) {
+              const cleanStruktur = sanitizeGroupedStruktur(synthetic.struktur || EMPTY_MASTER_PK_STRUKTUR);
+              const normalizedMasa = normalizeMasaKhidmatRange(
+                synthetic.masaKhidmat || masaKhidmatHint,
+                synthetic.tgl_mulai_sk,
+                synthetic.tgl_berakhir_sk
+              );
+              if (hasUsableStruktur(cleanStruktur)) {
+                const leaders = extractBphLeadersFromGrouped(cleanStruktur);
+                return res.json({
+                  ok: true,
+                  method: 'deterministic',
+                  fileName: requestedFileName || 'surat_pengesahan.pdf',
+                  struktur: cleanStruktur,
+                  counts: countStrukturEntries(cleanStruktur),
+                  namaKetua: leaders.namaKetua || synthetic.namaKetua || '',
+                  namaSekretaris: leaders.namaSekretaris || synthetic.namaSekretaris || '',
+                  namaPembina: leaders.namaPembina || synthetic.namaPembina || '',
+                  nomorSp: synthetic.nomor_sk || nomorSpHint || '',
+                  tanggalDitetapkan: synthetic.tgl_mulai_sk || '',
+                  tanggalBerakhir: synthetic.tgl_berakhir_sk || '',
+                  masaKhidmat: normalizedMasa,
+                });
+              }
+              lastMeta = {
+                nomorSp: synthetic.nomor_sk || nomorSpHint,
+                tanggalDitetapkan: synthetic.tgl_mulai_sk || '',
+                tanggalBerakhir: synthetic.tgl_berakhir_sk || '',
+                masaKhidmat: normalizedMasa,
+                namaKetua: synthetic.namaKetua || '',
+                namaSekretaris: synthetic.namaSekretaris || '',
+                namaPembina: synthetic.namaPembina || '',
+                fileName: requestedFileName || 'surat_pengesahan.pdf',
+              };
+            }
+          } catch {
+            // continue to AI/empty
+          }
+        }
+
+        // Fallback for scanned image PDFs or photo scans using server-side document/OCR extraction
+        let aiFailureMessage = '';
+        if (bestBinaryForAi && options?.extractStrukturWithAi) {
+          try {
+            const aiResult = await options.extractStrukturWithAi({
+              bytes: bestBinaryForAi.bytes,
+              mimeType: bestBinaryForAi.mimeType,
+              fileName: bestBinaryForAi.fileName,
+              organisasi: organisasiHint,
+              namaPk: namaPkHint,
+            });
+            if (aiResult) {
+              const cleanStruktur = sanitizeGroupedStruktur(aiResult.struktur || EMPTY_MASTER_PK_STRUKTUR);
+              const counts = countStrukturEntries(cleanStruktur);
               const tanggalDitetapkan = aiResult.tanggalDitetapkan || lastMeta?.tanggalDitetapkan || '';
               const tanggalBerakhir = aiResult.tanggalBerakhir || lastMeta?.tanggalBerakhir || '';
               const masaKhidmat = normalizeMasaKhidmatRange(
@@ -855,60 +887,437 @@ export function registerSkDriveParserRoutes(
                 tanggalDitetapkan,
                 tanggalBerakhir
               );
-              return res.json({
-                ok: true,
-                method: 'ocr_ai',
-                fileName: bestBinaryForAi.fileName,
-                struktur: cleanStruktur,
-                counts,
-                namaKetua: leaders.namaKetua || aiResult.namaKetua || lastMeta?.namaKetua || '',
-                namaSekretaris:
-                  leaders.namaSekretaris || aiResult.namaSekretaris || lastMeta?.namaSekretaris || '',
-                namaPembina: leaders.namaPembina || aiResult.namaPembina || lastMeta?.namaPembina || '',
-                nomorSp: aiResult.nomorSp || lastMeta?.nomorSp || nomorSpHint || '',
-                tanggalDitetapkan,
-                tanggalBerakhir,
-                masaKhidmat,
-              });
+              if (counts.total > 0) {
+                const leaders = extractBphLeadersFromGrouped(cleanStruktur);
+                return res.json({
+                  ok: true,
+                  method: 'ocr_ai',
+                  fileName: bestBinaryForAi.fileName,
+                  struktur: cleanStruktur,
+                  counts,
+                  namaKetua: leaders.namaKetua || aiResult.namaKetua || lastMeta?.namaKetua || '',
+                  namaSekretaris:
+                    leaders.namaSekretaris || aiResult.namaSekretaris || lastMeta?.namaSekretaris || '',
+                  namaPembina: leaders.namaPembina || aiResult.namaPembina || lastMeta?.namaPembina || '',
+                  nomorSp: aiResult.nomorSp || lastMeta?.nomorSp || nomorSpHint || '',
+                  tanggalDitetapkan,
+                  tanggalBerakhir,
+                  masaKhidmat,
+                });
+              }
+              if (tanggalDitetapkan || tanggalBerakhir || aiResult.nomorSp) {
+                lastMeta = {
+                  nomorSp: aiResult.nomorSp || lastMeta?.nomorSp || nomorSpHint || '',
+                  tanggalDitetapkan,
+                  tanggalBerakhir,
+                  masaKhidmat,
+                  namaKetua: aiResult.namaKetua || lastMeta?.namaKetua || '',
+                  namaSekretaris: aiResult.namaSekretaris || lastMeta?.namaSekretaris || '',
+                  namaPembina: aiResult.namaPembina || lastMeta?.namaPembina || '',
+                  fileName: bestBinaryForAi.fileName,
+                };
+              }
+            } else {
+              aiFailureMessage = 'Pembaca OCR otomatis tidak aktif atau gagal mengekstrak isi scan SP.';
             }
-          }
-        } catch (aiErr: any) {
-          console.warn('SP OCR AI fallback error:', aiErr?.message || aiErr);
-          return res.status(502).json({
-            ok: false,
-            error:
+          } catch (aiErr: any) {
+            console.warn('SP OCR AI fallback error:', aiErr?.message || aiErr);
+            aiFailureMessage =
               aiErr?.message ||
-              'File SP terdeteksi sebagai hasil scan/gambar, namun pembacaan otomatis gagal. Silakan unggah ulang file SP yang lebih jelas atau isi struktur melalui Edit Lembaga.',
+              'Pembacaan otomatis hasil scan gagal. Coba beberapa saat lagi.';
+          }
+        }
+
+        if (!bestBinaryForAi && !lastMeta) {
+          const detail = failureReasons.filter(Boolean)[0];
+          return res.status(404).json({
+            ok: false,
+            error: detail
+              ? `Berkas SP tidak dapat dibaca oleh server (${detail}).`
+              : 'Berkas SP tidak dapat diakses oleh server. Pastikan file masih tersedia atau unggah ulang file SP di Edit Lembaga.',
           });
         }
-      }
 
-      if (!bestBinaryForAi) {
-        return res.status(404).json({
-          ok: false,
-          error:
-            'Berkas SP tidak dapat diakses oleh server. Pastikan file masih tersedia (Google Drive diatur publik atau unggah ulang file SP di Edit Lembaga).',
+        if (aiFailureMessage && !lastMeta?.tanggalDitetapkan && !lastMeta?.tanggalBerakhir) {
+          return res.status(502).json({
+            ok: false,
+            error: `File SP terdeteksi sebagai hasil scan/gambar, namun pembacaan otomatis gagal (${aiFailureMessage}).`,
+          });
+        }
+
+        return res.json({
+          ok: true,
+          method: 'empty',
+          fileName: bestBinaryForAi?.fileName || lastMeta?.fileName || requestedFileName || '',
+          struktur: { ...EMPTY_MASTER_PK_STRUKTUR },
+          counts: countStrukturEntries(EMPTY_MASTER_PK_STRUKTUR),
+          nomorSp: lastMeta?.nomorSp || nomorSpHint || '',
+          tanggalDitetapkan: lastMeta?.tanggalDitetapkan || '',
+          tanggalBerakhir: lastMeta?.tanggalBerakhir || '',
+          masaKhidmat: lastMeta?.masaKhidmat || masaKhidmatHint || '',
+          message:
+            aiFailureMessage ||
+            'Susunan pengurus belum ditemukan di dalam file SP tersebut (kemungkinan file hanya berisi halaman pengesahan tanpa lampiran struktur).',
         });
+      };
+
+      const resolveCandidateBytes = async (
+        cand: { kind: 'url' | 'drive'; value: string; label: string },
+        failureReasons: string[]
+      ): Promise<{ bytes: Uint8Array; fileName: string; mimeType: string; sourceUrl: string; sourceDriveId: string } | null> => {
+        if (cand.kind === 'drive') {
+          try {
+            const bytes = await fetchDriveFileBuffer(cand.value, false);
+            return {
+              bytes,
+              fileName: cand.label,
+              mimeType: detectMimeFromBytes(bytes, cand.label),
+              sourceUrl: `https://drive.google.com/file/d/${cand.value}/view`,
+              sourceDriveId: cand.value,
+            };
+          } catch (err: any) {
+            failureReasons.push(err?.message || 'Gagal mengunduh file dari Google Drive');
+            return null;
+          }
+        }
+
+        const rawUrl = cand.value;
+
+        // 0. Inline data: URL (supported by FilePreviewModal)
+        if (/^data:/i.test(rawUrl)) {
+          const decoded = decodeDataUrlToBytes(rawUrl);
+          if (decoded) {
+            const detected = detectMimeFromBytes(decoded.bytes, cand.label, decoded.mimeType);
+            return {
+              bytes: decoded.bytes,
+              fileName: ensureFileNameMatchesMime(cand.label, detected),
+              mimeType: detected,
+              sourceUrl: '',
+              sourceDriveId: '',
+            };
+          }
+          failureReasons.push('Format data URL SP tidak valid atau melebihi batas 15 MB');
+          return null;
+        }
+
+        // 1. Local /api/media/<id>
+        const mediaMatch = rawUrl.match(/(?:^|\/)api\/media\/([a-zA-Z0-9_-]{4,120})(?:[?#]|$)/);
+        if (mediaMatch && options?.readMediaById) {
+          const media = await options.readMediaById(mediaMatch[1]);
+          if (media && media.buffer && media.buffer.length > 100) {
+            const name = media.filename || cand.label;
+            const mime = detectMimeFromBytes(media.buffer, name, media.mimeType);
+            return {
+              bytes: media.buffer,
+              fileName: ensureFileNameMatchesMime(name, mime),
+              mimeType: mime,
+              sourceUrl: rawUrl,
+              sourceDriveId: '',
+            };
+          }
+          failureReasons.push('File media lokal tidak ditemukan di database server');
+          return null;
+        }
+
+        // 2. Local /uploads/<filename>
+        const uploadsMatch = rawUrl.match(/(?:^|\/)uploads\/([a-zA-Z0-9._%-]+)(?:[?#]|$)/);
+        if (uploadsMatch && options?.uploadsDir) {
+          const safeBase = path.basename(decodeURIComponent(uploadsMatch[1]));
+          const baseDir = path.resolve(options.uploadsDir);
+          const fullPath = path.resolve(baseDir, safeBase);
+          if (fullPath.startsWith(baseDir + path.sep) && fs.existsSync(fullPath)) {
+            const stat = fs.statSync(fullPath);
+            if (stat.size > 100 && stat.size <= MAX_SP_SYNC_BYTES) {
+              const bytes = new Uint8Array(fs.readFileSync(fullPath));
+              const mime = detectMimeFromBytes(bytes, safeBase || cand.label);
+              return {
+                bytes,
+                fileName: ensureFileNameMatchesMime(safeBase || cand.label, mime),
+                mimeType: mime,
+                sourceUrl: rawUrl,
+                sourceDriveId: '',
+              };
+            }
+          }
+          failureReasons.push('File unggahan lokal tidak ditemukan di disk server');
+          return null;
+        }
+
+        // 3. Google Drive link
+        const driveInfo = extractDriveIdAndKindFromUrl(rawUrl);
+        if (driveInfo && DRIVE_ID_REGEX.test(driveInfo.id)) {
+          try {
+            const bytes = await fetchDriveFileBuffer(driveInfo.id, driveInfo.isGoogleDoc);
+            const name = driveInfo.isGoogleDoc
+              ? cand.label.replace(/\.pdf$/i, '') + '.docx'
+              : cand.label;
+            const mime = detectMimeFromBytes(bytes, name);
+            return {
+              bytes,
+              fileName: ensureFileNameMatchesMime(name, mime),
+              mimeType: mime,
+              sourceUrl: rawUrl,
+              sourceDriveId: driveInfo.id,
+            };
+          } catch (err: any) {
+            failureReasons.push(err?.message || 'Google Drive menolak unduhan file');
+            return null;
+          }
+        }
+
+        // 4. Allowlisted external HTTPS URL (prevents SSRF)
+        let parsedUrl: URL;
+        try {
+          parsedUrl = new URL(rawUrl);
+        } catch {
+          failureReasons.push('Format tautan SP tidak dikenali oleh server');
+          return null;
+        }
+        if (
+          parsedUrl.protocol !== 'https:' ||
+          !ALLOWED_EXTERNAL_SP_HOSTS.has(parsedUrl.hostname.toLowerCase())
+        ) {
+          failureReasons.push(`Host eksternal tidak diizinkan: ${parsedUrl.hostname}`);
+          return null;
+        }
+        try {
+          const dlRes = await fetch(parsedUrl.toString(), {
+            headers: { 'User-Agent': 'Mozilla/5.0 (compatible; CarubanCoreSK/1.0)' },
+            redirect: 'follow',
+            signal: AbortSignal.timeout(20000),
+          });
+          if (!dlRes.ok) {
+            failureReasons.push(`Server penyimpanan mengembalikan HTTP ${dlRes.status}`);
+            return null;
+          }
+          const ct = String(dlRes.headers.get('content-type') || '').toLowerCase();
+          if (ct.includes('text/html')) {
+            failureReasons.push('Tautan SP mengembalikan halaman web, bukan berkas PDF/gambar');
+            return null;
+          }
+          const arrayBuf = await dlRes.arrayBuffer();
+          if (arrayBuf.byteLength < 100 || arrayBuf.byteLength > MAX_SP_SYNC_BYTES) {
+            failureReasons.push('Ukuran berkas SP kosong atau melebihi 15 MB');
+            return null;
+          }
+          const bytes = new Uint8Array(arrayBuf);
+          const urlName = decodeURIComponent(path.basename(parsedUrl.pathname || '') || '') || cand.label;
+          const mime = detectMimeFromBytes(bytes, urlName, ct);
+          return {
+            bytes,
+            fileName: ensureFileNameMatchesMime(urlName, mime),
+            mimeType: mime,
+            sourceUrl: rawUrl,
+            sourceDriveId: '',
+          };
+        } catch (err: any) {
+          failureReasons.push(err?.message || 'Gagal mengunduh berkas SP dari server penyimpanan');
+          return null;
+        }
+      };
+
+      const failureReasons: string[] = [];
+      const resolvedCandidates: Array<{
+        bytes: Uint8Array;
+        fileName: string;
+        mimeType: string;
+        sourceUrl: string;
+        sourceDriveId: string;
+      }> = [];
+
+      for (const cand of candidates) {
+        const resolved = await resolveCandidateBytes(cand, failureReasons);
+        if (resolved) resolvedCandidates.push(resolved);
       }
 
-      return res.json({
-        ok: true,
-        method: 'empty',
-        fileName: bestBinaryForAi.fileName,
-        struktur: { ...EMPTY_MASTER_PK_STRUKTUR },
-        counts: countStrukturEntries(EMPTY_MASTER_PK_STRUKTUR),
-        nomorSp: lastMeta?.nomorSp || nomorSpHint || '',
-        tanggalDitetapkan: lastMeta?.tanggalDitetapkan || '',
-        tanggalBerakhir: lastMeta?.tanggalBerakhir || '',
-        masaKhidmat: lastMeta?.masaKhidmat || masaKhidmatHint || '',
-        message:
-          'Susunan pengurus belum ditemukan di dalam file SP tersebut (kemungkinan file hanya berisi halaman pengesahan tanpa lampiran struktur).',
-      });
+      return await runExtractionAndRespond(resolvedCandidates, failureReasons);
     } catch (error: any) {
       console.error('SP Sync From URL Error:', error);
       return res.status(500).json({
         ok: false,
         error: error?.message || 'Gagal menyinkronkan struktur kepengurusan dari berkas SP.',
+      });
+    }
+  });
+
+  // Fallback multipart upload endpoint for browser-loaded SP files (blob:, authenticated preview bytes, etc.)
+  app.post('/api/drive-pk/sync-upload', requireAuth, upload.single('file'), async (req, res) => {
+    try {
+      const file = req.file;
+      if (!file || !file.buffer || file.buffer.length < 100) {
+        return res.status(400).json({
+          ok: false,
+          error: 'Berkas SP yang dikirim tidak valid atau kosong.',
+        });
+      }
+      const organisasiHint: 'IPNU' | 'IPPNU' | undefined =
+        String(req.body?.organisasi || '').toUpperCase() === 'IPPNU'
+          ? 'IPPNU'
+          : String(req.body?.organisasi || '').toUpperCase() === 'IPNU'
+            ? 'IPNU'
+            : undefined;
+      const namaPkHint = String(req.body?.namaPk || '').trim();
+      const masaKhidmatHint = String(req.body?.masaKhidmat || '').trim();
+      const nomorSpHint = String(req.body?.nomorSp || '').trim();
+      const bytes = new Uint8Array(file.buffer);
+      const mimeType = detectMimeFromBytes(bytes, file.originalname, file.mimetype);
+      const fileName = ensureFileNameMatchesMime(file.originalname || 'surat_pengesahan.pdf', mimeType);
+
+      // Self-heal missing ephemeral SQLite media row (only inserts if ID does not already exist)
+      const rehydrateMediaId = String(req.body?.rehydrateMediaId || '').trim();
+      if (
+        rehydrateMediaId &&
+        /^[a-zA-Z0-9_-]{8,80}$/.test(rehydrateMediaId) &&
+        options?.restoreMissingMediaById
+      ) {
+        try {
+          await options.restoreMissingMediaById({
+            id: rehydrateMediaId,
+            buffer: bytes,
+            filename: fileName,
+            mimeType,
+          });
+        } catch {
+          // non-fatal best-effort restore
+        }
+      }
+
+      try {
+        const parsed = await extractBufferForSpUpload(
+          bytes,
+          fileName,
+          { driveFileId: '', driveFileUrl: '', mimeType },
+          extractPdfContentWithPdfjs
+        );
+        const rec = parsed.record;
+        if (rec) {
+          const cleanStruktur = sanitizeGroupedStruktur(rec.struktur || EMPTY_MASTER_PK_STRUKTUR);
+          const normalizedMasa = normalizeMasaKhidmatRange(
+            rec.masaKhidmat || masaKhidmatHint,
+            rec.tgl_mulai_sk,
+            rec.tgl_berakhir_sk
+          );
+          if (hasUsableStruktur(cleanStruktur)) {
+            const leaders = extractBphLeadersFromGrouped(cleanStruktur);
+            return res.json({
+              ok: true,
+              method: 'deterministic',
+              fileName,
+              struktur: cleanStruktur,
+              counts: countStrukturEntries(cleanStruktur),
+              namaKetua: leaders.namaKetua || rec.namaKetua || '',
+              namaSekretaris: leaders.namaSekretaris || rec.namaSekretaris || '',
+              namaPembina: leaders.namaPembina || rec.namaPembina || '',
+              nomorSp: rec.nomor_sk || nomorSpHint || '',
+              tanggalDitetapkan: rec.tgl_mulai_sk || '',
+              tanggalBerakhir: rec.tgl_berakhir_sk || '',
+              masaKhidmat: normalizedMasa,
+            });
+          }
+          // Try AI OCR if PDF is scanned/unstructured
+          if ((mimeType === 'application/pdf' || mimeType.startsWith('image/')) && options?.extractStrukturWithAi) {
+            try {
+              const aiResult = await options.extractStrukturWithAi({
+                bytes,
+                mimeType,
+                fileName,
+                organisasi: organisasiHint,
+                namaPk: namaPkHint,
+              });
+              if (aiResult) {
+                const aiStruktur = sanitizeGroupedStruktur(aiResult.struktur || EMPTY_MASTER_PK_STRUKTUR);
+                const aiCounts = countStrukturEntries(aiStruktur);
+                const tanggalDitetapkan = aiResult.tanggalDitetapkan || rec.tgl_mulai_sk || '';
+                const tanggalBerakhir = aiResult.tanggalBerakhir || rec.tgl_berakhir_sk || '';
+                const masaKhidmat = normalizeMasaKhidmatRange(
+                  aiResult.masaKhidmat || normalizedMasa,
+                  tanggalDitetapkan,
+                  tanggalBerakhir
+                );
+                if (aiCounts.total > 0) {
+                  const leaders = extractBphLeadersFromGrouped(aiStruktur);
+                  return res.json({
+                    ok: true,
+                    method: 'ocr_ai',
+                    fileName,
+                    struktur: aiStruktur,
+                    counts: aiCounts,
+                    namaKetua: leaders.namaKetua || aiResult.namaKetua || rec.namaKetua || '',
+                    namaSekretaris: leaders.namaSekretaris || aiResult.namaSekretaris || rec.namaSekretaris || '',
+                    namaPembina: leaders.namaPembina || aiResult.namaPembina || rec.namaPembina || '',
+                    nomorSp: aiResult.nomorSp || rec.nomor_sk || nomorSpHint || '',
+                    tanggalDitetapkan,
+                    tanggalBerakhir,
+                    masaKhidmat,
+                  });
+                }
+              }
+            } catch (aiErr: any) {
+              console.warn('SP upload OCR AI fallback error:', aiErr?.message || aiErr);
+            }
+          }
+          return res.json({
+            ok: true,
+            method: 'empty',
+            fileName,
+            struktur: { ...EMPTY_MASTER_PK_STRUKTUR },
+            counts: countStrukturEntries(EMPTY_MASTER_PK_STRUKTUR),
+            nomorSp: rec.nomor_sk || nomorSpHint || '',
+            tanggalDitetapkan: rec.tgl_mulai_sk || '',
+            tanggalBerakhir: rec.tgl_berakhir_sk || '',
+            masaKhidmat: normalizedMasa,
+            message: 'Susunan pengurus belum ditemukan di dalam file SP tersebut.',
+          });
+        }
+      } catch (err: any) {
+        console.warn('SP sync-upload deterministic parse error:', err?.message || err);
+      }
+
+      if ((mimeType === 'application/pdf' || mimeType.startsWith('image/')) && options?.extractStrukturWithAi) {
+        const aiResult = await options.extractStrukturWithAi({
+          bytes,
+          mimeType,
+          fileName,
+          organisasi: organisasiHint,
+          namaPk: namaPkHint,
+        });
+        if (aiResult) {
+          const aiStruktur = sanitizeGroupedStruktur(aiResult.struktur || EMPTY_MASTER_PK_STRUKTUR);
+          const aiCounts = countStrukturEntries(aiStruktur);
+          const tanggalDitetapkan = aiResult.tanggalDitetapkan || '';
+          const tanggalBerakhir = aiResult.tanggalBerakhir || '';
+          const masaKhidmat = normalizeMasaKhidmatRange(
+            aiResult.masaKhidmat || masaKhidmatHint,
+            tanggalDitetapkan,
+            tanggalBerakhir
+          );
+          const leaders = extractBphLeadersFromGrouped(aiStruktur);
+          return res.json({
+            ok: true,
+            method: aiCounts.total > 0 ? 'ocr_ai' : 'empty',
+            fileName,
+            struktur: aiStruktur,
+            counts: aiCounts,
+            namaKetua: leaders.namaKetua || aiResult.namaKetua || '',
+            namaSekretaris: leaders.namaSekretaris || aiResult.namaSekretaris || '',
+            namaPembina: leaders.namaPembina || aiResult.namaPembina || '',
+            nomorSp: aiResult.nomorSp || nomorSpHint || '',
+            tanggalDitetapkan,
+            tanggalBerakhir,
+            masaKhidmat,
+          });
+        }
+      }
+
+      return res.status(422).json({
+        ok: false,
+        error: 'Isi dokumen SP tidak dapat dibaca otomatis (pastikan file PDF teks jelas atau gambar scan tajam).',
+      });
+    } catch (error: any) {
+      console.error('SP Sync Upload Error:', error);
+      return res.status(500).json({
+        ok: false,
+        error: error?.message || 'Gagal membaca berkas SP yang dikirim.',
       });
     }
   });

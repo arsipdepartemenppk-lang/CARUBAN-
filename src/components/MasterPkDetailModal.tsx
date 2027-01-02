@@ -26,6 +26,10 @@ import { collection, getDocs, query, where } from 'firebase/firestore';
 import { db } from '../firebase';
 import { cn } from '../lib/utils';
 import { authFetch } from '../utils/authFetch';
+import {
+  extractMediaIdFromUrl,
+  resolveSpBlobFromBrowserCache,
+} from '../utils/spClientCache';
 import { useFirebase } from './FirebaseProvider';
 import { useToast } from './Toast';
 import { MasterPK, pkService } from '../services/pkService';
@@ -280,8 +284,14 @@ export const MasterPkDetailModal: React.FC<MasterPkDetailModalProps> = ({
     ? pelindungPembinaCount > 0
     : openPelindung;
 
-  const spFileUrl = (activePeriode.fileSpUrl || '').trim();
-  const lampiranFileUrl = (activePeriode.fileLampiranUrl || '').trim();
+  const spFileUrl = (
+    activePeriode.fileSpUrl ||
+    pk.fileSpUrl ||
+    activePeriode.fileLampiranUrl ||
+    pk.driveFileUrl ||
+    ''
+  ).trim();
+  const lampiranFileUrl = (activePeriode.fileLampiranUrl || pk.driveFileUrl || '').trim();
   const hasSpFile = Boolean(spFileUrl);
   const hasLampiranFile = Boolean(lampiranFileUrl);
   const isLampiranDistinct = hasLampiranFile && lampiranFileUrl !== spFileUrl;
@@ -406,6 +416,63 @@ export const MasterPkDetailModal: React.FC<MasterPkDetailModalProps> = ({
         }
       }
 
+      // 1b. Fallback browser: bila server gagal mengambil URL (mis. blob:, data:, atau /tmp server tereset tapi
+      //     masih ada di cache Pratinjau SP / HTTP cache browser), ambil bytes dari browser lalu kirim via /api/drive-pk/sync-upload
+      const browserFetchCandidates = [spFileUrl, lampiranFileUrl].filter(
+        (u, idx, arr) =>
+          Boolean(u) &&
+          arr.indexOf(u) === idx &&
+          !/drive\.google\.com|docs\.google\.com/i.test(u)
+      );
+      if (!syncedStruktur && browserFetchCandidates.length > 0) {
+        for (const candidateUrl of browserFetchCandidates) {
+          try {
+            const fallbackName =
+              (activePeriode.fileName || pk.driveFileName || 'surat_pengesahan.pdf').trim();
+            const cached = await resolveSpBlobFromBrowserCache(candidateUrl, fallbackName);
+            if (!cached) continue;
+            const form = new FormData();
+            form.append('file', cached.blob, cached.fileName);
+            form.append('organisasi', pk.organisasi || '');
+            form.append('namaPk', pk.namaPk || pk.namaPK || '');
+            form.append('masaKhidmat', activePeriode.masaKhidmat || '');
+            form.append('nomorSp', activePeriode.nomorSp || '');
+            const mediaId = extractMediaIdFromUrl(candidateUrl);
+            if (mediaId) {
+              form.append('rehydrateMediaId', mediaId);
+            }
+            const upRes = await authFetch('/api/drive-pk/sync-upload', {
+              method: 'POST',
+              body: form,
+            });
+            const upData = await upRes.json().catch(() => ({}));
+            if (upRes.ok && upData?.ok && upData?.struktur) {
+              const cleaned = sanitizeGroupedStruktur(upData.struktur);
+              if (countGrouped(cleaned) > 0) {
+                syncedStruktur = cleaned;
+                syncMethod = upData.method === 'ocr_ai' ? 'ocr_ai' : 'deterministic';
+                syncedMeta = {
+                  namaKetua: upData.namaKetua || '',
+                  namaSekretaris: upData.namaSekretaris || '',
+                  namaPembina: upData.namaPembina || '',
+                  nomorSp: upData.nomorSp || '',
+                  tanggalDitetapkan: upData.tanggalDitetapkan || '',
+                  tanggalBerakhir: upData.tanggalBerakhir || '',
+                  masaKhidmat: upData.masaKhidmat || '',
+                };
+                break;
+              } else if (upData.message) {
+                serverErrorMessage = upData.message;
+              }
+            } else if (upData?.error) {
+              serverErrorMessage = upData.error;
+            }
+          } catch {
+            // lanjut ke kandidat berikutnya / fallback workspace
+          }
+        }
+      }
+
       // 2. Fallback: bila berkas SP kosong/gagal dibaca dan lembaga tertaut ke Ruang Kerja, ambil dari workspace_members
       if (!syncedStruktur && pk.workspace_id) {
         try {
@@ -434,17 +501,22 @@ export const MasterPkDetailModal: React.FC<MasterPkDetailModalProps> = ({
       }
 
       if (!syncedStruktur) {
-        showToast(
-          serverErrorMessage ||
-            'Struktur kepengurusan belum berhasil dibaca dari SP. Silakan periksa file SP atau unggah ulang melalui Edit Lembaga.',
-          'error'
-        );
+        const friendlyMsg = /File media lokal tidak ditemukan/i.test(serverErrorMessage)
+          ? 'File SP sementara di server terhapus setelah server dimulai ulang. Silakan klik "Pratinjau SP" lalu coba "Sinkronkan dari SP" lagi (otomatis memulihkan dari cache browser), atau unggah ulang file SP di tombol Edit Lembaga.'
+          : serverErrorMessage ||
+            'Struktur kepengurusan belum berhasil dibaca dari SP. Silakan periksa file SP atau unggah ulang melalui Edit Lembaga.';
+        showToast(friendlyMsg, 'error');
         return;
       }
 
       const leaders = extractBphLeadersFromGrouped(syncedStruktur);
-      const nextTglMulai = activePeriode.tanggalDitetapkan || syncedMeta.tanggalDitetapkan || '';
-      const nextTglBerakhir = activePeriode.tanggalBerakhir || syncedMeta.tanggalBerakhir || '';
+      const isFromSpFile = syncMethod === 'deterministic' || syncMethod === 'ocr_ai';
+      const nextTglMulai = isFromSpFile
+        ? syncedMeta.tanggalDitetapkan || activePeriode.tanggalDitetapkan || ''
+        : activePeriode.tanggalDitetapkan || syncedMeta.tanggalDitetapkan || '';
+      const nextTglBerakhir = isFromSpFile
+        ? syncedMeta.tanggalBerakhir || activePeriode.tanggalBerakhir || ''
+        : activePeriode.tanggalBerakhir || syncedMeta.tanggalBerakhir || '';
       const nextMasa = resolveMasaKhidmatClean(
         syncedMeta.masaKhidmat,
         activePeriode.masaKhidmat,

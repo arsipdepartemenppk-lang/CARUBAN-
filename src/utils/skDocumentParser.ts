@@ -1343,20 +1343,46 @@ export async function extractBufferForSpUpload(
     folderName?: string;
     isGoogleDoc?: boolean;
     overridePlainText?: string;
+    mimeType?: string;
   },
   customPdfExtractor?: (bytes: Uint8Array) => Promise<ExtractedDocContent>
 ): Promise<{ record: ParsedDrivePkRecord | null; isSpOnly: boolean; isScanOnly: boolean }> {
-  const lower = fileName.toLowerCase();
-  if (/\.(jpg|jpeg|png|webp)$/i.test(lower)) {
+  const lower = String(fileName || '').toLowerCase();
+  const mime = String(meta.mimeType || '').toLowerCase().split(';')[0].trim();
+  const isPdfMagic =
+    bytes.length >= 4 &&
+    bytes[0] === 0x25 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x44 &&
+    bytes[3] === 0x46;
+  const isZipMagic =
+    bytes.length >= 4 &&
+    bytes[0] === 0x50 &&
+    bytes[1] === 0x4b &&
+    bytes[2] === 0x03 &&
+    bytes[3] === 0x04;
+  const isImage =
+    mime.startsWith('image/') || /\.(jpg|jpeg|png|webp)$/i.test(lower);
+  const isDocx =
+    meta.isGoogleDoc ||
+    lower.endsWith('.docx') ||
+    mime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ||
+    (isZipMagic && !lower.endsWith('.pdf'));
+  const isDoc =
+    lower.endsWith('.doc') || mime === 'application/msword';
+  const isPdf =
+    lower.endsWith('.pdf') || mime === 'application/pdf' || isPdfMagic;
+
+  if (isImage && !isPdf && !isDocx) {
     return { record: null, isSpOnly: true, isScanOnly: true };
   }
 
   let content: ExtractedDocContent;
-  if (lower.endsWith('.docx') || meta.isGoogleDoc) {
+  if (isDocx) {
     content = await extractDocxContent(bytes);
-  } else if (lower.endsWith('.doc')) {
+  } else if (isDoc) {
     content = extractLegacyDocContent(bytes);
-  } else if (lower.endsWith('.pdf')) {
+  } else if (isPdf) {
     content = customPdfExtractor
       ? await customPdfExtractor(bytes)
       : await extractPdfContentLite(bytes);

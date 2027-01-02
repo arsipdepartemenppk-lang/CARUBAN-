@@ -3754,6 +3754,32 @@ Panduan penulisan:
           }
         );
       }),
+    restoreMissingMediaById: ({ id, buffer, filename, mimeType }) =>
+      new Promise((resolve) => {
+        const safeName = path.basename(String(filename || `${id}.pdf`)).replace(/[^a-zA-Z0-9._-]/g, '_') || `${id}.pdf`;
+        const localRel = `/uploads/${id}_${safeName}`;
+        const fullPath = path.resolve(uploadsDir, `${id}_${safeName}`);
+        db.get('SELECT id FROM media WHERE id = ?', [id], (checkErr, existing: any) => {
+          if (checkErr || existing) {
+            resolve(false);
+            return;
+          }
+          try {
+            if (fullPath.startsWith(uploadsDir + path.sep)) {
+              fs.writeFileSync(fullPath, Buffer.from(buffer));
+            }
+          } catch {
+            // blob fallback below still works
+          }
+          db.run(
+            'INSERT OR IGNORE INTO media (id, data, mimeType, filename, localPath) VALUES (?, ?, ?, ?, ?)',
+            [id, Buffer.from(buffer), mimeType || 'application/pdf', filename || safeName, localRel],
+            (err) => {
+              resolve(!err);
+            }
+          );
+        });
+      }),
     extractStrukturWithAi: async ({ bytes, mimeType, fileName, organisasi, namaPk }) => {
       if (!hasGeminiConfigured()) return null;
       if (bytes.byteLength === 0 || bytes.byteLength > 14 * 1024 * 1024) return null;

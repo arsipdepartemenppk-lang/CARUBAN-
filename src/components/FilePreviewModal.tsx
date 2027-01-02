@@ -10,6 +10,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { downloadAuthenticatedFile, triggerBlobDownload } from '../utils/safeDownload';
 import { normalizePreviewUrl } from '../utils/favoriteNavigation';
 import { hasPdfMagicHeader, isUnexpectedTextPayload } from '../utils/archivePdfLoader';
+import { rememberSpBytes } from '../utils/spClientCache';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = '/pdf.worker.min.mjs';
 
@@ -299,6 +300,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
           }
           setCachedBytes(decoded.bytes);
           setResolvedMime(decoded.mime);
+          rememberSpBytes(fileUrl, decoded.bytes, decoded.mime, fileName || 'surat_pengesahan.pdf');
           try {
             await loadPdfFromBytes(decoded.bytes);
           } catch {
@@ -355,6 +357,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
 
           setCachedBytes(bytes);
           setResolvedMime(ct || fileType || '');
+          rememberSpBytes(fileUrl, bytes, ct || fileType || 'application/pdf', fileName || 'surat_pengesahan.pdf');
 
           if (ct.startsWith('image/')) {
             const blob = new Blob([bytes], { type: ct });
@@ -404,6 +407,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
           const bytes = new Uint8Array(await res.arrayBuffer());
           if (cancelled) return;
           setCachedBytes(bytes);
+          rememberSpBytes(fileUrl, bytes, fileType || 'application/pdf', fileName || 'surat_pengesahan.pdf');
           await loadPdfFromBytes(bytes);
         } catch {
           if (!cancelled) setPdfFallbackIframe(true);
