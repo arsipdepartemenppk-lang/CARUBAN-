@@ -23,6 +23,11 @@ import { useToast } from '../components/Toast';
 import { authFetch } from '../utils/authFetch';
 import { downloadBookPdfWithFallback } from '../utils/archivePdfLoader';
 import { buildFavoriteRoute } from '../utils/favoriteNavigation';
+import {
+  getProviderLabel,
+  type AiProvider,
+  type AiProviderPreference,
+} from '../utils/aiProviderFallback';
 
 import {
   DIGITAL_BOOKS,
@@ -37,6 +42,8 @@ interface ChatMessage {
   text: string;
   sources?: { title: string; uri: string; type?: 'official' | 'web' }[];
   verified?: boolean;
+  provider?: AiProvider;
+  fallbackFrom?: AiProvider;
 }
 
 const LOCAL_SHELVES: {
@@ -91,10 +98,23 @@ const MessageBubble = React.memo(({ msg }: { msg: ChatMessage }) => (
           : 'bg-white dark:bg-zinc-900/90 text-slate-800 dark:text-zinc-100 border border-slate-200 dark:border-white/[0.06] shadow-sm dark:shadow-none rounded-bl-sm'
       )}
     >
-      {msg.role === 'ai' && msg.verified && (
-        <div className="flex items-center gap-1.5 mb-2 text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
-          <CheckCircle size={13} />
-          <span>Respon Terverifikasi Pustaka</span>
+      {msg.role === 'ai' && (msg.verified || msg.provider) && (
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-2 text-[11px] font-medium">
+          {msg.verified ? (
+            <span className="flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400">
+              <CheckCircle size={13} />
+              <span>Respon Terverifikasi Pustaka</span>
+            </span>
+          ) : (
+            <span />
+          )}
+          {msg.provider && (
+            <span className="text-[10px] text-slate-500 dark:text-zinc-400">
+              {msg.fallbackFrom
+                ? `${getProviderLabel(msg.provider)} (otomatis dari ${getProviderLabel(msg.fallbackFrom)})`
+                : getProviderLabel(msg.provider)}
+            </span>
+          )}
         </div>
       )}
 
@@ -472,6 +492,11 @@ const PerpustakaanAI: React.FC = () => {
   const [activeTab, setActiveTab] = useState<'koleksi' | 'chat'>('koleksi');
   const [selectedCategory, setSelectedCategory] = useState<'Semua' | 'Favorite' | BookCategory>('Semua');
   const [sapaanMode, setSapaanMode] = useState<SapaanMode>('Rekan/Rekanita');
+  const [preferredProvider, setPreferredProvider] = useState<AiProviderPreference>('auto');
+  const [providerAvailability, setProviderAvailability] = useState<{
+    gemini: boolean;
+    deepseek: boolean;
+  }>({ gemini: true, deepseek: false });
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
@@ -482,6 +507,25 @@ const PerpustakaanAI: React.FC = () => {
   const [loadingPublic10k, setLoadingPublic10k] = useState(true);
   const [selectedBook, setSelectedBook] = useState<DigitalBook | null>(null);
   const handledOpenBookIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    authFetch('/api/ai/providers')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!active || !data) return;
+        setProviderAvailability({
+          gemini: Boolean(data.gemini),
+          deepseek: Boolean(data.deepseek),
+        });
+      })
+      .catch(() => {
+        // Keep default availability state when offline or unauthenticated
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const scrollRef = useRef<HTMLDivElement>(null);
 
@@ -573,7 +617,7 @@ ${catalogIndex}${contextStr}`;
           reason === 'offline'
             ? 'Mode Offline aktif.'
             : reason === 'quota'
-            ? 'Kuota Gemini API sedang penuh sementara (429).'
+            ? 'Kuota layanan AI (Gemini & DeepSeek) sedang penuh sementara (429).'
             : reason === 'timeout'
             ? 'Koneksi server AI sedang lambat.'
             : 'Layanan AI online sedang tidak dapat dijangkau.';
@@ -583,7 +627,7 @@ ${catalogIndex}${contextStr}`;
         return `${prefixGreeting}Saat ini perangkat sedang **Offline**, ${sapaanMode}. Tanya jawab AI online membutuhkan koneksi internet, namun seluruh koleksi buku lokal dan dokumen yang sudah diunduh di tab **Koleksi Literatur** tetap dapat dibaca langsung.`;
       }
       if (reason === 'quota') {
-        return `${prefixGreeting}Mohon maaf ${sapaanMode}, kuota layanan Gemini API sedang penuh sementara (429). Silakan telusuri referensi resmi pada tab **Koleksi Literatur** atau periksa konfigurasi API key.`;
+        return `${prefixGreeting}Mohon maaf ${sapaanMode}, kuota layanan AI (Gemini maupun DeepSeek cadangan) sedang penuh sementara (429). Silakan telusuri referensi resmi pada tab **Koleksi Literatur** atau periksa konfigurasi API key.`;
       }
       return `${prefixGreeting}Maaf ${sapaanMode}, Rekan AI belum menerima respons cepat dari server. Silakan coba kirim ulang pertanyaan yang lebih singkat atau telusuri buku langsung di tab **Koleksi Literatur**.`;
     };
@@ -591,7 +635,8 @@ ${catalogIndex}${contextStr}`;
     const applyAiAnswer = (
       text: string,
       sourcesList: { title: string; uri: string; type?: 'official' | 'web' }[],
-      verified: boolean
+      verified: boolean,
+      meta?: { provider?: AiProvider; fallbackFrom?: AiProvider }
     ) => {
       setMessages((prev) => {
         const copy = [...prev];
@@ -599,6 +644,8 @@ ${catalogIndex}${contextStr}`;
         last.text = text;
         if (sourcesList.length > 0) last.sources = sourcesList;
         last.verified = verified;
+        if (meta?.provider) last.provider = meta.provider;
+        if (meta?.fallbackFrom) last.fallbackFrom = meta.fallbackFrom;
         copy[copy.length - 1] = last;
         return copy;
       });
@@ -612,7 +659,7 @@ ${catalogIndex}${contextStr}`;
 
     const requestNonStreamFallback = async (): Promise<boolean> => {
       const chatController = new AbortController();
-      const chatTimer = window.setTimeout(() => chatController.abort(), 14000);
+      const chatTimer = window.setTimeout(() => chatController.abort(), 22000);
       try {
         const chatRes = await authFetch('/api/gemini/chat', {
           method: 'POST',
@@ -624,6 +671,7 @@ ${catalogIndex}${contextStr}`;
             systemInstruction,
             model: 'gemini-helium',
             useSearchGrounding: false,
+            preferredProvider,
           }),
         });
         window.clearTimeout(chatTimer);
@@ -646,7 +694,12 @@ ${catalogIndex}${contextStr}`;
             }
           });
         }
-        applyAiAnswer(textResult, sources, internalSources.length > 0);
+        const providerMeta: { provider?: AiProvider; fallbackFrom?: AiProvider } = {};
+        if (data.provider === 'gemini' || data.provider === 'deepseek') providerMeta.provider = data.provider;
+        if (data.fallbackFrom === 'gemini' || data.fallbackFrom === 'deepseek') {
+          providerMeta.fallbackFrom = data.fallbackFrom;
+        }
+        applyAiAnswer(textResult, sources, internalSources.length > 0, providerMeta);
         return true;
       } catch {
         window.clearTimeout(chatTimer);
@@ -660,7 +713,7 @@ ${catalogIndex}${contextStr}`;
       if (!firstByteReceived) {
         streamController.abort();
       }
-    }, 12500);
+    }, 20000);
 
     try {
       const response = await authFetch('/api/gemini/stream', {
@@ -673,6 +726,7 @@ ${catalogIndex}${contextStr}`;
           systemInstruction,
           model: 'gemini-4-hydrogen',
           useSearchGrounding: needsWebGrounding,
+          preferredProvider,
         }),
       });
       window.clearTimeout(connectTimer);
@@ -693,6 +747,8 @@ ${catalogIndex}${contextStr}`;
       const reader = response.body.getReader();
       const decoder = new TextDecoder('utf-8');
       let fullText = '';
+      let activeProvider: AiProvider | undefined;
+      let fallbackFrom: AiProvider | undefined;
       const sources: { title: string; uri: string; type?: 'official' | 'web' }[] = [...internalSources];
       let buffer = '';
 
@@ -726,6 +782,12 @@ ${catalogIndex}${contextStr}`;
             if (parsed.text) {
               fullText += parsed.text;
             }
+            if (parsed.provider === 'gemini' || parsed.provider === 'deepseek') {
+              activeProvider = parsed.provider;
+            }
+            if (parsed.fallbackFrom === 'gemini' || parsed.fallbackFrom === 'deepseek') {
+              fallbackFrom = parsed.fallbackFrom;
+            }
             if (parsed.grounding && Array.isArray(parsed.grounding)) {
               parsed.grounding.forEach((c: any) => {
                 if (c.web?.uri && c.web?.title && !sources.find((s) => s.uri === c.web.uri)) {
@@ -737,7 +799,8 @@ ${catalogIndex}${contextStr}`;
             applyAiAnswer(
               fullText,
               [...sources],
-              internalSources.length > 0 || fullText.toLowerCase().includes('berdasarkan pedoman')
+              internalSources.length > 0 || fullText.toLowerCase().includes('berdasarkan pedoman'),
+              { provider: activeProvider, fallbackFrom }
             );
           } catch {
             // Ignore partial chunk JSON parse error
@@ -1201,7 +1264,29 @@ ${catalogIndex}${contextStr}`;
                   Ahli konstitusi PD/PRT, PO, administrasi surat IPNU–IPPNU, serta rujukan ilmiah.
                 </p>
               </div>
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <select
+                  aria-label="Pilih mesin AI"
+                  value={preferredProvider}
+                  onChange={(e) => setPreferredProvider(e.target.value as AiProviderPreference)}
+                  title={
+                    providerAvailability.deepseek
+                      ? 'Auto berpindah otomatis antara Gemini dan DeepSeek jika kuota habis atau gangguan'
+                      : 'DeepSeek cadangan belum aktif (tambahkan DEEPSEEK_API_KEY di Settings > Secrets)'
+                  }
+                  className="px-2.5 py-1.5 rounded-lg bg-slate-200/75 dark:bg-zinc-900 border border-slate-200 dark:border-white/[0.06] text-[11px] font-medium text-slate-700 dark:text-zinc-200 focus:outline-none focus:border-emerald-500/50 cursor-pointer"
+                >
+                  <option value="auto">
+                    {providerAvailability.deepseek ? 'Auto (Gemini ↔ DeepSeek)' : 'Auto (Gemini)'}
+                  </option>
+                  <option value="gemini" disabled={!providerAvailability.gemini}>
+                    Gemini
+                  </option>
+                  <option value="deepseek" disabled={!providerAvailability.deepseek}>
+                    {providerAvailability.deepseek ? 'DeepSeek' : 'DeepSeek (belum aktif)'}
+                  </option>
+                </select>
+
                 <div
                   role="group"
                   aria-label="Pilih sapaan"

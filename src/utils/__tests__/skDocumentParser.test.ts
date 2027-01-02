@@ -4,9 +4,11 @@ import {
   DEFAULT_PK_DRIVE_FOLDER_ID,
   extractBufferForSpUpload,
   extractCleanDriveFolderId,
+  findSusunanStartLineIndex,
   parseDriveFolderEntriesHtml,
   parseSkTextToRecord,
   parseSpUploadContent,
+  parseStrukturFromContent,
   selectUniqueSkFiles,
 } from '../skDocumentParser';
 
@@ -148,5 +150,91 @@ berlaku mulai tanggal 10 Mei 2025 sampai dengan tanggal 10 Mei 2026
     expect(imgRes.isScanOnly).toBe(true);
     expect(imgRes.isSpOnly).toBe(true);
     expect(imgRes.record).toBeNull();
+  });
+
+  it('keeps extracting BPH, Departemen, and Lembaga across multi-page SP PDFs with repeated Kop Surat headers', () => {
+    const lines = [
+      'PIMPINAN CABANG',
+      'IKATAN PELAJAR PUTRI NAHDLATUL ULAMA',
+      'KABUPATEN CIREBON',
+      'SURAT PENGESAHAN',
+      'Nomor : 014/PC/SP/XIX/7455/VI/2026',
+      'Lampiran : 1 (satu) berkas',
+      'PC IPPNU Kabupaten Cirebon mengesahkan susunan pengurus',
+      'Pimpinan Komisariat IPPNU MAN 3 Cirebon Astanajapura Kecamatan Astanajapura',
+      'Masa Khidmat 2026-2027',
+      // Page 2 starts with repeated Kop Surat!
+      'PIMPINAN CABANG',
+      'IKATAN PELAJAR PUTRI NAHDLATUL ULAMA',
+      'KABUPATEN CIREBON',
+      'Sekretariat : Jl. Dewi Sartika No. 8 Kelurahan Sumber Kab. Cirebon Kode Pos 45611',
+      'Lampiran Nomor SP : 014/PC/SP/XIX/7455/VI/2026',
+      'SUSUNAN KEPENGURUSAN PIMPINAN KOMISARIAT',
+      'MAN 3 CIREBON ASTANAJAPURA',
+      'MASA KHIDMAT 2026-2027',
+      'BADAN PENGURUS HARIAN',
+      'Ketua | : | Nur Hikmah',
+      'Wakil Ketua I | : | Siti Aminah',
+      'Sekretaris | : | Dewi Lestari',
+      'Bendahara | : | Rahmawati',
+      // Page 3 repeats Kop Surat again!
+      'PIMPINAN CABANG',
+      'IKATAN PELAJAR PUTRI NAHDLATUL ULAMA',
+      'KABUPATEN CIREBON',
+      'DEPARTEMEN-DEPARTEMEN',
+      'Departemen Organisasi',
+      'Koordinator : Intan Permata',
+      'Anggota : Nadia Putri',
+      'LEMBAGA-LEMBAGA',
+      'Lembaga Korps Pelajar Putri (KPP)',
+      'Komandan : Aulia Rahma',
+      'Ditetapkan di Cirebon',
+      'Pada tanggal 10 Juni 2026',
+      'PC IPPNU Kabupaten Cirebon',
+      'Tembusan : Arsip',
+    ];
+
+    const startIdx = findSusunanStartLineIndex(lines);
+    expect(startIdx).toBeGreaterThan(-1);
+    expect(lines[startIdx]).toMatch(/SUSUNAN KEPENGURUSAN/i);
+
+    const record = parseSkTextToRecord(
+      {
+        plainText: lines.map((l) => l.replace(/\s*\|\s*/g, ' ')).join('\n'),
+        lampiranRows: [],
+        lampiranTailLines: lines.slice(startIdx),
+      },
+      {
+        driveFileId: 'sp-man3',
+        driveFileName: '014 SP PK MAN 3 CIREBON ASTANAJAPURA KAB. CIREBON.pdf',
+        driveFileUrl: '/api/media/sp-man3',
+      }
+    );
+
+    expect(record).not.toBeNull();
+    expect(record!.organisasi).toBe('IPPNU');
+    expect(record!.zona).toBe('Zona 5');
+    expect(record!.pacInduk).toBe('PAC IPPNU Kec. Astanajapura');
+    expect(record!.namaKetua).toBe('Nur Hikmah');
+    expect(record!.namaSekretaris).toBe('Dewi Lestari');
+    expect(record!.strukturKepengurusan.length).toBeGreaterThanOrEqual(7);
+  });
+
+  it('parses 3-column DOCX table rows (No | Jabatan | Nama) and skips colon-only columns', () => {
+    const struktur = parseStrukturFromContent({
+      plainText: 'SUSUNAN PENGURUS',
+      lampiranRows: [
+        { cells: [['No'], ['Jabatan'], ['Nama Lengkap']] },
+        { cells: [['1'], ['Ketua'], [':'], ['Ahmad Fauzi']] },
+        { cells: [['2.'], ['Sekretaris'], ['Bagus Pratama']] },
+        { cells: [['3'], ['Bendahara'], [':'], ['Ilham Akbar']] },
+      ],
+      lampiranTailLines: [],
+    });
+
+    expect(struktur).toHaveLength(3);
+    expect(struktur[0]).toMatchObject({ jabatan: 'Ketua', nama: 'Ahmad Fauzi' });
+    expect(struktur[1]).toMatchObject({ jabatan: 'Sekretaris', nama: 'Bagus Pratama' });
+    expect(struktur[2]).toMatchObject({ jabatan: 'Bendahara', nama: 'Ilham Akbar' });
   });
 });

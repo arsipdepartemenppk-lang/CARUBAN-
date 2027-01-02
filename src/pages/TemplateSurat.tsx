@@ -2577,7 +2577,7 @@ export const TemplateSurat: React.FC = () => {
                       </p>
                     );
                   }
-                  return <p key={lIdx}>{tLine}</p>;
+                  return <p key={lIdx} className="text-justify leading-relaxed">{tLine}</p>;
                 })}
               </div>
             );
@@ -2658,7 +2658,7 @@ export const TemplateSurat: React.FC = () => {
                         {entry.label}
                       </span>
                       <span className="mr-2 font-medium text-gray-800">:</span>
-                      <span className="flex-1 font-semibold text-gray-900 leading-snug whitespace-pre-line">
+                      <span className="flex-1 font-semibold text-gray-900 leading-snug whitespace-pre-line text-justify">
                         {entry.val}
                       </span>
                     </div>
@@ -2675,6 +2675,129 @@ export const TemplateSurat: React.FC = () => {
             </p>
           );
         })}
+      </div>
+    );
+  };
+
+  // Shared official letterhead (Kop Surat) reused on page 1 and every added attachment sheet
+  const renderOfficialKop = () => {
+    if (selectedOrgChoice === 'IPNU') {
+      return (
+        <div className="pb-2">
+          <div className="flex items-center justify-between gap-4">
+            <div className="w-[106px] h-[106px] shrink-0 flex items-center justify-center">
+              <img
+                src={LOGO_IPNU}
+                alt="Logo Resmi IPNU"
+                className="w-full h-full object-contain filter drop-shadow-sm"
+              />
+            </div>
+            <div className="flex-1 text-right">
+              {isPanitiaMode && (
+                <h2 className="text-[14px] font-bold tracking-wider text-[#006633] uppercase font-sans mb-0.5">
+                  PANITIA PELAKSANA {namaAcaraPanitia ? namaAcaraPanitia.toUpperCase() : agendaSurat ? agendaSurat.toUpperCase() : 'KEGIATAN'}
+                </h2>
+              )}
+              <h2 className="text-[14.5px] font-bold tracking-wider text-[#006633] uppercase font-sans">
+                {tingkatPimpinan}
+              </h2>
+              <h1 className="text-[18.5px] font-bold tracking-tight text-[#006633] uppercase font-sans leading-tight my-0.5">
+                IKATAN PELAJAR NAHDLATUL ULAMA
+              </h1>
+              <h3 className="text-[14.5px] font-bold tracking-wider text-[#006633] uppercase font-sans">
+                {namaWilayah}
+              </h3>
+              {renderKopContactStack('font-sans')}
+            </div>
+          </div>
+          <div className="w-full mt-2">
+            <div className="h-[2.5px] bg-[#006633] w-full"></div>
+            <div className="h-[0.9px] bg-[#006633] w-full mt-[1.5px]"></div>
+          </div>
+        </div>
+      );
+    }
+
+    if (selectedOrgChoice === 'IPPNU') {
+      return (
+        <div className="pb-2">
+          <div className="flex items-center justify-between gap-4">
+            <div className="w-[106px] h-[106px] shrink-0 flex items-center justify-center">
+              <img
+                src={LOGO_IPPNU}
+                alt="Logo Resmi IPPNU"
+                className="w-full h-full object-contain filter drop-shadow-sm"
+              />
+            </div>
+            <div className="flex-1 text-right font-serif">
+              {isPanitiaMode && (
+                <h2 className="text-[14px] font-bold tracking-wider text-[#00592e] uppercase font-serif mb-0.5">
+                  PANITIA PELAKSANA {namaAcaraPanitia ? namaAcaraPanitia.toUpperCase() : agendaSurat ? agendaSurat.toUpperCase() : 'KEGIATAN'}
+                </h2>
+              )}
+              <h2 className="text-[14.5px] font-bold tracking-wider text-[#00592e] uppercase font-serif">
+                {tingkatPimpinan}
+              </h2>
+              <h1 className="text-[18.5px] font-bold tracking-tight text-[#00592e] uppercase font-serif leading-tight my-0.5">
+                IKATAN PELAJAR PUTRI NAHDLATUL ULAMA
+              </h1>
+              <h3 className="text-[14.5px] font-bold tracking-wider text-[#00592e] uppercase font-serif">
+                {namaWilayah}
+              </h3>
+              {renderKopContactStack('font-serif')}
+            </div>
+          </div>
+          <div className="w-full mt-2">
+            <div className="h-[2.5px] bg-[#00592e] w-full"></div>
+            <div className="h-[0.9px] bg-[#00592e] w-full mt-[1.5px]"></div>
+          </div>
+        </div>
+      );
+    }
+
+    return (
+      <div className="pb-2">
+        <div className="flex items-center justify-between gap-4">
+          <div className="flex items-center gap-1.5 shrink-0">
+            <div className="w-[91px] h-[91px] flex items-center justify-center">
+              <img
+                src={LOGO_IPNU}
+                alt="Logo Resmi IPNU"
+                className="w-full h-full object-contain filter drop-shadow-sm"
+              />
+            </div>
+            <div className="w-[91px] h-[91px] flex items-center justify-center">
+              <img
+                src={LOGO_IPPNU}
+                alt="Logo Resmi IPPNU"
+                className="w-full h-full object-contain filter drop-shadow-sm"
+              />
+            </div>
+          </div>
+
+          <div className="flex-1 text-right">
+            {isPanitiaMode && (
+              <h2 className="text-[14px] font-bold tracking-wider text-[#006633] uppercase font-sans mb-0.5">
+                PANITIA PELAKSANA {namaAcaraPanitia ? namaAcaraPanitia.toUpperCase() : agendaSurat ? agendaSurat.toUpperCase() : 'KEGIATAN'}
+              </h2>
+            )}
+            <h2 className="text-[14.5px] font-bold tracking-wider text-[#006633] uppercase font-sans">
+              {tingkatPimpinan}
+            </h2>
+            <h1 className="text-[16.5px] font-bold tracking-tight text-[#006633] uppercase font-sans leading-tight my-0.5">
+              IKATAN PELAJAR NAHDLATUL ULAMA<br />
+              IKATAN PELAJAR PUTRI NAHDLATUL ULAMA
+            </h1>
+            <h3 className="text-[14.5px] font-bold tracking-wider text-[#006633] uppercase font-sans">
+              {namaWilayah}
+            </h3>
+            {renderKopContactStack('font-sans')}
+          </div>
+        </div>
+        <div className="w-full mt-2">
+          <div className="h-[2.5px] bg-[#006633] w-full"></div>
+          <div className="h-[0.9px] bg-[#006633] w-full mt-[1.5px]"></div>
+        </div>
       </div>
     );
   };
@@ -5100,121 +5223,7 @@ export const TemplateSurat: React.FC = () => {
 
                   <div className="w-full space-y-5">
                     {/* 1. KOP SURAT RESMI */}
-                    {selectedOrgChoice === 'IPNU' && (
-                      <div className="pb-2">
-                        <div className="flex items-center justify-between gap-4">
-                          <div className="w-[106px] h-[106px] shrink-0 flex items-center justify-center">
-                            <img 
-                              src={LOGO_IPNU} 
-                              alt="Logo Resmi IPNU" 
-                              className="w-full h-full object-contain filter drop-shadow-sm"
-                            />
-                          </div>
-                          <div className="flex-1 text-right">
-                            {isPanitiaMode && (
-                              <h2 className="text-[14px] font-bold tracking-wider text-[#006633] uppercase font-sans mb-0.5">
-                                PANITIA PELAKSANA {namaAcaraPanitia ? namaAcaraPanitia.toUpperCase() : agendaSurat ? agendaSurat.toUpperCase() : 'KEGIATAN'}
-                              </h2>
-                            )}
-                            <h2 className="text-[14.5px] font-bold tracking-wider text-[#006633] uppercase font-sans">
-                              {tingkatPimpinan}
-                            </h2>
-                            <h1 className="text-[18.5px] font-bold tracking-tight text-[#006633] uppercase font-sans leading-tight my-0.5">
-                              IKATAN PELAJAR NAHDLATUL ULAMA
-                            </h1>
-                            <h3 className="text-[14.5px] font-bold tracking-wider text-[#006633] uppercase font-sans">
-                              {namaWilayah}
-                            </h3>
-                            {renderKopContactStack('font-sans')}
-                          </div>
-                        </div>
-                        <div className="w-full mt-2">
-                          <div className="h-[2.5px] bg-[#006633] w-full"></div>
-                          <div className="h-[0.9px] bg-[#006633] w-full mt-[1.5px]"></div>
-                        </div>
-                      </div>
-                    )}
-
-                    {selectedOrgChoice === 'IPPNU' && (
-                      <div className="pb-2">
-                        <div className="flex items-center justify-between gap-4">
-                          <div className="w-[106px] h-[106px] shrink-0 flex items-center justify-center">
-                            <img 
-                              src={LOGO_IPPNU} 
-                              alt="Logo Resmi IPPNU" 
-                              className="w-full h-full object-contain filter drop-shadow-sm"
-                            />
-                          </div>
-                          <div className="flex-1 text-right font-serif">
-                            {isPanitiaMode && (
-                              <h2 className="text-[14px] font-bold tracking-wider text-[#00592e] uppercase font-serif mb-0.5">
-                                PANITIA PELAKSANA {namaAcaraPanitia ? namaAcaraPanitia.toUpperCase() : agendaSurat ? agendaSurat.toUpperCase() : 'KEGIATAN'}
-                              </h2>
-                            )}
-                            <h2 className="text-[14.5px] font-bold tracking-wider text-[#00592e] uppercase font-serif">
-                              {tingkatPimpinan}
-                            </h2>
-                            <h1 className="text-[18.5px] font-bold tracking-tight text-[#00592e] uppercase font-serif leading-tight my-0.5">
-                              IKATAN PELAJAR PUTRI NAHDLATUL ULAMA
-                            </h1>
-                            <h3 className="text-[14.5px] font-bold tracking-wider text-[#00592e] uppercase font-serif">
-                              {namaWilayah}
-                            </h3>
-                            {renderKopContactStack('font-serif')}
-                          </div>
-                        </div>
-                        <div className="w-full mt-2">
-                          <div className="h-[2.5px] bg-[#00592e] w-full"></div>
-                          <div className="h-[0.9px] bg-[#00592e] w-full mt-[1.5px]"></div>
-                        </div>
-                      </div>
-                    )}
-
-                    {selectedOrgChoice === 'BERSAMA' && (
-                      <div className="pb-2">
-                        <div className="flex items-center justify-between gap-4">
-                          <div className="flex items-center gap-1.5 shrink-0">
-                            <div className="w-[91px] h-[91px] flex items-center justify-center">
-                              <img 
-                                src={LOGO_IPNU} 
-                                alt="Logo Resmi IPNU" 
-                                className="w-full h-full object-contain filter drop-shadow-sm"
-                              />
-                            </div>
-                            <div className="w-[91px] h-[91px] flex items-center justify-center">
-                              <img 
-                                src={LOGO_IPPNU} 
-                                alt="Logo Resmi IPPNU" 
-                                className="w-full h-full object-contain filter drop-shadow-sm"
-                              />
-                            </div>
-                          </div>
-
-                          <div className="flex-1 text-right">
-                            {isPanitiaMode && (
-                              <h2 className="text-[14px] font-bold tracking-wider text-[#006633] uppercase font-sans mb-0.5">
-                                PANITIA PELAKSANA {namaAcaraPanitia ? namaAcaraPanitia.toUpperCase() : agendaSurat ? agendaSurat.toUpperCase() : 'KEGIATAN'}
-                              </h2>
-                            )}
-                            <h2 className="text-[14.5px] font-bold tracking-wider text-[#006633] uppercase font-sans">
-                              {tingkatPimpinan}
-                            </h2>
-                            <h1 className="text-[16.5px] font-bold tracking-tight text-[#006633] uppercase font-sans leading-tight my-0.5">
-                              IKATAN PELAJAR NAHDLATUL ULAMA<br />
-                              IKATAN PELAJAR PUTRI NAHDLATUL ULAMA
-                            </h1>
-                            <h3 className="text-[14.5px] font-bold tracking-wider text-[#006633] uppercase font-sans">
-                              {namaWilayah}
-                            </h3>
-                            {renderKopContactStack('font-sans')}
-                          </div>
-                        </div>
-                        <div className="w-full mt-2">
-                          <div className="h-[2.5px] bg-[#006633] w-full"></div>
-                          <div className="h-[0.9px] bg-[#006633] w-full mt-[1.5px]"></div>
-                        </div>
-                      </div>
-                    )}
+                    {renderOfficialKop()}
 
                 {/* 2. BODY KONTEN SURAT RESMI */}
                 <div className="pt-2">
@@ -5605,6 +5614,8 @@ export const TemplateSurat: React.FC = () => {
                         sheetFontClass
                       )}
                     >
+                      {renderOfficialKop()}
+
                       <div className="flex justify-end">
                         <div className="w-full max-w-[330px] text-[11px] leading-snug space-y-0.5 border-b border-gray-400 pb-2">
                           <p className="font-bold uppercase tracking-wide">LAMPIRAN {roman}</p>

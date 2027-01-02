@@ -171,10 +171,11 @@ const doesPkMatchFilters = (
     struktur.some(
       (s) => s.nama.toLowerCase().includes(term) || s.jabatan.toLowerCase().includes(term)
     );
+  const normalizedSelectedBanom = String(filters.selectedBanom || '').trim().toUpperCase();
   const matchBanom =
-    !filters.selectedBanom ||
-    filters.selectedBanom === 'Semua' ||
-    p.organisasi === filters.selectedBanom;
+    !normalizedSelectedBanom ||
+    normalizedSelectedBanom === 'SEMUA' ||
+    String(p.organisasi || '').trim().toUpperCase() === normalizedSelectedBanom;
   const matchZona = filters.selectedZona === 'Semua' || p.zona === filters.selectedZona;
   const matchKecamatan =
     filters.selectedKecamatan === 'Semua' ||
@@ -475,6 +476,23 @@ export const DataMasterPK: React.FC = () => {
           const nextStart = parsed.tgl_mulai_sk || prev.tgl_mulai_sk;
           const nextMasaKhidmat = parsed.masaKhidmat || prev.masaKhidmat;
 
+          const nextOrg: 'IPNU' | 'IPPNU' =
+            parsed.organisasi || prev.organisasi || 'IPNU';
+          const nextKec =
+            parsed.kecamatan && parsed.kecamatan !== 'Kab. Cirebon'
+              ? parsed.kecamatan
+              : prev.kecamatan;
+          const nextZones = nextOrg === 'IPPNU' ? IPPNU_ZONES : IPNU_ZONES;
+          const matchedZone = nextKec
+            ? nextZones.find((z) =>
+                z.kecamatan.some(
+                  (k) => k.toLowerCase() === String(nextKec).trim().toLowerCase()
+                )
+              )
+            : undefined;
+          const nextPacInduk =
+            formatPacInduk(nextKec, nextOrg) || parsed.pacInduk || prev.pacInduk;
+
           return {
             ...prev,
             namaPK: nextNamaPk,
@@ -483,13 +501,11 @@ export const DataMasterPK: React.FC = () => {
               prev.jenisLembaga ||
               inferJenisLembaga(nextNamaPk),
             statusArsipTerakhir: 'SK Lengkap',
-            organisasi: parsed.organisasi || prev.organisasi,
-            kecamatan:
-              parsed.kecamatan && parsed.kecamatan !== 'Kab. Cirebon'
-                ? parsed.kecamatan
-                : prev.kecamatan,
-            zona: parsed.zona || prev.zona,
-            koorzon: parsed.koorzon || prev.koorzon,
+            organisasi: nextOrg,
+            kecamatan: nextKec,
+            pacInduk: nextPacInduk,
+            zona: matchedZone?.zona || parsed.zona || prev.zona,
+            koorzon: matchedZone?.koorzon || parsed.koorzon || prev.koorzon,
             namaKetua: parsed.namaKetua || prev.namaKetua,
             namaSekretaris: parsed.namaSekretaris || prev.namaSekretaris,
             namaPembina: parsed.namaPembina || prev.namaPembina,
@@ -698,6 +714,49 @@ export const DataMasterPK: React.FC = () => {
     };
   }, [role]);
 
+  // When any filter/search is active while pagination has only loaded the first page,
+  // load the full Master PK directory so records (e.g. IPPNU past doc #50) are never hidden.
+  useEffect(() => {
+    const hasActiveFilter =
+      selectedBanom !== 'Semua' ||
+      selectedZona !== 'Semua' ||
+      selectedKecamatan !== 'Semua' ||
+      selectedStatus !== 'Semua' ||
+      selectedKelengkapan !== 'Semua' ||
+      searchTerm.trim().length > 0;
+    if (!hasActiveFilter || !hasMore || loading || loadingMore) return;
+
+    let cancelled = false;
+    setLoadingMore(true);
+    getDocs(pkService.getPKsBaseQuery())
+      .then((snap) => {
+        if (cancelled) return;
+        const allItems = snap.docs.map((d) => pkService.mapDoc(d.id, d.data()));
+        setPks(allItems);
+        setLastDoc(snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null);
+        setHasMore(false);
+      })
+      .catch((err) => {
+        console.warn('Could not load full Master PK directory for filtering:', err);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingMore(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    selectedBanom,
+    selectedZona,
+    selectedKecamatan,
+    selectedStatus,
+    selectedKelengkapan,
+    searchTerm,
+    hasMore,
+    loading,
+  ]);
+
   useEffect(() => {
     if (chartView !== 'zona' || members.length > 0 || !isPKOrAbove(role)) return;
     let cancelled = false;
@@ -902,6 +961,7 @@ export const DataMasterPK: React.FC = () => {
       status: resolveEffectivePkStatus(pk),
       organisasi: pk.organisasi || 'IPNU',
       kecamatan: pk.kecamatan || '',
+      pacInduk: pk.pacInduk || formatPacInduk(pk.kecamatan, pk.organisasi || 'IPNU'),
       namaKetua: pk.namaKetua || '',
       namaSekretaris: pk.namaSekretaris || '',
       namaPembina: pk.namaPembina || '',
@@ -946,6 +1006,7 @@ export const DataMasterPK: React.FC = () => {
         ...prev,
         kecamatan,
         organisasi,
+        pacInduk: formatPacInduk(kecamatan, organisasi),
         zona: foundZone ? foundZone.zona : (prev.zona || 'Zona 1'),
         koorzon: foundZone ? foundZone.koorzon : (prev.koorzon || 'Koorzon 1'),
         ...(shouldUpdateCoords && kecamatan ? { lat: nextKecCoords.lat, lng: nextKecCoords.lng } : {}),
@@ -1608,6 +1669,9 @@ export const DataMasterPK: React.FC = () => {
                 setSelectedZona('Semua');
               }
               setChartZonaBanom(next === 'IPPNU' ? 'IPPNU' : 'IPNU');
+              if (next === 'IPPNU' || next === 'IPNU') {
+                setZonaPanelBanom(next);
+              }
             }}
             aria-label="Filter Banom"
             className="h-9 bg-[var(--bg-card)] border border-[var(--border-main)] rounded-xl px-2.5 text-xs font-semibold text-[var(--text-main)] focus:outline-none focus:border-teal-500 cursor-pointer"

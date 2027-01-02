@@ -57,6 +57,16 @@ import {
   type GeocodeCandidateQuery,
   type GeocodePlaceResult,
 } from './src/utils/geocodeHelpers';
+import {
+  extractDeepSeekDeltaText,
+  isAiQuotaOrBalanceError,
+  normalizeChatHistoryForDeepSeek,
+  resolveProviderOrder,
+  resolveProviderPreference,
+  sanitizeDeepSeekModel,
+  shouldFallbackToBackupProvider,
+  type AiProvider,
+} from './src/utils/aiProviderFallback';
 
 // Configure Cloudinary
 const hasCloudinaryConfig = Boolean(
@@ -1643,8 +1653,21 @@ async function startServer() {
   });
 
   // --- Server-Side Gemini API Routes (Authenticated) ---
+  const getGeminiApiKey = () => (process.env.GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEY || '').trim();
+  const hasGeminiConfigured = () => {
+    const key = getGeminiApiKey();
+    return Boolean(key && key !== 'MY_GEMINI_API_KEY');
+  };
+
+  const getDeepSeekApiKey = () => (process.env.DEEPSEEK_API_KEY || '').trim();
+  const hasDeepSeekConfigured = () => {
+    const key = getDeepSeekApiKey();
+    return Boolean(key && key !== 'MY_DEEPSEEK_API_KEY');
+  };
+  const getDeepSeekModel = () => sanitizeDeepSeekModel(process.env.DEEPSEEK_MODEL);
+
   const getAIClient = () => {
-    const apiKey = (process.env.GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEY || '').trim();
+    const apiKey = getGeminiApiKey();
     if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
       const err: any = new Error('GEMINI_API_KEY belum dikonfigurasi. Silakan atur API key di panel Settings > Secrets.');
       err.status = 503;
@@ -1661,10 +1684,230 @@ async function startServer() {
     });
   };
 
+  const callDeepSeekChat = async (
+    message: string,
+    history: unknown,
+    systemInstruction: string
+  ): Promise<string> => {
+    const apiKey = getDeepSeekApiKey();
+    if (!apiKey || apiKey === 'MY_DEEPSEEK_API_KEY') {
+      const err: any = new Error('DEEPSEEK_API_KEY belum dikonfigurasi di Settings > Secrets.');
+      err.status = 503;
+      err.code = 'MISSING_DEEPSEEK_API_KEY';
+      throw err;
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 18000);
+    try {
+      const response = await fetch('https://api.deepseek.com/chat/completions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${apiKey}`,
+        },
+        signal: controller.signal,
+        body: JSON.stringify({
+          model: getDeepSeekModel(),
+          messages: normalizeChatHistoryForDeepSeek(systemInstruction, history, message),
+          stream: false,
+          temperature: 0.4,
+        }),
+      });
+
+      if (!response.ok) {
+        let errorMsg = `DeepSeek API error (${response.status})`;
+        try {
+          const errBody: any = await response.json();
+          if (errBody?.error?.message) {
+            errorMsg = String(errBody.error.message).slice(0, 300);
+          }
+        } catch {
+          // ignore non-JSON error body
+        }
+        const err: any = new Error(errorMsg);
+        err.status = response.status;
+        throw err;
+      }
+
+      const data: any = await response.json();
+      const text = String(data?.choices?.[0]?.message?.content || '').trim();
+      if (!text) {
+        const err: any = new Error('Respons DeepSeek kosong.');
+        err.status = 502;
+        err.code = 'EMPTY_STREAM';
+        throw err;
+      }
+      return text;
+    } catch (err: any) {
+      if (err?.name === 'AbortError') {
+        const timeoutErr: any = new Error('Respons DeepSeek melebihi batas waktu.');
+        timeoutErr.status = 504;
+        timeoutErr.code = 'AI_TIMEOUT';
+        throw timeoutErr;
+      }
+      throw err;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  const openDeepSeekStream = async (
+    message: string,
+    history: unknown,
+    systemInstruction: string,
+    signal?: AbortSignal
+  ): Promise<{ firstText: string; readRemaining: (onDelta: (delta: string) => void, isClosed: () => boolean) => Promise<void> }> => {
+    const apiKey = getDeepSeekApiKey();
+    if (!apiKey || apiKey === 'MY_DEEPSEEK_API_KEY') {
+      const err: any = new Error('DEEPSEEK_API_KEY belum dikonfigurasi di Settings > Secrets.');
+      err.status = 503;
+      err.code = 'MISSING_DEEPSEEK_API_KEY';
+      throw err;
+    }
+
+    const controller = new AbortController();
+    let connectTimedOut = false;
+    const connectTimer = setTimeout(() => {
+      connectTimedOut = true;
+      controller.abort();
+    }, 14000);
+    const onParentAbort = () => controller.abort();
+    if (signal) {
+      if (signal.aborted) controller.abort();
+      else signal.addEventListener('abort', onParentAbort, { once: true });
+    }
+
+    const cleanup = () => {
+      clearTimeout(connectTimer);
+      if (signal) signal.removeEventListener('abort', onParentAbort);
+    };
+
+    try {
+      const response = await fetch('https://api.deepseek.com/chat/completions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${apiKey}`,
+        },
+        signal: controller.signal,
+        body: JSON.stringify({
+          model: getDeepSeekModel(),
+          messages: normalizeChatHistoryForDeepSeek(systemInstruction, history, message),
+          stream: true,
+          temperature: 0.4,
+        }),
+      });
+
+      if (!response.ok || !response.body) {
+        let errorMsg = `DeepSeek API stream error (${response.status})`;
+        try {
+          const errBody: any = await response.json();
+          if (errBody?.error?.message) {
+            errorMsg = String(errBody.error.message).slice(0, 300);
+          }
+        } catch {
+          // ignore non-JSON error body
+        }
+        const err: any = new Error(errorMsg);
+        err.status = response.status || 502;
+        throw err;
+      }
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder('utf-8');
+      let buffer = '';
+      let streamDone = false;
+
+      const drainBufferLines = (emit: (delta: string) => void) => {
+        const lines = buffer.split('\n');
+        buffer = lines.pop() || '';
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (!trimmed.startsWith('data:')) continue;
+          const payload = trimmed.slice(5).trim();
+          if (payload === '[DONE]') {
+            streamDone = true;
+            return;
+          }
+          const delta = extractDeepSeekDeltaText(payload);
+          if (delta) emit(delta);
+        }
+      };
+
+      // Wait for first non-empty delta before committing SSE headers so failover works cleanly
+      let firstText = '';
+      while (!firstText && !streamDone) {
+        const { done, value } = await withTimeout(
+          reader.read(),
+          14000,
+          'Token awal DeepSeek melebihi batas waktu.'
+        );
+        if (done) {
+          streamDone = true;
+          break;
+        }
+        buffer += decoder.decode(value, { stream: true });
+        drainBufferLines((delta) => {
+          firstText += delta;
+        });
+      }
+
+      clearTimeout(connectTimer);
+
+      if (!firstText) {
+        try {
+          await reader.cancel();
+        } catch {
+          // ignore cancel errors
+        }
+        cleanup();
+        const err: any = new Error('Stream DeepSeek kosong.');
+        err.status = 502;
+        err.code = 'EMPTY_STREAM';
+        throw err;
+      }
+
+      return {
+        firstText,
+        readRemaining: async (onDelta, isClosed) => {
+          try {
+            while (!streamDone && !isClosed()) {
+              const { done, value } = await withTimeout(
+                reader.read(),
+                18000,
+                'Koneksi stream DeepSeek terhenti.'
+              );
+              if (done) break;
+              buffer += decoder.decode(value, { stream: true });
+              drainBufferLines(onDelta);
+            }
+          } finally {
+            cleanup();
+            try {
+              await reader.cancel();
+            } catch {
+              // ignore cancel errors
+            }
+          }
+        },
+      };
+    } catch (err: any) {
+      cleanup();
+      if (connectTimedOut || err?.name === 'AbortError') {
+        const timeoutErr: any = new Error('Stream DeepSeek melebihi batas waktu.');
+        timeoutErr.status = 504;
+        timeoutErr.code = 'AI_TIMEOUT';
+        throw timeoutErr;
+      }
+      throw err;
+    }
+  };
+
   const isQuotaError = (err: any) => {
     const status = err?.status || err?.code;
     const msg = String(err?.message || '');
-    return status === 429 || msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED');
+    return status === 429 || msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED') || isAiQuotaOrBalanceError(err);
   };
 
   const isAuthKeyError = (err: any) => {
@@ -1680,9 +1923,9 @@ async function startServer() {
   };
 
   const sendGeminiErrorResponse = (res: express.Response, error: any, fallbackMessage: string) => {
-    if (error?.code === 'MISSING_GEMINI_API_KEY') {
+    if (error?.code === 'MISSING_GEMINI_API_KEY' || error?.code === 'MISSING_DEEPSEEK_API_KEY') {
       return res.status(503).json({
-        error: 'MISSING_GEMINI_API_KEY',
+        error: error.code,
         code: 503,
         message: error.message,
       });
@@ -1691,14 +1934,14 @@ async function startServer() {
       return res.status(429).json({
         error: 'QUOTA_EXHAUSTED',
         code: 429,
-        message: 'Kuota API Gemini sedang penuh (429 RESOURCE_EXHAUSTED). Silakan coba beberapa saat lagi atau periksa API key di Settings > Secrets.',
+        message: 'Kuota API AI (Gemini/DeepSeek) sedang penuh atau saldo habis. Silakan coba beberapa saat lagi atau periksa API key di Settings > Secrets.',
       });
     }
     if (isAuthKeyError(error)) {
       return res.status(403).json({
-        error: 'INVALID_GEMINI_API_KEY',
+        error: 'INVALID_AI_API_KEY',
         code: Number(error?.status) || 403,
-        message: 'API key Gemini tidak valid atau ditolak (PERMISSION_DENIED). Silakan periksa kembali kunci pada panel Settings > Secrets.',
+        message: 'API key AI tidak valid atau ditolak. Silakan periksa kembali kunci pada panel Settings > Secrets.',
       });
     }
     const statusCode =
@@ -1711,6 +1954,14 @@ async function startServer() {
       message: error?.message || fallbackMessage,
     });
   };
+
+  app.get('/api/ai/providers', requireAuth, (_req, res) => {
+    res.json({
+      gemini: hasGeminiConfigured(),
+      deepseek: hasDeepSeekConfigured(),
+      deepseekModel: getDeepSeekModel(),
+    });
+  });
 
   const sleepMs = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -1902,157 +2153,307 @@ async function startServer() {
 
   app.post('/api/gemini/chat', requireAuth, async (req, res) => {
     try {
-      const { message, history, systemInstruction, model, useSearchGrounding } = req.body;
-      if (!message) return res.status(400).json({ error: 'Message is required' });
+      const { message, history, systemInstruction, model, useSearchGrounding, preferredProvider } = req.body;
+      const cleanMessage = String(message || '').trim();
+      if (!cleanMessage) return res.status(400).json({ error: 'Message is required' });
+
+      const resolvedSystem =
+        String(systemInstruction || '').trim() ||
+        'Anda adalah Rekan AI, asisten pustakawan digital resmi Perpustakaan Digital Caruban CORE PC IPNU IPPNU Kabupaten Cirebon.';
+
+      const providerOrder = resolveProviderOrder(resolveProviderPreference(preferredProvider), {
+        gemini: hasGeminiConfigured(),
+        deepseek: hasDeepSeekConfigured(),
+      });
+
+      if (providerOrder.length === 0) {
+        const err: any = new Error(
+          'Belum ada API key AI yang dikonfigurasi (GEMINI_API_KEY atau DEEPSEEK_API_KEY). Silakan atur di Settings > Secrets.'
+        );
+        err.status = 503;
+        err.code = 'MISSING_GEMINI_API_KEY';
+        throw err;
+      }
 
       const contentsPayload =
         Array.isArray(history) && history.length > 0
           ? [
-              ...history.map((h: any) => ({
-                role: h.role === 'model' || h.role === 'ai' ? 'model' : 'user',
-                parts: [{ text: String(h.text || h.parts?.[0]?.text || '') }],
+              ...history.slice(-16).map((h: any) => ({
+                role: h.role === 'model' || h.role === 'ai' || h.role === 'assistant' ? 'model' : 'user',
+                parts: [{ text: String(h.text || h.content || h.parts?.[0]?.text || '').slice(0, 12000) }],
               })),
-              { role: 'user', parts: [{ text: String(message) }] },
+              { role: 'user', parts: [{ text: cleanMessage.slice(0, 12000) }] },
             ]
-          : message;
+          : cleanMessage.slice(0, 12000);
 
-      const response = await generateWithFallback(
-        contentsPayload,
-        {
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          systemInstruction:
-            systemInstruction ||
-            'Anda adalah Rekan AI, asisten pustakawan digital resmi Perpustakaan Digital Caruban CORE PC IPNU IPPNU Kabupaten Cirebon.',
-        },
-        model,
-        Boolean(useSearchGrounding)
-      );
+      let lastError: any = null;
+      let failedFirst: AiProvider | undefined;
 
-      const grounding = response.candidates?.[0]?.groundingMetadata?.groundingChunks;
-      res.json({ text: response.text, grounding });
+      for (let idx = 0; idx < providerOrder.length; idx++) {
+        const provider = providerOrder[idx];
+        try {
+          if (provider === 'gemini') {
+            const response = await generateWithFallback(
+              contentsPayload,
+              {
+                thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+                systemInstruction: resolvedSystem,
+              },
+              model,
+              Boolean(useSearchGrounding)
+            );
+            const grounding = response.candidates?.[0]?.groundingMetadata?.groundingChunks;
+            return res.json({
+              text: response.text,
+              grounding,
+              provider: 'gemini',
+              ...(failedFirst ? { fallbackFrom: failedFirst } : {}),
+            });
+          } else {
+            const text = await callDeepSeekChat(cleanMessage, history, resolvedSystem);
+            return res.json({
+              text,
+              grounding: undefined,
+              provider: 'deepseek',
+              ...(failedFirst ? { fallbackFrom: failedFirst } : {}),
+            });
+          }
+        } catch (err: any) {
+          lastError = err;
+          if (!failedFirst) failedFirst = provider;
+          const canRetryBackup = idx < providerOrder.length - 1 && shouldFallbackToBackupProvider(err);
+          if (canRetryBackup) {
+            console.warn(
+              `[AI Failover] ${provider} gagal (${err?.status || err?.code || 'error'}), beralih ke ${providerOrder[idx + 1]}.`
+            );
+            continue;
+          }
+          break;
+        }
+      }
+
+      throw lastError || new Error('Chat generation failed');
     } catch (error: any) {
-      console.error('Server Gemini Chat Error:', error);
+      console.error('Server AI Chat Error:', error);
       return sendGeminiErrorResponse(res, error, 'Chat generation failed');
     }
   });
 
   app.post('/api/gemini/stream', requireAuth, async (req, res) => {
     let clientClosed = false;
-    req.on('close', () => {
-      clientClosed = true;
+    const reqAbortController = new AbortController();
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        clientClosed = true;
+        reqAbortController.abort();
+      }
     });
 
     try {
-      const { message, history, systemInstruction, model, useSearchGrounding } = req.body;
-      if (!message) return res.status(400).json({ error: 'Message is required' });
+      const { message, history, systemInstruction, model, useSearchGrounding, preferredProvider } = req.body;
+      const cleanMessage = String(message || '').trim();
+      if (!cleanMessage) return res.status(400).json({ error: 'Message is required' });
 
-      const client = getAIClient();
-      const contentsPayload =
-        Array.isArray(history) && history.length > 0
-          ? [
-              ...history.map((h: any) => ({
-                role: h.role === 'model' || h.role === 'ai' ? 'model' : 'user',
-                parts: [{ text: String(h.text || h.parts?.[0]?.text || '') }],
-              })),
-              { role: 'user', parts: [{ text: String(message) }] },
-            ]
-          : message;
+      const resolvedSystem =
+        String(systemInstruction || '').trim() ||
+        'Anda adalah Rekan AI, asisten pustakawan digital resmi Perpustakaan Digital Caruban CORE untuk PC IPNU dan IPPNU Kabupaten Cirebon.';
 
-      const baseConfig: Record<string, any> = {
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-        systemInstruction:
-          systemInstruction ||
-          'Anda adalah Rekan AI, asisten pustakawan digital resmi Perpustakaan Digital Caruban CORE untuk PC IPNU dan IPPNU Kabupaten Cirebon.',
+      const providerOrder = resolveProviderOrder(resolveProviderPreference(preferredProvider), {
+        gemini: hasGeminiConfigured(),
+        deepseek: hasDeepSeekConfigured(),
+      });
+
+      if (providerOrder.length === 0) {
+        const err: any = new Error(
+          'Belum ada API key AI yang dikonfigurasi (GEMINI_API_KEY atau DEEPSEEK_API_KEY). Silakan atur di Settings > Secrets.'
+        );
+        err.status = 503;
+        err.code = 'MISSING_GEMINI_API_KEY';
+        throw err;
+      }
+
+      const startSseHeaders = () => {
+        res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-cache, no-transform');
+        res.setHeader('Connection', 'keep-alive');
+        res.setHeader('X-Accel-Buffering', 'no');
+        if (typeof (res as any).flushHeaders === 'function') {
+          (res as any).flushHeaders();
+        }
       };
 
-      const models = getCandidateModels(model);
-      const attempts: { model: string; grounding: boolean }[] = [];
-      if (useSearchGrounding) {
-        attempts.push({ model: models[0], grounding: true });
-      }
-      for (const m of models) {
-        attempts.push({ model: m, grounding: false });
-      }
-
-      let activeIterator: AsyncIterator<any> | null = null;
-      let firstResult: IteratorResult<any> | null = null;
       let lastError: any = null;
+      let failedFirst: AiProvider | undefined;
 
-      for (let i = 0; i < attempts.length; i++) {
+      for (let idx = 0; idx < providerOrder.length; idx++) {
         if (clientClosed) return;
-        const attempt = attempts[i];
+        const provider = providerOrder[idx];
+
         try {
-          const firstChunkTimeoutMs = attempt.grounding ? 12000 : 9500;
-          const responseStream = await withTimeout(
-            client.models.generateContentStream({
-              model: attempt.model,
-              contents: contentsPayload,
-              config: buildModelConfig(attempt.model, baseConfig, attempt.grounding),
-            }),
-            firstChunkTimeoutMs,
-            `Stream ${attempt.model} lambat merespons.`
-          );
-          const iterator = responseStream[Symbol.asyncIterator]();
-          const first = await withTimeout(
-            iterator.next(),
-            firstChunkTimeoutMs,
-            `Token awal ${attempt.model} melebihi batas waktu.`
-          );
-          activeIterator = iterator;
-          firstResult = first;
-          break;
-        } catch (err: any) {
-          lastError = err;
-          if (isAuthKeyError(err)) {
-            break;
+          if (provider === 'gemini') {
+            const client = getAIClient();
+            const contentsPayload =
+              Array.isArray(history) && history.length > 0
+                ? [
+                    ...history.slice(-16).map((h: any) => ({
+                      role: h.role === 'model' || h.role === 'ai' || h.role === 'assistant' ? 'model' : 'user',
+                      parts: [{ text: String(h.text || h.content || h.parts?.[0]?.text || '').slice(0, 12000) }],
+                    })),
+                    { role: 'user', parts: [{ text: cleanMessage.slice(0, 12000) }] },
+                  ]
+                : cleanMessage.slice(0, 12000);
+
+            const baseConfig: Record<string, any> = {
+              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+              systemInstruction: resolvedSystem,
+            };
+
+            const models = getCandidateModels(model);
+            const attempts: { model: string; grounding: boolean }[] = [];
+            if (useSearchGrounding) {
+              attempts.push({ model: models[0], grounding: true });
+            }
+            for (const m of models) {
+              attempts.push({ model: m, grounding: false });
+            }
+
+            let activeIterator: AsyncIterator<any> | null = null;
+            let firstResult: IteratorResult<any> | null = null;
+            let geminiError: any = null;
+
+            for (let i = 0; i < attempts.length; i++) {
+              if (clientClosed) return;
+              const attempt = attempts[i];
+              try {
+                const firstChunkTimeoutMs = attempt.grounding ? 12000 : 9500;
+                const responseStream = await withTimeout(
+                  client.models.generateContentStream({
+                    model: attempt.model,
+                    contents: contentsPayload,
+                    config: buildModelConfig(attempt.model, baseConfig, attempt.grounding),
+                  }),
+                  firstChunkTimeoutMs,
+                  `Stream ${attempt.model} lambat merespons.`
+                );
+                const iterator = responseStream[Symbol.asyncIterator]();
+                const first = await withTimeout(
+                  iterator.next(),
+                  firstChunkTimeoutMs,
+                  `Token awal ${attempt.model} melebihi batas waktu.`
+                );
+                activeIterator = iterator;
+                firstResult = first;
+                break;
+              } catch (err: any) {
+                geminiError = err;
+                if (isAuthKeyError(err)) break;
+                if (i < attempts.length - 1) {
+                  await sleepMs(isQuotaError(err) ? 250 * (i + 1) : 80);
+                  continue;
+                }
+              }
+            }
+
+            if (!activeIterator || !firstResult) {
+              throw geminiError || new Error('Gemini streaming unavailable');
+            }
+
+            startSseHeaders();
+
+            const emitChunk = (chunk: any) => {
+              if (clientClosed || !chunk?.candidates || chunk.candidates.length === 0) return;
+              const text = chunk.text || '';
+              const grounding = chunk.candidates[0]?.groundingMetadata?.groundingChunks;
+              res.write(
+                `data: ${JSON.stringify({
+                  text,
+                  grounding,
+                  provider: 'gemini',
+                  ...(failedFirst ? { fallbackFrom: failedFirst } : {}),
+                })}\n\n`
+              );
+            };
+
+            if (!firstResult.done) {
+              emitChunk(firstResult.value);
+              while (!clientClosed) {
+                const step = await withTimeout(
+                  activeIterator.next(),
+                  18000,
+                  'Koneksi stream AI terhenti.'
+                );
+                if (step.done) break;
+                emitChunk(step.value);
+              }
+            }
+
+            if (!clientClosed) {
+              res.write('data: [DONE]\n\n');
+              res.end();
+            }
+            return;
+          } else {
+            const deepSeekStream = await openDeepSeekStream(
+              cleanMessage,
+              history,
+              resolvedSystem,
+              reqAbortController.signal
+            );
+
+            startSseHeaders();
+            if (!clientClosed) {
+              res.write(
+                `data: ${JSON.stringify({
+                  text: deepSeekStream.firstText,
+                  provider: 'deepseek',
+                  ...(failedFirst ? { fallbackFrom: failedFirst } : {}),
+                })}\n\n`
+              );
+            }
+
+            await deepSeekStream.readRemaining(
+              (delta) => {
+                if (!clientClosed) {
+                  res.write(
+                    `data: ${JSON.stringify({
+                      text: delta,
+                      provider: 'deepseek',
+                      ...(failedFirst ? { fallbackFrom: failedFirst } : {}),
+                    })}\n\n`
+                  );
+                }
+              },
+              () => clientClosed
+            );
+
+            if (!clientClosed) {
+              res.write('data: [DONE]\n\n');
+              res.end();
+            }
+            return;
           }
-          if (i < attempts.length - 1) {
-            await sleepMs(isQuotaError(err) ? 250 * (i + 1) : 80);
+        } catch (err: any) {
+          if (res.headersSent) {
+            throw err;
+          }
+          lastError = err;
+          if (!failedFirst) failedFirst = provider;
+          const canRetryBackup = idx < providerOrder.length - 1 && shouldFallbackToBackupProvider(err);
+          if (canRetryBackup) {
+            console.warn(
+              `[AI Stream Failover] ${provider} gagal (${err?.status || err?.code || 'error'}), beralih ke ${providerOrder[idx + 1]}.`
+            );
             continue;
           }
+          break;
         }
       }
 
-      if (!activeIterator || !firstResult) {
-        throw lastError || new Error('Streaming unavailable');
-      }
-
-      res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
-      res.setHeader('Cache-Control', 'no-cache, no-transform');
-      res.setHeader('Connection', 'keep-alive');
-      res.setHeader('X-Accel-Buffering', 'no');
-      if (typeof (res as any).flushHeaders === 'function') {
-        (res as any).flushHeaders();
-      }
-
-      const emitChunk = (chunk: any) => {
-        if (clientClosed || !chunk?.candidates || chunk.candidates.length === 0) return;
-        const text = chunk.text || '';
-        const grounding = chunk.candidates[0]?.groundingMetadata?.groundingChunks;
-        res.write(`data: ${JSON.stringify({ text, grounding })}\n\n`);
-      };
-
-      if (!firstResult.done) {
-        emitChunk(firstResult.value);
-        while (!clientClosed) {
-          const step = await withTimeout(
-            activeIterator.next(),
-            18000,
-            'Koneksi stream AI terhenti.'
-          );
-          if (step.done) break;
-          emitChunk(step.value);
-        }
-      }
-
-      if (!clientClosed) {
-        res.write('data: [DONE]\n\n');
-        res.end();
-      }
+      throw lastError || new Error('Streaming unavailable');
     } catch (error: any) {
       if (!res.headersSent) {
         if (!isQuotaError(error)) {
-          console.error('Server Gemini Stream Error:', error);
+          console.error('Server AI Stream Error:', error);
         }
         return sendGeminiErrorResponse(res, error, 'Streaming failed');
       }

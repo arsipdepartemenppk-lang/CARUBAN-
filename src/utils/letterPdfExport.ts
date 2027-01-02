@@ -328,96 +328,117 @@ export async function downloadOfficialLetterPdf(options: OfficialLetterPdfOption
     }
   };
 
-  // --- 1. KOP SURAT ---
-  const logoStartY = y;
-  const logoBoxSize = options.organisasi === 'BERSAMA' ? 24 : 28;
-  if (options.organisasi === 'BERSAMA') {
-    drawFittedImage(doc, logoIpnuAsset, marginX, logoStartY, 24, 24);
-    drawFittedImage(doc, logoIppnuAsset, marginX + 25.5, logoStartY, 24, 24);
-  } else if (options.organisasi === 'IPPNU') {
-    drawFittedImage(doc, logoIppnuAsset, marginX, logoStartY, 28, 28);
-  } else {
-    drawFittedImage(doc, logoIpnuAsset, marginX, logoStartY, 28, 28);
-  }
-
-  const kopRightX = pageWidth - marginX;
-  const kopTextMaxWidth = options.organisasi === 'BERSAMA' ? contentWidth - 53 : contentWidth - 32;
-  let kopY = logoStartY + 3.5;
-
-  doc.setTextColor(brandColor[0], brandColor[1], brandColor[2]);
-  doc.setFont(fontFamily, 'bold');
-
-  if (options.isPanitiaMode) {
-    doc.setFontSize(10.5);
-    const panTitle = sanitizePdfText(
-      `PANITIA PELAKSANA ${(options.namaAcaraPanitia || 'KEGIATAN').toUpperCase()}`
-    );
-    const panLines = doc.splitTextToSize(panTitle, kopTextMaxWidth) as string[];
-    panLines.forEach((line) => {
-      doc.text(line, kopRightX, kopY, { align: 'right' });
-      kopY += 4.4;
+  const renderJustifiedLines = (text: string, x: number, maxWidth: number) => {
+    const clean = text.trim();
+    if (!clean) return;
+    const wrapped = doc.splitTextToSize(clean, maxWidth) as string[];
+    wrapped.forEach((wl, wIdx) => {
+      ensureSpace(lineH);
+      const isLast = wIdx === wrapped.length - 1;
+      const wordCount = wl.trim().split(/\s+/).filter(Boolean).length;
+      if (!isLast && wordCount >= 3) {
+        doc.text(wl.trim(), x, y, { align: 'justify', maxWidth });
+      } else {
+        doc.text(wl.trim(), x, y, { align: 'left' });
+      }
+      y += lineH;
     });
-  }
+  };
 
-  doc.setFontSize(11);
-  doc.text(sanitizePdfText(options.tingkatPimpinan.toUpperCase()), kopRightX, kopY, { align: 'right' });
-  kopY += 4.8;
-
-  if (options.organisasi === 'BERSAMA') {
-    doc.setFontSize(12.5);
-    doc.text('IKATAN PELAJAR NAHDLATUL ULAMA', kopRightX, kopY, { align: 'right' });
-    kopY += 4.8;
-    doc.text('IKATAN PELAJAR PUTRI NAHDLATUL ULAMA', kopRightX, kopY, { align: 'right' });
-    kopY += 4.8;
-  } else {
-    doc.setFontSize(14);
-    doc.text(
-      options.organisasi === 'IPPNU'
-        ? 'IKATAN PELAJAR PUTRI NAHDLATUL ULAMA'
-        : 'IKATAN PELAJAR NAHDLATUL ULAMA',
-      kopRightX,
-      kopY,
-      { align: 'right' }
-    );
-    kopY += 5.2;
-  }
-
-  doc.setFontSize(11);
-  doc.text(sanitizePdfText(options.namaWilayah.toUpperCase()), kopRightX, kopY, { align: 'right' });
-  kopY += 4.0;
-
-  doc.setFont(fontFamily, 'normal');
-  doc.setTextColor(55, 65, 81);
-  doc.setFontSize(6.8);
-
+  // --- 1. KOP SURAT (reused identically on page 1 and every added attachment page) ---
   const kopContactEntries = resolveKopContactEntries({
     alamatSekretariat: options.alamatSekretariat,
     noHpKop: options.noHpKop,
     kontakWebsite: options.kontakWebsite,
   });
 
-  const miniIconSize = 1.9;
-  const textRightX = kopRightX - miniIconSize - 1.2;
-  const contactWrapWidth = Math.max(40, kopTextMaxWidth - (miniIconSize + 1.8));
-  kopContactEntries.forEach((entry) => {
-    const wrapped = doc.splitTextToSize(sanitizePdfText(entry.text), contactWrapWidth) as string[];
-    wrapped.forEach((wl, idx) => {
-      doc.setTextColor(55, 65, 81);
-      doc.text(wl, textRightX, kopY, { align: 'right' });
-      if (idx === 0) {
-        drawMiniKopIcon(doc, entry.kind, kopRightX - miniIconSize, kopY - 1.7, brandColor);
-      }
-      kopY += 3.0;
-    });
-  });
+  const drawOfficialKop = () => {
+    const logoStartY = y;
+    const logoBoxSize = options.organisasi === 'BERSAMA' ? 24 : 28;
+    if (options.organisasi === 'BERSAMA') {
+      drawFittedImage(doc, logoIpnuAsset, marginX, logoStartY, 24, 24);
+      drawFittedImage(doc, logoIppnuAsset, marginX + 25.5, logoStartY, 24, 24);
+    } else if (options.organisasi === 'IPPNU') {
+      drawFittedImage(doc, logoIppnuAsset, marginX, logoStartY, 28, 28);
+    } else {
+      drawFittedImage(doc, logoIpnuAsset, marginX, logoStartY, 28, 28);
+    }
 
-  y = Math.max(kopY + 1, logoStartY + logoBoxSize + 1.5);
-  doc.setDrawColor(brandColor[0], brandColor[1], brandColor[2]);
-  doc.setLineWidth(0.7);
-  doc.line(marginX, y, pageWidth - marginX, y);
-  doc.setLineWidth(0.25);
-  doc.line(marginX, y + 1.1, pageWidth - marginX, y + 1.1);
-  y += 7;
+    const kopRightX = pageWidth - marginX;
+    const kopTextMaxWidth = options.organisasi === 'BERSAMA' ? contentWidth - 53 : contentWidth - 32;
+    let kopY = logoStartY + 3.5;
+
+    doc.setTextColor(brandColor[0], brandColor[1], brandColor[2]);
+    doc.setFont(fontFamily, 'bold');
+
+    if (options.isPanitiaMode) {
+      doc.setFontSize(10.5);
+      const panTitle = sanitizePdfText(
+        `PANITIA PELAKSANA ${(options.namaAcaraPanitia || 'KEGIATAN').toUpperCase()}`
+      );
+      const panLines = doc.splitTextToSize(panTitle, kopTextMaxWidth) as string[];
+      panLines.forEach((line) => {
+        doc.text(line, kopRightX, kopY, { align: 'right' });
+        kopY += 4.4;
+      });
+    }
+
+    doc.setFontSize(11);
+    doc.text(sanitizePdfText(options.tingkatPimpinan.toUpperCase()), kopRightX, kopY, { align: 'right' });
+    kopY += 4.8;
+
+    if (options.organisasi === 'BERSAMA') {
+      doc.setFontSize(12.5);
+      doc.text('IKATAN PELAJAR NAHDLATUL ULAMA', kopRightX, kopY, { align: 'right' });
+      kopY += 4.8;
+      doc.text('IKATAN PELAJAR PUTRI NAHDLATUL ULAMA', kopRightX, kopY, { align: 'right' });
+      kopY += 4.8;
+    } else {
+      doc.setFontSize(14);
+      doc.text(
+        options.organisasi === 'IPPNU'
+          ? 'IKATAN PELAJAR PUTRI NAHDLATUL ULAMA'
+          : 'IKATAN PELAJAR NAHDLATUL ULAMA',
+        kopRightX,
+        kopY,
+        { align: 'right' }
+      );
+      kopY += 5.2;
+    }
+
+    doc.setFontSize(11);
+    doc.text(sanitizePdfText(options.namaWilayah.toUpperCase()), kopRightX, kopY, { align: 'right' });
+    kopY += 4.0;
+
+    doc.setFont(fontFamily, 'normal');
+    doc.setTextColor(55, 65, 81);
+    doc.setFontSize(6.8);
+
+    const miniIconSize = 1.9;
+    const textRightX = kopRightX - miniIconSize - 1.2;
+    const contactWrapWidth = Math.max(40, kopTextMaxWidth - (miniIconSize + 1.8));
+    kopContactEntries.forEach((entry) => {
+      const wrapped = doc.splitTextToSize(sanitizePdfText(entry.text), contactWrapWidth) as string[];
+      wrapped.forEach((wl, idx) => {
+        doc.setTextColor(55, 65, 81);
+        doc.text(wl, textRightX, kopY, { align: 'right' });
+        if (idx === 0) {
+          drawMiniKopIcon(doc, entry.kind, kopRightX - miniIconSize, kopY - 1.7, brandColor);
+        }
+        kopY += 3.0;
+      });
+    });
+
+    y = Math.max(kopY + 1, logoStartY + logoBoxSize + 1.5);
+    doc.setDrawColor(brandColor[0], brandColor[1], brandColor[2]);
+    doc.setLineWidth(0.7);
+    doc.line(marginX, y, pageWidth - marginX, y);
+    doc.setLineWidth(0.25);
+    doc.line(marginX, y + 1.1, pageWidth - marginX, y + 1.1);
+    y += 7;
+  };
+
+  drawOfficialKop();
 
   // --- 2. BODY SURAT ---
   doc.setTextColor(17, 24, 39);
@@ -539,12 +560,7 @@ export async function downloadOfficialLetterPdf(options: OfficialLetterPdfOption
         } else if (tLine) {
           doc.setFont(fontFamily, 'normal');
           doc.setFontSize(bodyFontSize);
-          const wrapped = doc.splitTextToSize(tLine, contentWidth) as string[];
-          wrapped.forEach((wl) => {
-            ensureSpace(lineH);
-            doc.text(wl, marginX, y);
-            y += lineH;
-          });
+          renderJustifiedLines(tLine, marginX, contentWidth);
         }
       }
       y += 2.5;
@@ -574,21 +590,15 @@ export async function downloadOfficialLetterPdf(options: OfficialLetterPdfOption
           doc.text(label, marginX + indent, y);
           doc.text(':', marginX + indent + keyW - 3, y);
           doc.setFont(fontFamily, isSKBlock ? 'normal' : 'bold');
-          const valLines = doc.splitTextToSize(val || ' ', contentWidth - indent - keyW) as string[];
-          valLines.forEach((vl) => {
-            ensureSpace(lineH);
-            doc.text(vl, marginX + indent + keyW, y);
+          if (val) {
+            renderJustifiedLines(val, marginX + indent + keyW, contentWidth - indent - keyW);
+          } else {
             y += lineH;
-          });
+          }
         } else {
           doc.setFont(fontFamily, 'normal');
           doc.setFontSize(bodyFontSize);
-          const wrapped = doc.splitTextToSize(tLine, contentWidth - indent - keyW) as string[];
-          wrapped.forEach((wl) => {
-            ensureSpace(lineH);
-            doc.text(wl, marginX + indent + keyW, y);
-            y += lineH;
-          });
+          renderJustifiedLines(tLine, marginX + indent + keyW, contentWidth - indent - keyW);
         }
       }
       y += 2.5;
@@ -633,18 +643,22 @@ export async function downloadOfficialLetterPdf(options: OfficialLetterPdfOption
           lower.includes("assalamu'alaikum") || lower.includes('wallahul muwaffiq');
         doc.setFont(fontFamily, isItalicLine ? 'bolditalic' : 'normal');
         doc.setFontSize(bodyFontSize);
-        const wrapped = doc.splitTextToSize(tLine, contentWidth) as string[];
-        wrapped.forEach((wl) => {
-          ensureSpace(lineH);
-          doc.text(wl, marginX, y);
-          if (hasUnderline) {
-            const tw = doc.getTextWidth(wl);
-            doc.setDrawColor(17, 24, 39);
-            doc.setLineWidth(0.28);
-            doc.line(marginX, y + 0.9, marginX + tw, y + 0.9);
-          }
-          y += lineH;
-        });
+        if (isItalicLine) {
+          const wrapped = doc.splitTextToSize(tLine, contentWidth) as string[];
+          wrapped.forEach((wl) => {
+            ensureSpace(lineH);
+            doc.text(wl, marginX, y);
+            if (hasUnderline) {
+              const tw = doc.getTextWidth(wl);
+              doc.setDrawColor(17, 24, 39);
+              doc.setLineWidth(0.28);
+              doc.line(marginX, y + 0.9, marginX + tw, y + 0.9);
+            }
+            y += lineH;
+          });
+        } else {
+          renderJustifiedLines(tLine, marginX, contentWidth);
+        }
       });
       y += 2.5;
       continue;
@@ -654,16 +668,7 @@ export async function downloadOfficialLetterPdf(options: OfficialLetterPdfOption
     doc.setFont(fontFamily, 'normal');
     doc.setFontSize(bodyFontSize);
     for (const line of lines) {
-      const wrapped = doc.splitTextToSize(line.trim(), contentWidth) as string[];
-      wrapped.forEach((wl, wIdx) => {
-        ensureSpace(lineH);
-        const isLastOfLine = wIdx === wrapped.length - 1;
-        doc.text(wl, marginX, y, {
-          align: !isLastOfLine && wl.length > 42 ? 'justify' : 'left',
-          maxWidth: contentWidth,
-        });
-        y += lineH;
-      });
+      renderJustifiedLines(line, marginX, contentWidth);
     }
     y += 2.5;
   }
@@ -864,7 +869,8 @@ export async function downloadOfficialLetterPdf(options: OfficialLetterPdfOption
     for (let attIdx = 0; attIdx < attachments.length; attIdx += 1) {
       const att = attachments[attIdx];
       doc.addPage();
-      y = 18;
+      y = 14;
+      drawOfficialKop();
 
       const roman = toRomanNumeral(attIdx + 1);
       const orgLabel = options.organisasi === 'BERSAMA' ? 'IPNU - IPPNU' : options.organisasi;
@@ -899,11 +905,11 @@ export async function downloadOfficialLetterPdf(options: OfficialLetterPdfOption
         });
       }
 
-      y += 2;
-      doc.setDrawColor(brandColor[0], brandColor[1], brandColor[2]);
-      doc.setLineWidth(0.5);
-      doc.line(marginX, y, pageWidth - marginX, y);
-      y += 7;
+      y += 1.5;
+      doc.setDrawColor(156, 163, 175);
+      doc.setLineWidth(0.35);
+      doc.line(metaX, y, pageWidth - marginX, y);
+      y += 6;
 
       // Attachment Main Heading
       if (att.title?.trim()) {
@@ -923,12 +929,11 @@ export async function downloadOfficialLetterPdf(options: OfficialLetterPdfOption
         doc.setFont(fontFamily, 'normal');
         doc.setFontSize(10.5);
         doc.setTextColor(17, 24, 39);
-        const introLines = doc.splitTextToSize(sanitizePdfText(att.introText.trim()), contentWidth) as string[];
-        introLines.forEach((line) => {
-          ensureSpace(lineH);
-          doc.text(line, marginX, y);
-          y += lineH;
-        });
+        sanitizePdfText(att.introText.trim())
+          .split('\n')
+          .forEach((line) => {
+            renderJustifiedLines(line, marginX, contentWidth);
+          });
         y += 3;
       }
 
@@ -996,12 +1001,7 @@ export async function downloadOfficialLetterPdf(options: OfficialLetterPdfOption
         for (const para of attParas) {
           const pLines = para.split('\n');
           for (const pl of pLines) {
-            const wrapped = doc.splitTextToSize(pl.trim(), contentWidth) as string[];
-            wrapped.forEach((wl) => {
-              ensureSpace(lineH);
-              doc.text(wl, marginX, y);
-              y += lineH;
-            });
+            renderJustifiedLines(pl, marginX, contentWidth);
           }
           y += 2.5;
         }

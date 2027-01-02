@@ -12,6 +12,7 @@ import {
   extractBufferForSpUpload,
   extractCleanDriveFolderId,
   ExtractedDocContent,
+  findSusunanStartLineIndex,
   ParsedDrivePkRecord,
   ParsedSkStrukturItem,
   parseDriveFolderEntriesHtml,
@@ -44,40 +45,76 @@ async function extractPdfContentWithPdfjs(bytes: Uint8Array): Promise<ExtractedD
   });
   const pdfDoc = await loadingTask.promise;
   const allLines: string[] = [];
+
   for (let p = 1; p <= pdfDoc.numPages; p++) {
     const page = await pdfDoc.getPage(p);
     const content = await page.getTextContent();
-    let currentLine = '';
-    for (const item of content.items as any[]) {
-      const str = String(item.str || '');
-      currentLine += str;
-      if (item.hasEOL) {
-        const trimmed = currentLine.replace(/\s+/g, ' ').trim();
-        if (trimmed) allLines.push(trimmed);
-        currentLine = '';
+
+    interface PositionedItem {
+      str: string;
+      x: number;
+      y: number;
+      width: number;
+    }
+
+    const items: PositionedItem[] = [];
+    for (const raw of content.items as any[]) {
+      if (!raw || typeof raw.str !== 'string') continue;
+      const text = raw.str.replace(/\s+/g, ' ');
+      if (!text.trim()) continue;
+      const transform = Array.isArray(raw.transform) ? raw.transform : [1, 0, 0, 1, 0, 0];
+      items.push({
+        str: text,
+        x: Number(transform[4] || 0),
+        y: Number(transform[5] || 0),
+        width: Number(raw.width || 0),
+      });
+    }
+
+    items.sort((a, b) => {
+      if (Math.abs(b.y - a.y) > 3.5) return b.y - a.y;
+      return a.x - b.x;
+    });
+
+    let currentRow: PositionedItem[] = [];
+    let currentY: number | null = null;
+
+    const flushRow = () => {
+      if (currentRow.length === 0) return;
+      currentRow.sort((a, b) => a.x - b.x);
+      let line = '';
+      let prevEndX: number | null = null;
+      for (const cell of currentRow) {
+        const piece = cell.str.trim();
+        if (!piece) continue;
+        if (prevEndX !== null) {
+          const gap = cell.x - prevEndX;
+          line += gap > 14 ? ' | ' : ' ';
+        }
+        line += piece;
+        const estimatedWidth = cell.width > 0 ? cell.width : piece.length * 4.5;
+        prevEndX = cell.x + estimatedWidth;
+      }
+      const trimmed = line.replace(/\s*\|\s*/g, ' | ').replace(/\s+/g, ' ').trim();
+      if (trimmed) allLines.push(trimmed);
+      currentRow = [];
+    };
+
+    for (const item of items) {
+      if (currentY === null || Math.abs(item.y - currentY) <= 3.5) {
+        if (currentY === null) currentY = item.y;
+        currentRow.push(item);
       } else {
-        currentLine += ' ';
+        flushRow();
+        currentY = item.y;
+        currentRow.push(item);
       }
     }
-    if (currentLine.trim()) {
-      allLines.push(currentLine.replace(/\s+/g, ' ').trim());
-    }
+    flushRow();
   }
 
-  const plainText = allLines.join('\n');
-  let susunanStartLine = -1;
-  for (let idx = allLines.length - 1; idx >= 0; idx--) {
-    const l = allLines[idx];
-    if (/(?:mengesahkan|pengesahan|tentang\s*:?)\s+(?:susunan|struktur)/i.test(l)) continue;
-    if (
-      /^Lampiran\b/i.test(l) ||
-      /(?:SUSUNAN|STRUKTUR)\s+(?:KE)?PENGURUS(?:AN)?/i.test(l) ||
-      /^BADAN\s+PENGURUS\s+HARIAN/i.test(l)
-    ) {
-      susunanStartLine = idx;
-      break;
-    }
-  }
+  const plainText = allLines.map((l) => l.replace(/\s*\|\s*/g, ' ')).join('\n');
+  const susunanStartLine = findSusunanStartLineIndex(allLines);
   if (susunanStartLine === -1 && /SURAT\s+PENGESAHAN/i.test(plainText)) {
     return {
       plainText,

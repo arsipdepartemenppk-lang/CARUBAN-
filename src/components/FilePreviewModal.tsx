@@ -177,15 +177,17 @@ const PdfCanvasPage: React.FC<PdfCanvasPageProps> = ({
 
   if (pageError) {
     return (
-      <div className="w-full max-w-xl mx-auto p-6 rounded-2xl bg-zinc-900 border border-zinc-800 text-center text-xs text-zinc-400">
+      <div className="shrink-0 w-full max-w-xl mx-auto p-6 rounded-2xl bg-zinc-900 border border-zinc-800 text-center text-xs text-zinc-400">
         Halaman {pageNumber} gagal dirender. Silakan unduh berkas untuk membukanya.
       </div>
     );
   }
 
   return (
-    <div className="mx-auto bg-white rounded-xl shadow-2xl overflow-hidden border border-zinc-800/60">
-      <canvas ref={canvasRef} className="block max-w-none" />
+    <div className="shrink-0 flex flex-col items-center gap-1.5 mx-auto">
+      <div className="bg-white rounded-xl shadow-2xl overflow-hidden border border-zinc-800/60">
+        <canvas ref={canvasRef} className="block max-w-none" />
+      </div>
     </div>
   );
 };
@@ -656,7 +658,11 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
           {/* Body */}
           <div
             ref={bodyRef}
-            className="flex-1 overflow-auto bg-zinc-950/90 flex items-center justify-center p-3 sm:p-5"
+            className={`flex-1 overflow-auto bg-zinc-950/90 flex justify-center p-3 sm:p-5 ${
+              resolvedCategory === 'pdf' && pdfDoc && !isSinglePagePdfMode
+                ? 'items-start'
+                : 'items-center'
+            }`}
           >
             {loadingPreview ? (
               <div className="flex flex-col items-center gap-3 text-center py-12">
@@ -723,7 +729,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
                 </p>
               </div>
             ) : resolvedCategory === 'pdf' && pdfDoc ? (
-              <div className="w-full h-full overflow-auto flex flex-col items-center gap-4 py-1">
+              <div className="w-full flex flex-col items-center gap-5 py-1">
                 {isSinglePagePdfMode ? (
                   <PdfCanvasPage
                     pdfDoc={pdfDoc}
@@ -733,13 +739,19 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
                   />
                 ) : (
                   Array.from({ length: pdfNumPages }, (_, idx) => (
-                    <PdfCanvasPage
-                      key={idx + 1}
-                      pdfDoc={pdfDoc}
-                      pageNumber={idx + 1}
-                      zoom={zoom}
-                      containerWidth={containerWidth}
-                    />
+                    <div key={idx + 1} className="shrink-0 flex flex-col items-center gap-1.5">
+                      {pdfNumPages > 1 && (
+                        <span className="text-[10px] font-bold tracking-wide text-zinc-400 bg-zinc-900/90 border border-zinc-800 rounded-md px-2 py-0.5">
+                          Halaman {idx + 1} dari {pdfNumPages}
+                        </span>
+                      )}
+                      <PdfCanvasPage
+                        pdfDoc={pdfDoc}
+                        pageNumber={idx + 1}
+                        zoom={zoom}
+                        containerWidth={containerWidth}
+                      />
+                    </div>
                   ))
                 )}
               </div>

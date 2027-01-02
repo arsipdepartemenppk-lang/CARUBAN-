@@ -270,7 +270,7 @@ export async function extractDocxContent(bytes: Uint8Array): Promise<ExtractedDo
     .join('\n');
 
   const lampRegex =
-    /(?:Lampiran\s*(?:Nomor|SP|SK|:)|(?:^|>)[^<]*(?:SUSUNAN|STRUKTUR)\s+(?:KE)?PENGURUS(?:AN)?|BADAN\s+PENGURUS\s+HARIAN)/gi;
+    /(?:Lampiran\s+(?:Nomor|SP|SK|Surat)|(?:^|>)[^<]*(?:SUSUNAN|STRUKTUR)\s+(?:KE)?PENGURUS(?:AN)?|BADAN\s+PENGURUS\s+HARIAN)/gi;
   let startIdx = -1;
   let m: RegExpExecArray | null;
   while ((m = lampRegex.exec(cleanedXml)) !== null) {
@@ -282,14 +282,20 @@ export async function extractDocxContent(bytes: Uint8Array): Promise<ExtractedDo
       .slice(Math.max(0, m.index - 220), m.index)
       .replace(/<[^>]+>/g, ' ')
       .replace(/\s+/g, ' ');
+    const afterMatch = cleanedXml
+      .slice(m.index, Math.min(cleanedXml.length, m.index + 80))
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/\s+/g, ' ');
     if (
       /mengesahkan\s*$/i.test(beforeInPara) ||
       /(?:pada|dalam|di|sebagaimana|tentang|pengesahan)\s*$/i.test(beforeInPara) ||
-      /\b(?:tentang|pengesahan|mengesahkan|menetapkan)\s*[:\-–]?\s*$/i.test(contextBefore)
+      /\b(?:tentang|pengesahan|mengesahkan|menetapkan)\s*[:\-–]?\s*$/i.test(contextBefore) ||
+      /^Lampiran\s*:\s*\d+\s*(?:berkas|lembar|bendel|eks|eksemplar|halaman)/i.test(afterMatch)
     ) {
       continue;
     }
     startIdx = m.index;
+    break;
   }
 
   const hasSuratPengesahan = /SURAT\s+PENGESAHAN/i.test(plainText);
@@ -315,9 +321,10 @@ export async function extractDocxContent(bytes: Uint8Array): Promise<ExtractedDo
     }
   }
 
-  const afterLastTbl =
-    tables.length > 0 ? tailXml.slice(tailXml.lastIndexOf('</w:tbl>') + 8) : tailXml;
-  const lampiranTailLines = extractLinesFromXmlParagraphs(afterLastTbl);
+  // Keep non-table paragraphs from the entire Lampiran section (not only after the last table)
+  // so headings/inline entries between tables are never dropped.
+  const nonTableTailXml = tailXml.replace(/<w:tbl\b[\s\S]*?<\/w:tbl>/g, '');
+  const lampiranTailLines = extractLinesFromXmlParagraphs(nonTableTailXml);
 
   return { plainText, lampiranRows, lampiranTailLines };
 }
@@ -517,6 +524,7 @@ function isSkFooterNoise(line: string): boolean {
   return (
     !lower ||
     lower === ':' ||
+    lower === '|' ||
     lower === 'pc ipnu' ||
     lower === 'pc ippnu' ||
     lower === 'kabupaten cirebon' ||
@@ -525,8 +533,60 @@ function isSkFooterNoise(line: string): boolean {
     lower === 'ahmad yusuf' ||
     lower === 'sihabudin' ||
     /^nia\.?\s*10\./i.test(lower) ||
-    /^pc\.?\s*ipp?nu/i.test(lower)
+    /^pc\.?\s*ipp?nu/i.test(lower) ||
+    /^pimpinan\s+cabang\b/i.test(lower) ||
+    /^ikatan\s+pelajar\s+(?:putri\s+)?nahdlatul\s+ulama\b/i.test(lower) ||
+    /^sekretariat\s*[:\-]/i.test(lower) ||
+    /^e-?mail\s*[:\-]/i.test(lower) ||
+    /^(?:telp|telepon|hp|wa|whatsapp|website|web)\s*[:\-]/i.test(lower) ||
+    /^kode\s*pos\s*[:\-]?\s*\d+/i.test(lower) ||
+    /^halaman\s+\d+/i.test(lower)
   );
+}
+
+function isRepeatedKopHeaderLine(line: string): boolean {
+  const trimmed = line.replace(/\|/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!trimmed) return false;
+  return (
+    /^(?:PC\.?\s*IPP?NU|PIMPINAN\s+CABANG|IKATAN\s+PELAJAR\s+(?:PUTRI\s+)?NAHDLATUL\s+ULAMA|KABUPATEN\s+CIREBON|SEKRETARIAT\b|JL\.?\s+DEWI\s+SARTIKA|E-?MAIL\b|TELP\b|WHATSAPP\b|KODE\s+POS\b)/i.test(
+      trimmed
+    ) ||
+    /(?:PIMPINAN\s+CABANG\s+IKATAN\s+PELAJAR|KODE\s+POS\s*[:\-]?\s*45\d{3})/i.test(trimmed)
+  );
+}
+
+export function findSusunanStartLineIndex(lines: string[]): number {
+  let fallbackLampiranIdx = -1;
+  for (let idx = 0; idx < lines.length; idx++) {
+    const l = lines[idx].trim();
+    if (!l) continue;
+    if (/(?:mengesahkan|pengesahan|tentang\s*:?)\s+(?:susunan|struktur)/i.test(l)) continue;
+    if (/^Lampiran\s*:\s*\d+\s*(?:berkas|lembar|bendel|eks|eksemplar|halaman)/i.test(l)) continue;
+    if (
+      /(?:SUSUNAN|STRUKTUR)\s+(?:KE)?PENGURUS(?:AN)?/i.test(l) ||
+      /^BADAN\s+PENGURUS\s+HARIAN\b/i.test(l)
+    ) {
+      return idx;
+    }
+    if (
+      fallbackLampiranIdx === -1 &&
+      /^Lampiran\b(?:\s+(?:Nomor|SP|SK|Surat|Pengesahan|I|1|II|2))?/i.test(l)
+    ) {
+      fallbackLampiranIdx = idx;
+    }
+  }
+  return fallbackLampiranIdx;
+}
+
+function isTableIndexCell(lines: string[]): boolean {
+  const joined = lines.join(' ').trim();
+  if (!joined) return true;
+  return /^(?:no\.?|\d{1,3}[.)]?|[a-z][.)]|[ivxlcdm]+[.)])$/i.test(joined);
+}
+
+function isTableColonOnlyCell(lines: string[]): boolean {
+  const joined = lines.join(' ').trim();
+  return /^[:\-–—|]+$/.test(joined);
 }
 
 export function parseStrukturFromContent(content: ExtractedDocContent): ParsedSkStrukturItem[] {
@@ -549,16 +609,31 @@ export function parseStrukturFromContent(content: ExtractedDocContent): ParsedSk
   };
 
   for (const row of content.lampiranRows) {
-    const nonEmptyCells = row.cells.filter((c) =>
+    let nonEmptyCells = row.cells.filter((c) =>
       c.some((line) => line.replace(/[:|\s]/g, '').length > 0)
     );
+    // Drop leading index/number columns (e.g. "No | Jabatan | Nama" or "1 | Ketua | Budi")
+    while (nonEmptyCells.length >= 3 && isTableIndexCell(nonEmptyCells[0])) {
+      nonEmptyCells = nonEmptyCells.slice(1);
+    }
+    // Drop colon-only separator columns (e.g. "Jabatan | : | Nama")
+    nonEmptyCells = nonEmptyCells.filter((c) => !isTableColonOnlyCell(c));
     if (nonEmptyCells.length === 0) continue;
 
     if (nonEmptyCells.length >= 2) {
       const labelLines = nonEmptyCells[0].map((l) => l.replace(/:/g, '').trim()).filter(Boolean);
-      const valueLines = nonEmptyCells[nonEmptyCells.length - 1]
+      const valueLines = nonEmptyCells[1]
         .map((l) => l.replace(/^:\s*/, '').trim())
         .filter((l) => l && l !== ':');
+      // Skip table header rows like "Jabatan | Nama"
+      if (
+        labelLines.length === 1 &&
+        valueLines.length === 1 &&
+        /^(?:jabatan|posisi|bidang|no)$/i.test(labelLines[0]) &&
+        /^(?:nama|nama\s+lengkap|pengurus|anggota)$/i.test(valueLines[0])
+      ) {
+        continue;
+      }
 
       if (labelLines.length > 0 && valueLines.length > 0) {
         if (
@@ -634,8 +709,24 @@ export function parseStrukturFromContent(content: ExtractedDocContent): ParsedSk
 
   const lines = content.lampiranTailLines;
   for (let i = 0; i < lines.length; i++) {
-    const line = lines[i].trim();
+    const rawLine = lines[i].trim();
+    if (!rawLine) continue;
+
+    // Normalize pipe-separated cells produced by coordinate-aware PDF extractors
+    const pipeParts = rawLine.includes('|')
+      ? rawLine
+          .split('|')
+          .map((p) => p.replace(/\s+/g, ' ').trim())
+          .filter((p) => p && p !== ':')
+      : [];
+    const strippedLine = rawLine.replace(/^\s*(?:[•\-–—*]|\d+[.)]|[a-z][.)])\s+/i, '').trim();
+    const line = pipeParts.length >= 2 ? pipeParts.join(' : ') : strippedLine;
     if (!line) continue;
+
+    // Skip repeated running Kop Surat headers on pages 2, 3, etc. instead of truncating!
+    if (isRepeatedKopHeaderLine(rawLine) || isRepeatedKopHeaderLine(line)) {
+      continue;
+    }
 
     if (
       /^(?:menimbang|mengingat|memperhatikan|memutuskan|menetapkan|bismillah|surat\s+pengesahan)\b/i.test(
@@ -653,40 +744,95 @@ export function parseStrukturFromContent(content: ExtractedDocContent): ParsedSk
       inSusunan = true;
       continue;
     }
-    if (/^Lampiran/i.test(line)) {
-      inSusunan = true;
+    if (/^Lampiran\b/i.test(line)) {
+      if (!/^Lampiran\s*:\s*\d+\s*(?:berkas|lembar|bendel|eks|eksemplar|halaman)/i.test(line)) {
+        inSusunan = true;
+      }
       continue;
     }
+    // Only stop at true closing/signature blocks (NOT repeated Kop Surat headers!)
     if (
-      /^(?:PC\.?\s*IPP?NU|KABUPATEN CIREBON|AHMAD YUSUF|SIHABUDIN|DITETAPKAN\s+DI|PADA\s+TANGGAL|MENGETAHUI\b|TEMBUSAN\b|DITEMBUSKAN\b|WALLAHUL\s+MUWAFFIQ)/i.test(
+      /^(?:DITETAPKAN\s+DI|TEMBUSAN\b|DITEMBUSKAN\b|DI\s*TEMBUS(?:KAN)?\b|WALLAHUL\s+MUWAFFIQ)/i.test(
         line
       ) &&
       (items.length > 0 || currentUnitTitle)
     ) {
       break;
     }
+    if (/^(?:PADA\s+TANGGAL|MENGETAHUI\b)/i.test(line) && items.length >= 2) {
+      break;
+    }
+    if (/^(?:AHMAD\s+YUSUF|SIHABUDIN|NIA\.\s*10\.)/i.test(line)) {
+      continue;
+    }
 
-    if (/^BADAN PENGURUS HARIAN/i.test(line)) {
+    if (/^BADAN\s+PENGURUS\s+HARIAN/i.test(line)) {
       currentSectionCategory = 'Badan Pengurus Harian';
       currentUnitTitle = '';
       inSusunan = true;
       continue;
     }
-    if (/^DEPARTEMEN[\s\-–]*DEPARTEMEN/i.test(line)) {
+    if (/^DEPARTEMEN[\s\-–]*DEPARTEMEN|^BIDANG[\s\-–]*DEPARTEMEN/i.test(line)) {
       currentSectionCategory = 'Departemen';
       currentUnitTitle = '';
       inSusunan = true;
       continue;
     }
-    if (/^LEMBAGA[\s\-–]*LEMBAGA/i.test(line)) {
+    if (/^LEMBAGA[\s\-–]*LEMBAGA|^BADAN[\s\-–]*LEMBAGA/i.test(line)) {
       currentSectionCategory = 'Lembaga';
       currentUnitTitle = '';
       inSusunan = true;
       continue;
     }
 
+    // Handle pipe-delimited multi-column rows cleanly (e.g. "1 | Ketua | Nur Hikmah" or "Ketua | Nur Hikmah")
+    if (pipeParts.length >= 2) {
+      let cols = [...pipeParts];
+      while (cols.length >= 3 && isTableIndexCell([cols[0]])) {
+        cols = cols.slice(1);
+      }
+      if (cols.length >= 2) {
+        const left = cols[0].replace(/[:]+$/g, '').trim();
+        const right = cols[1].replace(/^:\s*/, '').trim();
+        if (
+          left &&
+          right &&
+          !/^(?:jabatan|posisi|bidang|no)$/i.test(left) &&
+          !/^(?:nama|nama\s+lengkap)$/i.test(right) &&
+          !isSkFooterNoise(left) &&
+          !isSkFooterNoise(right) &&
+          !isRepeatedKopHeaderLine(left) &&
+          !isRepeatedKopHeaderLine(right)
+        ) {
+          if (
+            currentUnitTitle &&
+            /^(Ko+rdinator|Wakil\s+Ko+rdinator|Ketua|Wakil\s+Ketua|Komandan|Wakil\s+Komandan|Direktur|Wakil\s+Direktur|Sekretaris|Bendahara|Anggota|Staf)$/i.test(
+              left
+            )
+          ) {
+            pushEntry(
+              `${currentUnitTitle} (${left})`,
+              right,
+              currentSectionCategory || classifyRoleCategory(currentUnitTitle)
+            );
+            inSusunan = true;
+            continue;
+          }
+          if (
+            /^(PELINDUNG|DEWAN\s+PEMBINA|MAJELIS\s+PEMBINA|PEMBINA|PENASIHAT|KETUA|WAKIL\s+KETUA|SEKRETARIS|WAKIL\s+SEKRETARIS|BENDAHARA|WAKIL\s+BENDAHARA|KO+RDINATOR|KOMANDAN|DIREKTUR|ANGGOTA|DEPARTEMEN|LEMBAGA|CBP|KPP|LPP)/i.test(
+              left
+            )
+          ) {
+            pushEntry(left, right);
+            inSusunan = true;
+            continue;
+          }
+        }
+      }
+    }
+
     const inlineMatch = line.match(
-      /^(PELINDUNG|DEWAN PEMBINA|PEMBINA|KETUA|WAKIL KETUA(?:\s*[0-9IVX]+)?|SEKRETARIS|WAKIL SEKRETARIS(?:\s*[0-9IVX]+)?|BENDAHARA|WAKIL BENDAHARA(?:\s*[0-9IVX]+)?)\s*:\s*(.+)$/i
+      /^(PELINDUNG|DEWAN\s+PEMBINA|MAJELIS\s+PEMBINA|PEMBINA|PENASIHAT|KETUA(?:\s+(?:UMUM|KOMISARIAT|PK|BIDANG\s+[A-Za-z&/\s]+))?|WAKIL\s+KETUA(?:\s*[0-9IVX]+|\s+(?:BIDANG\s+)?[A-Za-z&/\s]+)?|SEKRETARIS(?:\s+(?:UMUM|KOMISARIAT|PK|BIDANG\s+[A-Za-z&/\s]+))?|WAKIL\s+SEKRETARIS(?:\s*[0-9IVX]+|\s+(?:BIDANG\s+)?[A-Za-z&/\s]+)?|BENDAHARA(?:\s*[0-9IVX]+)?|WAKIL\s+BENDAHARA(?:\s*[0-9IVX]+)?)\s*:\s*(.+)$/i
     );
     if (inlineMatch) {
       inSusunan = true;
@@ -695,7 +841,7 @@ export function parseStrukturFromContent(content: ExtractedDocContent): ParsedSk
     }
 
     const subRoleMatch = line.match(
-      /^(Ko+rdinator|Ketua|Komandan|Direktur|Sekretaris|Anggota)\s*:\s*(.+)$/i
+      /^(Ko+rdinator|Wakil\s+Ko+rdinator|Ketua|Wakil\s+Ketua|Komandan|Wakil\s+Komandan|Direktur|Wakil\s+Direktur|Sekretaris|Bendahara|Anggota|Staf)\s*:\s*(.+)$/i
     );
     if (subRoleMatch && currentUnitTitle) {
       const rolePrefix = subRoleMatch[1];
@@ -710,51 +856,68 @@ export function parseStrukturFromContent(content: ExtractedDocContent): ParsedSk
       continue;
     }
 
-    if (
-      /^(Departemen\s+.+|Lembaga\s+.+|Corp(?:s)?\s+Brigade\s+Pembangunan.*|CBP\b.*|KPP\b.*)$/i.test(
-        line
-      )
-    ) {
-      const unitColon = line.match(/^((?:Departemen|Lembaga)\s+[^:]+)\s*:\s*(.+)$/i);
-      const cat = classifyRoleCategory(line);
+    // Handle sub-role without colon when inside a Departemen/Lembaga (e.g., "Koordinator Budi Santoso")
+    const unitHeadingMatch = line.match(
+      /^((?:Departemen|Lembaga)\s+[^:]+|Corp(?:s)?\s+Brigade\s+Pembangunan(?:\s*\(CBP\))?|Korps\s+Pelajar\s+Putri(?:\s*\(KPP\))?|CBP\b[^:]*|KPP\b[^:]*|LPP\b[^:]*|DKP\b[^:]*)(?:\s*:\s*(.*))?$/i
+    );
+    if (unitHeadingMatch) {
+      const unitTitle = unitHeadingMatch[1].trim();
+      const trailingVal = (unitHeadingMatch[2] || '').trim();
+      const cat = classifyRoleCategory(unitTitle);
       currentSectionCategory = cat;
-      if (unitColon) {
-        currentUnitTitle = unitColon[1].trim();
-        pushEntry(currentUnitTitle, unitColon[2], cat);
-      } else {
-        currentUnitTitle = line.trim();
-      }
+      currentUnitTitle = unitTitle;
       inSusunan = true;
+      if (trailingVal && !isSkFooterNoise(trailingVal)) {
+        pushEntry(unitTitle, trailingVal, cat);
+      }
       continue;
     }
 
     if (
       currentUnitTitle &&
       !isSkFooterNoise(line) &&
-      !/MASA KHIDMAT|IKATAN PELAJAR/i.test(line) &&
+      !isRepeatedKopHeaderLine(line) &&
+      !/MASA\s+KHIDMAT|IKATAN\s+PELAJAR|KABUPATEN\s+CIREBON/i.test(line) &&
       !DECREE_NOISE_VALUE_REGEX.test(line) &&
       !isKonsideranOrNoiseStrukturEntry(currentUnitTitle, line)
     ) {
-      pushEntry(
-        currentUnitTitle,
-        line,
-        currentSectionCategory || classifyRoleCategory(currentUnitTitle)
+      // Skip bare numbered headers or standalone colons
+      if (/^(?:No\.?|Nama|Jabatan|Anggota|Pengurus)\s*:?$/i.test(line)) continue;
+      // Split inline "Koordinator Nama" or "Anggota Nama" inside a unit
+      const splitRole = line.match(
+        /^(Ko+rdinator|Ketua|Komandan|Direktur|Sekretaris|Bendahara|Anggota)\s+([A-Z][A-Za-z.'`\s]{2,})$/i
       );
+      if (splitRole) {
+        pushEntry(
+          `${currentUnitTitle} (${splitRole[1]})`,
+          splitRole[2],
+          currentSectionCategory || classifyRoleCategory(currentUnitTitle)
+        );
+      } else {
+        pushEntry(
+          currentUnitTitle,
+          line,
+          currentSectionCategory || classifyRoleCategory(currentUnitTitle)
+        );
+      }
       continue;
     }
 
     if (
       inSusunan &&
-      /^(PELINDUNG|DEWAN PEMBINA|PEMBINA|KETUA|WAKIL KETUA(?:\s*[0-9IVX]+)?|SEKRETARIS|WAKIL SEKRETARIS|BENDAHARA|WAKIL BENDAHARA)\s*:?$/i.test(
+      /^(PELINDUNG|DEWAN\s+PEMBINA|MAJELIS\s+PEMBINA|PEMBINA|PENASIHAT|KETUA(?:\s+(?:UMUM|KOMISARIAT|PK))?|WAKIL\s+KETUA(?:\s*[0-9IVX]+)?|SEKRETARIS|WAKIL\s+SEKRETARIS(?:\s*[0-9IVX]+)?|BENDAHARA|WAKIL\s+BENDAHARA(?:\s*[0-9IVX]+)?)\s*:?$/i.test(
         line
       )
     ) {
       const nextLine = lines[i + 1]?.trim();
       if (
         nextLine &&
-        !/^(PELINDUNG|DEWAN PEMBINA|KETUA|SEKRETARIS|BENDAHARA|DEPARTEMEN|LEMBAGA)/i.test(nextLine)
+        !isRepeatedKopHeaderLine(nextLine) &&
+        !/^(PELINDUNG|DEWAN\s+PEMBINA|KETUA|SEKRETARIS|BENDAHARA|DEPARTEMEN|LEMBAGA)/i.test(
+          nextLine
+        )
       ) {
-        const cleanVal = nextLine.replace(/^:\s*/, '').trim();
+        const cleanVal = nextLine.replace(/^[:|\s]+/, '').trim();
         if (cleanVal && !isSkFooterNoise(cleanVal)) {
           pushEntry(line.replace(/:/g, '').trim(), cleanVal);
           i++;
@@ -780,11 +943,12 @@ function parseDocumentCommonFields(
   const isIpnuAndIppnu = /\bIPNU\s*(?:&|\/|DAN|-)\s*IPPNU\b/i.test(combinedSource);
   const isIppnu =
     /IKATAN\s+PELAJAR\s+PUTRI\s+NAHDLATUL\s+ULAMA/i.test(combinedSource) ||
-    /PC\.?\s*IPPNU/i.test(combinedSource) ||
-    /PIMPINAN\s+KOMISARIAT\s+IPPNU/i.test(plainText) ||
-    /\bPK\.?\s*IPPNU\b/i.test(plainText) ||
-    /PK\.?\s*IPPNU/i.test(meta.driveFileName) ||
-    (!isIpnuAndIppnu && /\bIPPNU\b/i.test(meta.driveFileName));
+    /PC\.?\s*IPPNU\b/i.test(combinedSource) ||
+    /PAC\.?\s*IPPNU\b/i.test(combinedSource) ||
+    /PIMPINAN\s+KOMISARIAT\s+(?:IKATAN\s+PELAJAR\s+PUTRI|IPPNU)/i.test(combinedSource) ||
+    /\bPK\.?\s*IPPNU\b/i.test(combinedSource) ||
+    /\bI\.P\.P\.N\.U\.?\b/i.test(combinedSource) ||
+    (!isIpnuAndIppnu && /\bIPPNU\b/i.test(combinedSource));
   const organisasi: 'IPNU' | 'IPPNU' = isIppnu ? 'IPPNU' : 'IPNU';
 
   const nomorMatch =
@@ -965,8 +1129,16 @@ export function parseSkTextToRecord(
   const fileLampiranUrl = meta.driveFileUrl;
 
   const groupedStruktur = flatStrukturToGrouped(strukturKepengurusan);
-  const ketuaItem = strukturKepengurusan.find((s) => /^ketua$/i.test(s.jabatan));
-  const sekItem = strukturKepengurusan.find((s) => /^sekretaris$/i.test(s.jabatan));
+  const ketuaItem = strukturKepengurusan.find(
+    (s) =>
+      /^ketua(?:\s+(?:umum|komisariat|pk))?$/i.test(s.jabatan.trim()) &&
+      !/wakil/i.test(s.jabatan)
+  );
+  const sekItem = strukturKepengurusan.find(
+    (s) =>
+      /^sekretaris(?:\s+(?:umum|komisariat|pk))?$/i.test(s.jabatan.trim()) &&
+      !/wakil/i.test(s.jabatan)
+  );
   const pembinaItems = strukturKepengurusan.filter((s) => /pembina/i.test(s.jabatan));
 
   const jenisLembaga = inferJenisLembaga(common.namaPK);
@@ -1097,8 +1269,16 @@ export function parseSpUploadContent(
   const common = parseDocumentCommonFields(plainText, meta);
   const strukturKepengurusan = parseStrukturFromContent(content);
   const groupedStruktur = flatStrukturToGrouped(strukturKepengurusan);
-  const ketuaItem = strukturKepengurusan.find((s) => /^ketua$/i.test(s.jabatan));
-  const sekItem = strukturKepengurusan.find((s) => /^sekretaris$/i.test(s.jabatan));
+  const ketuaItem = strukturKepengurusan.find(
+    (s) =>
+      /^ketua(?:\s+(?:umum|komisariat|pk))?$/i.test(s.jabatan.trim()) &&
+      !/wakil/i.test(s.jabatan)
+  );
+  const sekItem = strukturKepengurusan.find(
+    (s) =>
+      /^sekretaris(?:\s+(?:umum|komisariat|pk))?$/i.test(s.jabatan.trim()) &&
+      !/wakil/i.test(s.jabatan)
+  );
   const pembinaItems = strukturKepengurusan.filter((s) => /pembina/i.test(s.jabatan));
   const { statusAktif, status, status_sk } = evaluateSkValidityStatus(
     common.tgl_berakhir_sk,
@@ -1180,16 +1360,22 @@ export async function extractBufferForSpUpload(
       ? await customPdfExtractor(bytes)
       : await extractPdfContentLite(bytes);
     const override = String(meta.overridePlainText || '').trim();
-    if (override.length > content.plainText.length) {
+    if (
+      override.length > 0 &&
+      (override.length >= content.plainText.length * 0.9 ||
+        content.lampiranTailLines.length === 0)
+    ) {
       const overrideLines = override
         .split('\n')
         .map((l) => l.replace(/\s+/g, ' ').trim())
         .filter(Boolean);
+      const overrideStartIdx = findSusunanStartLineIndex(overrideLines);
+      const overrideTail =
+        overrideStartIdx > -1 ? overrideLines.slice(overrideStartIdx) : overrideLines;
       content = {
-        plainText: override,
+        plainText: override.length >= content.plainText.length ? override : content.plainText,
         lampiranRows: content.lampiranRows,
-        lampiranTailLines:
-          content.lampiranTailLines.length > 0 ? content.lampiranTailLines : overrideLines,
+        lampiranTailLines: overrideTail,
       };
     }
   } else {

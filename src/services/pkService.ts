@@ -127,12 +127,56 @@ function inferKoorzonFromZona(zona?: string, organisasi: 'IPNU' | 'IPPNU' = 'IPN
   return matched?.koorzon || 'Koorzon 1';
 }
 
+function inferZonaForBanomKecamatan(
+  kecamatan: string,
+  organisasi: 'IPNU' | 'IPPNU',
+  fallbackZona: string
+): string {
+  const norm = kecamatan.toLowerCase().replace(/[^a-z]/g, '');
+  if (norm) {
+    const zones = organisasi === 'IPPNU' ? IPPNU_ZONES : IPNU_ZONES;
+    const matched = zones.find((z) =>
+      z.kecamatan.some((k) => {
+        const kn = k.toLowerCase().replace(/[^a-z]/g, '');
+        return kn === norm || norm.includes(kn) || kn.includes(norm);
+      })
+    );
+    if (matched) return matched.zona;
+  }
+  return fallbackZona || 'Zona 1';
+}
+
+export function resolveEffectiveMasterPkOrganisasi(raw: Record<string, any>): {
+  organisasi: 'IPNU' | 'IPPNU';
+  wasCorrectedFromPac: boolean;
+} {
+  const rawOrg = String(raw.organisasi ?? raw.banom ?? '').trim().toUpperCase();
+  const rawPac = String(raw.pacInduk || '').trim();
+  const rawNama = String(raw.namaPk || raw.namaPK || '').trim();
+
+  if (rawOrg === 'IPPNU' || /\bIPPNU\b/i.test(rawOrg)) {
+    return { organisasi: 'IPPNU', wasCorrectedFromPac: false };
+  }
+  // If explicitly labeled IPNU yet PAC Induk is unequivocally PAC IPPNU (and PK name doesn't say IPNU),
+  // correct the misclassified record so IPPNU filtering and duplicate consolidation work accurately.
+  if (
+    /\bIPPNU\b/i.test(rawPac) &&
+    !/\bIPNU\b/i.test(rawPac) &&
+    !/\bIPNU\b/i.test(rawNama)
+  ) {
+    return { organisasi: 'IPPNU', wasCorrectedFromPac: true };
+  }
+  return { organisasi: 'IPNU', wasCorrectedFromPac: false };
+}
+
 export function mapMasterPkDoc(id: string, raw: Record<string, any>): MasterPK {
   const namaPk = String(raw.namaPk || raw.namaPK || '').trim();
-  const organisasi: 'IPNU' | 'IPPNU' =
-    String(raw.organisasi || '').toUpperCase() === 'IPPNU' ? 'IPPNU' : 'IPNU';
+  const { organisasi, wasCorrectedFromPac } = resolveEffectiveMasterPkOrganisasi(raw);
   const kecamatan = String(raw.kecamatan || '').trim();
-  const zona = String(raw.zona || 'Zona 1').trim() || 'Zona 1';
+  const rawZona = String(raw.zona || 'Zona 1').trim() || 'Zona 1';
+  const zona = wasCorrectedFromPac
+    ? inferZonaForBanomKecamatan(kecamatan, organisasi, rawZona)
+    : rawZona;
   const pacInduk = String(raw.pacInduk || formatPacInduk(kecamatan, organisasi)).trim();
   const jenisLembaga: JenisLembaga = (['Sekolah', 'Madrasah', 'Pondok Pesantren', 'Perguruan Tinggi'].includes(
     raw.jenisLembaga
@@ -204,7 +248,10 @@ export function mapMasterPkDoc(id: string, raw: Record<string, any>): MasterPK {
     kecamatan,
     pacInduk,
     zona,
-    koorzon: String(raw.koorzon || inferKoorzonFromZona(zona, organisasi)),
+    koorzon: String(
+      (wasCorrectedFromPac ? inferKoorzonFromZona(zona, organisasi) : raw.koorzon) ||
+        inferKoorzonFromZona(zona, organisasi)
+    ),
     periodeTerakhir,
     masaKhidmat: periodeTerakhir,
     nomorSpTerakhir,
@@ -306,11 +353,18 @@ function buildParentWritePayload(
   isCreate: boolean
 ): Record<string, any> {
   const namaPk = String(input.namaPk || input.namaPK || '').trim();
-  const organisasi: 'IPNU' | 'IPPNU' = input.organisasi === 'IPPNU' ? 'IPPNU' : 'IPNU';
+  const organisasi: 'IPNU' | 'IPPNU' =
+    String(input.organisasi || '').trim().toUpperCase() === 'IPPNU' ? 'IPPNU' : 'IPNU';
   const kecamatan = String(input.kecamatan || '').trim();
   const zona = String(input.zona || 'Zona 1').trim() || 'Zona 1';
+  const rawPacInput = input.pacInduk !== undefined ? String(input.pacInduk).trim() : '';
+  const pacConflictsWithOrg =
+    (organisasi === 'IPNU' && /\bIPPNU\b/i.test(rawPacInput)) ||
+    (organisasi === 'IPPNU' && /\bIPNU\b/i.test(rawPacInput) && !/\bIPPNU\b/i.test(rawPacInput));
   const pacInduk = String(
-    input.pacInduk !== undefined ? input.pacInduk : formatPacInduk(kecamatan, organisasi)
+    !rawPacInput || pacConflictsWithOrg
+      ? formatPacInduk(kecamatan, organisasi)
+      : rawPacInput
   ).trim();
   const jenisLembaga =
     input.jenisLembaga || inferJenisLembaga(namaPk || 'Sekolah');
@@ -345,7 +399,12 @@ function buildParentWritePayload(
     payload.jenisLembaga = jenisLembaga;
   }
   if (isCreate || input.kecamatan !== undefined) payload.kecamatan = kecamatan;
-  if (isCreate || input.pacInduk !== undefined || input.kecamatan !== undefined) {
+  if (
+    isCreate ||
+    input.pacInduk !== undefined ||
+    input.kecamatan !== undefined ||
+    input.organisasi !== undefined
+  ) {
     payload.pacInduk = pacInduk;
   }
   if (isCreate || input.zona !== undefined) payload.zona = zona;
