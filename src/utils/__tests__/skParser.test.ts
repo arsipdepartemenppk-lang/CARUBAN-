@@ -241,6 +241,52 @@ Tembusan : Arsip
     );
     expect(lembagaTupoksi).toContain('keahlian');
   });
+
+  it('extracts accurate start and end dates when berlaku end date appears BEFORE Ditetapkan date (SP PK IPNU Akmala Sabila)', () => {
+    const sampleSp = `
+SURAT PENGESAHAN PC IPNU KABUPATEN CIREBON
+Nomor : 049/PC/SP/XXII/7354/X/2026
+Tentang
+SUSUNAN PENGURUS PIMPINAN KOMISARIAT
+IKATAN PELAJAR NAHDLATUL ULAMA SMAIT AKMALA SABILA
+MASA KHIDMAT 2026-2027
+
+Menetapkan :
+1. Mengesahkan Susunan Pengurus PIMPINAN KOMISARIAT IPNU SMAIT AKMALA SABILA Masa Khidmat 2026-2027, sebagaimana terlampir;
+2. Menugaskan kepada semua Pengurus untuk melaksanakan amanat organisasi;
+3. Surat Pengesahan ini berlaku mulai tanggal ditetapkan sampai tanggal 05
+November 2027 dan apabila terdapat kekeliruan dikemudian hari akan ditinjau kembali.
+
+Ditetapkan di : Cirebon
+Pada tanggal  : 25 Jumadil Awal 1448 H
+                06 November 2026 M
+
+LAMPIRAN SURAT PENGESAHAN PC IPNU KABUPATEN CIREBON
+BADAN PENGURUS HARIAN
+Ketua : Nur Muhammad
+Sekretaris : Jalaludin
+Bendahara : Ivan Sugistyan
+    `.trim();
+
+    const parsed = parseSkText(sampleSp, { banomHint: 'IPNU' });
+    expect(parsed.metadata.banom).toBe('IPNU');
+    expect(parsed.metadata.tingkatan).toBe('PK');
+    expect(parsed.metadata.nomor_sk).toBe('049/PC/SP/XXII/7354/X/2026');
+    expect(parsed.metadata.tgl_mulai_sk).toBe('2026-11-06');
+    expect(parsed.metadata.tgl_berakhir_sk).toBe('2027-11-05');
+    expect(parsed.metadata.hasExplicitEndDate).toBe(true);
+  });
+
+  it('falls back to MASA KHIDMAT years when full dates are absent in SP text', () => {
+    const parsed = parseSkText(`
+SURAT PENGESAHAN PC IPNU KABUPATEN CIREBON
+PIMPINAN KOMISARIAT IPNU SMAIT AKMALA SABILA
+MASA KHIDMAT 2026-2027
+Ketua : Nur Muhammad
+    `);
+    expect(parsed.metadata.tgl_mulai_sk).toBe('2026-01-01');
+    expect(parsed.metadata.tgl_berakhir_sk).toBe('2027-12-31');
+  });
 });
 
 describe('timestampUtils (Timestamp safety & Access Window)', () => {

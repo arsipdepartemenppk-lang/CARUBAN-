@@ -224,65 +224,105 @@ export function findActiveWorkspaceForInstitution(params: {
   return matches[0];
 }
 
+function levenshteinDistance(a: string, b: string): number {
+  if (a === b) return 0;
+  if (Math.abs(a.length - b.length) > 1) return 2;
+  const dp = new Array<number>(b.length + 1);
+  for (let j = 0; j <= b.length; j += 1) dp[j] = j;
+  for (let i = 1; i <= a.length; i += 1) {
+    let prev = dp[0];
+    dp[0] = i;
+    for (let j = 1; j <= b.length; j += 1) {
+      const temp = dp[j];
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      dp[j] = Math.min(dp[j] + 1, dp[j - 1] + 1, prev + cost);
+      prev = temp;
+    }
+  }
+  return dp[b.length];
+}
+
+function areInstitutionKeysFuzzyDuplicate(keyA: string, keyB: string): boolean {
+  if (!keyA || !keyB) return false;
+  if (keyA === keyB) return true;
+  const partsA = keyA.split('::');
+  const partsB = keyB.split('::');
+  if (partsA.length !== 3 || partsB.length !== 3) return false;
+  if (partsA[0] !== partsB[0] || partsA[1] !== partsB[1]) return false;
+  const bodyA = partsA[2];
+  const bodyB = partsB[2];
+  const digitsA = bodyA.replace(/[^0-9]/g, '');
+  const digitsB = bodyB.replace(/[^0-9]/g, '');
+  if (digitsA !== digitsB) return false;
+  if (Math.min(bodyA.length, bodyB.length) < 10) return false;
+  return levenshteinDistance(bodyA, bodyB) <= 1;
+}
+
 /**
  * Mengelompokkan ruang kerja aktif/pending yang duplikat untuk lembaga yang sama.
+ * Mendukung pencocokan nama lembaga ternormalisasi, `master_pk_id` sama, Nomor SP sama,
+ * serta selisih ejaan minor (jarak Levenshtein <= 1 untuk nama >= 10 karakter dengan angka identik).
  * Elemen index 0 di setiap grup adalah ruang kerja utama yang disarankan dipertahankan.
  */
 export function findDuplicateActiveWorkspaceGroups(
   workspaces: Workspace[],
   referenceDateIso?: string
 ): Workspace[][] {
-  const groups: Workspace[][] = [];
-  const instKeyToGroup = new Map<string, number>();
-  const pkKeyToGroup = new Map<string, number>();
+  const active = workspaces.filter(
+    (ws) => ws && ws.id && isWorkspacePeriodStillActive(ws, referenceDateIso)
+  );
+  if (active.length <= 1) return [];
 
-  for (const ws of workspaces) {
-    if (!ws || !ws.id) continue;
-    if (!isWorkspacePeriodStillActive(ws, referenceDateIso)) continue;
+  // Union-Find supaya pencocokan transitif (instKey / master_pk_id / nomor_sk / ejaan minor) tergabung rapi
+  const parent = active.map((_, i) => i);
+  const find = (x: number): number => {
+    while (parent[x] !== x) {
+      parent[x] = parent[parent[x]];
+      x = parent[x];
+    }
+    return x;
+  };
+  const union = (a: number, b: number) => {
+    const ra = find(a);
+    const rb = find(b);
+    if (ra !== rb) parent[rb] = ra;
+  };
 
-    const instKey = normalizeWorkspaceInstitutionKey({
+  const meta = active.map((ws) => ({
+    instKey: normalizeWorkspaceInstitutionKey({
       banom: ws.banom,
       tingkatan: ws.tingkatan,
       nama_lembaga: ws.nama_lembaga,
-    });
-    const pkKey =
+    }),
+    pkKey:
       ws.tingkatan === 'PK' && ws.master_pk_id && String(ws.master_pk_id).trim()
         ? `PKID::${String(ws.banom || '').toUpperCase()}::${String(ws.master_pk_id).trim()}`
-        : '';
+        : '',
+    spKey: normalizeSpNumberKey(ws.nomor_sk),
+  }));
 
-    if (!instKey && !pkKey) continue;
-
-    const matchedByInst = instKey ? instKeyToGroup.get(instKey) : undefined;
-    const matchedByPk = pkKey ? pkKeyToGroup.get(pkKey) : undefined;
-
-    if (matchedByInst !== undefined && matchedByPk !== undefined && matchedByInst !== matchedByPk) {
-      // Merge the two groups into matchedByInst
-      const keepIdx = Math.min(matchedByInst, matchedByPk);
-      const dropIdx = Math.max(matchedByInst, matchedByPk);
-      groups[keepIdx].push(...groups[dropIdx], ws);
-      groups[dropIdx] = [];
-      for (const [k, v] of instKeyToGroup.entries()) {
-        if (v === dropIdx) instKeyToGroup.set(k, keepIdx);
+  for (let i = 0; i < active.length; i += 1) {
+    for (let j = i + 1; j < active.length; j += 1) {
+      const a = meta[i];
+      const b = meta[j];
+      const samePk = Boolean(a.pkKey && b.pkKey && a.pkKey === b.pkKey);
+      const sameSp = Boolean(a.spKey && b.spKey && a.spKey === b.spKey);
+      const sameOrFuzzyInst = areInstitutionKeysFuzzyDuplicate(a.instKey, b.instKey);
+      if (samePk || sameSp || sameOrFuzzyInst) {
+        union(i, j);
       }
-      for (const [k, v] of pkKeyToGroup.entries()) {
-        if (v === dropIdx) pkKeyToGroup.set(k, keepIdx);
-      }
-      if (instKey) instKeyToGroup.set(instKey, keepIdx);
-      if (pkKey) pkKeyToGroup.set(pkKey, keepIdx);
-    } else if (matchedByInst !== undefined || matchedByPk !== undefined) {
-      const targetIdx = (matchedByInst ?? matchedByPk) as number;
-      groups[targetIdx].push(ws);
-      if (instKey) instKeyToGroup.set(instKey, targetIdx);
-      if (pkKey) pkKeyToGroup.set(pkKey, targetIdx);
-    } else {
-      const newIdx = groups.length;
-      groups.push([ws]);
-      if (instKey) instKeyToGroup.set(instKey, newIdx);
-      if (pkKey) pkKeyToGroup.set(pkKey, newIdx);
     }
   }
 
-  return groups
+  const buckets = new Map<number, Workspace[]>();
+  for (let i = 0; i < active.length; i += 1) {
+    const root = find(i);
+    const bucket = buckets.get(root) || [];
+    bucket.push(active[i]);
+    buckets.set(root, bucket);
+  }
+
+  return Array.from(buckets.values())
     .filter((list) => list.length > 1)
     .map((list) => [...list].sort(sortDuplicateGroupPrimaryFirst));
 }

@@ -286,4 +286,55 @@ describe('spWorkspaceUniqueness', () => {
     expect(groups).toHaveLength(1);
     expect(groups[0].map((w) => w.id)).toEqual(['ws_dup_complete', 'ws_dup_bare']);
   });
+
+  it('mengelompokkan variasi ejaan minor (Sabila vs Sabilah) dan nomor SP sama tanpa menggabungkan MAN 1 vs MAN 10', () => {
+    const ref = '2026-12-01';
+    const wsSabila = makeWorkspace({
+      id: 'ws_sabila',
+      banom: 'IPNU',
+      tingkatan: 'PK',
+      nama_lembaga: 'PK IPNU SMAIT AKMALA SABILA',
+      nomor_sk: '049/PC/SP/XXII/7354/X/2026',
+      tgl_mulai_sk: '2026-11-06',
+      tgl_berakhir_sk: '2027-11-05',
+      status_sk: 'active',
+    });
+    const wsSabilah = makeWorkspace({
+      id: 'ws_sabilah',
+      banom: 'IPNU',
+      tingkatan: 'PK',
+      nama_lembaga: 'PK IPNU SMAIT AKMALA SABILAH',
+      nomor_sk: '049-B/PC/SP/XXII/7354/X/2026',
+      tgl_mulai_sk: '2027-11-05',
+      tgl_berakhir_sk: '2028-11-05',
+      status_sk: 'active',
+    });
+    const wsMan1 = makeWorkspace({
+      id: 'ws_man1',
+      banom: 'IPNU',
+      tingkatan: 'PK',
+      nama_lembaga: 'PK IPNU MAN 1 CIREBON',
+      nomor_sk: '010/PC/SP/2026',
+      tgl_mulai_sk: '2026-01-01',
+      tgl_berakhir_sk: '2027-01-01',
+      status_sk: 'active',
+    });
+    const wsMan10 = makeWorkspace({
+      id: 'ws_man10',
+      banom: 'IPNU',
+      tingkatan: 'PK',
+      nama_lembaga: 'PK IPNU MAN 10 CIREBON',
+      nomor_sk: '011/PC/SP/2026',
+      tgl_mulai_sk: '2026-01-01',
+      tgl_berakhir_sk: '2027-01-01',
+      status_sk: 'active',
+    });
+
+    const groups = findDuplicateActiveWorkspaceGroups(
+      [wsSabila, wsSabilah, wsMan1, wsMan10],
+      ref
+    );
+    expect(groups).toHaveLength(1);
+    expect(groups[0].map((w) => w.id).sort()).toEqual(['ws_sabila', 'ws_sabilah']);
+  });
 });

@@ -528,11 +528,29 @@ const INDONESIAN_MONTHS: Record<string, string> = {
   desember: '12',
 };
 
+const HIJRI_MONTHS_PATTERN =
+  /\b(?:Muharram|Muharam|Safar|Shafar|Rabi(?:'|’)?ul\s+(?:Awal|Akhir)|Jumadil\s+(?:Awal|Akhir|Ula|Tsaniyah)|Rajab|Sya(?:'|’)?ban|Ramadhan|Ramadan|Syawal|Dzulqa(?:'|’)?dah|Zulqa(?:'|’)?dah|Dzulhijjah|Zulhijjah)\b/i;
+
+const INDO_MONTH_PATTERN =
+  '(Januari|Februari|Pebruari|Maret|April|Mei|Juni|Juli|Agustus|September|Oktober|November|Nopember|Desember)';
+
 function parseIndonesianDateToIso(day: string, monthWord: string, year: string): string | undefined {
   const m = INDONESIAN_MONTHS[monthWord.toLowerCase()];
   if (!m) return undefined;
   const dd = day.padStart(2, '0');
   return `${year}-${m}-${dd}`;
+}
+
+function findFirstGregorianDateIso(text: string): string | undefined {
+  const matches = Array.from(
+    text.matchAll(new RegExp(`\\b(\\d{1,2})\\s+${INDO_MONTH_PATTERN}\\s+(20\\d{2})\\b`, 'gi'))
+  );
+  for (const m of matches) {
+    if (HIJRI_MONTHS_PATTERN.test(m[0])) continue;
+    const iso = parseIndonesianDateToIso(m[1], m[2], m[3]);
+    if (iso) return iso;
+  }
+  return undefined;
 }
 
 export function extractSkMetadata(rawText: string): ParsedSkMetadata {
@@ -545,51 +563,155 @@ export function extractSkMetadata(rawText: string): ParsedSkMetadata {
     meta.banom = 'IPNU';
   }
 
-  if (/\bPIMPINAN\s+CABANG\b|\bPC\s+IP(?:P)?NU\b/i.test(rawText)) {
-    meta.tingkatan = 'PC';
-  } else if (/\bPIMPINAN\s+ANAK\s+CABANG\b|\bPAC\s+IP(?:P)?NU\b/i.test(rawText)) {
-    meta.tingkatan = 'PAC';
-  } else if (/\bPIMPINAN\s+KOMISARIAT\b|\bPK\s+IP(?:P)?NU\b/i.test(rawText)) {
-    meta.tingkatan = 'PK';
-  } else if (/\bPIMPINAN\s+ANAK\s+RANTING\b|\bPAR\s+IP(?:P)?NU\b/i.test(rawText)) {
-    meta.tingkatan = 'PAR';
-  } else if (/\bPIMPINAN\s+RANTING\b|\bPR\s+IP(?:P)?NU\b/i.test(rawText)) {
-    meta.tingkatan = 'PR';
-  }
+  // Prioritaskan tingkatan dari subjek "SUSUNAN PENGURUS ..." agar SP milik PK/PAC/PR/PAR
+  // yang diterbitkan oleh PC IPNU/IPPNU tidak salah terdeteksi sebagai PC (masa khidmat 2 tahun).
+  const subjectBlock =
+    rawText.match(/(?:SUSUNAN|STRUKTUR)\s+(?:KE)?PENGURUS(?:AN)?[\s\S]{0,180}/i)?.[0] ||
+    rawText.match(/Mengesahkan\s+(?:Susunan\s+)?Pengurus[\s\S]{0,180}/i)?.[0] ||
+    rawText;
+
+  const detectTingkatanFromText = (text: string): WorkspaceTingkatan | undefined => {
+    if (/\bPIMPINAN\s+ANAK\s+RANTING\b|\bPAR\s+IP(?:P)?NU\b/i.test(text)) return 'PAR';
+    if (/\bPIMPINAN\s+RANTING\b|\bPR\s+IP(?:P)?NU\b/i.test(text)) return 'PR';
+    if (/\bPIMPINAN\s+KOMISARIAT\b|\bPK\s+IP(?:P)?NU\b/i.test(text)) return 'PK';
+    if (/\bPIMPINAN\s+ANAK\s+CABANG\b|\bPAC\s+IP(?:P)?NU\b/i.test(text)) return 'PAC';
+    if (/\bPIMPINAN\s+CABANG\b|\bPC\s+IP(?:P)?NU\b/i.test(text)) return 'PC';
+    return undefined;
+  };
+
+  meta.tingkatan =
+    detectTingkatanFromText(subjectBlock) || detectTingkatanFromText(rawText);
 
   const skNoMatch = rawText.match(/(?:Nomor|No\.?)\s*[:\-]?\s*([0-9A-Za-z./\-]+(?:SK|SP|IPNU|IPPNU)[0-9A-Za-z./\-]*)/i);
   if (skNoMatch?.[1]) {
     meta.nomor_sk = skNoMatch[1].trim();
   }
 
-  const lembagaMatch = rawText.match(
-    /(PIMPINAN\s+(?:CABANG|ANAK\s+CABANG|KOMISARIAT|ANAK\s+RANTING|RANTING)\s+(?:IPNU|IPPNU)[^\n,;]{0,80})/i
-  );
+  const lembagaMatch =
+    subjectBlock.match(
+      /(PIMPINAN\s+(?:ANAK\s+RANTING|RANTING|KOMISARIAT|ANAK\s+CABANG|CABANG)\s+(?:IPNU|IPPNU|IKATAN\s+PELAJAR\s+(?:PUTRI\s+)?NAHDLATUL\s+ULAMA)[^\n,;]{0,90})/i
+    ) ||
+    rawText.match(
+      /(PIMPINAN\s+(?:ANAK\s+RANTING|RANTING|KOMISARIAT|ANAK\s+CABANG|CABANG)\s+(?:IPNU|IPPNU)[^\n,;]{0,80})/i
+    );
   if (lembagaMatch?.[1]) {
     meta.nama_lembaga = lembagaMatch[1].replace(/\s+/g, ' ').trim();
   }
 
-  const dateMatches = Array.from(
-    rawText.matchAll(/\b(\d{1,2})\s+(Januari|Februari|Pebruari|Maret|April|Mei|Juni|Juli|Agustus|September|Oktober|November|Nopember|Desember)\s+(20\d{2})\b/gi)
+  const normalizedSpaceText = rawText.replace(/\s+/g, ' ');
+
+  // 1. Prioritaskan klausul eksplisit "berlaku mulai/sejak (tanggal) ... sampai (dengan) (tanggal) DD Bulan YYYY"
+  const berlakuMatch = normalizedSpaceText.match(
+    new RegExp(
+      `berlaku\\s+(?:mulai|sejak)\\s+(?:tanggal\\s+)?(.{1,60}?)\\s+sampai\\s+(?:dengan\\s+)?(?:tanggal\\s+)?(\\d{1,2}\\s+${INDO_MONTH_PATTERN}\\s+20\\d{2})`,
+      'i'
+    )
   );
-  if (dateMatches.length >= 1) {
-    meta.tgl_mulai_sk = parseIndonesianDateToIso(dateMatches[0][1], dateMatches[0][2], dateMatches[0][3]);
+  if (berlakuMatch) {
+    const startPart = berlakuMatch[1].trim();
+    if (!/ditetapkan/i.test(startPart)) {
+      const explicitStart = findFirstGregorianDateIso(startPart);
+      if (explicitStart) meta.tgl_mulai_sk = explicitStart;
+    }
+    const explicitEnd = findFirstGregorianDateIso(berlakuMatch[2]);
+    if (explicitEnd) {
+      meta.tgl_berakhir_sk = explicitEnd;
+      meta.hasExplicitEndDate = true;
+    }
   }
-  if (dateMatches.length >= 2 && meta.tgl_mulai_sk) {
-    const candidateEnd = parseIndonesianDateToIso(dateMatches[1][1], dateMatches[1][2], dateMatches[1][3]);
-    if (candidateEnd) {
-      const startMs = new Date(`${meta.tgl_mulai_sk}T00:00:00Z`).getTime();
-      const endMs = new Date(`${candidateEnd}T00:00:00Z`).getTime();
+
+  // 2. Cari tanggal penetapan eksplisit ("Ditetapkan di ... / Pada tanggal ... DD Bulan YYYY")
+  //    Penting: pada format SP IPNU/IPPNU, blok ini muncul SETELAH kalimat "berlaku ... sampai DD Bulan YYYY".
+  if (!meta.tgl_mulai_sk) {
+    const ditetapkanBlock =
+      normalizedSpaceText.match(/Ditetapkan\s+di\s*[:\-]?\s*[^.]{0,160}/i)?.[0] ||
+      normalizedSpaceText.match(/Pada\s+tanggal\s*[:\-]?\s*[^.]{0,120}/i)?.[0] ||
+      '';
+    const ditetapkanDate = ditetapkanBlock ? findFirstGregorianDateIso(ditetapkanBlock) : undefined;
+    if (ditetapkanDate) {
+      meta.tgl_mulai_sk = ditetapkanDate;
+    }
+  }
+
+  // 3. Fallback ke seluruh tanggal Masehi yang ditemukan — WAJIB diurutkan kronologis (awal <= akhir)
+  //    agar tanggal berakhir yang ditulis lebih dulu di diktum Menetapkan tidak tertukar menjadi tanggal mulai.
+  const uniqueDates = Array.from(
+    new Set(
+      Array.from(
+        normalizedSpaceText.matchAll(
+          new RegExp(`\\b(\\d{1,2})\\s+${INDO_MONTH_PATTERN}\\s+(20\\d{2})\\b`, 'gi')
+        )
+      )
+        .filter((m) => !HIJRI_MONTHS_PATTERN.test(m[0]))
+        .map((m) => parseIndonesianDateToIso(m[1], m[2], m[3]))
+        .filter((d): d is string => Boolean(d))
+    )
+  ).sort((a, b) => a.localeCompare(b));
+
+  if (!meta.tgl_mulai_sk && !meta.tgl_berakhir_sk) {
+    if (uniqueDates.length >= 2) {
+      meta.tgl_mulai_sk = uniqueDates[0];
+      const startMs = new Date(`${uniqueDates[0]}T00:00:00Z`).getTime();
+      const lastIso = uniqueDates[uniqueDates.length - 1];
+      const endMs = new Date(`${lastIso}T00:00:00Z`).getTime();
       const diffDays = (endMs - startMs) / (1000 * 60 * 60 * 24);
       if (diffDays >= 60) {
-        meta.tgl_berakhir_sk = candidateEnd;
+        meta.tgl_berakhir_sk = lastIso;
         meta.hasExplicitEndDate = true;
       } else if (meta.tingkatan) {
         meta.tgl_berakhir_sk = computeDefaultSkEndDate(meta.tgl_mulai_sk, meta.tingkatan);
         meta.hasExplicitEndDate = false;
       }
+    } else if (uniqueDates.length === 1) {
+      meta.tgl_mulai_sk = uniqueDates[0];
     }
-  } else if (dateMatches.length === 1 && meta.tgl_mulai_sk && meta.tingkatan) {
+  } else if (!meta.tgl_mulai_sk && meta.tgl_berakhir_sk) {
+    const earlier = uniqueDates.filter((d) => d < meta.tgl_berakhir_sk!);
+    if (earlier.length > 0) {
+      meta.tgl_mulai_sk = earlier[0];
+    }
+  } else if (meta.tgl_mulai_sk && !meta.tgl_berakhir_sk) {
+    const later = uniqueDates.filter((d) => {
+      const startMs = new Date(`${meta.tgl_mulai_sk}T00:00:00Z`).getTime();
+      const endMs = new Date(`${d}T00:00:00Z`).getTime();
+      return (endMs - startMs) / (1000 * 60 * 60 * 24) >= 60;
+    });
+    if (later.length > 0) {
+      meta.tgl_berakhir_sk = later[later.length - 1];
+      meta.hasExplicitEndDate = true;
+    }
+  }
+
+  // 4. Validasi jika tanggal berakhir malah lebih awal dari tanggal mulai -> tukar
+  if (meta.tgl_mulai_sk && meta.tgl_berakhir_sk && meta.tgl_berakhir_sk < meta.tgl_mulai_sk) {
+    const tmp = meta.tgl_mulai_sk;
+    meta.tgl_mulai_sk = meta.tgl_berakhir_sk;
+    meta.tgl_berakhir_sk = tmp;
+  }
+
+  // 5. Fallback ke "MASA KHIDMAT / MASA BAKTI YYYY-YYYY" bila tanggal lengkap tidak ditemukan
+  const khidmatMatch = normalizedSpaceText.match(/MASA\s+(?:KHIDMAT|BAKTI)\s*[:\-]?\s*(20\d{2})\s*[-–]\s*(20\d{2})/i);
+  if (khidmatMatch) {
+    const startYear = khidmatMatch[1];
+    const endYear = khidmatMatch[2];
+    if (!meta.tgl_mulai_sk && !meta.tgl_berakhir_sk) {
+      meta.tgl_mulai_sk = `${startYear}-01-01`;
+      meta.tgl_berakhir_sk = `${endYear}-12-31`;
+      meta.hasExplicitEndDate = false;
+    } else if (!meta.tgl_mulai_sk && meta.tgl_berakhir_sk) {
+      meta.tgl_mulai_sk = `${startYear}-01-01`;
+    } else if (meta.tgl_mulai_sk && !meta.tgl_berakhir_sk) {
+      const startYearFromDate = Number(meta.tgl_mulai_sk.slice(0, 4));
+      if (Number(endYear) >= startYearFromDate && Number(endYear) - startYearFromDate <= 3) {
+        const [, mm, dd] = meta.tgl_mulai_sk.split('-');
+        meta.tgl_berakhir_sk = `${endYear}-${mm}-${dd}`;
+        meta.hasExplicitEndDate = false;
+      } else if (meta.tingkatan) {
+        meta.tgl_berakhir_sk = computeDefaultSkEndDate(meta.tgl_mulai_sk, meta.tingkatan);
+        meta.hasExplicitEndDate = false;
+      }
+    }
+  } else if (meta.tgl_mulai_sk && !meta.tgl_berakhir_sk && meta.tingkatan) {
     meta.tgl_berakhir_sk = computeDefaultSkEndDate(meta.tgl_mulai_sk, meta.tingkatan);
     meta.hasExplicitEndDate = false;
   }

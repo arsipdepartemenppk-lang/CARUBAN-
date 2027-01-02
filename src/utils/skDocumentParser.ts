@@ -1013,8 +1013,9 @@ function parseDocumentCommonFields(
   let tgl_mulai_sk = '';
   let tgl_berakhir_sk = '';
 
-  const berlakuRange = plainText.match(
-    /berlaku\s+mulai\s+tanggal\s+([^\n]+?)\s+sampai\s+(?:dengan\s+)?(?:tanggal\s+)?(\d{1,2}\s+[A-Za-z]+\s+\d{4})/i
+  const normalizedSpaceText = plainText.replace(/\s+/g, ' ');
+  const berlakuRange = normalizedSpaceText.match(
+    /berlaku\s+(?:mulai|sejak)\s+(?:tanggal\s+)?(.{1,60}?)\s+sampai\s+(?:dengan\s+)?(?:tanggal\s+)?(\d{1,2}\s+[A-Za-z]+\s+\d{4})/i
   );
   if (berlakuRange) {
     const startPart = berlakuRange[1].trim();
@@ -1026,8 +1027,8 @@ function parseDocumentCommonFields(
 
   if (!tgl_mulai_sk) {
     const ditetapkanBlock =
-      plainText.match(/Ditetapkan\s+di\s+[^\n]+[\s\S]{0,160}/i)?.[0] ||
-      plainText.match(/Pada\s*tanggal\s*:?[\s\S]{0,140}/i)?.[0] ||
+      normalizedSpaceText.match(/Ditetapkan\s+di\s*[:\-]?\s*[^.]{0,180}/i)?.[0] ||
+      normalizedSpaceText.match(/Pada\s*tanggal\s*[:\-]?\s*[^.]{0,140}/i)?.[0] ||
       plainText.match(/Cirebon\s*:\s*\d{1,2}\s+[^\n]+[\s\S]{0,80}/i)?.[0] ||
       '';
     const candidateDates = ditetapkanBlock.match(/\d{1,2}\s+[A-Za-z]+\s+\d{4}/g) || [];

@@ -644,11 +644,17 @@ export const WorkspaceShell: React.FC = () => {
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
                 {availableWorkspaces.map(({ workspace, membership }) => {
-                  const cardEffectiveEnd = resolveEffectiveWorkspaceSkDates({
+                  const resolvedCardDates = resolveEffectiveWorkspaceSkDates({
                     tglMulaiSk: workspace.tgl_mulai_sk,
                     tglBerakhirSk: workspace.tgl_berakhir_sk,
                     tingkatan: workspace.tingkatan,
-                  }).effectiveEndDate;
+                  });
+                  const cardEffectiveStart = resolvedCardDates.tglMulaiSk || workspace.tgl_mulai_sk || '';
+                  const cardEffectiveEnd = resolvedCardDates.effectiveEndDate || workspace.tgl_berakhir_sk || '';
+                  const periodYearsLabel =
+                    cardEffectiveStart.length >= 4 && cardEffectiveEnd.length >= 4
+                      ? `${cardEffectiveStart.slice(0, 4)}–${cardEffectiveEnd.slice(0, 4)}`
+                      : '';
                   const dupMeta = duplicateMetaByWsId.get(workspace.id);
                   const isRedundantDup = Boolean(dupMeta && !dupMeta.isPrimary);
 
@@ -672,8 +678,8 @@ export const WorkspaceShell: React.FC = () => {
                               {workspace.banom} · {workspace.tingkatan}
                               {workspace.status_sk !== 'active' ? ` · ${workspace.status_sk}` : ''}
                             </span>
-                            <span className="text-[var(--text-muted)] font-medium tabular-nums">
-                              s.d. {toReadableDateString(cardEffectiveEnd)}
+                            <span className="text-[var(--text-muted)] font-semibold tabular-nums">
+                              {periodYearsLabel ? `Periode ${periodYearsLabel}` : `s.d. ${toReadableDateString(cardEffectiveEnd)}`}
                             </span>
                           </div>
                           {dupMeta && (
@@ -693,6 +699,9 @@ export const WorkspaceShell: React.FC = () => {
                           <p className="text-[11px] text-[var(--text-muted)] truncate">
                             SP: {workspace.nomor_sk}
                           </p>
+                          <p className="text-[11px] text-[var(--text-muted)] tabular-nums">
+                            {toReadableDateString(cardEffectiveStart)} s.d. {toReadableDateString(cardEffectiveEnd)}
+                          </p>
                         </div>
                         <div className="pt-2 border-t border-[var(--border-main)] flex items-center justify-between gap-2 text-xs text-[var(--text-muted)] w-full">
                           <span className="truncate">
@@ -707,12 +716,18 @@ export const WorkspaceShell: React.FC = () => {
                         </div>
                       </button>
 
-                      {isRedundantDup && isGlobalAdmin && (
-                        <div className="pt-2 border-t border-amber-500/30 flex flex-wrap items-center justify-between gap-2">
+                      {isGlobalAdmin && (
+                        <div
+                          className={`pt-2 border-t flex flex-wrap items-center justify-between gap-2 ${
+                            isRedundantDup ? 'border-amber-500/30' : 'border-[var(--border-main)]'
+                          }`}
+                        >
                           {confirmDeleteWsId === workspace.id ? (
                             <>
                               <span className="text-[11px] font-semibold text-rose-600 dark:text-rose-400">
-                                Yakin hapus duplikat ini?
+                                {isRedundantDup
+                                  ? 'Yakin hapus duplikat ini?'
+                                  : 'Yakin hapus ruang kerja ini?'}
                               </span>
                               <div className="flex items-center gap-1.5">
                                 <button
@@ -747,10 +762,14 @@ export const WorkspaceShell: React.FC = () => {
                                 e.stopPropagation();
                                 setConfirmDeleteWsId(workspace.id);
                               }}
-                              className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl border border-rose-500/40 bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 text-[11px] font-bold cursor-pointer"
+                              className={`w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl border text-[11px] font-bold cursor-pointer transition-colors ${
+                                isRedundantDup
+                                  ? 'border-rose-500/50 bg-rose-500/15 hover:bg-rose-500/25 text-rose-600 dark:text-rose-300'
+                                  : 'border-[var(--border-main)] hover:border-rose-500/40 hover:bg-rose-500/10 text-[var(--text-muted)] hover:text-rose-600 dark:hover:text-rose-400'
+                              }`}
                             >
                               <Trash2 size={12} />
-                              <span>Hapus Duplikat</span>
+                              <span>{isRedundantDup ? 'Hapus Duplikat' : 'Hapus / Hapus Duplikat'}</span>
                             </button>
                           )}
                         </div>

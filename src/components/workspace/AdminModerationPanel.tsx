@@ -594,12 +594,12 @@ export const AdminModerationPanel: React.FC<AdminModerationPanelProps> = ({ user
                       </p>
                     </div>
 
-                    {dupMeta && !dupMeta.isPrimary && isGlobalAdmin && (
+                    {isGlobalAdmin && (
                       <div className="flex flex-wrap items-center gap-2 shrink-0">
                         {confirmDeleteWsId === ws.id ? (
                           <>
                             <span className="text-[11px] font-semibold text-rose-600 dark:text-rose-400">
-                              Hapus duplikat ini?
+                              {dupMeta && !dupMeta.isPrimary ? 'Hapus duplikat ini?' : 'Hapus ruang kerja ini?'}
                             </span>
                             <button
                               type="button"
@@ -622,9 +622,15 @@ export const AdminModerationPanel: React.FC<AdminModerationPanelProps> = ({ user
                           <button
                             type="button"
                             onClick={() => setConfirmDeleteWsId(ws.id)}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-rose-500/40 bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 text-xs font-bold cursor-pointer"
+                            className={cn(
+                              'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-bold cursor-pointer transition-colors',
+                              dupMeta && !dupMeta.isPrimary
+                                ? 'border-rose-500/50 bg-rose-500/15 hover:bg-rose-500/25 text-rose-600 dark:text-rose-300'
+                                : 'border-[var(--border-main)] hover:border-rose-500/40 hover:bg-rose-500/10 text-[var(--text-muted)] hover:text-rose-600 dark:hover:text-rose-400'
+                            )}
                           >
-                            <Trash2 size={13} /> Hapus Duplikat
+                            <Trash2 size={13} />{' '}
+                            {dupMeta && !dupMeta.isPrimary ? 'Hapus Duplikat' : 'Hapus'}
                           </button>
                         )}
                       </div>

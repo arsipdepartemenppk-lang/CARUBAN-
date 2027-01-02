@@ -53,6 +53,7 @@ import {
   evaluatePkCompleteness,
   matchWorkspaceToPk,
 } from '../../utils/pkWorkspaceSync';
+import { authFetch } from '../../utils/authFetch';
 import { mapMasterPkDoc, type MasterPK } from '../../services/pkService';
 import type {
   Workspace,
@@ -83,6 +84,7 @@ export const WorkspaceProfileLegality: React.FC<WorkspaceProfileLegalityProps> =
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [syncingStatutory, setSyncingStatutory] = useState(false);
+  const [syncingDatesFromSp, setSyncingDatesFromSp] = useState(false);
   const [uploadingSkFile, setUploadingSkFile] = useState(false);
   const [copiedQr, setCopiedQr] = useState(false);
   const [matchedMasterPk, setMatchedMasterPk] = useState<MasterPK | null>(null);
@@ -449,6 +451,101 @@ export const WorkspaceProfileLegality: React.FC<WorkspaceProfileLegalityProps> =
     }
   };
 
+  const handleSyncDatesFromSp = async () => {
+    if (!user?.uid || !workspace.sk_file_url || syncingDatesFromSp) return;
+    if (!(isGlobalAdmin || canPublishSk || capability.isDeveloperFullControl)) return;
+    setSyncingDatesFromSp(true);
+    try {
+      const res = await authFetch('/api/drive-pk/sync-from-url', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          fileSpUrl: workspace.sk_file_url,
+          fileName: workspace.sk_file_name || '',
+          organisasi: workspace.banom,
+          namaPk: workspace.nama_lembaga,
+          nomorSp: workspace.nomor_sk,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) {
+        showToast(data?.error || 'Gagal membaca tanggal dari file SP.', 'error');
+        return;
+      }
+
+      const rawStart = String(data.tanggalDitetapkan || '').trim();
+      const rawEnd = String(data.tanggalBerakhir || '').trim();
+      const rawMasa = String(data.masaKhidmat || '').trim();
+      const rawNomor = String(data.nomorSp || '').trim();
+
+      let nextStart = /^\d{4}-\d{2}-\d{2}$/.test(rawStart) ? rawStart : '';
+      let nextEnd = /^\d{4}-\d{2}-\d{2}$/.test(rawEnd) ? rawEnd : '';
+
+      if (!nextStart && !nextEnd && /^20\d{2}-20\d{2}$/.test(rawMasa)) {
+        const [y1, y2] = rawMasa.split('-');
+        nextStart = `${y1}-01-01`;
+        nextEnd = `${y2}-12-31`;
+      } else if (nextStart && !nextEnd) {
+        nextEnd = computeDefaultSkEndDate(nextStart, workspace.tingkatan);
+      }
+
+      if (!nextStart && !nextEnd) {
+        showToast(
+          'Tanggal berlaku belum terbaca otomatis dari file SP. Gunakan Edit Langsung untuk menyesuaikan manual.',
+          'info'
+        );
+        return;
+      }
+
+      if (nextStart && nextEnd && nextEnd < nextStart) {
+        const tmp = nextStart;
+        nextStart = nextEnd;
+        nextEnd = tmp;
+      }
+
+      const updates: Parameters<typeof updateWorkspaceDirect>[0]['updates'] = {};
+      if (nextStart) updates.tgl_mulai_sk = nextStart;
+      if (nextEnd) updates.tgl_berakhir_sk = nextEnd;
+      if (rawNomor && rawNomor !== '-' && rawNomor !== workspace.nomor_sk) {
+        updates.nomor_sk = rawNomor;
+      }
+
+      await updateWorkspaceDirect({
+        workspace,
+        updates,
+        actor: {
+          uid: user.uid,
+          actorName: userData?.displayName || user.displayName || user.email || 'Admin',
+          actorEmail: user.email,
+        },
+        roleWorkspace: capability.roleWorkspace || (role === 'developer' ? 'DEVELOPER' : 'ADMIN_UTAMA'),
+      });
+
+      if (workspace.tingkatan === 'PK' && matchedMasterPk) {
+        await syncSinglePkAndWorkspace({
+          pk: matchedMasterPk,
+          workspace: { ...workspace, ...updates },
+          actor: {
+            uid: user.uid,
+            actorName: userData?.displayName || user.displayName || user.email || 'Admin',
+            actorEmail: user.email,
+          },
+          roleWorkspace: capability.roleWorkspace || 'ADMIN_UTAMA',
+        });
+        setPkReloadNonce((n) => n + 1);
+      }
+
+      showToast(
+        `Tanggal SP disinkronkan dari dokumen asli: ${toReadableDateString(nextStart || workspace.tgl_mulai_sk)} s.d. ${toReadableDateString(nextEnd || workspace.tgl_berakhir_sk)}.`,
+        'success'
+      );
+    } catch (err: any) {
+      showToast(err?.message || 'Gagal menyinkronkan tanggal dari file SP.', 'error');
+    } finally {
+      setSyncingDatesFromSp(false);
+    }
+  };
+
   const handleAttachSkPdfFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -673,6 +770,21 @@ export const WorkspaceProfileLegality: React.FC<WorkspaceProfileLegalityProps> =
                     {syncingStatutory
                       ? 'Menyinkronkan...'
                       : `Simpan Masa Khidmat ${pedoman.masaKhidmatLabel} ke DB`}
+                  </span>
+                </button>
+              )}
+              {workspace.sk_file_url && (isGlobalAdmin || canPublishSk || capability.isDeveloperFullControl) && (
+                <button
+                  type="button"
+                  disabled={syncingDatesFromSp}
+                  onClick={handleSyncDatesFromSp}
+                  className="mt-1 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-600 dark:text-sky-400 border border-sky-500/30 text-[10px] font-bold cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw size={10} className={syncingDatesFromSp ? 'animate-spin' : ''} />
+                  <span>
+                    {syncingDatesFromSp
+                      ? 'Membaca file SP...'
+                      : 'Sinkronkan Tanggal dari SP Asli'}
                   </span>
                 </button>
               )}
