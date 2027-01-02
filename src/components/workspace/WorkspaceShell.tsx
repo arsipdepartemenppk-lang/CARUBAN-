@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
+  AlertTriangle,
   ArrowRight,
   BookOpen,
   Building2,
@@ -14,16 +15,22 @@ import {
   IdCard,
   Lock,
   Plus,
+  Trash2,
   Users,
   Wallet,
 } from 'lucide-react';
 import { collection, doc, getDoc, getDocs, limit, onSnapshot, query, where } from 'firebase/firestore';
 import { db } from '../../firebase';
 import { useFirebase } from '../FirebaseProvider';
+import { useToast } from '../Toast';
 import { useWorkspace } from './WorkspaceProvider';
 import { isAdminOrDeveloper, isPKOrAbove } from '../../utils/rbac';
 import { decryptMemberRecord } from '../../utils/memberUserSync';
-import { getWorkspaceRoleLabel } from '../../services/workspaceService';
+import {
+  deleteWorkspaceWithMembers,
+  getWorkspaceRoleLabel,
+} from '../../services/workspaceService';
+import { findDuplicateActiveWorkspaceGroups } from '../../utils/spWorkspaceUniqueness';
 import {
   getPedomanBanomProfile,
   resolveEffectiveWorkspaceSkDates,
@@ -121,6 +128,7 @@ const WORKSPACE_TABS: WorkspaceNavItem[] = [
 
 export const WorkspaceShell: React.FC = () => {
   const { user, userData, role } = useFirebase();
+  const { showToast } = useToast();
   const {
     availableWorkspaces,
     pendingWorkspaces,
@@ -155,11 +163,50 @@ export const WorkspaceShell: React.FC = () => {
   // Exclusive SK Publisher Modal (only Admin, Developer, Sekjen / Sekretaris PC)
   const [isPublishSkOpen, setIsPublishSkOpen] = useState(false);
   const [skPreset, setSkPreset] = useState<SkPublisherPreset | null>(null);
+  const [confirmDeleteWsId, setConfirmDeleteWsId] = useState<string | null>(null);
+  const [deletingWsId, setDeletingWsId] = useState<string | null>(null);
 
   const isGlobalAdmin = isAdminOrDeveloper(role);
   const isDeveloper = role === 'developer';
   const canViewKoorzonCockpit =
     isGlobalAdmin || capability.canAccessKoorzonCockpit || capability.isKoorzon;
+
+  const duplicateActiveGroups = useMemo(
+    () => findDuplicateActiveWorkspaceGroups(availableWorkspaces.map((o) => o.workspace)),
+    [availableWorkspaces]
+  );
+
+  const duplicateMetaByWsId = useMemo(() => {
+    const map = new Map<string, { isPrimary: boolean; groupSize: number }>();
+    duplicateActiveGroups.forEach((group) => {
+      group.forEach((ws, idx) => {
+        map.set(ws.id, { isPrimary: idx === 0, groupSize: group.length });
+      });
+    });
+    return map;
+  }, [duplicateActiveGroups]);
+
+  const handleDeleteDuplicateWorkspace = async (ws: (typeof availableWorkspaces)[number]['workspace']) => {
+    if (!user?.uid) return;
+    setDeletingWsId(ws.id);
+    try {
+      await deleteWorkspaceWithMembers({
+        workspace: ws,
+        actor: {
+          uid: user.uid,
+          actorName: userData?.displayName || user.displayName || user.email || 'Admin Utama',
+          actorEmail: user.email,
+        },
+        roleWorkspace: isDeveloper ? 'DEVELOPER' : 'ADMIN_UTAMA',
+      });
+      setConfirmDeleteWsId(null);
+      showToast(`Ruang Kerja duplikat "${ws.nama_lembaga}" berhasil dihapus.`, 'success');
+    } catch (err: any) {
+      showToast(err?.message || 'Gagal menghapus Ruang Kerja duplikat.', 'error');
+    } finally {
+      setDeletingWsId(null);
+    }
+  };
 
   const visibleTabs = useMemo(
     () => WORKSPACE_TABS.filter((t) => t.key !== 'core' || canViewKoorzonCockpit),
@@ -558,6 +605,23 @@ export const WorkspaceShell: React.FC = () => {
               </div>
             </div>
 
+            {duplicateActiveGroups.length > 0 && (
+              <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 flex items-start gap-3 text-xs text-amber-800 dark:text-amber-200">
+                <AlertTriangle size={18} className="shrink-0 text-amber-500 mt-0.5" />
+                <div className="space-y-1">
+                  <p className="font-black text-sm">
+                    Terdeteksi {duplicateActiveGroups.length} Lembaga dengan Ruang Kerja Duplikat
+                  </p>
+                  <p className="leading-relaxed">
+                    Saat ini 1 lembaga hanya boleh memiliki 1 Ruang Kerja aktif pada masa kepengurusan berjalan.
+                    {isGlobalAdmin
+                      ? ' Silakan gunakan tombol "Hapus Duplikat" pada kartu bertanda Duplikat Lembaga untuk merapikannya.'
+                      : ' Hubungi Admin Utama atau Developer untuk menghapus Ruang Kerja duplikat tersebut.'}
+                  </p>
+                </div>
+              </div>
+            )}
+
             {availableWorkspaces.length === 0 ? (
               <div className="rounded-xl border border-dashed border-[var(--border-main)] p-8 text-center space-y-3">
                 <p className="text-sm font-bold">Belum Ada Ruang Kerja Kepengurusan Aktif</p>
@@ -585,39 +649,113 @@ export const WorkspaceShell: React.FC = () => {
                     tglBerakhirSk: workspace.tgl_berakhir_sk,
                     tingkatan: workspace.tingkatan,
                   }).effectiveEndDate;
+                  const dupMeta = duplicateMetaByWsId.get(workspace.id);
+                  const isRedundantDup = Boolean(dupMeta && !dupMeta.isPrimary);
+
                   return (
-                  <button
-                    key={workspace.id}
-                    type="button"
-                    onClick={() => switchWorkspace(workspace.id)}
-                    className="group text-left rounded-2xl border border-[var(--border-main)] bg-[var(--bg-app)] hover:border-emerald-500/70 p-5 space-y-3 transition-all cursor-pointer flex flex-col justify-between"
-                  >
-                    <div className="space-y-2">
-                      <div className="flex items-center justify-between gap-2 text-[11px] font-bold">
-                        <span className="text-emerald-600 dark:text-emerald-400 uppercase tracking-wider">
-                          {workspace.banom} · {workspace.tingkatan}
-                          {workspace.status_sk !== 'active' ? ` · ${workspace.status_sk}` : ''}
-                        </span>
-                        <span className="text-[var(--text-muted)] font-medium tabular-nums">
-                          s.d. {toReadableDateString(cardEffectiveEnd)}
-                        </span>
-                      </div>
-                      <p className="text-base font-black leading-snug group-hover:text-emerald-600 dark:group-hover:text-emerald-400 transition-colors">
-                        {workspace.nama_lembaga}
-                      </p>
+                    <div
+                      key={workspace.id}
+                      className={`group rounded-2xl border bg-[var(--bg-app)] p-5 space-y-3 transition-all flex flex-col justify-between ${
+                        isRedundantDup
+                          ? 'border-amber-500/60 hover:border-amber-500'
+                          : 'border-[var(--border-main)] hover:border-emerald-500/70'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => switchWorkspace(workspace.id)}
+                        className="text-left space-y-3 flex-1 flex flex-col justify-between cursor-pointer w-full"
+                      >
+                        <div className="space-y-2 w-full">
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-bold">
+                            <span className="text-emerald-600 dark:text-emerald-400 uppercase tracking-wider">
+                              {workspace.banom} · {workspace.tingkatan}
+                              {workspace.status_sk !== 'active' ? ` · ${workspace.status_sk}` : ''}
+                            </span>
+                            <span className="text-[var(--text-muted)] font-medium tabular-nums">
+                              s.d. {toReadableDateString(cardEffectiveEnd)}
+                            </span>
+                          </div>
+                          {dupMeta && (
+                            <span
+                              className={`inline-flex px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                                dupMeta.isPrimary
+                                  ? 'bg-sky-500/15 text-sky-600 dark:text-sky-400'
+                                  : 'bg-amber-500/20 text-amber-700 dark:text-amber-300'
+                              }`}
+                            >
+                              {dupMeta.isPrimary ? 'Utama' : 'Duplikat Lembaga'}
+                            </span>
+                          )}
+                          <p className="text-base font-black leading-snug group-hover:text-emerald-600 dark:group-hover:text-emerald-400 transition-colors">
+                            {workspace.nama_lembaga}
+                          </p>
+                          <p className="text-[11px] text-[var(--text-muted)] truncate">
+                            SP: {workspace.nomor_sk}
+                          </p>
+                        </div>
+                        <div className="pt-2 border-t border-[var(--border-main)] flex items-center justify-between gap-2 text-xs text-[var(--text-muted)] w-full">
+                          <span className="truncate">
+                            {isDeveloper
+                              ? 'Developer · Kendali Penuh'
+                              : `${membership.jabatan} · ${getWorkspaceRoleLabel(membership.role_workspace, false)}`}
+                          </span>
+                          <ArrowRight
+                            size={15}
+                            className="shrink-0 text-[var(--text-muted)] group-hover:text-emerald-500 group-hover:translate-x-0.5 transition-all"
+                          />
+                        </div>
+                      </button>
+
+                      {isRedundantDup && isGlobalAdmin && (
+                        <div className="pt-2 border-t border-amber-500/30 flex flex-wrap items-center justify-between gap-2">
+                          {confirmDeleteWsId === workspace.id ? (
+                            <>
+                              <span className="text-[11px] font-semibold text-rose-600 dark:text-rose-400">
+                                Yakin hapus duplikat ini?
+                              </span>
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={deletingWsId === workspace.id}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void handleDeleteDuplicateWorkspace(workspace);
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                                >
+                                  <Trash2 size={12} />
+                                  {deletingWsId === workspace.id ? 'Menghapus...' : 'Ya, Hapus'}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={deletingWsId === workspace.id}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setConfirmDeleteWsId(null);
+                                  }}
+                                  className="px-2 py-1 rounded-lg border border-[var(--border-main)] text-[11px] font-semibold text-[var(--text-muted)] cursor-pointer"
+                                >
+                                  Batal
+                                </button>
+                              </div>
+                            </>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setConfirmDeleteWsId(workspace.id);
+                              }}
+                              className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl border border-rose-500/40 bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 text-[11px] font-bold cursor-pointer"
+                            >
+                              <Trash2 size={12} />
+                              <span>Hapus Duplikat</span>
+                            </button>
+                          )}
+                        </div>
+                      )}
                     </div>
-                    <div className="pt-2 border-t border-[var(--border-main)] flex items-center justify-between gap-2 text-xs text-[var(--text-muted)]">
-                      <span className="truncate">
-                        {isDeveloper
-                          ? 'Developer · Kendali Penuh'
-                          : `${membership.jabatan} · ${getWorkspaceRoleLabel(membership.role_workspace, false)}`}
-                      </span>
-                      <ArrowRight
-                        size={15}
-                        className="shrink-0 text-[var(--text-muted)] group-hover:text-emerald-500 group-hover:translate-x-0.5 transition-all"
-                      />
-                    </div>
-                  </button>
                   );
                 })}
               </div>

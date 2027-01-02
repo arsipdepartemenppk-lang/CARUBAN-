@@ -1,9 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
+  buildInstitutionLockDocId,
   buildSpLockDocId,
   extractWorkspaceSpKeys,
+  findActiveWorkspaceForInstitution,
+  findDuplicateActiveWorkspaceGroups,
   findDuplicateWorkspaceForSp,
+  isWorkspacePeriodStillActive,
   normalizeSpNumberKey,
+  normalizeWorkspaceInstitutionKey,
 } from '../spWorkspaceUniqueness';
 import type { Workspace } from '../../types/workspace';
 
@@ -115,5 +120,170 @@ describe('spWorkspaceUniqueness', () => {
     const keys = extractWorkspaceSpKeys(ws);
     expect(keys).toContain('sp_018_pc_sp_7354_xx_2025');
     expect(keys).toContain('sp_025_pc_sp_7354_xx_2025');
+  });
+
+  it('menormalkan identitas lembaga dan membedakan IPNU vs IPPNU', () => {
+    const pc1 = normalizeWorkspaceInstitutionKey({
+      banom: 'IPNU',
+      tingkatan: 'PC',
+      nama_lembaga: 'PC IPNU Kabupaten Cirebon',
+    });
+    const pc2 = normalizeWorkspaceInstitutionKey({
+      banom: 'IPNU',
+      tingkatan: 'PC',
+      nama_lembaga: 'Pimpinan Cabang IPNU Kab. Cirebon',
+    });
+    expect(pc1).toBe(pc2);
+    expect(pc1).toBe('IPNU::PC::cirebon');
+
+    const pkIpnu = normalizeWorkspaceInstitutionKey({
+      banom: 'IPNU',
+      tingkatan: 'PK',
+      nama_lembaga: 'PK IPNU MAN 3 Cirebon',
+    });
+    const pkIppnu = normalizeWorkspaceInstitutionKey({
+      banom: 'IPPNU',
+      tingkatan: 'PK',
+      nama_lembaga: 'PK IPPNU MAN 3 Cirebon',
+    });
+    expect(pkIpnu).not.toBe(pkIppnu);
+
+    const longInstId = buildInstitutionLockDocId({
+      banom: 'IPPNU',
+      tingkatan: 'PK',
+      nama_lembaga: `PK IPPNU Pondok Pesantren ${'SangatPanjang'.repeat(15)}`,
+    });
+    expect(longInstId.startsWith('inst_')).toBe(true);
+    expect(longInstId.length).toBeLessThanOrEqual(128);
+    expect(/^[a-z0-9_-]+$/.test(longInstId)).toBe(true);
+  });
+
+  it('mengevaluasi masa aktif ruang kerja secara akurat (active, pending, rejected, expired)', () => {
+    const ref = '2026-06-01';
+    expect(
+      isWorkspacePeriodStillActive(
+        makeWorkspace({ status_sk: 'active', tgl_mulai_sk: '2025-01-01', tgl_berakhir_sk: '2027-01-01' }),
+        ref
+      )
+    ).toBe(true);
+    expect(
+      isWorkspacePeriodStillActive(
+        makeWorkspace({ status_sk: 'active', tgl_mulai_sk: '2023-01-01', tgl_berakhir_sk: '2025-01-01' }),
+        ref
+      )
+    ).toBe(false);
+    expect(isWorkspacePeriodStillActive(makeWorkspace({ status_sk: 'pending' }), ref)).toBe(true);
+    expect(isWorkspacePeriodStillActive(makeWorkspace({ status_sk: 'rejected' }), ref)).toBe(false);
+    expect(isWorkspacePeriodStillActive(makeWorkspace({ status_sk: 'expired' }), ref)).toBe(false);
+  });
+
+  it('memblokir lembaga yang masih punya ruang kerja aktif dan mengizinkan setelah masa bakti habis', () => {
+    const ref = '2026-06-01';
+    const activePc = makeWorkspace({
+      id: 'ws_pc_active',
+      banom: 'IPNU',
+      tingkatan: 'PC',
+      nama_lembaga: 'PC IPNU Kabupaten Cirebon',
+      nomor_sk: '001/PP/SP/2025',
+      tgl_mulai_sk: '2025-01-01',
+      tgl_berakhir_sk: '2027-01-01',
+      status_sk: 'active',
+    });
+    const expiredPac = makeWorkspace({
+      id: 'ws_pac_old',
+      banom: 'IPNU',
+      tingkatan: 'PAC',
+      nama_lembaga: 'PAC IPNU Palimanan',
+      nomor_sk: '002/PC/SP/2023',
+      tgl_mulai_sk: '2023-01-01',
+      tgl_berakhir_sk: '2025-01-01',
+      status_sk: 'active',
+    });
+    const activePk = makeWorkspace({
+      id: 'ws_pk_active',
+      banom: 'IPPNU',
+      tingkatan: 'PK',
+      master_pk_id: 'pk_man3',
+      nama_lembaga: 'PK IPPNU MAN 3 Cirebon',
+      nomor_sk: '014/PC/SP/2026',
+      tgl_mulai_sk: '2026-01-01',
+      tgl_berakhir_sk: '2027-01-01',
+      status_sk: 'active',
+    });
+
+    expect(
+      findActiveWorkspaceForInstitution({
+        banom: 'IPNU',
+        tingkatan: 'PC',
+        nama_lembaga: 'Pimpinan Cabang IPNU Kab. Cirebon',
+        workspaces: [activePc, expiredPac, activePk],
+        referenceDateIso: ref,
+      })?.id
+    ).toBe('ws_pc_active');
+
+    // Periode lama sudah habis -> boleh membuat ruang kerja periode baru
+    expect(
+      findActiveWorkspaceForInstitution({
+        banom: 'IPNU',
+        tingkatan: 'PAC',
+        nama_lembaga: 'PAC IPNU Palimanan',
+        workspaces: [activePc, expiredPac, activePk],
+        referenceDateIso: ref,
+      })
+    ).toBeNull();
+
+    // PK dengan master_pk_id sama terdeteksi walau nama sedikit berbeda
+    expect(
+      findActiveWorkspaceForInstitution({
+        banom: 'IPPNU',
+        tingkatan: 'PK',
+        nama_lembaga: 'PK MAN 3 Cirebon Astanajapura',
+        master_pk_id: 'pk_man3',
+        workspaces: [activePc, expiredPac, activePk],
+        referenceDateIso: ref,
+      })?.id
+    ).toBe('ws_pk_active');
+  });
+
+  it('mengelompokkan ruang kerja duplikat aktif dan memprioritaskan yang paling lengkap sebagai utama', () => {
+    const ref = '2026-06-01';
+    const wsBare = makeWorkspace({
+      id: 'ws_dup_bare',
+      banom: 'IPPNU',
+      tingkatan: 'PK',
+      master_pk_id: 'pk_man3',
+      nama_lembaga: 'PK MAN 3 Cirebon Astanajapura',
+      nomor_sk: '014-B/PC/SP/2026',
+      tgl_mulai_sk: '2026-01-01',
+      tgl_berakhir_sk: '2027-01-01',
+      status_sk: 'active',
+      sk_susunan_ringkas: [],
+    });
+    const wsComplete = makeWorkspace({
+      id: 'ws_dup_complete',
+      banom: 'IPPNU',
+      tingkatan: 'PK',
+      master_pk_id: 'pk_man3',
+      nama_lembaga: 'PK IPPNU MAN 3 Cirebon',
+      nomor_sk: '014/PC/SP/2026',
+      tgl_mulai_sk: '2026-01-01',
+      tgl_berakhir_sk: '2027-01-01',
+      status_sk: 'active',
+      sk_file_url: 'https://example.com/sp.pdf',
+      sk_susunan_ringkas: [{ unit_bidang: 'KSB', jabatan: 'Ketua', nama: 'Nur Hikmah' }],
+    });
+    const wsOther = makeWorkspace({
+      id: 'ws_unique',
+      banom: 'IPNU',
+      tingkatan: 'PAC',
+      nama_lembaga: 'PAC IPNU Sumber',
+      tgl_mulai_sk: '2025-01-01',
+      tgl_berakhir_sk: '2027-01-01',
+      status_sk: 'active',
+    });
+
+    const groups = findDuplicateActiveWorkspaceGroups([wsBare, wsComplete, wsOther], ref);
+    expect(groups).toHaveLength(1);
+    expect(groups[0].map((w) => w.id)).toEqual(['ws_dup_complete', 'ws_dup_bare']);
   });
 });

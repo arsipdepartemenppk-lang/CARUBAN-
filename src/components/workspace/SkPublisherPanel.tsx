@@ -45,6 +45,7 @@ import {
   normalizePkEntityName,
 } from '../../utils/pkWorkspaceSync';
 import {
+  findActiveWorkspaceForInstitution,
   findDuplicateWorkspaceForSp,
   normalizeSpNumberKey,
 } from '../../utils/spWorkspaceUniqueness';
@@ -343,6 +344,29 @@ export const SkPublisherPanel: React.FC<SkPublisherPanelProps> = ({
     [wsForm.nomor_sk, existingWorkspaces]
   );
 
+  const duplicateInstitutionWorkspace = useMemo(
+    () =>
+      findActiveWorkspaceForInstitution({
+        banom: wsForm.banom,
+        tingkatan: wsForm.tingkatan,
+        nama_lembaga: wsForm.nama_lembaga,
+        master_pk_id:
+          wsForm.tingkatan === 'PK'
+            ? detectedMasterPk?.master_pk_id || matchedMasterPkId || initialPreset?.master_pk_id
+            : undefined,
+        workspaces: existingWorkspaces,
+      }),
+    [
+      wsForm.banom,
+      wsForm.tingkatan,
+      wsForm.nama_lembaga,
+      detectedMasterPk?.master_pk_id,
+      matchedMasterPkId,
+      initialPreset?.master_pk_id,
+      existingWorkspaces,
+    ]
+  );
+
   const runParseAndAutoMatch = (text: string) => {
     const parsed = parseSkText(text, {
       banomHint: wsForm.banom,
@@ -531,6 +555,13 @@ export const SkPublisherPanel: React.FC<SkPublisherPanelProps> = ({
     if (duplicateSpWorkspace) {
       showToast(
         `SP "${wsForm.nomor_sk.trim()}" sudah terdaftar pada Ruang Kerja "${duplicateSpWorkspace.nama_lembaga}". 1 SP hanya dapat membuat 1 Ruang Kerja Kepengurusan.`,
+        'error'
+      );
+      return;
+    }
+    if (duplicateInstitutionWorkspace) {
+      showToast(
+        `Lembaga "${duplicateInstitutionWorkspace.nama_lembaga}" masih memiliki Ruang Kerja aktif (SP "${duplicateInstitutionWorkspace.nomor_sk}"). 1 lembaga hanya boleh memiliki 1 Ruang Kerja aktif pada masa kepengurusan yang sama.`,
         'error'
       );
       return;
@@ -750,13 +781,35 @@ export const SkPublisherPanel: React.FC<SkPublisherPanelProps> = ({
             placeholder="Misal: PAC IPNU Palimanan atau PK IPNU MAN 1 Cirebon"
             value={wsForm.nama_lembaga}
             onChange={(e) => handleApplySuggestion(e.target.value)}
-            className="w-full rounded-xl border border-[var(--border-main)] bg-[var(--bg-app)] px-3 py-2 text-xs"
+            className={cn(
+              'w-full rounded-xl border bg-[var(--bg-app)] px-3 py-2 text-xs',
+              duplicateInstitutionWorkspace
+                ? 'border-amber-500 ring-1 ring-amber-500/30'
+                : 'border-[var(--border-main)]'
+            )}
           />
           <datalist id="sk-lembaga-suggestions">
             {filteredSuggestions.map((s, idx) => (
               <option key={`${s.nama}-${idx}`} value={s.nama} />
             ))}
           </datalist>
+          {duplicateInstitutionWorkspace && (
+            <div className="mt-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-2 text-[11px] text-amber-700 dark:text-amber-300 flex flex-wrap items-center justify-between gap-2">
+              <span>
+                Lembaga <strong>{duplicateInstitutionWorkspace.nama_lembaga}</strong> masih memiliki Ruang Kerja aktif (SP{' '}
+                <strong>{duplicateInstitutionWorkspace.nomor_sk}</strong>). 1 lembaga hanya boleh memiliki 1 Ruang Kerja aktif pada masa kepengurusan berjalan.
+              </span>
+              {onOpenExistingWorkspace && (
+                <button
+                  type="button"
+                  onClick={() => onOpenExistingWorkspace(duplicateInstitutionWorkspace.id)}
+                  className="px-2.5 py-1 rounded-md bg-amber-600 hover:bg-amber-500 text-white text-[10px] font-bold cursor-pointer shrink-0"
+                >
+                  Buka Ruang Kerja Aktif
+                </button>
+              )}
+            </div>
+          )}
         </div>
 
         <div>
@@ -1182,7 +1235,9 @@ export const SkPublisherPanel: React.FC<SkPublisherPanelProps> = ({
           )}
           <button
             type="submit"
-            disabled={submitting || Boolean(duplicateSpWorkspace)}
+            disabled={
+              submitting || Boolean(duplicateSpWorkspace) || Boolean(duplicateInstitutionWorkspace)
+            }
             className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
           >
             <ShieldCheck size={14} />
@@ -1191,7 +1246,9 @@ export const SkPublisherPanel: React.FC<SkPublisherPanelProps> = ({
                 ? 'Menyimpan & Mengaktifkan SP...'
                 : duplicateSpWorkspace
                   ? 'Nomor SP Sudah Terdaftar'
-                  : 'Terbitkan & Aktifkan SP Kepengurusan'}
+                  : duplicateInstitutionWorkspace
+                    ? 'Lembaga Sudah Memiliki Ruang Kerja Aktif'
+                    : 'Terbitkan & Aktifkan SP Kepengurusan'}
             </span>
           </button>
         </div>

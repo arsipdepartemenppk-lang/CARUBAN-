@@ -14,6 +14,7 @@ import {
   MapPin,
   Network,
   Printer,
+  RefreshCw,
   Search,
   Shield,
   UserCheck,
@@ -21,11 +22,17 @@ import {
   X,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
+import { collection, getDocs, query, where } from 'firebase/firestore';
+import { db } from '../firebase';
 import { cn } from '../lib/utils';
+import { authFetch } from '../utils/authFetch';
+import { useFirebase } from './FirebaseProvider';
+import { useToast } from './Toast';
 import { MasterPK, pkService } from '../services/pkService';
 import {
   computeMasterPkStatusAktif,
   EMPTY_MASTER_PK_STRUKTUR,
+  extractBphLeadersFromGrouped,
   filterValidPkStrukturItems,
   flatStrukturToGrouped,
   isKonsideranOrNoiseStrukturEntry,
@@ -41,6 +48,7 @@ interface MasterPkDetailModalProps {
   onClose: () => void;
   canEdit?: boolean;
   onEdit?: (pk: MasterPK) => void;
+  onSynced?: (pkId: string) => void;
   isPreviewOnly?: boolean;
 }
 
@@ -104,10 +112,15 @@ export const MasterPkDetailModal: React.FC<MasterPkDetailModalProps> = ({
   onClose,
   canEdit = false,
   onEdit,
+  onSynced,
   isPreviewOnly = false,
 }) => {
+  const { user } = useFirebase();
+  const { showToast } = useToast();
+
   const [periodes, setPeriodes] = useState<MasterPkPeriode[]>([]);
   const [loadingPeriodes, setLoadingPeriodes] = useState(false);
+  const [syncingSp, setSyncingSp] = useState(false);
   const [selectedPeriodeId, setSelectedPeriodeId] = useState<string>('');
   const [memberSearch, setMemberSearch] = useState('');
 
@@ -274,12 +287,230 @@ export const MasterPkDetailModal: React.FC<MasterPkDetailModalProps> = ({
   const isLampiranDistinct = hasLampiranFile && lampiranFileUrl !== spFileUrl;
   const isArsipTanpaSp =
     activePeriode.kelengkapanArsip === 'Arsip Susunan Pengurus' || !hasSpFile;
+  const canSyncFromSource =
+    canEdit &&
+    !isPreviewOnly &&
+    Boolean(hasSpFile || hasLampiranFile || activePeriode.driveFileId || pk.driveFileId || pk.workspace_id);
+  const totalCurrentStrukturCount =
+    (activePeriode.struktur.pelindung?.length || 0) +
+    (activePeriode.struktur.dewanPembina?.length || 0) +
+    (activePeriode.struktur.bph?.length || 0) +
+    (activePeriode.struktur.departemen?.reduce(
+      (acc, d) => acc + (d.koordinator ? 1 : 0) + (d.anggota?.length || 0),
+      0
+    ) || 0) +
+    (activePeriode.struktur.lembaga?.reduce(
+      (acc, l) => acc + (l.anggota?.length || 0),
+      0
+    ) || 0);
 
   const toggleDept = (key: string) => {
     setOpenDepts((prev) => ({ ...prev, [key]: !(prev[key] ?? false) }));
   };
   const toggleLembaga = (key: string) => {
     setOpenLembagas((prev) => ({ ...prev, [key]: !(prev[key] ?? false) }));
+  };
+
+  const countGrouped = (s: MasterPkStrukturGrouped) =>
+    (s.pelindung?.length || 0) +
+    (s.dewanPembina?.length || 0) +
+    (s.bph?.length || 0) +
+    (s.departemen?.reduce(
+      (acc, d) => acc + (d.koordinator ? 1 : 0) + (d.anggota?.length || 0),
+      0
+    ) || 0) +
+    (s.lembaga?.reduce((acc, l) => acc + (l.anggota?.length || 0), 0) || 0);
+
+  const resolveMasaKhidmatClean = (
+    preferred?: string,
+    existing?: string,
+    tglMulai?: string,
+    tglBerakhir?: string
+  ) => {
+    const pickValid = (raw?: string) => {
+      const m = String(raw || '').replace(/\s+/g, '').replace('–', '-').match(/^(\d{4})-(\d{4})$/);
+      if (!m) return '';
+      const a = Number(m[1]);
+      const b = Number(m[2]);
+      return a >= 1990 && a <= 2100 && b >= a && b - a <= 5 ? `${a}-${b}` : '';
+    };
+    const validPreferred = pickValid(preferred);
+    if (validPreferred) return validPreferred;
+    const validExisting = pickValid(existing);
+    if (validExisting) return validExisting;
+    const sYr = String(tglMulai || '').match(/^(\d{4})-/)?.[1];
+    const eYr = String(tglBerakhir || '').match(/^(\d{4})-/)?.[1];
+    if (sYr && eYr && Number(eYr) >= Number(sYr) && Number(eYr) - Number(sYr) <= 5) {
+      return `${sYr}-${eYr}`;
+    }
+    return existing || preferred || 'Periode Terkini';
+  };
+
+  const handleSyncStrukturFromSp = async () => {
+    if (!pk?.id || !user?.uid || syncingSp) return;
+    setSyncingSp(true);
+    try {
+      let syncedStruktur: MasterPkStrukturGrouped | null = null;
+      let syncMethod: 'deterministic' | 'ocr_ai' | 'workspace' | null = null;
+      let syncedMeta: {
+        namaKetua?: string;
+        namaSekretaris?: string;
+        namaPembina?: string;
+        nomorSp?: string;
+        tanggalDitetapkan?: string;
+        tanggalBerakhir?: string;
+        masaKhidmat?: string;
+      } = {};
+      let serverErrorMessage = '';
+
+      // 1. Baca langsung dari berkas SP / Lampiran (PDF teks, DOCX, atau hasil scan PDF via OCR)
+      if (hasSpFile || hasLampiranFile || activePeriode.driveFileId || pk.driveFileId) {
+        try {
+          const res = await authFetch('/api/drive-pk/sync-from-url', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              fileSpUrl: spFileUrl,
+              fileLampiranUrl: lampiranFileUrl,
+              driveFileId: activePeriode.driveFileId || pk.driveFileId || '',
+              fileName: activePeriode.fileName || pk.driveFileName || '',
+              organisasi: pk.organisasi,
+              namaPk: pk.namaPk || pk.namaPK,
+              masaKhidmat: activePeriode.masaKhidmat,
+              nomorSp: activePeriode.nomorSp,
+            }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (res.ok && data?.ok && data?.struktur) {
+            const cleaned = sanitizeGroupedStruktur(data.struktur);
+            if (countGrouped(cleaned) > 0) {
+              syncedStruktur = cleaned;
+              syncMethod = data.method === 'ocr_ai' ? 'ocr_ai' : 'deterministic';
+              syncedMeta = {
+                namaKetua: data.namaKetua || '',
+                namaSekretaris: data.namaSekretaris || '',
+                namaPembina: data.namaPembina || '',
+                nomorSp: data.nomorSp || '',
+                tanggalDitetapkan: data.tanggalDitetapkan || '',
+                tanggalBerakhir: data.tanggalBerakhir || '',
+                masaKhidmat: data.masaKhidmat || '',
+              };
+            } else if (data.message) {
+              serverErrorMessage = data.message;
+            }
+          } else if (data?.error) {
+            serverErrorMessage = data.error;
+          }
+        } catch (err: any) {
+          serverErrorMessage = err?.message || 'Gagal menghubungi server pembaca SP.';
+        }
+      }
+
+      // 2. Fallback: bila berkas SP kosong/gagal dibaca dan lembaga tertaut ke Ruang Kerja, ambil dari workspace_members
+      if (!syncedStruktur && pk.workspace_id) {
+        try {
+          const memSnap = await getDocs(
+            query(collection(db, 'workspace_members'), where('workspace_id', '==', pk.workspace_id))
+          );
+          const flatItems = memSnap.docs
+            .map((d) => d.data() as any)
+            .filter((m) => m && m.is_active !== false && m.nama && m.jabatan)
+            .map((m) => ({
+              bidang: String(m.unit_bidang || 'Badan Pengurus Harian').trim(),
+              jabatan: String(m.jabatan || '').trim(),
+              nama: String(m.nama || '').trim(),
+            }));
+          const validFlat = filterValidPkStrukturItems(flatItems);
+          if (validFlat.length > 0) {
+            const grouped = sanitizeGroupedStruktur(flatStrukturToGrouped(validFlat));
+            if (countGrouped(grouped) > 0) {
+              syncedStruktur = grouped;
+              syncMethod = 'workspace';
+            }
+          }
+        } catch {
+          // ignore non-fatal fallback error
+        }
+      }
+
+      if (!syncedStruktur) {
+        showToast(
+          serverErrorMessage ||
+            'Struktur kepengurusan belum berhasil dibaca dari SP. Silakan periksa file SP atau unggah ulang melalui Edit Lembaga.',
+          'error'
+        );
+        return;
+      }
+
+      const leaders = extractBphLeadersFromGrouped(syncedStruktur);
+      const nextTglMulai = activePeriode.tanggalDitetapkan || syncedMeta.tanggalDitetapkan || '';
+      const nextTglBerakhir = activePeriode.tanggalBerakhir || syncedMeta.tanggalBerakhir || '';
+      const nextMasa = resolveMasaKhidmatClean(
+        syncedMeta.masaKhidmat,
+        activePeriode.masaKhidmat,
+        nextTglMulai,
+        nextTglBerakhir
+      );
+      const targetPeriodeId =
+        activePeriode.id && activePeriode.id !== 'current' ? activePeriode.id : null;
+
+      const updatedPeriodes = await pkService.savePeriode(
+        pk.id,
+        targetPeriodeId,
+        {
+          masaKhidmat: nextMasa,
+          nomorSp:
+            activePeriode.nomorSp && activePeriode.nomorSp !== '-'
+              ? activePeriode.nomorSp
+              : syncedMeta.nomorSp || '-',
+          tanggalDitetapkan: nextTglMulai,
+          tanggalBerakhir: nextTglBerakhir,
+          isPeriodeTerbaru: activePeriode.isPeriodeTerbaru,
+          kelengkapanArsip: hasSpFile ? 'SK Lengkap' : activePeriode.kelengkapanArsip,
+          fileSpUrl: spFileUrl,
+          fileLampiranUrl: lampiranFileUrl,
+          fileName: activePeriode.fileName || pk.driveFileName || '',
+          driveFileId: activePeriode.driveFileId || pk.driveFileId || '',
+          organisasi: activePeriode.organisasi || pk.organisasi,
+          namaKetua: leaders.namaKetua || syncedMeta.namaKetua || activePeriode.namaKetua || pk.namaKetua || '',
+          namaSekretaris:
+            leaders.namaSekretaris ||
+            syncedMeta.namaSekretaris ||
+            activePeriode.namaSekretaris ||
+            pk.namaSekretaris ||
+            '',
+          namaPembina:
+            leaders.namaPembina || syncedMeta.namaPembina || activePeriode.namaPembina || pk.namaPembina || '',
+          struktur: syncedStruktur,
+        },
+        user.uid
+      );
+
+      setPeriodes(updatedPeriodes);
+      const nextSelected =
+        updatedPeriodes.find((p) => p.id === activePeriode.id) ||
+        updatedPeriodes.find((p) => p.isPeriodeTerbaru) ||
+        updatedPeriodes[0];
+      if (nextSelected) setSelectedPeriodeId(nextSelected.id);
+      setOpenBph(true);
+      onSynced?.(pk.id);
+
+      const totalCount = countGrouped(syncedStruktur);
+      const sourceLabel =
+        syncMethod === 'ocr_ai'
+          ? 'hasil scan PDF SP'
+          : syncMethod === 'workspace'
+            ? 'data Ruang Kerja tertaut'
+            : 'dokumen SP';
+      showToast(
+        `Berhasil menyinkronkan ${totalCount} pengurus dari ${sourceLabel} ke bagan struktur.`,
+        'success'
+      );
+    } catch (err: any) {
+      showToast(err?.message || 'Gagal menyinkronkan struktur kepengurusan.', 'error');
+    } finally {
+      setSyncingSp(false);
+    }
   };
 
   return (
@@ -450,6 +681,28 @@ export const MasterPkDetailModal: React.FC<MasterPkDetailModalProps> = ({
                   </>
                 )}
 
+                {canSyncFromSource && (
+                  <button
+                    type="button"
+                    disabled={syncingSp}
+                    onClick={handleSyncStrukturFromSp}
+                    className={cn(
+                      'min-h-[44px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border text-xs font-bold transition-colors cursor-pointer disabled:opacity-60',
+                      totalCurrentStrukturCount === 0
+                        ? 'bg-amber-500 hover:bg-amber-400 text-slate-950 border-amber-400'
+                        : 'bg-sky-500/10 hover:bg-sky-500/20 text-sky-600 dark:text-sky-400 border-sky-500/30'
+                    )}
+                    title="Baca ulang file SP / lampiran untuk mengisi otomatis bagan struktur kepengurusan"
+                  >
+                    {syncingSp ? (
+                      <Loader2 size={14} className="animate-spin" />
+                    ) : (
+                      <RefreshCw size={14} />
+                    )}
+                    <span>{syncingSp ? 'Menyinkronkan...' : 'Sinkronkan dari SP'}</span>
+                  </button>
+                )}
+
                 <button
                   type="button"
                   onClick={() => setShowBaganModal(true)}
@@ -572,11 +825,32 @@ export const MasterPkDetailModal: React.FC<MasterPkDetailModalProps> = ({
               {isBphExpanded && (
                 <div className="px-4 pb-3.5 pt-1 border-t border-[var(--border-main)] divide-y divide-[var(--border-main)]">
                   {filteredSections.bph.length === 0 ? (
-                    <p className="py-4 text-center text-xs text-[var(--text-muted)]">
-                      {memberSearch
-                        ? 'Tidak ada pengurus BPH yang cocok.'
-                        : 'Data BPH belum tercatat pada periode ini.'}
-                    </p>
+                    <div className="py-4 text-center space-y-2.5">
+                      <p className="text-xs text-[var(--text-muted)]">
+                        {memberSearch
+                          ? 'Tidak ada pengurus BPH yang cocok.'
+                          : 'Data BPH belum tercatat pada periode ini.'}
+                      </p>
+                      {!memberSearch && canSyncFromSource && (
+                        <button
+                          type="button"
+                          disabled={syncingSp}
+                          onClick={handleSyncStrukturFromSp}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer disabled:opacity-60"
+                        >
+                          {syncingSp ? (
+                            <Loader2 size={13} className="animate-spin" />
+                          ) : (
+                            <RefreshCw size={13} />
+                          )}
+                          <span>
+                            {syncingSp
+                              ? 'Membaca & menyinkronkan SP...'
+                              : 'Sinkronkan Struktur dari SP Sekarang'}
+                          </span>
+                        </button>
+                      )}
+                    </div>
                   ) : (
                     filteredSections.bph.map((item, idx) => (
                       <div

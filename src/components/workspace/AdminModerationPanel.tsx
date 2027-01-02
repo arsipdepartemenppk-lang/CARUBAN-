@@ -1,12 +1,14 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
+  AlertTriangle,
   CheckCircle2,
   Clock,
   FileDiff,
   FilePlus2,
   Link2,
   ShieldCheck,
+  Trash2,
   XCircle,
 } from 'lucide-react';
 import {
@@ -26,12 +28,14 @@ import { useToast } from '../Toast';
 import {
   approvePendingUpdate,
   approveWorkspaceAndSetWindow,
+  deleteWorkspaceWithMembers,
   getWorkspaceRoleLabel,
   logWorkspaceAudit,
   rejectPendingUpdate,
   rejectWorkspaceSK,
   updateMemberAccessWindow,
 } from '../../services/workspaceService';
+import { isAdminOrDeveloper } from '../../utils/rbac';
 import {
   safeRenderText,
   toReadableDateString,
@@ -43,7 +47,11 @@ import {
   computeDefaultSkEndDate,
   resolveEffectiveWorkspaceSkDates,
 } from '../../utils/pedomanIpnuIppnu';
-import { findDuplicateWorkspaceForSp } from '../../utils/spWorkspaceUniqueness';
+import {
+  findActiveWorkspaceForInstitution,
+  findDuplicateActiveWorkspaceGroups,
+  findDuplicateWorkspaceForSp,
+} from '../../utils/spWorkspaceUniqueness';
 import { SkPublisherPanel } from './SkPublisherPanel';
 import type {
   PendingUpdate,
@@ -65,8 +73,9 @@ interface AdminModerationPanelProps {
 }
 
 export const AdminModerationPanel: React.FC<AdminModerationPanelProps> = ({ users }) => {
-  const { user, userData } = useFirebase();
+  const { user, userData, role } = useFirebase();
   const { showToast } = useToast();
+  const isGlobalAdmin = isAdminOrDeveloper(role);
 
   const [subTab, setSubTab] = useState<'publish' | 'sk' | 'updates' | 'audit'>('sk');
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
@@ -79,6 +88,7 @@ export const AdminModerationPanel: React.FC<AdminModerationPanelProps> = ({ user
   >({});
   const [linkDrafts, setLinkDrafts] = useState<Record<string, string>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [confirmDeleteWsId, setConfirmDeleteWsId] = useState<string | null>(null);
 
   useEffect(() => {
     const unsubWs = onSnapshot(
@@ -144,6 +154,30 @@ export const AdminModerationPanel: React.FC<AdminModerationPanelProps> = ({ user
     [workspaces]
   );
 
+  const duplicateActiveGroups = useMemo(
+    () => findDuplicateActiveWorkspaceGroups(workspaces),
+    [workspaces]
+  );
+
+  const duplicateMetaByWsId = useMemo(() => {
+    const map = new Map<
+      string,
+      { isPrimary: boolean; primaryName: string; primarySp: string; groupSize: number }
+    >();
+    duplicateActiveGroups.forEach((group) => {
+      const primary = group[0];
+      group.forEach((ws, idx) => {
+        map.set(ws.id, {
+          isPrimary: idx === 0,
+          primaryName: primary.nama_lembaga,
+          primarySp: primary.nomor_sk,
+          groupSize: group.length,
+        });
+      });
+    });
+    return map;
+  }, [duplicateActiveGroups]);
+
   // Resolves any unlinked workspace_members seats matching users by NIA/email so Firestore O(1) `${wsId}_${uid}` works
   const syncMemberUidSlots = async (ws: Workspace, members: WorkspaceMember[], fromStr: string, untilStr: string) => {
     const batch = writeBatch(db);
@@ -204,6 +238,22 @@ export const AdminModerationPanel: React.FC<AdminModerationPanelProps> = ({ user
       return;
     }
 
+    const duplicateInstitution = findActiveWorkspaceForInstitution({
+      banom: ws.banom,
+      tingkatan: ws.tingkatan,
+      nama_lembaga: ws.nama_lembaga,
+      master_pk_id: ws.master_pk_id,
+      workspaces: workspaces.filter((item) => item.status_sk === 'active'),
+      excludeWorkspaceId: ws.id,
+    });
+    if (duplicateInstitution) {
+      showToast(
+        `Tidak dapat menyetujui: Lembaga "${duplicateInstitution.nama_lembaga}" sudah memiliki Ruang Kerja aktif (SP "${duplicateInstitution.nomor_sk}"). 1 lembaga hanya boleh memiliki 1 Ruang Kerja aktif pada masa kepengurusan yang sama.`,
+        'error'
+      );
+      return;
+    }
+
     const wsMembers = allMembers.filter((m) => m.workspace_id === ws.id && m.is_active !== false);
     const todayIso = new Date().toISOString().slice(0, 10);
     const resolvedDates = resolveEffectiveWorkspaceSkDates({
@@ -246,6 +296,23 @@ export const AdminModerationPanel: React.FC<AdminModerationPanelProps> = ({ user
       showToast(`Pengajuan SP ${ws.nama_lembaga} ditolak.`, 'info');
     } catch (err: any) {
       showToast(err?.message || 'Gagal menolak SP.', 'error');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleDeleteDuplicateWorkspace = async (ws: Workspace) => {
+    setBusyId(ws.id);
+    try {
+      await deleteWorkspaceWithMembers({
+        workspace: ws,
+        actor,
+        roleWorkspace: role === 'developer' ? 'DEVELOPER' : 'ADMIN_UTAMA',
+      });
+      setConfirmDeleteWsId(null);
+      showToast(`Ruang Kerja duplikat "${ws.nama_lembaga}" berhasil dihapus.`, 'success');
+    } catch (err: any) {
+      showToast(err?.message || 'Gagal menghapus Ruang Kerja duplikat.', 'error');
     } finally {
       setBusyId(null);
     }
@@ -436,6 +503,20 @@ export const AdminModerationPanel: React.FC<AdminModerationPanelProps> = ({ user
       {/* Sub-panel A: SK Approval & Wakil Admin Window */}
       {subTab === 'sk' && (
         <div className="space-y-4">
+          {duplicateActiveGroups.length > 0 && (
+            <div className="rounded-2xl border border-amber-500/40 bg-amber-500/10 p-4 flex items-start gap-3 text-xs text-amber-800 dark:text-amber-200">
+              <AlertTriangle size={18} className="shrink-0 text-amber-500 mt-0.5" />
+              <div className="space-y-1">
+                <p className="font-black text-sm">
+                  Terdeteksi {duplicateActiveGroups.length} Lembaga Memiliki Ruang Kerja Duplikat Aktif
+                </p>
+                <p className="leading-relaxed">
+                  Sistem membatasi 1 lembaga hanya memiliki 1 Ruang Kerja aktif pada masa kepengurusan yang sama. Pertahankan kartu berlabel <strong>Utama</strong> dan hapus kartu berlabel <strong>Duplikat Lembaga</strong> agar data tetap tunggal dan rapi.
+                </p>
+              </div>
+            </div>
+          )}
+
           {workspaces.length === 0 ? (
             <div className="rounded-2xl border border-[var(--border-main)] bg-[var(--bg-card)] p-8 text-center text-xs text-[var(--text-muted)]">
               Belum ada pengajuan atau data Ruang Kerja Pimpinan.
@@ -445,6 +526,7 @@ export const AdminModerationPanel: React.FC<AdminModerationPanelProps> = ({ user
               const members = allMembers.filter(
                 (m) => m.workspace_id === ws.id && m.is_active !== false
               );
+              const dupMeta = duplicateMetaByWsId.get(ws.id);
               const todayIso = new Date().toISOString().slice(0, 10);
               const resolvedDates = resolveEffectiveWorkspaceSkDates({
                 tglMulaiSk: ws.tgl_mulai_sk,
@@ -464,7 +546,12 @@ export const AdminModerationPanel: React.FC<AdminModerationPanelProps> = ({ user
               return (
                 <div
                   key={ws.id}
-                  className="rounded-2xl border border-[var(--border-main)] bg-[var(--bg-card)] p-5 space-y-4"
+                  className={cn(
+                    'rounded-2xl border bg-[var(--bg-card)] p-5 space-y-4',
+                    dupMeta && !dupMeta.isPrimary
+                      ? 'border-amber-500/50'
+                      : 'border-[var(--border-main)]'
+                  )}
                 >
                   <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
                     <div className="space-y-1">
@@ -484,6 +571,18 @@ export const AdminModerationPanel: React.FC<AdminModerationPanelProps> = ({ user
                         >
                           {safeRenderText(ws.status_sk)}
                         </span>
+                        {dupMeta && (
+                          <span
+                            className={cn(
+                              'px-2 py-0.5 rounded text-[10px] font-bold uppercase',
+                              dupMeta.isPrimary
+                                ? 'bg-sky-500/15 text-sky-600 dark:text-sky-400'
+                                : 'bg-amber-500/20 text-amber-700 dark:text-amber-300'
+                            )}
+                          >
+                            {dupMeta.isPrimary ? 'Utama' : 'Duplikat Lembaga'}
+                          </span>
+                        )}
                       </div>
                       <h4 className="text-sm font-black text-[var(--text-main)]">
                         {safeRenderText(ws.nama_lembaga)}
@@ -494,6 +593,42 @@ export const AdminModerationPanel: React.FC<AdminModerationPanelProps> = ({ user
                         {toReadableDateString(effectiveEndDefault)} · {members.length} Pengurus
                       </p>
                     </div>
+
+                    {dupMeta && !dupMeta.isPrimary && isGlobalAdmin && (
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        {confirmDeleteWsId === ws.id ? (
+                          <>
+                            <span className="text-[11px] font-semibold text-rose-600 dark:text-rose-400">
+                              Hapus duplikat ini?
+                            </span>
+                            <button
+                              type="button"
+                              disabled={busyId === ws.id}
+                              onClick={() => handleDeleteDuplicateWorkspace(ws)}
+                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                            >
+                              <Trash2 size={13} /> {busyId === ws.id ? 'Menghapus...' : 'Ya, Hapus'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busyId === ws.id}
+                              onClick={() => setConfirmDeleteWsId(null)}
+                              className="px-2.5 py-1.5 rounded-xl border border-[var(--border-main)] text-xs font-semibold text-[var(--text-muted)] cursor-pointer"
+                            >
+                              Batal
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteWsId(ws.id)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-rose-500/40 bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 text-xs font-bold cursor-pointer"
+                          >
+                            <Trash2 size={13} /> Hapus Duplikat
+                          </button>
+                        )}
+                      </div>
+                    )}
 
                     {ws.status_sk === 'pending' && (
                       <div className="flex flex-wrap items-end gap-2">

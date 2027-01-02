@@ -1,4 +1,5 @@
-import type { Workspace, WorkspaceBanom } from '../types/workspace';
+import type { Workspace, WorkspaceBanom, WorkspaceTingkatan } from '../types/workspace';
+import { resolveEffectiveWorkspaceSkDates } from './pedomanIpnuIppnu';
 
 const PLACEHOLDER_SP_NUMBERS = new Set([
   '',
@@ -58,6 +59,232 @@ export function buildSpLockDocId(nomorSk?: string | null, _banom?: WorkspaceBano
   }
   const digest = fnv1aHex(normalized);
   return `${base.slice(0, 111)}_${digest}`;
+}
+
+/**
+ * Menormalkan identitas lembaga (banom + tingkatan + nama) agar variasi penulisan seperti
+ * "PC IPNU Kabupaten Cirebon" dan "Pimpinan Cabang IPNU Kab. Cirebon" terbaca sebagai 1 lembaga.
+ */
+export function normalizeWorkspaceInstitutionKey(params: {
+  banom?: WorkspaceBanom | string | null;
+  tingkatan?: WorkspaceTingkatan | string | null;
+  nama_lembaga?: string | null;
+}): string {
+  const banom = String(params.banom || '').trim().toUpperCase();
+  const tingkatan = String(params.tingkatan || '').trim().toUpperCase();
+  if (!banom || !tingkatan) return '';
+
+  let body = String(params.nama_lembaga || '')
+    .normalize('NFKD')
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .toLowerCase()
+    .replace(/\b(pimpinan\s+cabang|pimpinan\s+anak\s+cabang|pimpinan\s+komisariat|pimpinan\s+ranting|pimpinan\s+anak\s+ranting|komisariat)\b/g, ' ')
+    .replace(/\b(ikatan\s+pelajar\s+(?:putri\s+)?nahdlatul\s+ulama)\b/g, ' ')
+    .replace(/\b(pc|pac|pk|pr|par|ipnu|ippnu)\b/g, ' ')
+    .replace(/\b(kabupaten|kab\.?|kecamatan|kec\.?|kelurahan|kel\.?|desa)\b/g, ' ')
+    .replace(/\bpondok\s+pesantren\b/g, 'ponpes')
+    .replace(/\bpon-?pes\b/g, 'ponpes')
+    .replace(/\bmadrasah\s+tsanawiyah\b/g, 'mts')
+    .replace(/\bmadrasah\s+aliyah\b/g, 'ma')
+    .replace(/\bnahdlatul\s+ulama\b/g, 'nu')
+    .replace(/[^a-z0-9]/g, '');
+
+  if (tingkatan === 'PC' && !body) {
+    body = 'cirebon';
+  }
+  if (!body) return '';
+  return `${banom}::${tingkatan}::${body}`;
+}
+
+/**
+ * Menghasilkan ID dokumen lock lembaga aktif yang aman untuk Firestore (`workspace_sp_locks/{instKey}`).
+ * Memastikan 1 lembaga hanya dapat memiliki 1 Ruang Kerja Kepengurusan aktif dalam satu masa kepengurusan.
+ */
+export function buildInstitutionLockDocId(params: {
+  banom?: WorkspaceBanom | string | null;
+  tingkatan?: WorkspaceTingkatan | string | null;
+  nama_lembaga?: string | null;
+}): string {
+  const key = normalizeWorkspaceInstitutionKey(params);
+  if (!key) return '';
+  const slug = key
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  const base = `inst_${slug}`;
+  if (base.length <= 120) {
+    return base;
+  }
+  const digest = fnv1aHex(key);
+  return `${base.slice(0, 111)}_${digest}`;
+}
+
+/**
+ * Mengecek apakah masa kepengurusan ruang kerja masih aktif (atau menunggu aktivasi `pending`).
+ * Workspace `rejected` atau yang `effectiveEndDate`-nya sudah melewati tanggal referensi
+ * dianggap tidak lagi menghalangi pembuatan ruang kerja periode baru.
+ */
+export function isWorkspacePeriodStillActive(
+  workspace: Partial<Workspace>,
+  referenceDateIso?: string
+): boolean {
+  if (!workspace) return false;
+  if (workspace.status_sk === 'rejected' || workspace.status_sk === 'expired') {
+    return false;
+  }
+  if (workspace.status_sk === 'pending') {
+    return true;
+  }
+
+  const todayIso = (referenceDateIso || new Date().toISOString()).slice(0, 10);
+  const resolved = resolveEffectiveWorkspaceSkDates({
+    tglMulaiSk: workspace.tgl_mulai_sk,
+    tglBerakhirSk: workspace.tgl_berakhir_sk,
+    tingkatan: workspace.tingkatan,
+  });
+  const effectiveEnd = resolved.effectiveEndDate;
+  if (effectiveEnd && /^\d{4}-\d{2}-\d{2}$/.test(effectiveEnd)) {
+    return effectiveEnd >= todayIso;
+  }
+  // Jika status active tanpa tanggal yang bisa dihitung, anggap masih aktif untuk mencegah duplikat
+  return workspace.status_sk === 'active';
+}
+
+function getWorkspacePrimarySortScore(ws: Workspace): number {
+  let score = 0;
+  if (ws.status_sk === 'active') score += 1_000_000_000;
+  else if (ws.status_sk === 'pending') score += 500_000_000;
+  if (ws.sk_file_url) score += 10_000_000;
+  if (ws.master_pk_id) score += 1_000_000;
+  const memberCount = Array.isArray(ws.sk_susunan_ringkas) ? ws.sk_susunan_ringkas.length : 0;
+  score += Math.min(memberCount, 999) * 100;
+  return score;
+}
+
+function sortDuplicateGroupPrimaryFirst(a: Workspace, b: Workspace): number {
+  const scoreDiff = getWorkspacePrimarySortScore(b) - getWorkspacePrimarySortScore(a);
+  if (scoreDiff !== 0) return scoreDiff;
+  const startDiff = String(b.tgl_mulai_sk || '').localeCompare(String(a.tgl_mulai_sk || ''));
+  if (startDiff !== 0) return startDiff;
+  return String(b.updated_at || b.created_at || '').localeCompare(
+    String(a.updated_at || a.created_at || '')
+  );
+}
+
+/**
+ * Mencari Ruang Kerja aktif/pending yang sudah ada untuk lembaga yang sama pada masa kepengurusan aktif.
+ */
+export function findActiveWorkspaceForInstitution(params: {
+  banom?: WorkspaceBanom | string | null;
+  tingkatan?: WorkspaceTingkatan | string | null;
+  nama_lembaga?: string | null;
+  master_pk_id?: string | null;
+  workspaces: Workspace[];
+  excludeWorkspaceId?: string;
+  referenceDateIso?: string;
+}): Workspace | null {
+  const targetKey = normalizeWorkspaceInstitutionKey({
+    banom: params.banom,
+    tingkatan: params.tingkatan,
+    nama_lembaga: params.nama_lembaga,
+  });
+  const targetBanom = String(params.banom || '').trim().toUpperCase();
+  const targetTingkatan = String(params.tingkatan || '').trim().toUpperCase();
+  const targetMasterPkId = String(params.master_pk_id || '').trim();
+
+  if (!targetKey && !targetMasterPkId) return null;
+
+  const matches: Workspace[] = [];
+  for (const ws of params.workspaces) {
+    if (!ws || !ws.id) continue;
+    if (params.excludeWorkspaceId && ws.id === params.excludeWorkspaceId) continue;
+    if (!isWorkspacePeriodStillActive(ws, params.referenceDateIso)) continue;
+
+    const sameMasterPk =
+      Boolean(targetMasterPkId) &&
+      targetTingkatan === 'PK' &&
+      String(ws.tingkatan || '').toUpperCase() === 'PK' &&
+      String(ws.banom || '').toUpperCase() === targetBanom &&
+      String(ws.master_pk_id || '').trim() === targetMasterPkId;
+
+    const wsKey = normalizeWorkspaceInstitutionKey({
+      banom: ws.banom,
+      tingkatan: ws.tingkatan,
+      nama_lembaga: ws.nama_lembaga,
+    });
+    const sameInstitution = Boolean(targetKey) && wsKey === targetKey;
+
+    if (sameMasterPk || sameInstitution) {
+      matches.push(ws);
+    }
+  }
+
+  if (matches.length === 0) return null;
+  matches.sort(sortDuplicateGroupPrimaryFirst);
+  return matches[0];
+}
+
+/**
+ * Mengelompokkan ruang kerja aktif/pending yang duplikat untuk lembaga yang sama.
+ * Elemen index 0 di setiap grup adalah ruang kerja utama yang disarankan dipertahankan.
+ */
+export function findDuplicateActiveWorkspaceGroups(
+  workspaces: Workspace[],
+  referenceDateIso?: string
+): Workspace[][] {
+  const groups: Workspace[][] = [];
+  const instKeyToGroup = new Map<string, number>();
+  const pkKeyToGroup = new Map<string, number>();
+
+  for (const ws of workspaces) {
+    if (!ws || !ws.id) continue;
+    if (!isWorkspacePeriodStillActive(ws, referenceDateIso)) continue;
+
+    const instKey = normalizeWorkspaceInstitutionKey({
+      banom: ws.banom,
+      tingkatan: ws.tingkatan,
+      nama_lembaga: ws.nama_lembaga,
+    });
+    const pkKey =
+      ws.tingkatan === 'PK' && ws.master_pk_id && String(ws.master_pk_id).trim()
+        ? `PKID::${String(ws.banom || '').toUpperCase()}::${String(ws.master_pk_id).trim()}`
+        : '';
+
+    if (!instKey && !pkKey) continue;
+
+    const matchedByInst = instKey ? instKeyToGroup.get(instKey) : undefined;
+    const matchedByPk = pkKey ? pkKeyToGroup.get(pkKey) : undefined;
+
+    if (matchedByInst !== undefined && matchedByPk !== undefined && matchedByInst !== matchedByPk) {
+      // Merge the two groups into matchedByInst
+      const keepIdx = Math.min(matchedByInst, matchedByPk);
+      const dropIdx = Math.max(matchedByInst, matchedByPk);
+      groups[keepIdx].push(...groups[dropIdx], ws);
+      groups[dropIdx] = [];
+      for (const [k, v] of instKeyToGroup.entries()) {
+        if (v === dropIdx) instKeyToGroup.set(k, keepIdx);
+      }
+      for (const [k, v] of pkKeyToGroup.entries()) {
+        if (v === dropIdx) pkKeyToGroup.set(k, keepIdx);
+      }
+      if (instKey) instKeyToGroup.set(instKey, keepIdx);
+      if (pkKey) pkKeyToGroup.set(pkKey, keepIdx);
+    } else if (matchedByInst !== undefined || matchedByPk !== undefined) {
+      const targetIdx = (matchedByInst ?? matchedByPk) as number;
+      groups[targetIdx].push(ws);
+      if (instKey) instKeyToGroup.set(instKey, targetIdx);
+      if (pkKey) pkKeyToGroup.set(pkKey, targetIdx);
+    } else {
+      const newIdx = groups.length;
+      groups.push([ws]);
+      if (instKey) instKeyToGroup.set(instKey, newIdx);
+      if (pkKey) pkKeyToGroup.set(pkKey, newIdx);
+    }
+  }
+
+  return groups
+    .filter((list) => list.length > 1)
+    .map((list) => [...list].sort(sortDuplicateGroupPrimaryFirst));
 }
 
 export function extractWorkspaceSpKeys(workspace: Partial<Workspace>): string[] {

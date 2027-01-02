@@ -54,9 +54,12 @@ import {
   matchWorkspaceToPk,
 } from '../utils/pkWorkspaceSync';
 import {
+  buildInstitutionLockDocId,
   buildSpLockDocId,
   extractWorkspaceSpKeys,
+  findActiveWorkspaceForInstitution,
   findDuplicateWorkspaceForSp,
+  isWorkspacePeriodStillActive,
   normalizeSpNumberKey,
 } from '../utils/spWorkspaceUniqueness';
 import { stripUndefinedDeep } from '../utils/firestoreBatch';
@@ -561,7 +564,13 @@ export async function createWorkspaceWithMembers(
     throw new Error('Nomor SP pengesahan wajib diisi dengan nomor SP yang sah (bukan kosong atau "-").');
   }
 
-  // Cek duplikasi terhadap seluruh ruang kerja yang sudah ada (termasuk data lama & riwayat SP reshuffle)
+  const instKey = buildInstitutionLockDocId({
+    banom: input.banom,
+    tingkatan: input.tingkatan,
+    nama_lembaga: input.nama_lembaga,
+  });
+
+  // Cek duplikasi terhadap seluruh ruang kerja yang sudah ada (nomor SP & lembaga aktif masa kepengurusan)
   try {
     const existingSnap = await getDocs(query(collection(db, 'workspaces'), limit(500)));
     const existingWorkspaces = existingSnap.docs.map(
@@ -576,9 +585,53 @@ export async function createWorkspaceWithMembers(
         `Nomor SP "${input.nomor_sk.trim()}" sudah digunakan oleh Ruang Kerja "${duplicate.nama_lembaga}" (${duplicate.banom} · ${duplicate.tingkatan}). 1 SP hanya dapat membuat 1 Ruang Kerja Kepengurusan.`
       );
     }
+
+    const activeInstitutionWs = findActiveWorkspaceForInstitution({
+      banom: input.banom,
+      tingkatan: input.tingkatan,
+      nama_lembaga: input.nama_lembaga,
+      master_pk_id: input.master_pk_id,
+      workspaces: existingWorkspaces,
+    });
+    if (activeInstitutionWs) {
+      throw new Error(
+        `Lembaga "${activeInstitutionWs.nama_lembaga}" (${activeInstitutionWs.banom} · ${activeInstitutionWs.tingkatan}) masih memiliki Ruang Kerja aktif (SP "${activeInstitutionWs.nomor_sk}"). 1 lembaga hanya boleh memiliki 1 Ruang Kerja aktif pada masa kepengurusan yang sama.`
+      );
+    }
   } catch (precheckErr: any) {
-    if (String(precheckErr?.message || '').includes('1 SP hanya dapat membuat 1 Ruang Kerja')) {
+    const msg = String(precheckErr?.message || '');
+    if (
+      msg.includes('1 SP hanya dapat membuat 1 Ruang Kerja') ||
+      msg.includes('1 lembaga hanya boleh memiliki 1 Ruang Kerja aktif')
+    ) {
       throw precheckErr;
+    }
+  }
+
+  // Bersihkan lock lembaga lama yang sudah kedaluwarsa/ditolak/yatim sebelum transaksi
+  // agar aturan firestore.rules `workspace_sp_locks` allow create bisa mengambil alih lock secara bersih
+  if (instKey) {
+    try {
+      const existingInstLockSnap = await getDoc(doc(db, 'workspace_sp_locks', instKey));
+      if (existingInstLockSnap.exists()) {
+        const instLockData = existingInstLockSnap.data() as Record<string, any>;
+        const oldWsId = String(instLockData?.workspace_id || '').trim();
+        if (!oldWsId) {
+          await deleteDoc(doc(db, 'workspace_sp_locks', instKey));
+        } else {
+          const oldWsSnap = await getDoc(doc(db, 'workspaces', oldWsId));
+          if (!oldWsSnap.exists()) {
+            await deleteDoc(doc(db, 'workspace_sp_locks', instKey));
+          } else {
+            const oldWs = { id: oldWsSnap.id, ...(oldWsSnap.data() as any) } as Workspace;
+            if (!isWorkspacePeriodStillActive(oldWs)) {
+              await deleteDoc(doc(db, 'workspace_sp_locks', instKey));
+            }
+          }
+        }
+      }
+    } catch {
+      // Non-fatal: transaksi di bawah tetap memvalidasi ulang kepemilikan lock
     }
   }
 
@@ -648,6 +701,29 @@ export async function createWorkspaceWithMembers(
         }
       }
 
+      const instLockRef = instKey ? doc(db, 'workspace_sp_locks', instKey) : null;
+      if (instLockRef) {
+        const instLockSnap = await tx.get(instLockRef);
+        if (instLockSnap.exists()) {
+          const instData = instLockSnap.data() as Record<string, any>;
+          const existingInstWsId = String(instData?.workspace_id || '').trim();
+          if (existingInstWsId) {
+            const existingInstWsSnap = await tx.get(doc(db, 'workspaces', existingInstWsId));
+            if (existingInstWsSnap.exists()) {
+              const existingInstWs = {
+                id: existingInstWsSnap.id,
+                ...(existingInstWsSnap.data() as any),
+              } as Workspace;
+              if (isWorkspacePeriodStillActive(existingInstWs)) {
+                throw new Error(
+                  `Lembaga "${existingInstWs.nama_lembaga || instData?.nama_lembaga || existingInstWsId}" masih memiliki Ruang Kerja aktif (SP "${existingInstWs.nomor_sk || instData?.nomor_sk || '-'}"). 1 lembaga hanya boleh memiliki 1 Ruang Kerja aktif pada masa kepengurusan yang sama.`
+                );
+              }
+            }
+          }
+        }
+      }
+
       tx.set(doc(db, 'workspaces', workspaceId), workspaceDoc);
       tx.set(lockRef, {
         sp_key: spKey,
@@ -659,6 +735,18 @@ export async function createWorkspaceWithMembers(
         created_by: input.actor.uid,
         created_at: now,
       });
+      if (instLockRef) {
+        tx.set(instLockRef, {
+          sp_key: instKey,
+          nomor_sk: input.nomor_sk.trim(),
+          banom: input.banom,
+          tingkatan: input.tingkatan,
+          nama_lembaga: input.nama_lembaga.trim(),
+          workspace_id: workspaceId,
+          created_by: input.actor.uid,
+          created_at: now,
+        });
+      }
     });
 
     const batch = writeBatch(db);
@@ -809,7 +897,11 @@ export async function createWorkspaceWithMembers(
 
     return workspaceId;
   } catch (error: any) {
-    if (String(error?.message || '').includes('1 SP hanya dapat membuat 1 Ruang Kerja')) {
+    const msg = String(error?.message || '');
+    if (
+      msg.includes('1 SP hanya dapat membuat 1 Ruang Kerja') ||
+      msg.includes('1 lembaga hanya boleh memiliki 1 Ruang Kerja aktif')
+    ) {
       throw error;
     }
     handleFirestoreError(error, OperationType.CREATE, 'workspaces');
@@ -1063,6 +1155,31 @@ export async function approveWorkspaceAndSetWindow(params: {
     untilDate.setHours(23, 59, 59, 999);
   }
 
+  // Pastikan 1 lembaga hanya memiliki 1 ruang kerja aktif pada masa kepengurusan berjalan
+  try {
+    const wsSnap = await getDocs(query(collection(db, 'workspaces'), limit(500)));
+    const allWorkspaces = wsSnap.docs.map(
+      (d) => ({ id: d.id, ...(d.data() as any) } as Workspace)
+    );
+    const activeConflict = findActiveWorkspaceForInstitution({
+      banom: params.workspace.banom,
+      tingkatan: params.workspace.tingkatan,
+      nama_lembaga: params.workspace.nama_lembaga,
+      master_pk_id: params.workspace.master_pk_id,
+      workspaces: allWorkspaces.filter((w) => w.status_sk === 'active'),
+      excludeWorkspaceId: params.workspace.id,
+    });
+    if (activeConflict) {
+      throw new Error(
+        `Tidak dapat mengaktifkan: Lembaga "${activeConflict.nama_lembaga}" sudah memiliki Ruang Kerja aktif (SP "${activeConflict.nomor_sk}"). 1 lembaga hanya boleh memiliki 1 Ruang Kerja aktif pada masa kepengurusan yang sama.`
+      );
+    }
+  } catch (precheckErr: any) {
+    if (String(precheckErr?.message || '').includes('1 lembaga hanya boleh memiliki 1 Ruang Kerja aktif')) {
+      throw precheckErr;
+    }
+  }
+
   try {
     const batch = writeBatch(db);
     batch.update(doc(db, 'workspaces', params.workspace.id), {
@@ -1086,6 +1203,28 @@ export async function approveWorkspaceAndSetWindow(params: {
       });
 
     await batch.commit();
+
+    const instKey = buildInstitutionLockDocId({
+      banom: params.workspace.banom,
+      tingkatan: params.workspace.tingkatan,
+      nama_lembaga: params.workspace.nama_lembaga,
+    });
+    if (instKey) {
+      try {
+        await setDoc(doc(db, 'workspace_sp_locks', instKey), {
+          sp_key: instKey,
+          nomor_sk: params.workspace.nomor_sk,
+          banom: params.workspace.banom,
+          tingkatan: params.workspace.tingkatan,
+          nama_lembaga: params.workspace.nama_lembaga,
+          workspace_id: params.workspace.id,
+          created_by: params.actor.uid,
+          created_at: now,
+        });
+      } catch {
+        // Non-fatal if rules deny overwrite of an older lock
+      }
+    }
 
     if (params.workspace.tingkatan === 'PK') {
       try {
@@ -1168,6 +1307,21 @@ export async function rejectWorkspaceSK(params: {
     });
     for (const spLockKey of extractWorkspaceSpKeys(params.workspace)) {
       await deleteDoc(doc(db, 'workspace_sp_locks', spLockKey)).catch(() => {});
+    }
+    const instKey = buildInstitutionLockDocId({
+      banom: params.workspace.banom,
+      tingkatan: params.workspace.tingkatan,
+      nama_lembaga: params.workspace.nama_lembaga,
+    });
+    if (instKey) {
+      try {
+        const instSnap = await getDoc(doc(db, 'workspace_sp_locks', instKey));
+        if (instSnap.exists() && String(instSnap.data()?.workspace_id || '') === params.workspace.id) {
+          await deleteDoc(doc(db, 'workspace_sp_locks', instKey));
+        }
+      } catch {
+        // Non-fatal
+      }
     }
     if (params.workspace.tingkatan === 'PK') {
       try {
@@ -1752,6 +1906,22 @@ export async function deleteWorkspaceWithMembers(params: {
       summary: `Menghapus Ruang Kerja ${params.workspace.nama_lembaga} (SP ${params.workspace.nomor_sk}).`,
     });
 
+    const instKey = buildInstitutionLockDocId({
+      banom: params.workspace.banom,
+      tingkatan: params.workspace.tingkatan,
+      nama_lembaga: params.workspace.nama_lembaga,
+    });
+    let shouldDeleteInstLock = false;
+    if (instKey) {
+      try {
+        const instSnap = await getDoc(doc(db, 'workspace_sp_locks', instKey));
+        shouldDeleteInstLock =
+          instSnap.exists() && String(instSnap.data()?.workspace_id || '') === params.workspace.id;
+      } catch {
+        shouldDeleteInstLock = false;
+      }
+    }
+
     const memSnap = await getDocs(
       query(collection(db, 'workspace_members'), where('workspace_id', '==', params.workspace.id))
     );
@@ -1760,6 +1930,9 @@ export async function deleteWorkspaceWithMembers(params: {
     extractWorkspaceSpKeys(params.workspace).forEach((spLockKey) => {
       batch.delete(doc(db, 'workspace_sp_locks', spLockKey));
     });
+    if (shouldDeleteInstLock && instKey) {
+      batch.delete(doc(db, 'workspace_sp_locks', instKey));
+    }
     batch.delete(doc(db, 'workspaces', params.workspace.id));
     await batch.commit();
 
@@ -1769,21 +1942,70 @@ export async function deleteWorkspaceWithMembers(params: {
           query(collection(db, MASTER_PK_COLLECTION), where('workspace_id', '==', params.workspace.id), limit(50))
         );
         if (!linkedSnap.empty) {
+          // Cek apakah masih ada Ruang Kerja aktif lain untuk lembaga/PK yang sama (misal saat hapus duplikat)
+          let survivorWs: Workspace | null = null;
+          try {
+            const wsSnap = await getDocs(query(collection(db, 'workspaces'), limit(500)));
+            const remainingWorkspaces = wsSnap.docs
+              .map((d) => ({ id: d.id, ...(d.data() as any) } as Workspace))
+              .filter((w) => w.id !== params.workspace.id);
+            survivorWs = findActiveWorkspaceForInstitution({
+              banom: params.workspace.banom,
+              tingkatan: params.workspace.tingkatan,
+              nama_lembaga: params.workspace.nama_lembaga,
+              master_pk_id: params.workspace.master_pk_id,
+              workspaces: remainingWorkspaces,
+            });
+          } catch {
+            survivorWs = null;
+          }
+
           const unlinkBatch = writeBatch(db);
           const now = new Date().toISOString();
           linkedSnap.docs.forEach((pkDoc) => {
-            unlinkBatch.update(doc(db, MASTER_PK_COLLECTION, pkDoc.id), {
-              workspace_id: '',
-              nomorSpTerakhir: '-',
-              status_sk: '',
-              tanggalMulaiTerakhir: '',
-              tanggalBerakhirTerakhir: '',
-              lastSyncedAt: now,
-              updatedAt: now,
-              updatedBy: params.actor.uid,
-            });
+            if (survivorWs) {
+              unlinkBatch.update(doc(db, MASTER_PK_COLLECTION, pkDoc.id), {
+                workspace_id: survivorWs.id,
+                nomorSpTerakhir: survivorWs.nomor_sk || '-',
+                status_sk: survivorWs.status_sk || 'active',
+                tanggalMulaiTerakhir: survivorWs.tgl_mulai_sk || '',
+                tanggalBerakhirTerakhir: survivorWs.tgl_berakhir_sk || '',
+                lastSyncedAt: now,
+                updatedAt: now,
+                updatedBy: params.actor.uid,
+              });
+            } else {
+              unlinkBatch.update(doc(db, MASTER_PK_COLLECTION, pkDoc.id), {
+                workspace_id: '',
+                nomorSpTerakhir: '-',
+                status_sk: '',
+                tanggalMulaiTerakhir: '',
+                tanggalBerakhirTerakhir: '',
+                lastSyncedAt: now,
+                updatedAt: now,
+                updatedBy: params.actor.uid,
+              });
+            }
           });
           await unlinkBatch.commit();
+
+          // Pastikan lock lembaga diarahkan ulang ke workspace yang bertahan bila belum terkunci
+          if (instKey && survivorWs) {
+            try {
+              await setDoc(doc(db, 'workspace_sp_locks', instKey), {
+                sp_key: instKey,
+                nomor_sk: survivorWs.nomor_sk,
+                banom: survivorWs.banom,
+                tingkatan: survivorWs.tingkatan,
+                nama_lembaga: survivorWs.nama_lembaga,
+                workspace_id: survivorWs.id,
+                created_by: params.actor.uid,
+                created_at: now,
+              });
+            } catch {
+              // Non-fatal
+            }
+          }
         }
       } catch (unlinkErr) {
         console.warn('Unlink deleted workspace from Master PK notice:', unlinkErr);

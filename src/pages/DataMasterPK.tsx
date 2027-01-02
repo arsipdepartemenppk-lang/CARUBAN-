@@ -2745,6 +2745,9 @@ export const DataMasterPK: React.FC = () => {
         }}
         canEdit={canOpenPKForm}
         onEdit={handleOpenEdit}
+        onSynced={() => {
+          void loadPksPage(true);
+        }}
         isPreviewOnly={selectedDetailPreviewOnly}
       />
 

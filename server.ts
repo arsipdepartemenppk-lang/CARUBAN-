@@ -3713,7 +3713,176 @@ Panduan penulisan:
 
   // Register modular library proxy routes (Google Drive public shelves + Archive.org PDF/OCR proxies)
   registerLibraryProxyRoutes(app);
-  registerSkDriveParserRoutes(app, requireAuth);
+  registerSkDriveParserRoutes(app, requireAuth, {
+    uploadsDir,
+    readMediaById: (mediaId: string) =>
+      new Promise((resolve) => {
+        db.get(
+          'SELECT data, mimeType, filename, localPath FROM media WHERE id = ?',
+          [mediaId],
+          (err, row: any) => {
+            if (err || !row) {
+              resolve(null);
+              return;
+            }
+            if (row.localPath) {
+              const safeName = path.basename(String(row.localPath));
+              const fullPath = path.resolve(uploadsDir, safeName);
+              if (fullPath.startsWith(uploadsDir + path.sep) && fs.existsSync(fullPath)) {
+                try {
+                  resolve({
+                    buffer: new Uint8Array(fs.readFileSync(fullPath)),
+                    filename: row.filename || safeName,
+                    mimeType: row.mimeType || undefined,
+                  });
+                  return;
+                } catch {
+                  // fall back to DB blob below
+                }
+              }
+            }
+            if (row.data) {
+              const buf = Buffer.isBuffer(row.data) ? row.data : Buffer.from(row.data);
+              resolve({
+                buffer: new Uint8Array(buf),
+                filename: row.filename || `${mediaId}.pdf`,
+                mimeType: row.mimeType || undefined,
+              });
+              return;
+            }
+            resolve(null);
+          }
+        );
+      }),
+    extractStrukturWithAi: async ({ bytes, mimeType, fileName, organisasi, namaPk }) => {
+      if (!hasGeminiConfigured()) return null;
+      if (bytes.byteLength === 0 || bytes.byteLength > 14 * 1024 * 1024) return null;
+
+      const isPdf = mimeType === 'application/pdf';
+      const isImage = ['image/jpeg', 'image/png', 'image/webp'].includes(mimeType);
+      if (!isPdf && !isImage) return null;
+
+      const base64Data = Buffer.from(bytes).toString('base64');
+      const client = getAIClient();
+      const prompt = [
+        `Ekstrak SELURUH data Surat Pengesahan (SP) dan Lampiran Susunan Pengurus organisasi ${organisasi || 'IPNU/IPPNU'} untuk "${namaPk || fileName}".`,
+        'PENTING:',
+        '- Baca seluruh halaman dokumen (termasuk halaman 2, 3, dan seterusnya yang berisi tabel/daftar lampiran susunan pengurus).',
+        '- JANGAN masukkan kalimat konsideran (Menimbang, Mengingat, Memperhatikan, Menetapkan, Kesatu, Kedua, Ditetapkan, Tembusan, Kop Surat).',
+        '- Masukkan semua pengurus secara lengkap dan persis sesuai nama di dokumen:',
+        '  * pelindung: array nama/jabatan pelindung (contoh: Kepala MAN 3 Cirebon).',
+        '  * dewanPembina: array nama dewan pembina.',
+        '  * bph: array objek { jabatan, nama } untuk Ketua, Wakil Ketua, Sekretaris, Wakil Sekretaris, Bendahara, Wakil Bendahara.',
+        '  * departemen: array objek { namaDepartemen, koordinator, anggota }.',
+        '  * lembaga: array objek { namaLembaga, anggota: [{ jabatan, nama }] } (misal LPP, CBP/KPP, dll. bila ada).',
+        '- Format tanggal ISO YYYY-MM-DD jika tertulis jelas, jika tidak kosongkan string.',
+        '- Format masaKhidmat YYYY-YYYY (pastikan tahun wajar, misal 2026-2027 bukan typo 2927).',
+      ].join('\n');
+
+      const mediaPart: any = isPdf
+        ? { type: 'document', mime_type: 'application/pdf', data: base64Data }
+        : { type: 'image', mime_type: mimeType, data: base64Data };
+
+      const interaction = await withTimeout(
+        client.interactions.create({
+          model: 'gemini-helium',
+          input: [mediaPart, { type: 'text', text: prompt }],
+          system_instruction:
+            'Anda adalah sistem pembaca dokumen Surat Pengesahan (SP) IPNU dan IPPNU Kabupaten Cirebon. Ekstrak struktur kepengurusan secara akurat dan lengkap hanya dalam format JSON sesuai skema.',
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: {
+              type: 'object',
+              properties: {
+                nomorSp: { type: 'string' },
+                tanggalDitetapkan: { type: 'string' },
+                tanggalBerakhir: { type: 'string' },
+                masaKhidmat: { type: 'string' },
+                namaKetua: { type: 'string' },
+                namaSekretaris: { type: 'string' },
+                namaPembina: { type: 'string' },
+                pelindung: { type: 'array', items: { type: 'string' } },
+                dewanPembina: { type: 'array', items: { type: 'string' } },
+                bph: {
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    properties: {
+                      jabatan: { type: 'string' },
+                      nama: { type: 'string' },
+                    },
+                    required: ['jabatan', 'nama'],
+                  },
+                },
+                departemen: {
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    properties: {
+                      namaDepartemen: { type: 'string' },
+                      koordinator: { type: 'string' },
+                      anggota: { type: 'array', items: { type: 'string' } },
+                    },
+                    required: ['namaDepartemen', 'anggota'],
+                  },
+                },
+                lembaga: {
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    properties: {
+                      namaLembaga: { type: 'string' },
+                      anggota: {
+                        type: 'array',
+                        items: {
+                          type: 'object',
+                          properties: {
+                            jabatan: { type: 'string' },
+                            nama: { type: 'string' },
+                          },
+                          required: ['jabatan', 'nama'],
+                        },
+                      },
+                    },
+                    required: ['namaLembaga', 'anggota'],
+                  },
+                },
+              },
+              required: ['pelindung', 'dewanPembina', 'bph', 'departemen', 'lembaga'],
+            },
+          },
+          generation_config: {
+            thinking_level: 'low',
+          },
+          store: false,
+        }),
+        45000,
+        'Waktu tunggu pembacaan dokumen SP habis. Silakan coba lagi.'
+      );
+
+      const parsed = parseModelJsonObject(interaction.output_text);
+      return {
+        nomorSp: typeof parsed.nomorSp === 'string' ? parsed.nomorSp.trim() : '',
+        tanggalDitetapkan:
+          typeof parsed.tanggalDitetapkan === 'string' ? parsed.tanggalDitetapkan.trim() : '',
+        tanggalBerakhir:
+          typeof parsed.tanggalBerakhir === 'string' ? parsed.tanggalBerakhir.trim() : '',
+        masaKhidmat: typeof parsed.masaKhidmat === 'string' ? parsed.masaKhidmat.trim() : '',
+        namaKetua: typeof parsed.namaKetua === 'string' ? parsed.namaKetua.trim() : '',
+        namaSekretaris:
+          typeof parsed.namaSekretaris === 'string' ? parsed.namaSekretaris.trim() : '',
+        namaPembina: typeof parsed.namaPembina === 'string' ? parsed.namaPembina.trim() : '',
+        struktur: {
+          pelindung: Array.isArray(parsed.pelindung) ? parsed.pelindung : [],
+          dewanPembina: Array.isArray(parsed.dewanPembina) ? parsed.dewanPembina : [],
+          bph: Array.isArray(parsed.bph) ? parsed.bph : [],
+          departemen: Array.isArray(parsed.departemen) ? parsed.departemen : [],
+          lembaga: Array.isArray(parsed.lembaga) ? parsed.lembaga : [],
+        },
+      };
+    },
+  });
   registerMarketplacePaymentRoutes(app, requireAuth, db, () => firestore);
   registerBiometricAuthRoutes(app, requireAuth, db, () => firebaseApp);
   registerMarketplacePreviewRoutes(app, requireAuth);
